@@ -29,7 +29,11 @@ export class CoreClient {
     if (!ep) {
       return {
         ok: false,
-        failure: { code: 'MRL-ENV-302', detail: 'The app is reconnecting to its core.', lost: true },
+        failure: {
+          code: 'MRL-ENV-302',
+          detail: 'The app is reconnecting to its core.',
+          lost: true,
+        },
       };
     }
     try {

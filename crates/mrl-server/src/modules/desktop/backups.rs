@@ -311,7 +311,10 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["masterrl-20261127T093000123Z-daily.dump", "notes.tmp"]);
+        assert_eq!(
+            left,
+            ["masterrl-20261127T093000123Z-daily.dump", "notes.tmp"]
+        );
     }
 
     #[tokio::test]

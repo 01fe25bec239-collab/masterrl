@@ -563,7 +563,10 @@ async fn a_busy_answer_clears_and_a_retried_operation_runs_once() {
                 .request(
                     Method::POST,
                     path,
-                    &[(LAUNCH_SECRET_HEADER, TEST_SECRET), ("idempotency-key", key)],
+                    &[
+                        (LAUNCH_SECRET_HEADER, TEST_SECRET),
+                        ("idempotency-key", key),
+                    ],
                     Body::empty(),
                 )
                 .await
@@ -793,10 +796,18 @@ async fn activity_lists_committed_events_while_older_transactions_stay_open() {
     set_state_in(&mut older, a, "PAUSED").await;
     set_state(&core, b, "PAUSED").await;
     let (first, cursor) = drain(&core, &start).await;
-    assert_eq!(first, vec![(jid(b), 1)], "the committed event is not held back");
+    assert_eq!(
+        first,
+        vec![(jid(b), 1)],
+        "the committed event is not held back"
+    );
     older.commit().await.expect("commit");
     let (second, cursor) = drain(&core, &cursor).await;
-    assert_eq!(second, vec![(jid(a), 1)], "the older one comes when it commits");
+    assert_eq!(
+        second,
+        vec![(jid(a), 1)],
+        "the older one comes when it commits"
+    );
 
     // Order 2: the older transaction commits first, then the newer one.
     let mut older = core.db.pool().begin().await.expect("begin");

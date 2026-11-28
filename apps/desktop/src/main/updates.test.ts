@@ -81,15 +81,14 @@ describe('updates', () => {
       { ok: true, value: { ready: false, checkpoints: [], backup_error: 'disk full' } },
     ];
     const keys: string[] = [];
-    const { updates } = setup('1.1.0', null);
-    const core = (updates as unknown as { o: { core: { call: ReturnType<typeof vi.fn> } } }).o
-      .core;
-    core.call.mockImplementation(
-      (_m: string, _p: string, _b: unknown, _t: number, h: Record<string, string>) => {
+    const { u } = setup('1.1.0', null);
+    const core = {
+      call: (_m: string, _p: string, _b: unknown, _t: number, h: Record<string, string>) => {
         keys.push(h['idempotency-key'] ?? '');
         return Promise.resolve(answers[keys.length - 1]);
       },
-    );
+    } as unknown as CoreClient;
+    const updates = new Updates({ updater: () => Promise.resolve(u), core });
     await updates.check();
     for (let i = 0; i < answers.length; i++) {
       expect((await updates.install()).phase).toBe('ready');

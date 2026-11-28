@@ -232,8 +232,7 @@ export function fakeCore(initial: Partial<FakeCoreState> = {}) {
       if (body?.passphrase !== 'correct horse battery' && !body?.recovery_key) {
         return problem(422, 'MRL-VAL-001', 'That passphrase does not open this setup.');
       }
-      const version =
-        typeof body.version === 'number' ? body.version : (s.copies[0]?.version ?? 1);
+      const version = typeof body.version === 'number' ? body.version : (s.copies[0]?.version ?? 1);
       return json({
         version,
         at: '2026-11-27T09:00:00Z',
