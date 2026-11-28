@@ -82,6 +82,16 @@ pub enum Verification {
     RetryLater(String),
 }
 
+/// A durable change that belongs in the transaction applying a verified outcome.
+#[async_trait]
+pub trait CompletionWrite: std::fmt::Debug + Send + Sync {
+    /// Applies the change after the job snapshot has been checked.
+    async fn commit(&self, tx: &mut crate::db::Tx) -> Result<(), SeamError>;
+}
+
+/// A decision and any durable write it needs.
+pub type PreparedVerification = (Verification, Option<Arc<dyn CompletionWrite>>);
+
 /// Decides whether a FINALIZING job may become COMPLETED.
 #[async_trait]
 pub trait CompletionVerifier: Send + Sync {
@@ -89,6 +99,11 @@ pub trait CompletionVerifier: Send + Sync {
     fn name(&self) -> &'static str;
     /// Checks the finished `job`.
     async fn verify(&self, job: &JobRow) -> Result<Verification, SeamError>;
+
+    /// Checks outputs before the guarded transaction, and prepares any write it needs.
+    async fn prepare(&self, job: &JobRow) -> Result<PreparedVerification, SeamError> {
+        Ok((self.verify(job).await?, None))
+    }
 }
 
 /// Why a resolver refused a submission.
@@ -211,6 +226,7 @@ pub enum Validation {
 pub struct Completion {
     snapshot: (Uuid, Uuid, i64, i64),
     outcome: CompletionOutcome,
+    writes: Vec<Arc<dyn CompletionWrite>>,
 }
 
 impl Completion {
@@ -218,12 +234,16 @@ impl Completion {
         Self {
             snapshot: (job.org_id, job.id, job.state_version, job.epoch),
             outcome,
+            writes: Vec::new(),
         }
     }
 
-    pub(super) fn for_job(self, job: &JobRow) -> Option<CompletionOutcome> {
+    pub(super) fn for_job(
+        self,
+        job: &JobRow,
+    ) -> Option<(CompletionOutcome, Vec<Arc<dyn CompletionWrite>>)> {
         (self.snapshot == (job.org_id, job.id, job.state_version, job.epoch))
-            .then_some(self.outcome)
+            .then_some((self.outcome, self.writes))
     }
 }
 
@@ -258,7 +278,15 @@ impl Chains {
                     db.clone(),
                 )),
                 // <mrl:job-validators P26> P26 validators go right below this line.
+                Arc::new(crate::modules::models::gates::ModelGates::new(db.clone())),
                 // <mrl:job-validators P28> P28 validators go right below this line.
+                Arc::new(crate::modules::submission::policy::MethodPolicy::new(
+                    db.clone(),
+                )),
+                Arc::new(crate::modules::submission::policy::Guardian::new(
+                    db.clone(),
+                    config.submission,
+                )),
             ],
             vec![
                 // <mrl:completion-verifiers> Verifiers go right below this line.
@@ -267,8 +295,16 @@ impl Chains {
                     db.clone(),
                 )),
                 // <mrl:completion-verifiers P26> P26 verifiers go right below this line.
+                Arc::new(crate::modules::models::outputs::ModelOutputs::new(
+                    db.clone(),
+                    Some(config),
+                )),
                 // <mrl:completion-verifiers P27> P27 verifiers go right below this line.
+                Arc::new(crate::modules::datasets::work::DatasetVerifier::new(
+                    db.clone(),
+                )),
                 // <mrl:completion-verifiers P28> P28 verifiers go right below this line.
+                Arc::new(crate::modules::submission::probe::ProbeVerifier),
                 // <mrl:completion-verifiers P29> P29 verifiers go right below this line.
                 Arc::new(crate::modules::rewards::verifier::ReportVerifier::registered(db.clone())),
             ],
@@ -278,6 +314,10 @@ impl Chains {
                     db.clone(),
                 )),
                 // <mrl:submission-resolvers> Resolvers go right below this line.
+                Arc::new(crate::modules::submission::resolve::Presets::new(
+                    db.clone(),
+                    config.submission,
+                )),
             ],
         )
     }
@@ -338,12 +378,19 @@ impl Chains {
     pub async fn verify(&self, job: &JobRow) -> Result<Completion, SeamError> {
         let mut retry = None;
         let mut verified = false;
+        let mut writes = Vec::new();
         for v in self.verifiers.iter() {
-            match v.verify(job).await? {
+            let (decision, write) = v.prepare(job).await?;
+            match decision {
                 Verification::Abstain => {}
-                Verification::Verified => verified = true,
+                Verification::Verified => {
+                    verified = true;
+                    writes.extend(write);
+                }
                 Verification::Failed(r) => {
-                    return Ok(Completion::new(job, CompletionOutcome::Failed(r)))
+                    let mut completion = Completion::new(job, CompletionOutcome::Failed(r));
+                    completion.writes.extend(write);
+                    return Ok(completion);
                 }
                 Verification::RetryLater(why) => retry = Some(why),
             }
@@ -356,7 +403,11 @@ impl Chains {
                 "No checker is registered to confirm this job's results, so it can't be marked complete.",
             )),
         };
-        Ok(Completion::new(job, outcome))
+        let mut completion = Completion::new(job, outcome);
+        if completion.outcome == CompletionOutcome::Verified {
+            completion.writes = writes;
+        }
+        Ok(completion)
     }
 
     /// Runs every resolver in order, starting from the submitted config.

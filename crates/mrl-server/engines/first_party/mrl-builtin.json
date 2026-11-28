@@ -26,6 +26,14 @@
           "sandbox": "fetch"
         },
         {
+          "kind": "MERGE_ADAPTER",
+          "sandbox": "data_prep"
+        },
+        {
+          "kind": "EXPORT",
+          "sandbox": "fetch"
+        },
+        {
           "kind": "REWARD_PREVIEW",
           "sandbox": "code_exec"
         }
@@ -38,7 +46,7 @@
             },
             "id": "cpu-uv",
             "kind": "uv",
-            "lockSha256": "03d902d000679e7324be3fcb178864120da8133438af32c952004803930e0ec0",
+            "lockSha256": "c169253f39bcfb3c838a254f145fab5ef0f1c8cbef030674451c3b1edc3b3d43",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "python": "3.12"

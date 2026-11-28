@@ -746,8 +746,72 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         "This checkpoint can't resume training.",
     ),
     // <mrl:errors P26> rows for P26 go right below this line.
+    (
+        code(Model, 260),
+        "Turning pickle weights into safetensors isn't available yet.",
+    ),
+    (code(Model, 261), "This export format isn't available yet."),
+    (
+        code(Model, 262),
+        "This project hasn't accepted the model's license yet.",
+    ),
+    (code(Model, 263), "This model version isn't ready."),
+    (
+        code(Model, 264),
+        "This adapter needs a full-precision base model.",
+    ),
+    (
+        code(Model, 265),
+        "This checkpoint can't become a model version.",
+    ),
+    (
+        code(Model, 266),
+        "This model version changed since you looked at it.",
+    ),
     // <mrl:errors P27> rows for P27 go right below this line.
+    (
+        code(Data, 270),
+        "This dataset has images, and the app can't train on images yet.",
+    ),
+    (code(Data, 271), "The app refused to unpack this archive."),
+    (code(Data, 272), "The app could not download this dataset."),
+    (
+        code(Data, 273),
+        "The dataset job finished, but its results are damaged.",
+    ),
+    (
+        code(Conflict, 270),
+        "This project already has a dataset with that name.",
+    ),
+    (
+        code(Perm, 270),
+        "This dataset holds personal data, so it can't leave the app.",
+    ),
     // <mrl:errors P28> rows for P28 go right below this line.
+    (
+        code(ErrorFamily::Cap, 280),
+        "This run is estimated not to fit in memory.",
+    ),
+    (
+        code(ErrorFamily::Cap, 281),
+        "This run can't resume from that checkpoint.",
+    ),
+    (
+        code(ErrorFamily::Cap, 282),
+        "No machine checked these settings.",
+    ),
+    (
+        code(ErrorFamily::Cap, 283),
+        "This engine checks its settings only when the run starts.",
+    ),
+    (
+        code(ErrorFamily::Cap, 284),
+        "The run starts with safety settings to fit in memory.",
+    ),
+    (
+        code(ErrorFamily::Val, 280),
+        "No engine here offers this preset.",
+    ),
     // <mrl:errors P29> rows for P29 go right below this line.
     (
         code(ErrorFamily::Rwd, 290),

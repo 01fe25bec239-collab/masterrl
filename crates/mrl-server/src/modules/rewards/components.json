@@ -691,11 +691,11 @@
       "protobuf==7.36.2",
       "pyyaml==6.0.3"
     ],
-    "lock_sha256": "03d902d000679e7324be3fcb178864120da8133438af32c952004803930e0ec0",
+    "lock_sha256": "c169253f39bcfb3c838a254f145fab5ef0f1c8cbef030674451c3b1edc3b3d43",
     "package": "mrl-rewards",
     "version": "0.1.0"
   },
-  "executor_sha256": "afc642fa10b972501decc64240f70d848fb26be6e44680358583f5871c16e331",
+  "executor_sha256": "6d3ffe9ca2b005ea62a6216882db14a32626145b8dc77f87ea635926f7d92eea",
   "format": "mrl-reward-components/1",
   "sdk_contract": "mrl-rewards/1"
 }

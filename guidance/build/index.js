@@ -2260,6 +2260,61 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CAP-280",
+      "title": "This run is estimated not to fit in memory.",
+      "why": "The app compared the run's estimated memory with every connected machine that can run it. None has enough left after the memory it keeps free.",
+      "what_to_do": {
+        "steps": [
+          "Try the alternatives in Details, like QLoRA, a smaller model or another machine.",
+          "Or lower the batch size or sequence length and check again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-281",
+      "title": "This run can't resume from that checkpoint.",
+      "why": "Only the same method on the same major engine version can resume a checkpoint. Its training state would not load correctly otherwise.",
+      "what_to_do": {
+        "steps": [
+          "Resume with the engine version and method named in Details.",
+          "Or start a new run that uses the checkpoint's weights as its starting model."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-282",
+      "title": "No machine checked these settings.",
+      "why": "The app checks a run's settings on a connected machine and estimates its memory there. No machine was connected, or none answered in time, so only the app's own checks ran.",
+      "what_to_do": {
+        "steps": [
+          "Connect a machine in Machines, or wait until one is online, and check again.",
+          "You can still submit; the run starts in probe mode and is measured first."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-283",
+      "title": "This engine checks its settings only when the run starts.",
+      "why": "This engine has no settings check before the run, so the app checked what it could alone. Problems the engine finds show up at the start.",
+      "what_to_do": {
+        "steps": [
+          "Submit the run and watch its first minutes.",
+          "Or choose an engine that checks settings ahead of time."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-284",
+      "title": "The run starts with safety settings to fit in memory.",
+      "why": "The estimated memory is close to what the machine can give. The app turned on settings that use less memory; Details list each change and why.",
+      "what_to_do": {
+        "steps": [
+          "Review the changes in Details; they are already in the settings.",
+          "Or pick a bigger machine to run without them."
+        ]
+      }
+    },
+    {
       "code": "MRL-CONFLICT-001",
       "title": "Someone changed this item after you opened it.",
       "why": "The version you edited is older than the saved one.",
@@ -2378,6 +2433,17 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CONFLICT-270",
+      "title": "This project already has a dataset with that name.",
+      "why": "Dataset names are unique within a project, so you can tell them apart in runs and reports.",
+      "what_to_do": {
+        "steps": [
+          "Pick another name.",
+          "Or add a new version to the dataset that already has this name."
+        ]
+      }
+    },
+    {
       "code": "MRL-CONFLICT-290",
       "title": "A reward with this name already exists in this project.",
       "why": "Reward names are unique within a project so you can tell them apart.",
@@ -2439,6 +2505,52 @@ export const catalog = deepFreeze({
         "steps": [
           "Check the dataset version id in the run settings.",
           "Import the dataset first if it isn't in the app yet."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-270",
+      "title": "This dataset has images, and the app can't train on images yet.",
+      "why": "Records with images are a picture-and-text format. Training on pictures comes in a later version of the app, so the app doesn't keep these records now.",
+      "what_to_do": {
+        "steps": [
+          "Remove the images from the records and add the dataset again as text only.",
+          "Or keep the file and add it again once picture training is available."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-271",
+      "title": "The app refused to unpack this archive.",
+      "why": "The archive writes outside its folder, holds links, has too many files, or unpacks to far more than its size. Details says which.",
+      "what_to_do": {
+        "steps": [
+          "Unpack the archive on your computer and check what is inside.",
+          "Pack only the data files again, in plain folders, and add the new archive.",
+          "Or add the data files one by one without an archive."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-272",
+      "title": "The app could not download this dataset.",
+      "why": "The address isn't public `https://`, the server refused, the download is too big, or the connection broke. Details says which.",
+      "what_to_do": {
+        "steps": [
+          "Check the address, the repository name and the revision.",
+          "For a private Hugging Face dataset, add an access token in Settings and pick it.",
+          "Try again. If the dataset is very large, raise the size limit or add the files yourself."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-273",
+      "title": "The dataset job finished, but its results are damaged.",
+      "why": "A file the job wrote is missing, cut short, or doesn't match its checksum. The version is marked as not usable.",
+      "what_to_do": {
+        "steps": [
+          "Add the dataset version again.",
+          "If this keeps happening, check the storage settings and free space on the machine that ran the job."
         ]
       }
     },
@@ -3211,6 +3323,84 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-MODEL-260",
+      "title": "Turning pickle weights into safetensors isn't available yet.",
+      "why": "Pickle files can run code when they are loaded, so the app accepts only safetensors weights. A safe, sandboxed conversion is planned for a later release.",
+      "what_to_do": {
+        "steps": [
+          "Look for a safetensors copy of this model on the Hub (many repos have one, or a \"safetensors\" branch).",
+          "Or convert it yourself on a machine you trust and upload the safetensors files."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-261",
+      "title": "This export format isn't available yet.",
+      "why": "Exports to llama.cpp files or quantized formats come in a later release. Today a model version exports as standard Hugging Face safetensors files.",
+      "what_to_do": {
+        "steps": [
+          "Export without a format (Hugging Face safetensors).",
+          "Convert the exported files with the llama.cpp tools if you need that format now."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-262",
+      "title": "This project hasn't accepted the model's license yet.",
+      "why": "Every model comes with license terms. Before the first run on a model version, someone in the project must read and accept its license.",
+      "what_to_do": {
+        "steps": [
+          "Open the model version and read its license.",
+          "Accept it (acknowledge the license), then submit the run again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-263",
+      "title": "This model version isn't ready.",
+      "why": "A model version can be used only after its files are checked. This one is still being checked, or it failed the checks.",
+      "what_to_do": {
+        "steps": [
+          "Wait for the import to finish and refresh.",
+          "If it failed, read the reason on the version and import it again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-264",
+      "title": "This adapter needs a full-precision base model.",
+      "why": "A LoRA adapter only adds small changes to the ready base model version it was trained on. Merging also needs a base that isn't quantized.",
+      "what_to_do": {
+        "steps": [
+          "Import the base model the adapter was trained on first.",
+          "Import or merge the adapter with that base model version.",
+          "To merge, use the full-precision (not 4-bit or 8-bit) base."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-265",
+      "title": "This checkpoint can't become a model version.",
+      "why": "Only a saved checkpoint that holds model weights or an adapter can be promoted. Checkpoints still being saved, damaged ones, and ones holding only resume state can't.",
+      "what_to_do": {
+        "steps": [
+          "Promote the run's final checkpoint after the run has completed.",
+          "If the checkpoint is damaged, promote an earlier one."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-266",
+      "title": "This model version changed since you looked at it.",
+      "why": "Approving custom code or accepting a license applies to exactly what you reviewed. The request named another revision or license text than the version holds.",
+      "what_to_do": {
+        "steps": [
+          "Refresh the model version.",
+          "Review its revision and license again, then confirm once more."
+        ]
+      }
+    },
+    {
       "code": "MRL-NODE-121",
       "title": "The agent could not save or read its local files.",
       "why": "The disk may be full, or the agent may not have permission to use its state folder.",
@@ -3409,6 +3599,17 @@ export const catalog = deepFreeze({
       "what_to_do": {
         "steps": [
           "Create a pool and add a machine to it, or ask an admin to open a pool to your organization."
+        ]
+      }
+    },
+    {
+      "code": "MRL-PERM-270",
+      "title": "This dataset holds personal data, so it can't leave the app.",
+      "why": "Its sensitivity is set to restricted personal data. Exports and uploads to Hugging Face are turned off for it, and training doesn't log its records.",
+      "what_to_do": {
+        "steps": [
+          "Use the dataset inside the app only.",
+          "If the data is not personal, an admin can change the dataset's sensitivity first."
         ]
       }
     },
@@ -4242,6 +4443,17 @@ export const catalog = deepFreeze({
         "steps": [
           "Use a path inside the attempt folder, like `data/train.jsonl`.",
           "If the app sent the path, report it as a problem with the app."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-280",
+      "title": "No engine here offers this preset.",
+      "why": "A preset is a ready-made set of settings for one method of one engine. None of the engines here offers a preset with this name for this method, or several do.",
+      "what_to_do": {
+        "steps": [
+          "Pick a preset listed in the method's settings form.",
+          "If several engines offer it, name the engine in common.engine."
         ]
       }
     },
