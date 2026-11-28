@@ -10,6 +10,7 @@ import { rootRoute } from '../routes/__root';
 import { crashReportRoute } from '../routes/settings/crash';
 import { welcomeRoute } from '../routes/welcome';
 import type { NavEntry } from './nav.registry';
+import { type PageRoute, pageRoutes } from './routes.registry';
 import { SettingsPage } from './pages';
 
 const settingsRoute = createRoute({
@@ -19,14 +20,15 @@ const settingsRoute = createRoute({
 });
 
 /**
- * Routes: home, settings and one per nav entry. Hash history, because the desktop app serves
+ * Routes: home, settings, one per nav entry and one per page route. Hash history, because the desktop app serves
  * pages from `app://app/index.html`, where path-based URLs do not exist.
  */
 export function createAppRouter(
   nav: readonly NavEntry[],
   history: RouterHistory = createHashHistory(),
+  extra: readonly PageRoute[] = pageRoutes,
 ) {
-  const pages = nav.map((entry) =>
+  const pages = [...nav, ...extra].map((entry) =>
     createRoute({
       getParentRoute: () => rootRoute,
       path: entry.path,

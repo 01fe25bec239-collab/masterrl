@@ -293,6 +293,11 @@ impl ArtifactStore {
         ));
         self.add_lineage_lookup("rwdv", rewards.clone());
         self.add_download_guard(rewards);
+        // <mrl:lineage-lookups P31> P31 lookups go right below this line.
+        // <mrl:lineage-lookups P32> P32 lookups go right below this line.
+        // <mrl:lineage-lookups P33> P33 lookups go right below this line.
+        // <mrl:lineage-lookups P34> P34 lookups go right below this line.
+        // <mrl:lineage-lookups P35> P35 lookups go right below this line.
         self
     }
 
@@ -331,6 +336,11 @@ impl ArtifactStore {
         self.add_download_guard(Arc::new(
             crate::modules::datasets::downloads::DatasetDownloadGuard::new(self.db.clone()),
         ));
+        // <mrl:download-guards P31> P31 guards go right below this line.
+        // <mrl:download-guards P32> P32 guards go right below this line.
+        // <mrl:download-guards P33> P33 guards go right below this line.
+        // <mrl:download-guards P34> P34 guards go right below this line.
+        // <mrl:download-guards P35> P35 guards go right below this line.
         self
     }
 

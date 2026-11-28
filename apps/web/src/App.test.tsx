@@ -1,4 +1,4 @@
-import { createMemoryHistory } from '@tanstack/react-router';
+import { createMemoryHistory, useParams } from '@tanstack/react-router';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
@@ -10,6 +10,7 @@ import type { NavEntry } from './app/nav.registry';
 import { navRegistry } from './app/nav.registry';
 import { reloadPrefs } from './app/prefs';
 import { createAppRouter } from './app/router';
+import { pageRoutes } from './app/routes.registry';
 import { settingsSections } from './app/settings-sections.registry';
 import { machinePanels } from './features/machines/machine-panels.registry';
 import { runTabs } from './features/runs/run-tabs.registry';
@@ -78,6 +79,25 @@ describe('registries', () => {
       const ids = r.map((e) => e.id);
       expect(new Set(ids).size).toBe(ids.length);
     }
+    const paths = pageRoutes.map((r) => r.path);
+    expect(new Set(paths).size).toBe(paths.length);
+  });
+
+  it('page routes with params render their page', async () => {
+    reloadPrefs();
+    const Detail = () => {
+      const thingId = useParams({
+        strict: false,
+        select: (p: Record<string, string>) => p.thingId,
+      });
+      return <p>Thing {thingId}</p>;
+    };
+    const router = createAppRouter(nav, createMemoryHistory({ initialEntries: ['/things/t1'] }), [
+      { path: '/things/$thingId', load: () => Promise.resolve({ default: Detail }) },
+    ]);
+    render(<App router={router} queryClient={createQueryClient()} />);
+    await act(() => router.load());
+    expect(await screen.findByText('Thing t1')).toBeDefined();
   });
 });
 

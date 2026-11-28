@@ -41,6 +41,11 @@ pub fn steps() -> Vec<Box<dyn SeedStep>> {
         Box::new(steps::models::Model),
         // <mrl:seed-steps P27> P27 steps go right below this line.
         Box::new(steps::datasets::Datasets),
+        // <mrl:seed-steps P31> P31 steps go right below this line.
+        // <mrl:seed-steps P32> P32 steps go right below this line.
+        // <mrl:seed-steps P33> P33 steps go right below this line.
+        // <mrl:seed-steps P34> P34 steps go right below this line.
+        // <mrl:seed-steps P35> P35 steps go right below this line.
     ]
 }
 

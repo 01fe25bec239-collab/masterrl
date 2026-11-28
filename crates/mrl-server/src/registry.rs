@@ -37,6 +37,11 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
             db.clone(),
         )),
         // <mrl:consumers P30> P30 consumers go right below this line.
+        // <mrl:consumers P31> P31 consumers go right below this line.
+        // <mrl:consumers P32> P32 consumers go right below this line.
+        // <mrl:consumers P33> P33 consumers go right below this line.
+        // <mrl:consumers P34> P34 consumers go right below this line.
+        // <mrl:consumers P35> P35 consumers go right below this line.
         // </mrl:consumers>
     ]
 }
@@ -125,6 +130,11 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
             db.clone(),
             config,
         )),
+        // <mrl:register P31> P31 modules go right below this line.
+        // <mrl:register P32> P32 modules go right below this line.
+        // <mrl:register P33> P33 modules go right below this line.
+        // <mrl:register P34> P34 modules go right below this line.
+        // <mrl:register P35> P35 modules go right below this line.
         // </mrl:register>
     ]
 }

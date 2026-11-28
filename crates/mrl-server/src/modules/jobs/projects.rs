@@ -143,6 +143,11 @@ impl RehomeLocalRows {
             // <mrl:rehome P28> P28 statements go right below this line.
             "UPDATE resource_estimates SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
             // <mrl:rehome P29> P29 statements go right below this line.
+            // <mrl:rehome P31> P31 statements go right below this line.
+            // <mrl:rehome P32> P32 statements go right below this line.
+            // <mrl:rehome P33> P33 statements go right below this line.
+            // <mrl:rehome P34> P34 statements go right below this line.
+            // <mrl:rehome P35> P35 statements go right below this line.
         ] {
             sqlx::query(sql)
                 .bind(org)

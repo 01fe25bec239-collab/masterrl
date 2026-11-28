@@ -24,6 +24,11 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
         vec![
             Arc::new(SingleNodePacking),
             // <mrl:placement-strategies> Placement strategies go right below this line.
+            // <mrl:placement-strategies P31> P31 entries go right below this line.
+            // <mrl:placement-strategies P32> P32 entries go right below this line.
+            // <mrl:placement-strategies P33> P33 entries go right below this line.
+            // <mrl:placement-strategies P34> P34 entries go right below this line.
+            // <mrl:placement-strategies P35> P35 entries go right below this line.
         ],
         vec![
             Arc::new(RunConfigSpec::new(db.clone())),
@@ -51,6 +56,11 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
             Arc::new(crate::modules::rewards::launch::RewardInputs::registered(
                 db.clone(),
             )),
+            // <mrl:launch-contributors P31> P31 launch contributors go right below this line.
+            // <mrl:launch-contributors P32> P32 launch contributors go right below this line.
+            // <mrl:launch-contributors P33> P33 launch contributors go right below this line.
+            // <mrl:launch-contributors P34> P34 launch contributors go right below this line.
+            // <mrl:launch-contributors P35> P35 launch contributors go right below this line.
         ],
         vec![
             // <mrl:pause-support> Engines that can pause go right below this line.

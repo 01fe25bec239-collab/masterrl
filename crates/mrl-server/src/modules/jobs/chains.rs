@@ -287,6 +287,11 @@ impl Chains {
                     db.clone(),
                     config.submission,
                 )),
+                // <mrl:job-validators P31> P31 validators go right below this line.
+                // <mrl:job-validators P32> P32 validators go right below this line.
+                // <mrl:job-validators P33> P33 validators go right below this line.
+                // <mrl:job-validators P34> P34 validators go right below this line.
+                // <mrl:job-validators P35> P35 validators go right below this line.
             ],
             vec![
                 // <mrl:completion-verifiers> Verifiers go right below this line.
@@ -307,12 +312,22 @@ impl Chains {
                 Arc::new(crate::modules::submission::probe::ProbeVerifier),
                 // <mrl:completion-verifiers P29> P29 verifiers go right below this line.
                 Arc::new(crate::modules::rewards::verifier::ReportVerifier::registered(db.clone())),
+                // <mrl:completion-verifiers P31> P31 verifiers go right below this line.
+                // <mrl:completion-verifiers P32> P32 verifiers go right below this line.
+                // <mrl:completion-verifiers P33> P33 verifiers go right below this line.
+                // <mrl:completion-verifiers P34> P34 verifiers go right below this line.
+                // <mrl:completion-verifiers P35> P35 verifiers go right below this line.
             ],
             vec![
                 // <mrl:submission-resolvers P29> P29 resolvers go right below this line.
                 Arc::new(crate::modules::rewards::submission::RewardVersions::new(
                     db.clone(),
                 )),
+                // <mrl:submission-resolvers P31> P31 resolvers go right below this line.
+                // <mrl:submission-resolvers P32> P32 resolvers go right below this line.
+                // <mrl:submission-resolvers P33> P33 resolvers go right below this line.
+                // <mrl:submission-resolvers P34> P34 resolvers go right below this line.
+                // <mrl:submission-resolvers P35> P35 resolvers go right below this line.
                 // <mrl:submission-resolvers> Resolvers go right below this line.
                 Arc::new(crate::modules::submission::resolve::Presets::new(
                     db.clone(),

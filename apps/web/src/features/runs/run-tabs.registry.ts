@@ -21,4 +21,10 @@ export interface RunTab {
  * One entry per feature (append-only, README §3.3). Example:
  *   { id: 'logs', label: 'Logs', order: 30, load: () => import('./tabs/LogsTab') },
  */
-export const runTabs: readonly RunTab[] = [];
+export const runTabs: readonly RunTab[] = [
+  // <mrl:entries P31> P31 entries go right below this line.
+  // <mrl:entries P32> P32 entries go right below this line.
+  // <mrl:entries P33> P33 entries go right below this line.
+  // <mrl:entries P34> P34 entries go right below this line.
+  // <mrl:entries P35> P35 entries go right below this line.
+];
