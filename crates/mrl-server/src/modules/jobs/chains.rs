@@ -280,6 +280,13 @@ impl Chains {
                 // <mrl:job-validators P26> P26 validators go right below this line.
                 Arc::new(crate::modules::models::gates::ModelGates::new(db.clone())),
                 // <mrl:job-validators P28> P28 validators go right below this line.
+                Arc::new(crate::modules::submission::policy::MethodPolicy::new(
+                    db.clone(),
+                )),
+                Arc::new(crate::modules::submission::policy::Guardian::new(
+                    db.clone(),
+                    config.submission,
+                )),
             ],
             vec![
                 // <mrl:completion-verifiers> Verifiers go right below this line.
@@ -297,11 +304,16 @@ impl Chains {
                     db.clone(),
                 )),
                 // <mrl:completion-verifiers P28> P28 verifiers go right below this line.
+                Arc::new(crate::modules::submission::probe::ProbeVerifier),
                 // <mrl:completion-verifiers P29> P29 verifiers go right below this line.
             ],
             vec![
                 // <mrl:submission-resolvers P29> P29 resolvers go right below this line.
                 // <mrl:submission-resolvers> Resolvers go right below this line.
+                Arc::new(crate::modules::submission::resolve::Presets::new(
+                    db.clone(),
+                    config.submission,
+                )),
             ],
         )
     }

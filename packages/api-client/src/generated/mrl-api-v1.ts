@@ -998,6 +998,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/runs:validate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `POST /projects/{prj}/runs:validate`. */
+    post: operations['validate_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/queue': {
     parameters: {
       query?: never;
@@ -1025,6 +1042,23 @@ export interface paths {
     put?: never;
     /** `POST /runs:compare`: the config settings that differ, and metric overlays on one grid. */
     post: operations['compare_runs'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs:preflight': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `POST /runs:preflight`: will this run fit the connected machines? */
+    post: operations['preflight_run'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1179,6 +1213,23 @@ export interface paths {
      *     envelope; per step the latest attempt wins.
      */
     get: operations['query_run_metrics'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}/resources': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /runs/{run}/resources`: the estimate next to the measured peaks, per phase. */
+    get: operations['get_run_resources'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1743,6 +1794,26 @@ export interface components {
       /** @description Trace id. */
       trace_id: string;
     };
+    /** @description How the estimate was corrected. */
+    CalibrationView: {
+      /**
+       * Format: double
+       * @description Correction applied to the expected value (`e^μ`; 1 = none).
+       */
+      factor: number;
+      /** @description Configuration class: engine|method|PEFT|GPU. */
+      key: string;
+      /**
+       * Format: int32
+       * @description Finished runs of this class.
+       */
+      n: number;
+      /**
+       * Format: double
+       * @description Spread of the measurements (standard deviation of the log ratio).
+       */
+      spread: number;
+    };
     /** @description Finish a sign-in with the code from the callback. */
     CallbackRequest: {
       /** @description `code` from the callback query. */
@@ -1877,6 +1948,20 @@ export interface components {
       name: string;
       /** @description `ready` or `not_ready`. */
       status: string;
+    };
+    /**
+     * @description How far an estimate can be trusted (Doc 07 §6.11).
+     * @enum {string}
+     */
+    Confidence: 'high' | 'medium' | 'low';
+    /** @description One setting the preflight changed, and why. */
+    ConfigChange: {
+      after: boolean | number | string | null;
+      before: boolean | number | string | null;
+      /** @description JSON Pointer into the config, like `/engine/gradient_checkpointing`. */
+      path: string;
+      /** @description Why, in plain words. */
+      why: string;
     };
     /** @description A saved copy (metadata only). */
     CopyInfo: {
@@ -2445,6 +2530,24 @@ export interface components {
       /** @description Adapter version. */
       version: string;
     };
+    /** @description A low–expected–high range. */
+    EstimateRange: {
+      /**
+       * Format: double
+       * @description Most likely value.
+       */
+      expected: number;
+      /**
+       * Format: double
+       * @description High end.
+       */
+      hi: number;
+      /**
+       * Format: double
+       * @description Low end.
+       */
+      lo: number;
+    };
     /** @description An experiment, as the API shows it. */
     Experiment: {
       /**
@@ -2625,6 +2728,11 @@ export interface components {
           /** @description Absolute folder path on the machine. */
           path: string;
         };
+    /**
+     * @description How serious an issue is.
+     * @enum {string}
+     */
+    IssueSeverity: 'error' | 'warning' | 'info';
     /** @description A job, as the API shows it. */
     Job: {
       /**
@@ -2793,6 +2901,11 @@ export interface components {
       token_id?: string | null;
       user?: components['schemas']['UserInfo'] | null;
     };
+    /**
+     * @description Which memory a machine check is about.
+     * @enum {string}
+     */
+    MemoryKind: 'gpu' | 'unified' | 'system';
     /** @description `POST /model-versions/{mv}:merge-adapter` body. */
     MergeAdapter: {
       /** @description `auto` (keep each tensor's type), `float32`, `float16` or `bfloat16`. */
@@ -3957,6 +4070,22 @@ export interface components {
        */
       ticket: Record<string, never>;
     };
+    /** @description Estimated vs measured for one phase. */
+    PhaseComparison: {
+      /**
+       * Format: double
+       * @description Highest per-GPU peak measured in this phase (process peak, else reserved), GiB.
+       */
+      actual_peak_gib?: number | null;
+      estimate_gib?: components['schemas']['EstimateRange'] | null;
+      /** @description Phase. */
+      phase: string;
+      /**
+       * Format: double
+       * @description `actual / expected`.
+       */
+      ratio?: number | null;
+    };
     /** @description A pool. */
     PoolView: {
       /**
@@ -3977,6 +4106,43 @@ export interface components {
       name: string;
       /** @description `agent`, `kubernetes`, `slurm` or `cloud_vm`. */
       provider_kind: string;
+    };
+    /** @description A configuration that may fit instead. */
+    PreflightAlternative: {
+      /** @description `qlora`, `smaller_model` or `machine`. */
+      kind: string;
+      /** @description What to do, in plain words. */
+      message: string;
+      /** @description The machine, for `machine`. */
+      node_id?: string | null;
+    };
+    /** @description One machine's answer. */
+    PreflightMachine: {
+      /**
+       * Format: double
+       * @description Memory per GPU (or all of it), GiB.
+       */
+      capacity_gib: number;
+      /** @description Host name. */
+      hostname: string;
+      /** @description Which memory was compared. */
+      memory: components['schemas']['MemoryKind'];
+      /** @description `node_…`. */
+      node_id: string;
+      /**
+       * Format: double
+       * @description What the run may use after the headroom, GiB.
+       */
+      usable_gib: number;
+      /** @description This machine's verdict. */
+      verdict: components['schemas']['Verdict'];
+    };
+    /** @description `POST /runs:preflight` body. */
+    PreflightRequest: {
+      /** @description Project, `prj_…`. */
+      project_id: string;
+      /** @description The run, as for submit. */
+      run: Record<string, never>;
     };
     /** @description `POST /uploads/{up}:presign` body. */
     PresignRequest: {
@@ -4081,6 +4247,25 @@ export interface components {
       | 'exported_as'
       | 'labelled_from'
       | 'generated_by';
+    /** @description One measured peak. */
+    ResourceActual: {
+      /** @description `att_…`. */
+      attempt_id: string;
+      /** @description GPU UUID, or empty for the whole host. */
+      device: string;
+      /**
+       * Format: double
+       * @description Peak, GiB.
+       */
+      peak_gib: number;
+      /** @description Phase, like `update`. */
+      phase: string;
+      /**
+       * @description `process_peak`, `torch_reserved_peak`, `torch_allocated_peak`, `host_rss_peak` or
+       *     `scratch_peak`.
+       */
+      signal: string;
+    };
     /** @description Peak resource use of one attempt, device and phase. */
     ResourceActualView: {
       /** @description `att_…`. */
@@ -4261,6 +4446,26 @@ export interface components {
       /** @description What was submitted (the whole request body). */
       submitted: Record<string, never>;
     };
+    /** @description An estimate as the API shows it (Doc 09 §6.5 `Estimate`). */
+    RunEstimate: {
+      analytic_gpu_memory_gib?: components['schemas']['EstimateRange'] | null;
+      /** @description What the range assumes, in plain words. */
+      assumptions: string[];
+      calibration?: components['schemas']['CalibrationView'] | null;
+      /** @description `high`, `medium` or `low`. */
+      confidence: components['schemas']['Confidence'];
+      /** @description Id of the stored estimate (a UUID), when there is one. */
+      estimate_id?: string | null;
+      per_gpu_memory_gib?: components['schemas']['EstimateRange'] | null;
+      /**
+       * Format: int64
+       * @description Planned optimizer steps.
+       */
+      total_steps?: number | null;
+      /** @description `fits`, `tight`, `does_not_fit` or `unknown`. */
+      verdict: components['schemas']['Verdict'];
+      wall_seconds?: components['schemas']['EstimateRange'] | null;
+    };
     /**
      * @description Run kinds (other job kinds have no run).
      * @enum {string}
@@ -4275,6 +4480,24 @@ export interface components {
       run_id: string;
       /** @description Every series, oldest first. */
       series: components['schemas']['MetricSeriesView'][];
+    };
+    /** @description The preflight answer. */
+    RunPreflight: {
+      /** @description For `does_not_fit`: what may fit instead. */
+      alternatives: components['schemas']['PreflightAlternative'][];
+      /** @description For `tight`: the safety settings applied (already in the returned config). */
+      changes: components['schemas']['ConfigChange'][];
+      /** @description Every connected machine that could run this, with its own verdict. */
+      machines: components['schemas']['PreflightMachine'][];
+      /** @description What happens next, in plain words. */
+      message: string;
+      /**
+       * Format: int32
+       * @description For `unknown`: the run's first steps are measured, then the app decides.
+       */
+      probe_steps?: number | null;
+      /** @description `fits`, `tight`, `does_not_fit` or `unknown`. */
+      verdict: components['schemas']['Verdict'];
     };
     /** @description The run's latest progress report. */
     RunProgressView: {
@@ -4312,6 +4535,16 @@ export interface components {
        * @description When it arrived.
        */
       updated_at: string;
+    };
+    /** @description `GET /runs/{run}/resources`. */
+    RunResources: {
+      /** @description Every measured peak of every attempt. */
+      actual: components['schemas']['ResourceActual'][];
+      estimate?: components['schemas']['RunEstimate'] | null;
+      /** @description Per phase: the estimate next to the measured peak. */
+      phases: components['schemas']['PhaseComparison'][];
+      /** @description `run_…`. */
+      run_id: string;
     };
     /** @description `POST /projects/{prj}/runs` body. */
     RunSubmission: {
@@ -4685,6 +4918,45 @@ export interface components {
       /** @description `usr_…`. */
       id: string;
     };
+    /** @description One finding (Doc 09 §6.5). */
+    ValidateIssue: {
+      /** @description Guidance code, like `MRL-CAP-250`. */
+      code: string;
+      /** @description What to do. */
+      hint: string;
+      /** @description What was found, in plain words. */
+      message: string;
+      /** @description JSON Pointer into the submission, like `/config/engine/optim`. */
+      path?: string | null;
+      /** @description `error`, `warning` or `info`. */
+      severity: components['schemas']['IssueSeverity'];
+    };
+    /** @description `POST /projects/{prj}/runs:validate` answer (Doc 09 §6.5). */
+    ValidateResponse: {
+      /** @description How far the checks went: `l0` (the app's) or `l1` (also on a machine). */
+      checked: string;
+      /** @description The engine version the run would use (`engine_versions.id`). */
+      engine_version_id?: string | null;
+      /** @description Memory estimate with its verdict and confidence. */
+      estimate: components['schemas']['RunEstimate'];
+      /** @description Every finding: the app's checks (L0), the machine's (L1) and the preflight. */
+      issues: components['schemas']['ValidateIssue'][];
+      /** @description True when no issue is an error: submitting this would queue the run. */
+      ok: boolean;
+      preflight?: components['schemas']['RunPreflight'] | null;
+      /** @description The preset applied, if any. */
+      preset?: string | null;
+      /**
+       * @description The config the run would get (preset, settings, defaults, and any safety settings
+       *     the preflight applied). Submit this to get the same run.
+       */
+      resolved_config: Record<string, never>;
+    };
+    /**
+     * @description The four preflight verdicts (Doc 24 §3).
+     * @enum {string}
+     */
+    Verdict: 'fits' | 'tight' | 'does_not_fit' | 'unknown';
     /** @description A workspace. */
     Workspace: {
       /**
@@ -7228,6 +7500,60 @@ export interface operations {
       };
     };
   };
+  validate_run: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RunSubmission'];
+      };
+    };
+    responses: {
+      /** @description Every finding, the resolved config, the estimate and the preflight. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ValidateResponse'];
+        };
+      };
+      /** @description An unreadable body. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such project or input (parent run or checkpoint, artifact, secret, experiment), or hidden from you; as submit answers. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The body breaks submit's own rules (like the priority range); as submit answers. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   get_scheduler_queue: {
     parameters: {
       query?: never;
@@ -7321,6 +7647,48 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  preflight_run: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PreflightRequest'];
+      };
+    };
+    responses: {
+      /** @description The verdict per machine, safety settings or alternatives. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RunPreflight'];
+        };
+      };
+      /** @description No such project, or hidden from you. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The run's settings have problems (see `runs:validate`). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
       };
     };
   };
@@ -7648,6 +8016,38 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  get_run_resources: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Run id, `run_…`. */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Estimate vs actual. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RunResources'];
+        };
+      };
+      /** @description No such run, or hidden from you. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
       };
     };
   };

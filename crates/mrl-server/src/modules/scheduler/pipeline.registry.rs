@@ -44,6 +44,9 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
                 db.clone(),
             )),
             // <mrl:launch-contributors P28> P28 launch contributors go right below this line.
+            Arc::new(crate::modules::submission::probe::ProbeLaunch::new(
+                db.clone(),
+            )),
             // <mrl:launch-contributors P29> P29 launch contributors go right below this line.
         ],
         vec![

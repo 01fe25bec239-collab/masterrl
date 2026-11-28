@@ -31,6 +31,7 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
         Arc::new(crate::modules::models::outputs::ModelJobEnds),
         // <mrl:consumers P27> P27 consumers go right below this line.
         // <mrl:consumers P28> P28 consumers go right below this line.
+        Arc::new(crate::modules::estimates::Calibrate::new(db.clone())),
         // <mrl:consumers P29> P29 consumers go right below this line.
         // <mrl:consumers P30> P30 consumers go right below this line.
         // </mrl:consumers>
@@ -107,6 +108,10 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
             config,
         )),
         // <mrl:register P28> P28 modules go right below this line.
+        Box::new(crate::modules::submission::SubmissionModule::new(
+            db.clone(),
+            config,
+        )),
         // <mrl:register P29> P29 modules go right below this line.
         // <mrl:register P30> P30 modules go right below this line.
         // </mrl:register>

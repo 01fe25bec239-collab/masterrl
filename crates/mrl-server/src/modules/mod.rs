@@ -40,6 +40,9 @@ pub mod models;
 // <mrl:modules P27> P27 `pub mod` lines go right below this line.
 pub mod datasets;
 // <mrl:modules P28> P28 `pub mod` lines go right below this line.
+pub mod estimates;
+pub mod preflight;
+pub mod submission;
 // <mrl:modules P29> P29 `pub mod` lines go right below this line.
 // <mrl:modules P30> P30 `pub mod` lines go right below this line.
 // </mrl:modules>
