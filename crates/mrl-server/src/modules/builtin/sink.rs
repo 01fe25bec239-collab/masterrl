@@ -80,7 +80,7 @@ impl Outputs {
 
     /// Takes a relayed `OutputsStaged` from the current, running attempt of a built-in job on
     /// `node`; anything else is ignored. Idempotent per attempt.
-    async fn on_staged(
+    pub async fn on_staged(
         &self,
         node: Uuid,
         at: &AttemptRef,

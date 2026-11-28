@@ -772,6 +772,47 @@ async fn every_route_answers_by_role_in_team_mode() {
         assert_eq!(r.status, 404, "another org's {path}: {}", r.text());
     }
     // <mrl:roles-seed P27> P27 seed data for the role table goes right below this line.
+    // P27 routes: a dataset with one READY version (no rows, an empty hash list), and a
+    // second dataset the allowed roles delete.
+    let (p27_ds, p27_dsv, p27_gone) = (
+        mrl_domain::ids::DatasetId::new(),
+        mrl_domain::ids::DatasetVersionId::new(),
+        mrl_domain::ids::DatasetId::new(),
+    );
+    core.db
+        .seed(&format!(
+            "INSERT INTO datasets (id, org_id, project_id, name, created_by)
+             VALUES ('{d}', '{o}', '{p}', 'rbac-data', 'seed'),
+                    ('{g}', '{o}', '{p}', 'rbac-gone', 'seed');
+             INSERT INTO dataset_versions (id, org_id, dataset_id, seq, schema_id, state,
+               source_kind, row_count, byte_size, content_sha256, summary, created_by, ready_at)
+             VALUES ('{v}', '{o}', '{d}', 1, 'sft.messages.v1', 'READY', 'upload', 0, 0,
+               decode(repeat('00', 32), 'hex'), '{{\"browse\": []}}', 'seed', now());
+             INSERT INTO dataset_files (dataset_version_id, org_id, path, role, object_key,
+               sha256, size_bytes)
+             VALUES ('{v}', '{o}', 'record_hashes.txt', 'derived', 'orgs/{o}/blobs/none',
+               decode(repeat('00', 32), 'hex'), 0);",
+            d = p27_ds.as_uuid(),
+            g = p27_gone.as_uuid(),
+            v = p27_dsv.as_uuid(),
+            o = org.as_uuid(),
+            p = prj.as_uuid()
+        ))
+        .await;
+    let p27_tokenizer = mrl_domain::ids::ArtifactId::new();
+    let p27_work = mrl_domain::ids::JobId::new();
+    core.db.seed(&format!(
+        r#"UPDATE datasets SET next_seq=2 WHERE id='{ds}';
+         INSERT INTO artifacts (id,org_id,project_id,name,kind,prefix,manifest,size_bytes,state,created_by,committed_at)
+         VALUES ('{tokenizer}','{o}','{p}','rbac-tokenizer','other','orgs/{o}/tmp/tokenizer',
+         '{{"schema_version":"artifact-manifest/v1","kind":"other","created_at":"2026-11-27T00:00:00Z","files":[{{"path":"tokenizer.json","size":0,"sha256":"{sha}","role":"tokenizer"}}]}}',
+         0,'COMMITTED','seed',now());
+         INSERT INTO jobs (id,org_id,project_id,kind,state,resource_request,retry_policy,created_by)
+         VALUES ('{job}','{org_uuid}','{project_uuid}','DATA_PREP','QUEUED','{{}}','{{}}','seed');
+         INSERT INTO dataset_work (job_id,version_id,purpose) VALUES ('{job}','{v}','tokenize');"#,
+        ds=p27_ds.as_uuid(), o=org, p=prj, tokenizer=p27_tokenizer.as_uuid(),
+        org_uuid=org.as_uuid(), project_uuid=prj.as_uuid(), sha="0".repeat(64), job=p27_work.as_uuid(), v=p27_dsv.as_uuid(),
+    )).await;
     // <mrl:roles-seed P28> P28 seed data for the role table goes right below this line.
     // <mrl:roles-seed P29> P29 seed data for the role table goes right below this line.
     // <mrl:roles-seed P30> P30 seed data for the role table goes right below this line.
@@ -1272,6 +1313,104 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         // <mrl:roles-routes P27> P27 role-table rows go right below this line.
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/datasets"),
+            Action::DatasetsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/datasets"),
+            Action::DatasetsImport,
+            Some(json!({"name": "rbac-new", "license": "MIT"})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/datasets/{p27_ds}"),
+            Action::DatasetsRead,
+            None,
+        ),
+        row(
+            Method::PATCH,
+            format!("/api/v1/datasets/{p27_ds}"),
+            Action::DatasetsImport,
+            Some(json!({"description": "Checked by the role table."})),
+        ),
+        row(
+            Method::DELETE,
+            format!("/api/v1/datasets/{p27_gone}"),
+            Action::DatasetsImport,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/datasets/{p27_ds}/versions"),
+            Action::DatasetsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/dataset-versions/{p27_dsv}"),
+            Action::DatasetsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/dataset-versions/{p27_dsv}/validation"),
+            Action::DatasetsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/dataset-versions/{p27_dsv}/stats"),
+            Action::DatasetsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/dataset-versions/{p27_dsv}/records?filter=len(messages)%20%3E%200"),
+            Action::DatasetsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/dataset-versions/{p27_dsv}:diff"),
+            Action::DatasetsRead,
+            Some(json!({"against": p27_dsv.to_string()})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/dataset-versions/{p27_dsv}:export"),
+            Action::DatasetsExport,
+            Some(json!({"format": "parquet"})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/datasets/{p27_ds}/versions"),
+            Action::DatasetsImport,
+            Some(json!({"source":"remote","schema_id":"sft.messages.v1",
+                "url":"https://example.org/train.jsonl"})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/dataset-versions/{p27_dsv}:tokenize-preview"),
+            Action::DatasetsRead,
+            Some(json!({"tokenizer_artifact_id":p27_tokenizer.to_string()})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/dataset-versions/{p27_dsv}:transform-preview"),
+            Action::DatasetsImport,
+            Some(json!({"transform_spec":{"schema_version":"transform/v1",
+                "name":"preview","to":"sft.messages.v1","steps":[{"op":"filter","expr":"true"}]}})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/dataset-versions/{p27_dsv}/work/{p27_work}"),
+            Action::DatasetsRead,
+            None,
+        ),
         // <mrl:roles-routes P28> P28 role-table rows go right below this line.
         // <mrl:roles-routes P29> P29 role-table rows go right below this line.
         // <mrl:roles-routes P30> P30 role-table rows go right below this line.
@@ -1327,10 +1466,27 @@ async fn every_route_answers_by_role_in_team_mode() {
             // (its file is not in storage), so promoting it is 409.
             ("POST", p) if p.ends_with(":promote") => &[409],
             ("POST", p) if p.ends_with("/models:import") => &[202],
-            ("POST", p) if p.ends_with(":merge-adapter") || p.ends_with(":export") => &[202],
+            ("POST", p)
+                if p.starts_with("/api/v1/model-versions/")
+                    && (p.ends_with(":merge-adapter") || p.ends_with(":export")) =>
+            {
+                &[202]
+            }
             ("POST", p) if p.starts_with("/api/v1/projects/") && p.ends_with("/models") => &[201],
             ("POST", p) if p.starts_with("/api/v1/model-versions/") => &[200],
             // <mrl:roles-expected P27> P27 expected-status arms go right below this line.
+            // P27 routes: the first allowed role makes the dataset, later ones meet its name
+            // (409 MRL-CONFLICT-270). Deleting is 204, also when already deleted.
+            ("POST", p) if p.ends_with("/datasets") => &[201, 409],
+            ("PATCH", p) if p.starts_with("/api/v1/datasets/") => &[200],
+            ("DELETE", p) if p.starts_with("/api/v1/datasets/") => &[204],
+            ("POST", p) if p.ends_with("/versions") && p.starts_with("/api/v1/datasets/") => &[202],
+            ("POST", p)
+                if p.starts_with("/api/v1/dataset-versions/") && p.ends_with("-preview") =>
+            {
+                &[202]
+            }
+            ("POST", p) if p.starts_with("/api/v1/dataset-versions/") => &[200],
             // <mrl:roles-expected P28> P28 expected-status arms go right below this line.
             // <mrl:roles-expected P29> P29 expected-status arms go right below this line.
             // <mrl:roles-expected P30> P30 expected-status arms go right below this line.
