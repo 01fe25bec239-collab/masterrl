@@ -21,6 +21,7 @@ pub mod pipeline;
 pub mod placement;
 pub mod reservations;
 pub mod tick;
+// <mrl:scheduler-modules P35> P35 `pub mod` lines go right below this line.
 
 #[path = "pipeline.registry.rs"]
 pub mod registry;
