@@ -486,6 +486,21 @@ async fn a_builtin_job_runs_its_task_in_its_sandbox_and_registers_its_outputs() 
         .unwrap()
         .expect("the artifact");
     assert_eq!(artifact.size_bytes, 13);
+    // A core that registered but stopped before recording it: the next pass finds the same
+    // artifact (no name clash, no failure).
+    sqlx::query("UPDATE builtin_jobs SET artifact_id = NULL WHERE job_id = $1")
+        .bind(job.id)
+        .execute(env.db.pool())
+        .await
+        .unwrap();
+    register_pass(&env.outputs).await;
+    let (again, failure): (Option<Uuid>, Option<String>) =
+        sqlx::query_as("SELECT artifact_id, failure FROM builtin_jobs WHERE job_id = $1")
+            .bind(job.id)
+            .fetch_one(env.db.pool())
+            .await
+            .unwrap();
+    assert_eq!((again, failure), (Some(out.artifact_id), None));
     assert_eq!(verifier.verify(&row).await.unwrap(), Verification::Abstain);
     // Another org sees nothing.
     assert!(builtin::outputs(env.db.db(), Uuid::now_v7(), job.id)

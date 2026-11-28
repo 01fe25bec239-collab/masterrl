@@ -6,8 +6,9 @@
 //! failure and answered with an empty upload; [`super::OutputsVerifier`] then fails the job.
 
 use crate::db::Db;
+use crate::error::ErrorCode;
 use crate::modules::artifacts::{
-    ArtifactStore, ArtifactsModule, NewArtifact, LOCAL_ORG, TICKET_TTL,
+    ArtifactStore, ArtifactsModule, Idempotency, NewArtifact, LOCAL_ORG, TICKET_TTL,
 };
 use crate::modules::jobs::{scope, JobsError};
 use crate::modules::nodes::commands::{envelope_len, CommandKind, CommandSender, NewCommand};
@@ -306,13 +307,28 @@ impl Outputs {
             links: Vec::new(),
             uploads: Default::default(),
         };
+        // One key per attempt: a pass replayed after a restart (or racing another core's pass)
+        // gets the artifact registered first instead of a name clash.
+        let idem = Idempotency {
+            key: format!("builtin-outputs-{}", AttemptId::from_uuid(attempt)),
+            request_sha256: mrl_storage::sha256_hex(
+                serde_json::to_vec(&(&new.prefix, &new.manifest))
+                    .unwrap_or_default()
+                    .as_slice(),
+            ),
+        };
         match self
             .store
-            .register(seams, &system_ctx(&org_text, project), new, None)
+            .register(seams, &system_ctx(&org_text, project), new, Some(&idem))
             .await
         {
             Ok(a) => Ok(Some(a.uuid())),
-            Err(e) if e.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE => Ok(None),
+            Err(e)
+                if e.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    || e.code() == ErrorCode::IdempotencyInProgress.as_str() =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(format!("{}: {e}", e.code())),
         }
     }
