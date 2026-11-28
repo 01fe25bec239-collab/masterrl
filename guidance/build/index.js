@@ -2260,6 +2260,61 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CAP-280",
+      "title": "This run is estimated not to fit in memory.",
+      "why": "The app compared the run's estimated memory with every connected machine that can run it. None has enough left after the memory it keeps free.",
+      "what_to_do": {
+        "steps": [
+          "Try the alternatives in Details, like QLoRA, a smaller model or another machine.",
+          "Or lower the batch size or sequence length and check again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-281",
+      "title": "This run can't resume from that checkpoint.",
+      "why": "Only the same method on the same major engine version can resume a checkpoint. Its training state would not load correctly otherwise.",
+      "what_to_do": {
+        "steps": [
+          "Resume with the engine version and method named in Details.",
+          "Or start a new run that uses the checkpoint's weights as its starting model."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-282",
+      "title": "No machine checked these settings.",
+      "why": "The app checks a run's settings on a connected machine and estimates its memory there. No machine was connected, or none answered in time, so only the app's own checks ran.",
+      "what_to_do": {
+        "steps": [
+          "Connect a machine in Machines, or wait until one is online, and check again.",
+          "You can still submit; the run starts in probe mode and is measured first."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-283",
+      "title": "This engine checks its settings only when the run starts.",
+      "why": "This engine has no settings check before the run, so the app checked what it could alone. Problems the engine finds show up at the start.",
+      "what_to_do": {
+        "steps": [
+          "Submit the run and watch its first minutes.",
+          "Or choose an engine that checks settings ahead of time."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-284",
+      "title": "The run starts with safety settings to fit in memory.",
+      "why": "The estimated memory is close to what the machine can give. The app turned on settings that use less memory; Details list each change and why.",
+      "what_to_do": {
+        "steps": [
+          "Review the changes in Details; they are already in the settings.",
+          "Or pick a bigger machine to run without them."
+        ]
+      }
+    },
+    {
       "code": "MRL-CONFLICT-001",
       "title": "Someone changed this item after you opened it.",
       "why": "The version you edited is older than the saved one.",
@@ -2378,6 +2433,38 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CONFLICT-270",
+      "title": "This project already has a dataset with that name.",
+      "why": "Dataset names are unique within a project, so you can tell them apart in runs and reports.",
+      "what_to_do": {
+        "steps": [
+          "Pick another name.",
+          "Or add a new version to the dataset that already has this name."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CONFLICT-290",
+      "title": "A reward with this name already exists in this project.",
+      "why": "Reward names are unique within a project so you can tell them apart.",
+      "what_to_do": {
+        "steps": [
+          "Pick another name.",
+          "Or add a new version to the existing reward."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CONFLICT-300",
+      "title": "Another backup, restore or update check is running.",
+      "why": "The app does one of these at a time, so they don't get in each other's way.",
+      "what_to_do": {
+        "steps": [
+          "Wait until the other one finishes, then try again."
+        ]
+      }
+    },
+    {
       "code": "MRL-DATA-001",
       "title": "Your dataset did not pass its checks.",
       "why": "Some rows are empty, are missing fields, or don't match the chosen format.",
@@ -2428,6 +2515,52 @@ export const catalog = deepFreeze({
         "steps": [
           "Check the dataset version id in the run settings.",
           "Import the dataset first if it isn't in the app yet."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-270",
+      "title": "This dataset has images, and the app can't train on images yet.",
+      "why": "Records with images are a picture-and-text format. Training on pictures comes in a later version of the app, so the app doesn't keep these records now.",
+      "what_to_do": {
+        "steps": [
+          "Remove the images from the records and add the dataset again as text only.",
+          "Or keep the file and add it again once picture training is available."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-271",
+      "title": "The app refused to unpack this archive.",
+      "why": "The archive writes outside its folder, holds links, has too many files, or unpacks to far more than its size. Details says which.",
+      "what_to_do": {
+        "steps": [
+          "Unpack the archive on your computer and check what is inside.",
+          "Pack only the data files again, in plain folders, and add the new archive.",
+          "Or add the data files one by one without an archive."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-272",
+      "title": "The app could not download this dataset.",
+      "why": "The address isn't public `https://`, the server refused, the download is too big, or the connection broke. Details says which.",
+      "what_to_do": {
+        "steps": [
+          "Check the address, the repository name and the revision.",
+          "For a private Hugging Face dataset, add an access token in Settings and pick it.",
+          "Try again. If the dataset is very large, raise the size limit or add the files yourself."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-273",
+      "title": "The dataset job finished, but its results are damaged.",
+      "why": "A file the job wrote is missing, cut short, or doesn't match its checksum. The version is marked as not usable.",
+      "what_to_do": {
+        "steps": [
+          "Add the dataset version again.",
+          "If this keeps happening, check the storage settings and free space on the machine that ran the job."
         ]
       }
     },
@@ -2764,6 +2897,50 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-ENV-300",
+      "title": "Backups need the database the app runs itself.",
+      "why": "This app uses a database it doesn't run itself, like a development database. It can't back that one up here.",
+      "what_to_do": {
+        "steps": [
+          "Back up that database with its own tools.",
+          "Remove `database.url` from the settings file to let the app run its own database."
+        ]
+      }
+    },
+    {
+      "code": "MRL-ENV-301",
+      "title": "The computer check couldn't read the agent's settings.",
+      "why": "The settings file of this computer's agent can't be read or has a mistake in it.",
+      "what_to_do": {
+        "steps": [
+          "Open the file named in the message and fix the line it points to.",
+          "Or remove the file to use the defaults.",
+          "Then run the check again."
+        ],
+        "macos": [
+          "The file is usually `~/Library/Application Support/MasterRL/agent.toml`."
+        ],
+        "linux": [
+          "The file is usually `~/.config/masterrl/agent.toml`."
+        ],
+        "windows": [
+          "The file is usually `%APPDATA%\\MasterRL\\agent.toml`."
+        ]
+      }
+    },
+    {
+      "code": "MRL-ENV-302",
+      "title": "The app is reconnecting to its core.",
+      "why": "The app's core service stopped or isn't answering, so the app is starting it again. Training on your machines keeps running.",
+      "what_to_do": {
+        "steps": [
+          "Wait a moment; the app reconnects on its own.",
+          "If it keeps failing, choose Try again, or restart the app.",
+          "If it still fails, open Settings, then Privacy, and share the newest crash report."
+        ]
+      }
+    },
+    {
       "code": "MRL-IDEM-001",
       "title": "This request is already running.",
       "why": "A request with the same request key started earlier and has not finished.",
@@ -2995,6 +3172,18 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-INTERNAL-300",
+      "title": "The backup or restore didn't finish.",
+      "why": "The database tools stopped with an error, or the disk is full or can't be written. Your current data is unchanged unless the message says the restore failed part way.",
+      "what_to_do": {
+        "steps": [
+          "Check that the disk with the app's data has free space.",
+          "Try again.",
+          "If a restore failed part way, restore the \"before-restore\" backup the app made just before."
+        ]
+      }
+    },
+    {
       "code": "MRL-LINK-001",
       "title": "These machines can't share one training job.",
       "why": "They use different kinds of chips, like a Mac and an NVIDIA computer. One job needs one kind.",
@@ -3196,6 +3385,84 @@ export const catalog = deepFreeze({
         "steps": [
           "Check the model version id in the run settings.",
           "Import the model first if it isn't in the app yet."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-260",
+      "title": "Turning pickle weights into safetensors isn't available yet.",
+      "why": "Pickle files can run code when they are loaded, so the app accepts only safetensors weights. A safe, sandboxed conversion is planned for a later release.",
+      "what_to_do": {
+        "steps": [
+          "Look for a safetensors copy of this model on the Hub (many repos have one, or a \"safetensors\" branch).",
+          "Or convert it yourself on a machine you trust and upload the safetensors files."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-261",
+      "title": "This export format isn't available yet.",
+      "why": "Exports to llama.cpp files or quantized formats come in a later release. Today a model version exports as standard Hugging Face safetensors files.",
+      "what_to_do": {
+        "steps": [
+          "Export without a format (Hugging Face safetensors).",
+          "Convert the exported files with the llama.cpp tools if you need that format now."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-262",
+      "title": "This project hasn't accepted the model's license yet.",
+      "why": "Every model comes with license terms. Before the first run on a model version, someone in the project must read and accept its license.",
+      "what_to_do": {
+        "steps": [
+          "Open the model version and read its license.",
+          "Accept it (acknowledge the license), then submit the run again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-263",
+      "title": "This model version isn't ready.",
+      "why": "A model version can be used only after its files are checked. This one is still being checked, or it failed the checks.",
+      "what_to_do": {
+        "steps": [
+          "Wait for the import to finish and refresh.",
+          "If it failed, read the reason on the version and import it again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-264",
+      "title": "This adapter needs a full-precision base model.",
+      "why": "A LoRA adapter only adds small changes to the ready base model version it was trained on. Merging also needs a base that isn't quantized.",
+      "what_to_do": {
+        "steps": [
+          "Import the base model the adapter was trained on first.",
+          "Import or merge the adapter with that base model version.",
+          "To merge, use the full-precision (not 4-bit or 8-bit) base."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-265",
+      "title": "This checkpoint can't become a model version.",
+      "why": "Only a saved checkpoint that holds model weights or an adapter can be promoted. Checkpoints still being saved, damaged ones, and ones holding only resume state can't.",
+      "what_to_do": {
+        "steps": [
+          "Promote the run's final checkpoint after the run has completed.",
+          "If the checkpoint is damaged, promote an earlier one."
+        ]
+      }
+    },
+    {
+      "code": "MRL-MODEL-266",
+      "title": "This model version changed since you looked at it.",
+      "why": "Approving custom code or accepting a license applies to exactly what you reviewed. The request named another revision or license text than the version holds.",
+      "what_to_do": {
+        "steps": [
+          "Refresh the model version.",
+          "Review its revision and license again, then confirm once more."
         ]
       }
     },
@@ -3402,6 +3669,17 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-PERM-270",
+      "title": "This dataset holds personal data, so it can't leave the app.",
+      "why": "Its sensitivity is set to restricted personal data. Exports and uploads to Hugging Face are turned off for it, and training doesn't log its records.",
+      "what_to_do": {
+        "steps": [
+          "Use the dataset inside the app only.",
+          "If the data is not personal, an admin can change the dataset's sensitivity first."
+        ]
+      }
+    },
+    {
       "code": "MRL-QUOTA-001",
       "title": "Your team reached its limit on jobs or GPUs.",
       "why": "Your org limits how many jobs and GPUs a project can use at once.",
@@ -3520,6 +3798,17 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-RES-300",
+      "title": "There is no backup with this name.",
+      "why": "The backup was removed, or the list was out of date. The app keeps only the newest backups and removes older ones.",
+      "what_to_do": {
+        "steps": [
+          "Refresh the list of backups.",
+          "Pick one of the backups shown, then try again."
+        ]
+      }
+    },
+    {
       "code": "MRL-RWD-140",
       "title": "The reward policy has a problem.",
       "why": "A field in the policy is missing, has a value the app doesn't accept, or clashes with another field. Details names the field.",
@@ -3632,6 +3921,109 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-RWD-290",
+      "title": "This reward uses a learned reward model or a judge model, which isn't available yet.",
+      "why": "Rewards that call a trained reward model or a judge model arrive in a later release. Today a reward can use built-in components and your own code.",
+      "what_to_do": {
+        "steps": [
+          "Remove the `model.*` or `judge` components from the reward.",
+          "Use built-in components, like `builtin/math.verify@1`, or your own code instead."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RWD-291",
+      "title": "The reward service sent an answer the app can't trust.",
+      "why": "The answer had the wrong number of scores, scores for other samples, or values that aren't numbers. The app counts those samples as failed instead of guessing.",
+      "what_to_do": {
+        "steps": [
+          "Look at the reward diagnostics for the samples marked failed.",
+          "If your own reward code returns the scores, check that it returns one finite number per sample."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RWD-292",
+      "title": "The reward service runs a different reward than this job uses.",
+      "why": "The job pins one reward version by its content hash. The reward service reported another hash, so its files changed or belong to another version.",
+      "what_to_do": {
+        "steps": [
+          "Start the job again so the app sends the pinned reward files.",
+          "If it happens again, test the reward version again and use the new result."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RWD-293",
+      "title": "The reward service stopped working.",
+      "why": "The reward service didn't answer, or too many samples failed, and one retry didn't help. The job stops instead of training on missing rewards.",
+      "what_to_do": {
+        "steps": [
+          "Look at the job log for the reward service's last messages.",
+          "Check that the reward doesn't run longer than its time limit per sample.",
+          "Retry the job. It may have been a short problem on the machine."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RWD-294",
+      "title": "The sandbox stopped the reward code.",
+      "why": "The reward code tried something the reward sandbox doesn't allow, like opening a network connection or reading another job's files.",
+      "what_to_do": {
+        "steps": [
+          "Look at the audit log entry for what the code tried.",
+          "Change the reward code so it only reads its inputs and returns a score."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RWD-295",
+      "title": "Custom reward code can't run on this machine.",
+      "why": "Custom reward code runs only in the reward sandbox. That sandbox needs Linux with bubblewrap, so macOS and Windows machines refuse custom code.",
+      "what_to_do": {
+        "steps": [
+          "Run the reward on a Linux machine with bubblewrap installed.",
+          "Or use only built-in components, which run everywhere."
+        ],
+        "linux": [
+          "Run `sudo apt install bubblewrap` on Ubuntu or Debian."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RWD-296",
+      "title": "The reward preview can't write answers on this machine.",
+      "why": "Writing fresh answers with a model needs PyTorch and Transformers in the preview's environment. This machine's environment doesn't have them.",
+      "what_to_do": {
+        "steps": [
+          "Preview with the answers stored in the dataset (`completions` set to `stored`).",
+          "Or run the preview on a machine whose environment has PyTorch and Transformers."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RWD-297",
+      "title": "The results of a reward check could not be read.",
+      "why": "The reward check finished, but its report is missing, damaged or doesn't match the reward version.",
+      "what_to_do": {
+        "steps": [
+          "Run the check again.",
+          "If it fails again, look at the job log for the reason."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RWD-298",
+      "title": "The command took too long or printed too much.",
+      "why": "Commands in the command sandbox have a time limit and a limit on how much they print. This command passed one of them, so the app stopped it.",
+      "what_to_do": {
+        "steps": [
+          "Make the command finish sooner, or print less.",
+          "Raise the limit in the provider settings if the command needs more."
+        ]
+      }
+    },
+    {
       "code": "MRL-STATE-160",
       "title": "Setup sync isn't turned on yet.",
       "why": "Sync needs a passphrase first. The app locks your setup with it before it leaves this computer.",
@@ -3705,6 +4097,50 @@ export const catalog = deepFreeze({
           "Refresh to see the checkpoint's state.",
           "If it is still being saved, wait a moment and try again.",
           "If it is damaged, use an earlier checkpoint of the same run."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-290",
+      "title": "This reward version can't take that step right now.",
+      "why": "Each step needs a certain state. For example, only a published version can be deprecated, and a version being tested can't be tested again.",
+      "what_to_do": {
+        "steps": [
+          "Refresh to see the version's state.",
+          "Create a new version if you need to change the reward."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-291",
+      "title": "This reward version can't be published until its checks pass.",
+      "why": "A version is published only after its test cases pass in the sandbox. When an earlier version is published, a comparison with it must also exist.",
+      "what_to_do": {
+        "steps": [
+          "Run the version's tests, and fix the reward if a case fails.",
+          "If an earlier version is published, run the comparison with it, then publish again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-292",
+      "title": "This reward version has nothing to check against yet.",
+      "why": "A test run needs the version's test cases. A comparison needs an earlier published version of the same reward, with test cases.",
+      "what_to_do": {
+        "steps": [
+          "To run tests, create a version with test cases.",
+          "To compare, publish an earlier version first. A first version needs no comparison."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-300",
+      "title": "These settings belong to the desktop app, not a team server.",
+      "why": "First-run steps, backups, the computer check and app updates are part of the desktop app on your own computer. A team server keeps its own settings.",
+      "what_to_do": {
+        "steps": [
+          "Open the MasterRL desktop app on your computer to change these.",
+          "Ask whoever runs the team server about its backups and updates."
         ]
       }
     },
@@ -4095,6 +4531,28 @@ export const catalog = deepFreeze({
         "steps": [
           "Use a path inside the attempt folder, like `data/train.jsonl`.",
           "If the app sent the path, report it as a problem with the app."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-280",
+      "title": "No engine here offers this preset.",
+      "why": "A preset is a ready-made set of settings for one method of one engine. None of the engines here offers a preset with this name for this method, or several do.",
+      "what_to_do": {
+        "steps": [
+          "Pick a preset listed in the method's settings form.",
+          "If several engines offer it, name the engine in common.engine."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-290",
+      "title": "A reward test case can't be read.",
+      "why": "Each test case needs a name, a sample with a prompt and an answer, and at least one expected result. Details names the case and the field.",
+      "what_to_do": {
+        "steps": [
+          "Fix the test case named in the details.",
+          "See the reward docs for the test case format."
         ]
       }
     },

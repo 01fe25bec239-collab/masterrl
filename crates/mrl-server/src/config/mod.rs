@@ -99,8 +99,14 @@ pub struct Config {
     // <mrl:config P26> P26 settings fields go right below this line.
     // <mrl:config P27> P27 settings fields go right below this line.
     // <mrl:config P28> P28 settings fields go right below this line.
+    /// Run submission: the settings check on a machine, probe mode and memory headroom.
+    pub submission: crate::modules::submission::SubmissionConfig,
     // <mrl:config P29> P29 settings fields go right below this line.
+    /// Reward Studio: test case, code bundle and preview limits.
+    pub rewards: crate::modules::rewards::RewardsConfig,
     // <mrl:config P30> P30 settings fields go right below this line.
+    /// The desktop app's endpoints: the Environment Doctor and updates.
+    pub desktop: crate::modules::desktop::DesktopConfig,
 }
 
 /// `[server]`.
@@ -521,6 +527,7 @@ impl Config {
         // <mrl:validate P28> P28 checks (push to `problems`) go right below this line.
         // <mrl:validate P29> P29 checks (push to `problems`) go right below this line.
         // <mrl:validate P30> P30 checks (push to `problems`) go right below this line.
+        problems.extend(self.desktop.problems());
         if problems.is_empty() {
             Ok(())
         } else {

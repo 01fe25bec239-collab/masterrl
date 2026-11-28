@@ -549,6 +549,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/checkpoints/{ckpt}:promote:
+    post:
+      tags:
+      - models
+      summary: |-
+        `POST /checkpoints/{ckpt}:promote` (P23's route; `row` is authorized for
+        `checkpoints.read` in `scope`): after a full re-hash, the checkpoint's safetensors model
+        files become a new EXPERIMENTAL version of the model named after the run, inspected by an
+        import job (which copies the files, so checkpoint retention can't take them away).
+      operationId: promote_checkpoint
+      parameters:
+      - name: ckpt
+        in: path
+        description: Checkpoint id, `ckpt_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '202':
+          description: The new IMPORTING version, in the model named after the run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersionInfo'
+        '409':
+          description: Not COMMITTED, its bytes changed, or no safetensors weights (MRL-MODEL-265).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/checkpoints/{ckpt}:verify:
     post:
       tags:
@@ -577,6 +607,622 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/dataset-versions/{dsv}:
+    get:
+      tags:
+      - datasets
+      summary: '`GET /dataset-versions/{dsv}`.'
+      operationId: get_dataset_version
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version id, `dsv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The version with its files.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetVersionInfo'
+        '404':
+          description: No such version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/dataset-versions/{dsv}/records:
+    get:
+      tags:
+      - datasets
+      summary: '`GET /dataset-versions/{dsv}/records?cursor&limit&filter`.'
+      operationId: list_dataset_records
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version id, `dsv_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: path
+        description: Records per page, 1–100 (default 20).
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: cursor
+        in: path
+        description: '`next_cursor` from the previous page.'
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: filter
+        in: path
+        description: A filter expression, like `len(completion) > 0 and lang == 'en'`.
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      responses:
+        '200':
+          description: Records in order, filtered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetRecordsPage'
+        '400':
+          description: The filter can't be read (MRL-VAL-006) or the cursor is wrong.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The version is not ready (MRL-DATA-002).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/dataset-versions/{dsv}/stats:
+    get:
+      tags:
+      - datasets
+      summary: '`GET /dataset-versions/{dsv}/stats`.'
+      operationId: get_dataset_stats
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version id, `dsv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Field lengths, role counts and turns per record.
+          content:
+            application/json:
+              schema:
+                type: object
+        '409':
+          description: The version is not ready (MRL-DATA-002).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/dataset-versions/{dsv}/validation:
+    get:
+      tags:
+      - datasets
+      summary: '`GET /dataset-versions/{dsv}/validation`.'
+      operationId: get_dataset_validation
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version id, `dsv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The report (empty while the version is still being checked).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetValidation'
+        '404':
+          description: No such version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/dataset-versions/{dsv}/work/{job}:
+    get:
+      tags:
+      - datasets
+      summary: Reads a version-scoped preview or export job result.
+      operationId: get_dataset_work
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version ID
+        required: true
+        schema:
+          type: string
+      - name: job
+        in: path
+        description: Dataset job ID
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetWorkResult'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/dataset-versions/{dsv}:diff:
+    post:
+      tags:
+      - datasets
+      summary: '`:diff`.'
+      operationId: diff_dataset_versions
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version id, `dsv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetDiffRequest'
+        required: true
+      responses:
+        '200':
+          description: Schema, rows and record changes, with samples.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetDiff'
+        '409':
+          description: A version is not ready (MRL-DATA-002).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/dataset-versions/{dsv}:export:
+    post:
+      tags:
+      - datasets
+      summary: |-
+        Download links for the version's files in `format`. Refused (403 MRL-PERM-270) for a
+        `restricted-pii` dataset; audited as `datasets.export`.
+      operationId: export_dataset_version
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version id, `dsv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetExportRequest'
+        required: true
+      responses:
+        '200':
+          description: Download links for every file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetExport'
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetWorkAccepted'
+        '403':
+          description: The dataset is restricted personal data (MRL-PERM-270).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The version is not ready (MRL-DATA-002).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/dataset-versions/{dsv}:tokenize-preview:
+    post:
+      tags:
+      - datasets
+      summary: Queues a tokenization histogram.
+      operationId: tokenize_dataset_preview
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version ID
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetTokenizeRequest'
+        required: true
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetWorkAccepted'
+  /api/v1/dataset-versions/{dsv}:transform-preview:
+    post:
+      tags:
+      - datasets
+      summary: Queues a preview on the first 20 rows.
+      operationId: preview_dataset_transform
+      parameters:
+      - name: dsv
+        in: path
+        description: Dataset version ID
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetTransformPreviewRequest'
+        required: true
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetWorkAccepted'
+  /api/v1/datasets/{ds}:
+    get:
+      tags:
+      - datasets
+      summary: '`GET /datasets/{ds}`.'
+      operationId: get_dataset
+      parameters:
+      - name: ds
+        in: path
+        description: Dataset id, `ds_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetInfo'
+        '404':
+          description: No such dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - datasets
+      summary: |-
+        `DELETE /datasets/{ds}`: the dataset and its versions disappear for everyone (runs that
+        already staged them keep their copies). Its name is free again.
+      operationId: delete_dataset
+      parameters:
+      - name: ds
+        in: path
+        description: Dataset id, `ds_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Deleted (also when it already was).
+        '404':
+          description: No such dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - datasets
+      summary: '`PATCH /datasets/{ds}`.'
+      operationId: update_dataset
+      parameters:
+      - name: ds
+        in: path
+        description: Dataset id, `ds_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetPatch'
+        required: true
+      responses:
+        '200':
+          description: The dataset afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetInfo'
+        '409':
+          description: The name is taken (MRL-CONFLICT-270).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: A field needs a change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/datasets/{ds}/versions:
+    get:
+      tags:
+      - datasets
+      summary: '`GET /datasets/{ds}/versions`.'
+      operationId: list_dataset_versions
+      parameters:
+      - name: ds
+        in: path
+        description: Dataset id, `ds_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Its versions, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_DatasetVersionInfo'
+        '404':
+          description: No such dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - datasets
+      summary: Creates a version and queues its first INT-6 job.
+      operationId: create_dataset_version
+      parameters:
+      - name: ds
+        in: path
+        description: Dataset ID
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetVersionSource'
+        required: true
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetVersionInfo'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/desktop/activity:
+    get:
+      tags:
+      - desktop
+      summary: Running jobs and recent changes, for the tray, notifications and the sleep blocker.
+      operationId: desktop_get_activity
+      parameters:
+      - name: since
+        in: query
+        description: '`cursor` from the previous answer. Omit on the first call.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopActivity'
+        '400':
+          description: since is not a cursor (MRL-VAL-005)
+        '409':
+          description: A team core (MRL-STATE-300)
+  /api/v1/desktop/backups:
+    get:
+      tags:
+      - desktop
+      summary: The bundled database's backups, newest first.
+      operationId: desktop_list_backups
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopBackupList'
+        '409':
+          description: A team core (MRL-STATE-300)
+    post:
+      tags:
+      - desktop
+      summary: Backs the database up now.
+      operationId: desktop_create_backup
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopBackup'
+        '409':
+          description: No bundled database (MRL-ENV-300), busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300)
+        '500':
+          description: The backup failed (MRL-INTERNAL-300)
+  /api/v1/desktop/backups/{name}/restore:
+    post:
+      tags:
+      - desktop
+      summary: |-
+        Replaces the app's data with a backup (after backing up the current data). Restart the core
+        afterwards.
+      operationId: desktop_restore_backup
+      parameters:
+      - name: name
+        in: path
+        description: A backup's file name from the list
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopRestored'
+        '404':
+          description: No such backup (MRL-RES-300)
+        '409':
+          description: No bundled database (MRL-ENV-300), busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300)
+        '500':
+          description: The restore failed (MRL-INTERNAL-300)
+  /api/v1/desktop/doctor:
+    post:
+      tags:
+      - desktop
+      summary: 'Checks this computer: what it has, what it can train, and what to install for more.'
+      operationId: desktop_run_doctor
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopDoctorReport'
+        '409':
+          description: A team core (MRL-STATE-300)
+        '503':
+          description: The agent settings could not be read (MRL-ENV-301)
+  /api/v1/desktop/onboarding:
+    put:
+      tags:
+      - desktop
+      summary: |-
+        Saves the onboarding step. `done` records when onboarding first finished; later steps never
+        clear it, so a finished app never shows first-run again.
+      operationId: desktop_put_onboarding
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DesktopOnboardingUpdate'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopOnboarding'
+        '409':
+          description: A team core (MRL-STATE-300)
+        '422':
+          description: Unknown step (MRL-VAL-003)
+  /api/v1/desktop/setup-preferences:
+    put:
+      tags:
+      - desktop
+      summary: Saves the theme and mode into the setup profile, keeping everything else in it.
+      operationId: desktop_put_setup_preferences
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DesktopSetupPreferences'
+        required: true
+      responses:
+        '200':
+          description: The saved theme and mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopSetupPreferences'
+        '409':
+          description: A team core (MRL-STATE-300)
+        '422':
+          description: An unknown theme or mode
+  /api/v1/desktop/state:
+    get:
+      tags:
+      - desktop
+      summary: 'The desktop app''s view of this core: onboarding, data folder and version.'
+      operationId: desktop_get_state
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopState'
+        '409':
+          description: A team core (MRL-STATE-300)
+  /api/v1/desktop/update/prepare:
+    post:
+      tags:
+      - desktop
+      summary: Saves emergency checkpoints of running jobs and backs the database up, before an update.
+      operationId: desktop_prepare_update
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopUpdateReadiness'
+        '409':
+          description: No bundled database (MRL-ENV-300), busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300)
+        '500':
+          description: The required backup failed (MRL-INTERNAL-300)
   /api/v1/engines:
     get:
       tags:
@@ -838,6 +1484,236 @@ paths:
               schema:
                 $ref: '#/components/schemas/Graph'
         '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/model-versions/{mv}:
+    get:
+      tags:
+      - models
+      summary: '`GET /model-versions/{mv}`: the version with its files and compatibility.'
+      operationId: get_model_version
+      parameters:
+      - name: mv
+        in: path
+        description: Model version id, `mv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The version with its files.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersionInfo'
+        '404':
+          description: No such model version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/model-versions/{mv}:acknowledge-license:
+    post:
+      tags:
+      - models
+      summary: '`POST /model-versions/{mv}:acknowledge-license`: the project accepts this license text.'
+      operationId: acknowledge_model_license
+      parameters:
+      - name: mv
+        in: path
+        description: Model version id, `mv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelVersionAction'
+        required: true
+      responses:
+        '200':
+          description: The version afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersionInfo'
+        '409':
+          description: Not READY (MRL-MODEL-263), or another license text (MRL-MODEL-266).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/model-versions/{mv}:approve-remote-code:
+    post:
+      tags:
+      - models
+      summary: |-
+        `POST /model-versions/{mv}:approve-remote-code`: the version's custom code may run, for
+        this exact revision.
+      operationId: approve_model_remote_code
+      parameters:
+      - name: mv
+        in: path
+        description: Model version id, `mv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelVersionAction'
+        required: true
+      responses:
+        '200':
+          description: The version afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersionInfo'
+        '409':
+          description: Not READY (MRL-MODEL-263), or another revision (MRL-MODEL-266).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/model-versions/{mv}:export:
+    post:
+      tags:
+      - models
+      summary: |-
+        `POST /model-versions/{mv}:export`: the version as a standard Hugging Face folder, kept as
+        the job's artifact and sent to S3 or the Hub when asked.
+      operationId: export_model_version
+      parameters:
+      - name: mv
+        in: path
+        description: Model version id, `mv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportModel'
+        required: true
+      responses:
+        '202':
+          description: The export job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelExportJob'
+        '409':
+          description: Not READY (MRL-MODEL-263), or code not approved (MRL-MODEL-002).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: A format or target this release can't export to (MRL-MODEL-261).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/model-versions/{mv}:merge-adapter:
+    post:
+      tags:
+      - models
+      summary: |-
+        `POST /model-versions/{mv}:merge-adapter`: a READY LoRA adapter merged into its
+        full-precision base, as a new full-weights version.
+      operationId: merge_model_adapter
+      parameters:
+      - name: mv
+        in: path
+        description: The adapter's version id, `mv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeAdapter'
+        required: true
+      responses:
+        '202':
+          description: The new IMPORTING version; `job_id` builds it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersionInfo'
+        '409':
+          description: Not a READY adapter with a full-precision base (MRL-MODEL-264, MRL-MODEL-263).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/models/{mdl}:
+    get:
+      tags:
+      - models
+      summary: '`GET /models/{mdl}`.'
+      operationId: get_model
+      parameters:
+      - name: mdl
+        in: path
+        description: Model id, `mdl_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The model.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelInfo'
+        '404':
+          description: No such model.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/models/{mdl}/versions:
+    get:
+      tags:
+      - models
+      summary: '`GET /models/{mdl}/versions`.'
+      operationId: list_model_versions
+      parameters:
+      - name: mdl
+        in: path
+        description: Model id, `mdl_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The model's versions, newest first (no files).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_ModelVersionInfo'
+        '404':
+          description: No such model.
           content:
             application/json:
               schema:
@@ -1175,6 +2051,81 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/datasets:
+    get:
+      tags:
+      - datasets
+      summary: '`GET /projects/{prj}/datasets`.'
+      operationId: list_datasets
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's datasets, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_DatasetInfo'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - datasets
+      summary: '`POST /projects/{prj}/datasets`.'
+      operationId: create_dataset
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetCreate'
+        required: true
+      responses:
+        '201':
+          description: The new dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetInfo'
+        '409':
+          description: The name is taken (MRL-CONFLICT-270).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: A field needs a change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/projects/{prj}/experiments:
     get:
       tags:
@@ -1234,6 +2185,196 @@ paths:
                 $ref: '#/components/schemas/Experiment'
         '409':
           description: The name is taken.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/models:
+    get:
+      tags:
+      - models
+      summary: '`GET /projects/{prj}/models`.'
+      operationId: list_models
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's models, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_ModelInfo'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - models
+      summary: |-
+        `POST /projects/{prj}/models`: a model with no versions yet (or the existing one of that
+        name).
+      operationId: create_model
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewModel'
+        required: true
+      responses:
+        '201':
+          description: The model (also when it already existed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelInfo'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/models:import:
+    post:
+      tags:
+      - models
+      summary: |-
+        `POST /projects/{prj}/models:import`: a new version of the model, IMPORTING until its job
+        has fetched and inspected the files.
+      operationId: import_model
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportModel'
+        required: true
+      responses:
+        '202':
+          description: The new IMPORTING version; `job_id` fills it in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersionInfo'
+        '404':
+          description: No such project, upload or base version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The request is not valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/rewards:
+    get:
+      tags:
+      - rewards
+      operationId: list_rewards
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's rewards, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_RewardDefinition'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - rewards
+      operationId: create_reward
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RewardCreateRequest'
+        required: true
+      responses:
+        '201':
+          description: The reward (with its first version when one was given).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardDefinition'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The name is taken (MRL-CONFLICT-290).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The policy or test cases need a change (MRL-RWD-*, MRL-VAL-290).
           content:
             application/json:
               schema:
@@ -1328,6 +2469,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/runs:validate:
+    post:
+      tags:
+      - runs
+      summary: '`POST /projects/{prj}/runs:validate`.'
+      operationId: validate_run
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunSubmission'
+        required: true
+      responses:
+        '200':
+          description: Every finding, the resolved config, the estimate and the preflight.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidateResponse'
+        '400':
+          description: An unreadable body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such project or input (parent run or checkpoint, artifact, secret, experiment), or hidden from you; as submit answers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The body breaks submit's own rules (like the priority range); as submit answers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/queue:
     get:
       tags:
@@ -1373,6 +2558,339 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '422':
           description: Bad query.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reward-components:
+    get:
+      tags:
+      - rewards
+      operationId: list_reward_components
+      responses:
+        '200':
+          description: Components the reward sandbox ships.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardComponentList'
+  /api/v1/reward-versions/{rwdv}:
+    get:
+      tags:
+      - rewards
+      operationId: get_reward_version
+      parameters:
+      - name: rwdv
+        in: path
+        description: Reward version id, `rwdv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The version with its test cases and results.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardVersion'
+        '404':
+          description: No such reward version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reward-versions/{rwdv}/reports:
+    get:
+      tags:
+      - rewards
+      operationId: list_reward_reports
+      parameters:
+      - name: rwdv
+        in: path
+        description: Reward version id, `rwdv_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Checks of this version (and comparisons naming it), newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_RewardReport'
+        '404':
+          description: No such reward version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reward-versions/{rwdv}:deprecate:
+    post:
+      tags:
+      - rewards
+      operationId: deprecate_reward_version
+      parameters:
+      - name: rwdv
+        in: path
+        description: Reward version id, `rwdv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 'Deprecated (or already deprecated): new runs can''t use it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardVersion'
+        '404':
+          description: No such reward version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Only a published version can be deprecated (MRL-STATE-290).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reward-versions/{rwdv}:preview:
+    post:
+      tags:
+      - rewards
+      operationId: preview_reward_version
+      parameters:
+      - name: rwdv
+        in: path
+        description: Reward version id, `rwdv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RewardPreviewRequest'
+        required: true
+      responses:
+        '202':
+          description: The preview started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardReport'
+        '404':
+          description: No such reward version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The samples need a change (MRL-VAL-*).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reward-versions/{rwdv}:publish:
+    post:
+      tags:
+      - rewards
+      operationId: publish_reward_version
+      parameters:
+      - name: rwdv
+        in: path
+        description: Reward version id, `rwdv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Published (or already published).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardVersion'
+        '404':
+          description: No such reward version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Its checks haven't passed (MRL-STATE-291) or its state doesn't allow it (MRL-STATE-290).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reward-versions/{rwdv}:regression:
+    post:
+      tags:
+      - rewards
+      operationId: regression_reward_version
+      parameters:
+      - name: rwdv
+        in: path
+        description: Reward version id, `rwdv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '202':
+          description: The comparison with the published version started; publishing needs it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardReport'
+        '404':
+          description: No such reward version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: It is published (MRL-STATE-290), or no earlier version with test cases is published (MRL-STATE-292).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/reward-versions/{rwdv}:test:
+    post:
+      tags:
+      - rewards
+      operationId: test_reward_version
+      parameters:
+      - name: rwdv
+        in: path
+        description: Reward version id, `rwdv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '202':
+          description: 'The test run started: the version is TESTING until its report is in.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardReport'
+        '404':
+          description: No such reward version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Its tests are running or it is published (MRL-STATE-290), or it has no test cases (MRL-STATE-292).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/rewards/{rwd}:
+    get:
+      tags:
+      - rewards
+      operationId: get_reward
+      parameters:
+      - name: rwd
+        in: path
+        description: Reward id, `rwd_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The reward and its versions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardDefinition'
+        '404':
+          description: No such reward.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/rewards/{rwd}/versions:
+    post:
+      tags:
+      - rewards
+      operationId: create_reward_version
+      parameters:
+      - name: rwd
+        in: path
+        description: Reward id, `rwd_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RewardVersionCreateRequest'
+        required: true
+      responses:
+        '200':
+          description: A version with the same content already exists; it is returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardVersion'
+        '201':
+          description: A new DRAFT version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardVersion'
+        '404':
+          description: No such reward.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The policy or test cases need a change (MRL-RWD-*, MRL-VAL-290).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/rewards:compare:
+    post:
+      tags:
+      - rewards
+      operationId: compare_reward_versions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RewardCompareRequest'
+        required: true
+      responses:
+        '202':
+          description: The comparison started; its report belongs to version a.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RewardReport'
+        '404':
+          description: No such reward version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The request needs a change (MRL-VAL-*).
           content:
             application/json:
               schema:
@@ -1698,6 +3216,32 @@ paths:
           description: No such run
         '422':
           description: A parameter is out of range
+  /api/v1/runs/{run}/resources:
+    get:
+      tags:
+      - runs
+      summary: '`GET /runs/{run}/resources`: the estimate next to the measured peaks, per phase.'
+      operationId: get_run_resources
+      parameters:
+      - name: run
+        in: path
+        description: Run id, `run_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Estimate vs actual.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunResources'
+        '404':
+          description: No such run, or hidden from you.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/runs/{run}/samples:
     get:
       tags:
@@ -1851,6 +3395,37 @@ paths:
           description: A run doesn't exist or is hidden
         '422':
           description: Fewer than 2 or more than 10 runs, or a repeated run
+  /api/v1/runs:preflight:
+    post:
+      tags:
+      - runs
+      summary: '`POST /runs:preflight`: will this run fit the connected machines?'
+      operationId: preflight_run
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreflightRequest'
+        required: true
+      responses:
+        '200':
+          description: The verdict per machine, safety settings or alternatives.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunPreflight'
+        '404':
+          description: No such project, or hidden from you.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The run's settings have problems (see `runs:validate`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/secrets:
     get:
       tags:
@@ -2790,6 +4365,31 @@ components:
         trace_id:
           type: string
           description: Trace id.
+    CalibrationView:
+      type: object
+      description: How the estimate was corrected.
+      required:
+      - key
+      - n
+      - factor
+      - spread
+      properties:
+        factor:
+          type: number
+          format: double
+          description: Correction applied to the expected value (`e^μ`; 1 = none).
+        key:
+          type: string
+          description: 'Configuration class: engine|method|PEFT|GPU.'
+        n:
+          type: integer
+          format: int32
+          description: Finished runs of this class.
+          minimum: 0
+        spread:
+          type: number
+          format: double
+          description: Spread of the measurements (standard deviation of the log ratio).
     CallbackRequest:
       type: object
       description: Finish a sign-in with the code from the callback.
@@ -3037,6 +4637,40 @@ components:
           - 'null'
           format: date-time
           description: Last verified.
+    Confidence:
+      type: string
+      description: How far an estimate can be trusted (Doc 07 §6.11).
+      enum:
+      - high
+      - medium
+      - low
+    ConfigChange:
+      type: object
+      description: One setting the preflight changed, and why.
+      required:
+      - path
+      - before
+      - after
+      - why
+      properties:
+        after:
+          type:
+          - boolean
+          - number
+          - string
+          - 'null'
+        before:
+          type:
+          - boolean
+          - number
+          - string
+          - 'null'
+        path:
+          type: string
+          description: JSON Pointer into the config, like `/engine/gradient_checkpointing`.
+        why:
+          type: string
+          description: Why, in plain words.
     CopyInfo:
       type: object
       description: A saved copy (metadata only).
@@ -3133,6 +4767,1135 @@ components:
             type: string
           description: '`["*"]`, or areas like `["runs:write", "datasets:read"]`.'
       additionalProperties: false
+    DatasetContamination:
+      type: object
+      description: Overlap of a version with an evaluation version.
+      required:
+      - eval_dataset_version_id
+      - overlap_ratio
+      - overlapping_rows
+      - method
+      properties:
+        eval_dataset_version_id:
+          type: string
+          description: '`dsv_…` of the evaluation set.'
+        method:
+          type: string
+          description: '`exact`.'
+        overlap_ratio:
+          type: number
+          format: double
+          description: Share of this version's records that share a prompt with it (0–1).
+        overlapping_rows:
+          type: integer
+          format: int64
+          description: How many.
+    DatasetCreate:
+      type: object
+      description: '`POST /projects/{prj}/datasets`.'
+      required:
+      - name
+      properties:
+        card_md:
+          type:
+          - string
+          - 'null'
+          description: Dataset card (Markdown).
+        consent_basis:
+          type:
+          - string
+          - 'null'
+          description: Why the data may be used.
+        description:
+          type:
+          - string
+          - 'null'
+          description: Short description.
+        eval_set:
+          type:
+          - boolean
+          - 'null'
+          description: Check new versions of other datasets for overlap with this one.
+        license:
+          type:
+          - string
+          - 'null'
+          description: SPDX licence id, `custom` or `unknown` (default).
+        name:
+          type: string
+          description: Unique in the project (1–200 characters).
+        permitted_use:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: '`research`, `commercial`, `internal`.'
+        sensitivity:
+          type:
+          - string
+          - 'null'
+          description: '`public`, `internal` (default), `confidential` or `restricted-pii`.'
+        source_urls:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: Where the data came from (http or https links).
+      additionalProperties: false
+    DatasetDiff:
+      type: object
+      description: How two versions differ (Doc 08 §2.6).
+      required:
+      - base
+      - against
+      - same_schema
+      - row_delta
+      - same_content
+      - records
+      - base_sample
+      - against_sample
+      properties:
+        against:
+          $ref: '#/components/schemas/DatasetVersionInfo'
+          description: The other.
+        against_sample:
+          type: array
+          items:
+            type: object
+          description: The first records of `against`.
+        base:
+          $ref: '#/components/schemas/DatasetVersionInfo'
+          description: This version.
+        base_sample:
+          type: array
+          items:
+            type: object
+          description: The first records of this version.
+        records:
+          $ref: '#/components/schemas/DatasetRecordDiff'
+          description: Record changes, by exact record hash.
+        row_delta:
+          type: integer
+          format: int64
+          description: '`against` rows minus these rows.'
+        same_content:
+          type: boolean
+          description: 'Same content hash: the same records.'
+        same_schema:
+          type: boolean
+          description: Both use the same schema.
+    DatasetDiffRequest:
+      type: object
+      description: '`POST /dataset-versions/{dsv}:diff`.'
+      required:
+      - against
+      properties:
+        against:
+          type: string
+          description: 'The version to compare with (`dsv_…`): "added" means in it but not in this one.'
+      additionalProperties: false
+    DatasetExport:
+      type: object
+      description: An export.
+      required:
+      - format
+      - files
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/DatasetExportFile'
+          description: The files, with download links.
+        format:
+          type: string
+          description: The format asked for.
+    DatasetExportFile:
+      type: object
+      description: A file to download.
+      required:
+      - path
+      - size
+      - sha256
+      - url
+      - headers
+      - expires_at
+      properties:
+        expires_at:
+          type: string
+          format: date-time
+          description: When the link stops working.
+        headers:
+          type: object
+          description: Headers required by the download URL.
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+        path:
+          type: string
+          description: Path inside the export.
+        sha256:
+          type: string
+          description: 'sha256 (hex): check the download against it.'
+        size:
+          type: integer
+          format: int64
+          description: Size in bytes.
+          minimum: 0
+        url:
+          type: string
+          description: Download URL, valid until `expires_at`.
+    DatasetExportRequest:
+      type: object
+      description: '`POST /dataset-versions/{dsv}:export`.'
+      required:
+      - format
+      properties:
+        format:
+          type: string
+          description: '`parquet` gives shard links. `jsonl` and `hub` queue export jobs.'
+        repo:
+          type:
+          - string
+          - 'null'
+          description: Hub repository (owner/name) when the format is hub.
+        secret_id:
+          type:
+          - string
+          - 'null'
+          description: Secret with hub_push use when the format is hub.
+      additionalProperties: false
+    DatasetFileInfo:
+      type: object
+      description: One stored file of a version.
+      required:
+      - path
+      - role
+      - sha256
+      - size
+      properties:
+        path:
+          type: string
+          description: Path inside the version.
+        role:
+          type: string
+          description: '`shard`, `original` or `derived`.'
+        rows:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Rows (shards).
+        sha256:
+          type: string
+          description: sha256 (hex).
+        size:
+          type: integer
+          format: int64
+          description: Size in bytes.
+        split:
+          type:
+          - string
+          - 'null'
+          description: Split (shards).
+    DatasetInfo:
+      type: object
+      description: A dataset.
+      required:
+      - id
+      - project_id
+      - name
+      - description
+      - license
+      - sensitivity
+      - permitted_use
+      - source_urls
+      - card_md
+      - eval_set
+      - policy
+      - created_by
+      - created_at
+      - updated_at
+      properties:
+        card_md:
+          type: string
+          description: Dataset card (Markdown, shown sanitized).
+        consent_basis:
+          type:
+          - string
+          - 'null'
+          description: Why the data may be used.
+        created_at:
+          type: string
+          format: date-time
+          description: Created.
+        created_by:
+          type: string
+          description: Who made it.
+        description:
+          type: string
+          description: Short description.
+        eval_set:
+          type: boolean
+          description: New versions of other datasets are checked for overlap with this one.
+        id:
+          type: string
+          description: '`ds_…`.'
+        license:
+          type: string
+          description: SPDX licence id, `custom` or `unknown`.
+        name:
+          type: string
+          description: Unique in the project.
+        permitted_use:
+          type: array
+          items:
+            type: string
+          description: '`research`, `commercial`, `internal`.'
+        policy:
+          $ref: '#/components/schemas/DatasetPolicy'
+          description: What the sensitivity allows.
+        project_id:
+          type: string
+          description: '`prj_…`.'
+        sensitivity:
+          type: string
+          description: '`public`, `internal`, `confidential` or `restricted-pii`.'
+        source_urls:
+          type: array
+          items:
+            type: string
+          description: Where the data came from.
+        updated_at:
+          type: string
+          format: date-time
+          description: Last changed.
+    DatasetPatch:
+      type: object
+      description: '`PATCH /datasets/{ds}`: the fields to change (the name too).'
+      properties:
+        card_md:
+          type:
+          - string
+          - 'null'
+          description: New card.
+        consent_basis:
+          type:
+          - string
+          - 'null'
+          description: New consent basis.
+        description:
+          type:
+          - string
+          - 'null'
+          description: New description.
+        eval_set:
+          type:
+          - boolean
+          - 'null'
+          description: Registered as an evaluation set.
+        license:
+          type:
+          - string
+          - 'null'
+          description: New licence.
+        name:
+          type:
+          - string
+          - 'null'
+          description: New name.
+        permitted_use:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: New permitted uses.
+        sensitivity:
+          type:
+          - string
+          - 'null'
+          description: New sensitivity.
+        source_urls:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: New source links.
+      additionalProperties: false
+    DatasetPolicy:
+      type: object
+      description: What a dataset's sensitivity allows (P22/P23 read `sample_logging`).
+      required:
+      - export_allowed
+      - hub_push_allowed
+      - sample_logging
+      properties:
+        export_allowed:
+          type: boolean
+          description: Its files may be downloaded or exported.
+        hub_push_allowed:
+          type: boolean
+          description: It may be pushed to the Hugging Face Hub.
+        sample_logging:
+          type: boolean
+          description: Runs on it may log raw samples.
+    DatasetRecord:
+      type: object
+      description: One record.
+      required:
+      - index
+      - record
+      properties:
+        index:
+          type: integer
+          format: int64
+          description: Position in the version (0-based, in shard order).
+          minimum: 0
+        record:
+          type: object
+          description: 'The record. Show it as text only: it is untrusted.'
+    DatasetRecordDiff:
+      type: object
+      description: Records that differ between two versions.
+      required:
+      - added
+      - removed
+      - unchanged
+      - added_examples
+      - removed_examples
+      properties:
+        added:
+          type: integer
+          format: int64
+          description: In `against` only.
+          minimum: 0
+        added_examples:
+          type: array
+          items:
+            type: string
+          description: Record hashes (sha256 of the record as canonical JSON) of some added records.
+        removed:
+          type: integer
+          format: int64
+          description: In this version only.
+          minimum: 0
+        removed_examples:
+          type: array
+          items:
+            type: string
+          description: … of some removed records.
+        unchanged:
+          type: integer
+          format: int64
+          description: In both.
+          minimum: 0
+    DatasetRecordsPage:
+      type: object
+      description: A page of records.
+      required:
+      - items
+      - scanned
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DatasetRecord'
+          description: Records that match.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Continue here; `null` at the end. A page may hold fewer than `limit` records when a
+            filter matches few: follow the cursor to keep looking.
+        scanned:
+          type: integer
+          format: int64
+          description: Records looked at for this page.
+          minimum: 0
+    DatasetTokenizeRequest:
+      type: object
+      description: Request to tokenize a dataset using a registered tokenizer artifact.
+      required:
+      - tokenizer_artifact_id
+      properties:
+        context_length:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Context window size.
+          minimum: 0
+        max_records:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Maximum records to inspect, capped at 2000.
+          minimum: 0
+        tokenizer_artifact_id:
+          type: string
+          description: Committed tokenizer artifact in this project.
+      additionalProperties: false
+    DatasetTransformPreviewRequest:
+      type: object
+      description: Request to preview a transform against a READY version.
+      required:
+      - transform_spec
+      properties:
+        transform_spec:
+          type: object
+          description: The transform/v1 specification.
+      additionalProperties: false
+    DatasetValidation:
+      type: object
+      description: The validation report of a checked version.
+      required:
+      - dataset_version_id
+      - state
+      - contamination
+      properties:
+        contamination:
+          type: array
+          items:
+            $ref: '#/components/schemas/DatasetContamination'
+          description: Overlap with registered evaluation sets.
+        dataset_version_id:
+          type: string
+          description: '`dsv_…`.'
+        report:
+          type:
+          - object
+          - 'null'
+          description: |-
+            Counts, defect codes, invalid examples (record, code, field, message), duplicates,
+            leakage and which checks were full or sampled.
+        state:
+          type: string
+          description: The version's state.
+        state_reason:
+          type:
+          - object
+          - 'null'
+          description: Why it is INVALID.
+        summary:
+          type:
+          - object
+          - 'null'
+          description: |-
+            What the check wrote about the files (records per file, skipped files, images,
+            leakage by evaluation version).
+    DatasetVersionInfo:
+      type: object
+      description: A dataset version.
+      required:
+      - id
+      - dataset_id
+      - seq
+      - schema_id
+      - state
+      - source_kind
+      - source_ref
+      - created_by
+      - created_at
+      properties:
+        byte_size:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Bytes in its shards.
+        content_sha256:
+          type:
+          - string
+          - 'null'
+          description: 'sha256 over its sorted shard hashes (hex): the same records give the same value.'
+        created_at:
+          type: string
+          format: date-time
+          description: Created.
+        created_by:
+          type: string
+          description: Who made it.
+        dataset_id:
+          type: string
+          description: '`ds_…`.'
+        files:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/DatasetFileInfo'
+          description: Its files (only on `GET /dataset-versions/{dsv}`).
+        id:
+          type: string
+          description: '`dsv_…`.'
+        job_id:
+          type:
+          - string
+          - 'null'
+          description: The job working on it (`job_…`), while it is being prepared.
+        parent_version_id:
+          type:
+          - string
+          - 'null'
+          description: The version it was made from.
+        ready_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Became READY.
+        row_count:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Rows.
+        schema_id:
+          type: string
+          description: Canonical schema id, like `sft.messages.v1`.
+        seq:
+          type: integer
+          format: int32
+          description: 1, 2, … within the dataset.
+        source_kind:
+          type: string
+          description: '`upload`, `hub`, `remote_ref` or `transform`.'
+        source_ref:
+          type: object
+          description: Where it came from (uploads, Hub repo with its commit SHA, link, parent).
+        splits:
+          type:
+          - object
+          - 'null'
+          description: Rows per split.
+        state:
+          type: string
+          description: '`INGESTING`, `VALIDATING`, `READY`, `INVALID` or `ARCHIVED`.'
+        state_reason:
+          type:
+          - object
+          - 'null'
+          description: 'Why it is INVALID: `{code, message}`.'
+        transform_spec:
+          type:
+          - object
+          - 'null'
+          description: The transform that made it.
+    DatasetVersionSource:
+      oneOf:
+      - type: object
+        description: One or more completed uploads in this project.
+        required:
+        - schema_id
+        - uploads
+        - source
+        properties:
+          schema_id:
+            type: string
+            description: Canonical dataset schema.
+          source:
+            type: string
+            enum:
+            - upload
+          uploads:
+            type: array
+            items:
+              type: string
+            description: Completed upload IDs.
+      - type: object
+        description: A pinned snapshot of a Hugging Face dataset repository.
+        required:
+        - schema_id
+        - repo
+        - source
+        properties:
+          config:
+            type:
+            - string
+            - 'null'
+            description: Optional repository config.
+          repo:
+            type: string
+            description: Hub repository, owner/name.
+          revision:
+            type:
+            - string
+            - 'null'
+            description: Branch, tag or commit. Defaults to main.
+          schema_id:
+            type: string
+            description: Canonical dataset schema.
+          secret_id:
+            type:
+            - string
+            - 'null'
+            description: Project or org secret with hub_import use.
+          source:
+            type: string
+            enum:
+            - hub
+          split:
+            type:
+            - string
+            - 'null'
+            description: Optional split.
+      - type: object
+        description: A snapshot of an HTTPS file.
+        required:
+        - schema_id
+        - url
+        - source
+        properties:
+          schema_id:
+            type: string
+            description: Canonical dataset schema.
+          source:
+            type: string
+            enum:
+            - remote
+          url:
+            type: string
+            description: HTTPS file URL.
+      - type: object
+        description: A declarative transformation of a version in this project.
+        required:
+        - parent_version_id
+        - transform_spec
+        - source
+        properties:
+          parent_version_id:
+            type: string
+            description: Parent dataset version ID.
+          source:
+            type: string
+            enum:
+            - transform
+          transform_spec:
+            type: object
+            description: The transform/v1 specification.
+      description: The source for a new dataset version.
+    DatasetWorkAccepted:
+      type: object
+      description: A queued dataset operation.
+      required:
+      - job_id
+      properties:
+        job_id:
+          type: string
+          description: ID to poll on this version.
+    DatasetWorkResult:
+      type: object
+      description: What a queued preview or export job produced.
+      required:
+      - state
+      properties:
+        export:
+          oneOf:
+          - $ref: '#/components/schemas/DatasetExport'
+            description: Download links for a completed JSONL export.
+          - type: 'null'
+        failure:
+          type:
+          - string
+          - 'null'
+          description: Terminal failure, if any.
+        report:
+          type:
+          - object
+          - 'null'
+          description: Tokenization or transform preview report.
+        state:
+          type: string
+          description: Current job state.
+    DesktopActivity:
+      type: object
+      description: Activity on this core.
+      required:
+      - cursor
+      - training_active
+      - running
+      - changes
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/DesktopJobChange'
+          description: Committed changes after `since`, in cursor order (at most 50).
+        cursor:
+          type: string
+          description: Pass as `since` next time.
+        running:
+          type: array
+          items:
+            $ref: '#/components/schemas/DesktopJob'
+          description: Jobs on or getting a machine, oldest first (at most 50).
+        training_active:
+          type: boolean
+          description: A job is training or saving right now.
+    DesktopBackup:
+      type: object
+      description: One backup file.
+      required:
+      - name
+      - reason
+      - size_bytes
+      properties:
+        created_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it was made.
+        name:
+          type: string
+          description: File name, like `masterrl-20261127T093000123Z-daily.dump`.
+        reason:
+          type: string
+          description: 'Why it was made: `daily`, `manual`, `before-update`, `before-restore`, a migration…'
+        size_bytes:
+          type: integer
+          format: int64
+          description: Size in bytes.
+          minimum: 0
+    DesktopBackupList:
+      type: object
+      description: The backups of the bundled database.
+      required:
+      - available
+      - items
+      properties:
+        available:
+          type: boolean
+          description: False when the core uses another database (nothing to back up here).
+        folder:
+          type:
+          - string
+          - 'null'
+          description: The folder they are kept in.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DesktopBackup'
+          description: Newest first.
+    DesktopDoctorCheck:
+      type: object
+      description: One check, like "NVIDIA driver".
+      required:
+      - check
+      - outcome
+      - summary
+      properties:
+        check:
+          type: string
+          description: Check name, like `nvidia_driver`.
+        code:
+          type:
+          - string
+          - 'null'
+          description: Guidance code for a warning or failure.
+        outcome:
+          type: string
+          description: '`ok`, `warn`, `fail` or `not_applicable`.'
+        summary:
+          type: string
+          description: One plain line.
+    DesktopDoctorInstall:
+      type: object
+      description: Something to install to unlock more.
+      required:
+      - id
+      - name
+      - summary
+      - download_gb_low
+      - download_gb_high
+      properties:
+        download_gb_high:
+          type: number
+          format: double
+          description: Download size, high estimate in GB.
+        download_gb_low:
+          type: number
+          format: double
+          description: Download size, low estimate in GB.
+        id:
+          type: string
+          description: Component id, like `pytorch`.
+        name:
+          type: string
+          description: Plain name.
+        summary:
+          type: string
+          description: What it does.
+    DesktopDoctorReport:
+      type: object
+      description: What this computer has, can train, and could unlock.
+      required:
+      - platform
+      - checks
+      - can
+      - cannot
+      - to_install
+      properties:
+        can:
+          type: array
+          items:
+            $ref: '#/components/schemas/DesktopDoctorTask'
+          description: '"This computer can".'
+        cannot:
+          type: array
+          items:
+            $ref: '#/components/schemas/DesktopDoctorTask'
+          description: '"It can''t".'
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/DesktopDoctorCheck'
+          description: Check results.
+        fits:
+          type:
+          - string
+          - 'null'
+          description: What models fit here, in plain words.
+        platform:
+          type: string
+          description: Platform id, like `macos-apple-silicon`.
+        to_install:
+          type: array
+          items:
+            $ref: '#/components/schemas/DesktopDoctorInstall'
+          description: '"To unlock more, install".'
+    DesktopDoctorTask:
+      type: object
+      description: A task this computer can or can't do.
+      required:
+      - task
+      - name
+      properties:
+        blocked_by:
+          type:
+          - string
+          - 'null'
+          description: What stops it here ("can't" only).
+        download_first_gb_high:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Download still needed first, high estimate in GB ("can" only).
+        download_first_gb_low:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Download still needed first, low estimate in GB ("can" only).
+        name:
+          type: string
+          description: Plain name.
+        note:
+          type:
+          - string
+          - 'null'
+          description: A note from the catalog.
+        task:
+          type: string
+          description: Task id, like `sft-lora`.
+    DesktopJob:
+      type: object
+      description: A job that holds or is getting a machine.
+      required:
+      - job_id
+      - name
+      - state
+      properties:
+        job_id:
+          type: string
+          description: '`job_…`.'
+        name:
+          type: string
+          description: The run's name, or the job kind.
+        run_id:
+          type:
+          - string
+          - 'null'
+          description: '`run_…` for training and evaluation jobs.'
+        started_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it started on a machine.
+        state:
+          type: string
+          description: Job state, like `RUNNING`.
+    DesktopJobChange:
+      type: object
+      description: A job that finished, failed, was cancelled or paused.
+      required:
+      - job_id
+      - name
+      - state
+      - state_version
+      - at
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: When it changed.
+        job_id:
+          type: string
+          description: '`job_…`.'
+        name:
+          type: string
+          description: The run's name, or the job kind.
+        run_id:
+          type:
+          - string
+          - 'null'
+          description: '`run_…` for training and evaluation jobs.'
+        state:
+          type: string
+          description: '`COMPLETED`, `FAILED`, `CANCELLED` or `PAUSED`.'
+        state_version:
+          type: integer
+          format: int64
+          description: Grows with every state change of the job; show each `(job_id, state_version)` once.
+    DesktopOnboarding:
+      type: object
+      description: Where first-run onboarding stands.
+      required:
+      - step
+      properties:
+        completed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When onboarding was first finished; absent until then.
+        step:
+          type: string
+          description: 'The step to show next: `welcome`, `sign_in`, `restore`, `check` or `done`.'
+    DesktopOnboardingUpdate:
+      type: object
+      description: Move onboarding to a step.
+      required:
+      - step
+      properties:
+        step:
+          type: string
+          description: '`welcome`, `sign_in`, `restore`, `check` or `done`. `done` finishes onboarding.'
+      additionalProperties: false
+    DesktopRestored:
+      type: object
+      description: A finished restore.
+      required:
+      - restored
+      - safety_backup
+      - restart_required
+      properties:
+        restart_required:
+          type: boolean
+          description: 'Always true: restart the core so it updates the restored data.'
+        restored:
+          type: string
+          description: The backup now in use.
+        safety_backup:
+          type: string
+          description: The backup of the data from just before, to undo the restore.
+    DesktopSetupPreferences:
+      type: object
+      description: The preferences to change; a missing one keeps its saved value.
+      properties:
+        mode:
+          type:
+          - string
+          - 'null'
+          description: '`beginner` or `advanced`.'
+        theme:
+          type:
+          - string
+          - 'null'
+          description: '`system`, `light` or `dark`.'
+      additionalProperties: false
+    DesktopState:
+      type: object
+      description: The desktop app's view of this core.
+      required:
+      - onboarding
+      - bundled_database
+      - version
+      properties:
+        bundled_database:
+          type: boolean
+          description: True when this core runs its own PostgreSQL (backups work).
+        data_dir:
+          type:
+          - string
+          - 'null'
+          description: The folder the app's own database lives in; absent when the core uses another database.
+        onboarding:
+          $ref: '#/components/schemas/DesktopOnboarding'
+          description: First-run onboarding.
+        version:
+          type: string
+          description: The core's version.
+    DesktopUpdateCheckpoint:
+      type: object
+      description: How one job's emergency checkpoint went.
+      required:
+      - job_id
+      - name
+      - outcome
+      properties:
+        checkpoint_id:
+          type:
+          - string
+          - 'null'
+          description: '`ckpt_…` when committed.'
+        detail:
+          type:
+          - string
+          - 'null'
+          description: Why, in plain words, when not committed.
+        job_id:
+          type: string
+          description: '`job_…`.'
+        name:
+          type: string
+          description: The run's name, or the job kind.
+        outcome:
+          type: string
+          description: '`committed`, `refused`, `timed_out` or `failed`.'
+    DesktopUpdateReadiness:
+      type: object
+      description: Whether the app may install the update now.
+      required:
+      - ready
+      - checkpoints
+      properties:
+        backup:
+          type:
+          - string
+          - 'null'
+          description: The backup's file name.
+        backup_error:
+          type:
+          - string
+          - 'null'
+          description: Why the backup failed.
+        checkpoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/DesktopUpdateCheckpoint'
+          description: One entry per running job.
+        ready:
+          type: boolean
+          description: 'The backup is made: go ahead.'
     DownloadRequest:
       type: object
       description: '`POST /artifacts/{art}:download` body.'
@@ -3377,6 +6140,26 @@ components:
         version:
           type: string
           description: Adapter version.
+    EstimateRange:
+      type: object
+      description: A low–expected–high range.
+      required:
+      - lo
+      - expected
+      - hi
+      properties:
+        expected:
+          type: number
+          format: double
+          description: Most likely value.
+        hi:
+          type: number
+          format: double
+          description: High end.
+        lo:
+          type: number
+          format: double
+          description: Low end.
     Experiment:
       type: object
       description: An experiment, as the API shows it.
@@ -3445,6 +6228,69 @@ components:
           items:
             type: string
           description: New labels (replace the old ones).
+      additionalProperties: false
+    ExportModel:
+      type: object
+      description: '`POST /model-versions/{mv}:export` body.'
+      properties:
+        format:
+          type:
+          - string
+          - 'null'
+          description: '`hf-safetensors` (the default; others answer MRL-MODEL-261 in this release).'
+        target:
+          $ref: '#/components/schemas/ExportTarget'
+          description: Where it goes.
+      additionalProperties: false
+    ExportTarget:
+      type: object
+      description: Where an export goes.
+      properties:
+        endpoint:
+          type:
+          - string
+          - 'null'
+          description: S3-compatible endpoint (s3; default AWS).
+        kind:
+          type:
+          - string
+          - 'null'
+          description: '`artifact` (default), `node_path`, `s3` or `hf_hub`.'
+        node_id:
+          type:
+          - string
+          - 'null'
+          description: Required machine id (`node_path`).
+        path:
+          type:
+          - string
+          - 'null'
+          description: Absolute destination directory on the selected machine (`node_path`).
+        private:
+          type:
+          - boolean
+          - 'null'
+          description: Make the Hub repository private (hf_hub; default true).
+        region:
+          type:
+          - string
+          - 'null'
+          description: S3 region (s3).
+        repo:
+          type:
+          - string
+          - 'null'
+          description: '`org/name` (hf_hub).'
+        secret_id:
+          type:
+          - string
+          - 'null'
+          description: 'The credentials (`sec_…`): S3 keys as JSON, or a Hub write token.'
+        url:
+          type:
+          - string
+          - 'null'
+          description: '`s3://bucket/prefix` (s3).'
       additionalProperties: false
     FieldError:
       type: object
@@ -3569,6 +6415,96 @@ components:
         status:
           type: string
           description: '`ok`.'
+    ImportModel:
+      type: object
+      description: '`POST /projects/{prj}/models:import` body.'
+      required:
+      - name
+      - source
+      properties:
+        base_model_version_id:
+          type:
+          - string
+          - 'null'
+          description: 'For LoRA adapters: the READY base version (`mv_…`) they were trained on.'
+        convert_pickle:
+          type: boolean
+          description: 'Convert pickle-only weights (refused in this release: MRL-MODEL-260).'
+        name:
+          type: string
+          description: The model (created when missing).
+        source:
+          $ref: '#/components/schemas/ImportSource'
+          description: Where the files come from.
+      additionalProperties: false
+    ImportSource:
+      oneOf:
+      - type: object
+        description: A Hugging Face Hub repository at a branch, tag or commit.
+        required:
+        - repo
+        - kind
+        properties:
+          kind:
+            type: string
+            enum:
+            - hub
+          repo:
+            type: string
+            description: '`org/name`.'
+          revision:
+            type:
+            - string
+            - 'null'
+            description: Branch, tag or commit (default `main`); the version records the commit.
+          secret_id:
+            type:
+            - string
+            - 'null'
+            description: A Hub token secret (`sec_…`) for private or gated repositories.
+      - type: object
+        description: 'Finished uploads: path in the model folder → `up_…`.'
+        required:
+        - files
+        - kind
+        properties:
+          files:
+            type: object
+            description: The files.
+            additionalProperties:
+              type: string
+            propertyNames:
+              type: string
+          kind:
+            type: string
+            enum:
+            - upload
+      - type: object
+        description: A folder on a machine.
+        required:
+        - path
+        - kind
+        properties:
+          kind:
+            type: string
+            enum:
+            - node_path
+          node_id:
+            type:
+            - string
+            - 'null'
+            description: The machine (`node_…`); any machine when left out.
+          path:
+            type: string
+            description: Absolute folder path on the machine.
+      description: Where an import's files come from.
+    IssueSeverity:
+      type: string
+      description: How serious an issue is.
+      enum:
+      - error
+      - warning
+      - info
     Job:
       type: object
       description: A job, as the API shows it.
@@ -3835,6 +6771,28 @@ components:
           - $ref: '#/components/schemas/UserInfo'
             description: The person (absent for an unknown principal).
           - type: 'null'
+    MemoryKind:
+      type: string
+      description: Which memory a machine check is about.
+      enum:
+      - gpu
+      - unified
+      - system
+    MergeAdapter:
+      type: object
+      description: '`POST /model-versions/{mv}:merge-adapter` body.'
+      properties:
+        dtype:
+          type:
+          - string
+          - 'null'
+          description: '`auto` (keep each tensor''s type), `float32`, `float16` or `bfloat16`.'
+        name:
+          type:
+          - string
+          - 'null'
+          description: 'The model to add the merged version to (default: the adapter''s model).'
+      additionalProperties: false
     MetricPointView:
       type: object
       description: One point of a query answer.
@@ -3949,6 +6907,270 @@ components:
         split:
           type: string
           description: Split, like `train` or `eval` (may be empty).
+    ModelExportJob:
+      type: object
+      description: A started export.
+      required:
+      - job_id
+      - model_version_id
+      properties:
+        job_id:
+          type: string
+          description: '`job_…`; its outputs are the exported folder and `export-result.json`.'
+        model_version_id:
+          type: string
+          description: The exported version.
+    ModelFileInfo:
+      type: object
+      description: One file of a version.
+      required:
+      - path
+      - role
+      - format
+      - size
+      - sha256
+      properties:
+        format:
+          type: string
+          description: '`safetensors`, `gguf`, `json`, `txt` or `other`.'
+        path:
+          type: string
+          description: Path inside the model folder.
+        role:
+          type: string
+          description: '`weights`, `config`, `tokenizer`, `adapter`, `code` or `other`.'
+        sha256:
+          type: string
+          description: sha256 (hex).
+        size:
+          type: integer
+          format: int64
+          description: Bytes.
+    ModelInfo:
+      type: object
+      description: A model as the API shows it.
+      required:
+      - id
+      - project_id
+      - name
+      - created_by
+      - created_at
+      properties:
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        created_by:
+          type: string
+          description: Who created it.
+        family:
+          type:
+          - string
+          - 'null'
+          description: Family of the newest READY version.
+        id:
+          type: string
+          description: '`mdl_…`.'
+        name:
+          type: string
+          description: Unique name in the project.
+        project_id:
+          type: string
+          description: '`prj_…`.'
+    ModelLicense:
+      type: object
+      description: A version's license and whether its project accepted it.
+      required:
+      - acknowledged
+      properties:
+        acknowledged:
+          type: boolean
+          description: The project accepted exactly this text.
+        kind:
+          type:
+          - string
+          - 'null'
+          description: '`spdx`, `custom` or `unknown`.'
+        sha256:
+          type:
+          - string
+          - 'null'
+          description: sha256 of the license text; `:acknowledge-license` names it.
+        spdx:
+          type:
+          - string
+          - 'null'
+          description: SPDX id, like `apache-2.0`.
+    ModelVersionAction:
+      type: object
+      description: Body of the `/model-versions/{mv}:…` actions.
+      properties:
+        license_sha256:
+          type:
+          - string
+          - 'null'
+          description: '`:acknowledge-license`: the license text hash being accepted (`license.sha256`).'
+        revision:
+          type:
+          - string
+          - 'null'
+          description: '`:approve-remote-code`: the revision being approved (the version''s `revision`).'
+      additionalProperties: false
+    ModelVersionInfo:
+      type: object
+      description: A model version as the API shows it.
+      required:
+      - id
+      - model_id
+      - seq
+      - state
+      - stage
+      - source_kind
+      - source_ref
+      - dtypes
+      - requires_remote_code
+      - remote_code_approved
+      - license
+      - compatibility
+      - created_by
+      - created_at
+      properties:
+        architecture:
+          type:
+          - string
+          - 'null'
+          description: '`architectures[0]`.'
+        base_model_version_id:
+          type:
+          - string
+          - 'null'
+          description: The base of an adapter or merge.
+        chat_template_sha256:
+          type:
+          - string
+          - 'null'
+          description: sha256 of the default chat template.
+        compatibility:
+          type: object
+          description: 'Per engine version and method: `{ok, problems[]}`.'
+        context_length:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Context length.
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        created_by:
+          type: string
+          description: Who created it.
+        dtypes:
+          type: array
+          items:
+            type: string
+          description: Weight dtypes.
+        family:
+          type:
+          - string
+          - 'null'
+          description: '`decoder`, `decoder-moe`, `encoder`, `encoder-decoder`, `vlm` or `unknown`.'
+        files:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/ModelFileInfo'
+          description: Its files (only on `GET /model-versions/{mv}`).
+        id:
+          type: string
+          description: '`mv_…`.'
+        inspection:
+          type:
+          - object
+          - 'null'
+          description: The inspection report (P15), once inspected.
+        invalid_reason:
+          type:
+          - object
+          - 'null'
+          description: 'Why it is INVALID: `{code, message}`.'
+        job_id:
+          type:
+          - string
+          - 'null'
+          description: '`job_…` that inspects or builds it.'
+        kind:
+          type:
+          - string
+          - 'null'
+          description: '`full_weights`, `adapter` or `inference_only` (once inspected).'
+        license:
+          $ref: '#/components/schemas/ModelLicense'
+          description: License.
+        model_id:
+          type: string
+          description: '`mdl_…`.'
+        model_type:
+          type:
+          - string
+          - 'null'
+          description: '`model_type`.'
+        param_count:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Parameters.
+        quantization:
+          type:
+          - string
+          - 'null'
+          description: Quantization, if any.
+        ready_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it became READY.
+        remote_code_approved:
+          type: boolean
+          description: The code is approved for this revision (or none is needed).
+        remote_code_approved_by:
+          type:
+          - string
+          - 'null'
+          description: Who approved it.
+        requires_remote_code:
+          type: boolean
+          description: Ships its own Python code.
+        revision:
+          type:
+          - string
+          - 'null'
+          description: The revision approvals name.
+        seq:
+          type: integer
+          format: int32
+          description: 1, 2, … within the model.
+        source_kind:
+          type: string
+          description: '`hub`, `upload`, `node_path`, `checkpoint` or `merge`.'
+        source_ref:
+          type: object
+          description: Where it came from (`commit` is the pinned Hub revision).
+        stage:
+          type: string
+          description: '`EXPERIMENTAL`, `CANDIDATE`, `APPROVED` or `ARCHIVED`.'
+        state:
+          type: string
+          description: '`IMPORTING`, `READY`, `INVALID` or `ARCHIVED`.'
+        weights_sha256:
+          type:
+          - string
+          - 'null'
+          description: The hash runs record as `base_model_sha256`.
     NewArtifact:
       type: object
       description: '`POST /artifacts` body.'
@@ -4046,6 +7268,16 @@ components:
           - string
           - 'null'
           description: The other entity, when this artifact points at it (like `derived_from` a checkpoint).
+      additionalProperties: false
+    NewModel:
+      type: object
+      description: '`POST /projects/{prj}/models` body.'
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          description: 1–128 letters, digits, dots, dashes or underscores.
       additionalProperties: false
     NewSecret:
       type: object
@@ -4526,6 +7758,204 @@ components:
           - string
           - 'null'
           description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_DatasetInfo:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A dataset.
+            required:
+            - id
+            - project_id
+            - name
+            - description
+            - license
+            - sensitivity
+            - permitted_use
+            - source_urls
+            - card_md
+            - eval_set
+            - policy
+            - created_by
+            - created_at
+            - updated_at
+            properties:
+              card_md:
+                type: string
+                description: Dataset card (Markdown, shown sanitized).
+              consent_basis:
+                type:
+                - string
+                - 'null'
+                description: Why the data may be used.
+              created_at:
+                type: string
+                format: date-time
+                description: Created.
+              created_by:
+                type: string
+                description: Who made it.
+              description:
+                type: string
+                description: Short description.
+              eval_set:
+                type: boolean
+                description: New versions of other datasets are checked for overlap with this one.
+              id:
+                type: string
+                description: '`ds_…`.'
+              license:
+                type: string
+                description: SPDX licence id, `custom` or `unknown`.
+              name:
+                type: string
+                description: Unique in the project.
+              permitted_use:
+                type: array
+                items:
+                  type: string
+                description: '`research`, `commercial`, `internal`.'
+              policy:
+                $ref: '#/components/schemas/DatasetPolicy'
+                description: What the sensitivity allows.
+              project_id:
+                type: string
+                description: '`prj_…`.'
+              sensitivity:
+                type: string
+                description: '`public`, `internal`, `confidential` or `restricted-pii`.'
+              source_urls:
+                type: array
+                items:
+                  type: string
+                description: Where the data came from.
+              updated_at:
+                type: string
+                format: date-time
+                description: Last changed.
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_DatasetVersionInfo:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A dataset version.
+            required:
+            - id
+            - dataset_id
+            - seq
+            - schema_id
+            - state
+            - source_kind
+            - source_ref
+            - created_by
+            - created_at
+            properties:
+              byte_size:
+                type:
+                - integer
+                - 'null'
+                format: int64
+                description: Bytes in its shards.
+              content_sha256:
+                type:
+                - string
+                - 'null'
+                description: 'sha256 over its sorted shard hashes (hex): the same records give the same value.'
+              created_at:
+                type: string
+                format: date-time
+                description: Created.
+              created_by:
+                type: string
+                description: Who made it.
+              dataset_id:
+                type: string
+                description: '`ds_…`.'
+              files:
+                type:
+                - array
+                - 'null'
+                items:
+                  $ref: '#/components/schemas/DatasetFileInfo'
+                description: Its files (only on `GET /dataset-versions/{dsv}`).
+              id:
+                type: string
+                description: '`dsv_…`.'
+              job_id:
+                type:
+                - string
+                - 'null'
+                description: The job working on it (`job_…`), while it is being prepared.
+              parent_version_id:
+                type:
+                - string
+                - 'null'
+                description: The version it was made from.
+              ready_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+                description: Became READY.
+              row_count:
+                type:
+                - integer
+                - 'null'
+                format: int64
+                description: Rows.
+              schema_id:
+                type: string
+                description: Canonical schema id, like `sft.messages.v1`.
+              seq:
+                type: integer
+                format: int32
+                description: 1, 2, … within the dataset.
+              source_kind:
+                type: string
+                description: '`upload`, `hub`, `remote_ref` or `transform`.'
+              source_ref:
+                type: object
+                description: Where it came from (uploads, Hub repo with its commit SHA, link, parent).
+              splits:
+                type:
+                - object
+                - 'null'
+                description: Rows per split.
+              state:
+                type: string
+                description: '`INGESTING`, `VALIDATING`, `READY`, `INVALID` or `ARCHIVED`.'
+              state_reason:
+                type:
+                - object
+                - 'null'
+                description: 'Why it is INVALID: `{code, message}`.'
+              transform_spec:
+                type:
+                - object
+                - 'null'
+                description: The transform that made it.
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
     Page_Experiment:
       type: object
       description: One page of results.
@@ -4717,6 +8147,220 @@ components:
                 type: integer
                 format: int64
                 description: Bumped by every change; also the `ETag`.
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_ModelInfo:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A model as the API shows it.
+            required:
+            - id
+            - project_id
+            - name
+            - created_by
+            - created_at
+            properties:
+              created_at:
+                type: string
+                format: date-time
+                description: When.
+              created_by:
+                type: string
+                description: Who created it.
+              family:
+                type:
+                - string
+                - 'null'
+                description: Family of the newest READY version.
+              id:
+                type: string
+                description: '`mdl_…`.'
+              name:
+                type: string
+                description: Unique name in the project.
+              project_id:
+                type: string
+                description: '`prj_…`.'
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_ModelVersionInfo:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A model version as the API shows it.
+            required:
+            - id
+            - model_id
+            - seq
+            - state
+            - stage
+            - source_kind
+            - source_ref
+            - dtypes
+            - requires_remote_code
+            - remote_code_approved
+            - license
+            - compatibility
+            - created_by
+            - created_at
+            properties:
+              architecture:
+                type:
+                - string
+                - 'null'
+                description: '`architectures[0]`.'
+              base_model_version_id:
+                type:
+                - string
+                - 'null'
+                description: The base of an adapter or merge.
+              chat_template_sha256:
+                type:
+                - string
+                - 'null'
+                description: sha256 of the default chat template.
+              compatibility:
+                type: object
+                description: 'Per engine version and method: `{ok, problems[]}`.'
+              context_length:
+                type:
+                - integer
+                - 'null'
+                format: int32
+                description: Context length.
+              created_at:
+                type: string
+                format: date-time
+                description: When.
+              created_by:
+                type: string
+                description: Who created it.
+              dtypes:
+                type: array
+                items:
+                  type: string
+                description: Weight dtypes.
+              family:
+                type:
+                - string
+                - 'null'
+                description: '`decoder`, `decoder-moe`, `encoder`, `encoder-decoder`, `vlm` or `unknown`.'
+              files:
+                type:
+                - array
+                - 'null'
+                items:
+                  $ref: '#/components/schemas/ModelFileInfo'
+                description: Its files (only on `GET /model-versions/{mv}`).
+              id:
+                type: string
+                description: '`mv_…`.'
+              inspection:
+                type:
+                - object
+                - 'null'
+                description: The inspection report (P15), once inspected.
+              invalid_reason:
+                type:
+                - object
+                - 'null'
+                description: 'Why it is INVALID: `{code, message}`.'
+              job_id:
+                type:
+                - string
+                - 'null'
+                description: '`job_…` that inspects or builds it.'
+              kind:
+                type:
+                - string
+                - 'null'
+                description: '`full_weights`, `adapter` or `inference_only` (once inspected).'
+              license:
+                $ref: '#/components/schemas/ModelLicense'
+                description: License.
+              model_id:
+                type: string
+                description: '`mdl_…`.'
+              model_type:
+                type:
+                - string
+                - 'null'
+                description: '`model_type`.'
+              param_count:
+                type:
+                - integer
+                - 'null'
+                format: int64
+                description: Parameters.
+              quantization:
+                type:
+                - string
+                - 'null'
+                description: Quantization, if any.
+              ready_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+                description: When it became READY.
+              remote_code_approved:
+                type: boolean
+                description: The code is approved for this revision (or none is needed).
+              remote_code_approved_by:
+                type:
+                - string
+                - 'null'
+                description: Who approved it.
+              requires_remote_code:
+                type: boolean
+                description: Ships its own Python code.
+              revision:
+                type:
+                - string
+                - 'null'
+                description: The revision approvals name.
+              seq:
+                type: integer
+                format: int32
+                description: 1, 2, … within the model.
+              source_kind:
+                type: string
+                description: '`hub`, `upload`, `node_path`, `checkpoint` or `merge`.'
+              source_ref:
+                type: object
+                description: Where it came from (`commit` is the pinned Hub revision).
+              stage:
+                type: string
+                description: '`EXPERIMENTAL`, `CANDIDATE`, `APPROVED` or `ARCHIVED`.'
+              state:
+                type: string
+                description: '`IMPORTING`, `READY`, `INVALID` or `ARCHIVED`.'
+              weights_sha256:
+                type:
+                - string
+                - 'null'
+                description: The hash runs record as `base_model_sha256`.
           description: The items on this page.
         next_cursor:
           type:
@@ -4944,6 +8588,133 @@ components:
               workspace_id:
                 type: string
                 description: '`ws_…`.'
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_RewardDefinition:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A reward definition.
+            required:
+            - id
+            - project_id
+            - name
+            - description
+            - created_by
+            - created_at
+            - versions
+            properties:
+              created_at:
+                type: string
+                format: date-time
+                description: When.
+              created_by:
+                type: string
+                description: Who made it.
+              description:
+                type: string
+                description: Description.
+              id:
+                type: string
+                description: '`rwd_…`.'
+              name:
+                type: string
+                description: Name.
+              project_id:
+                type: string
+                description: '`prj_…`.'
+              versions:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RewardVersionSummary'
+                description: Versions, newest first.
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_RewardReport:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A check and, once its job ended, its results.
+            required:
+            - mode
+            - state
+            - version_id
+            - request
+            - created_by
+            - created_at
+            properties:
+              artifact_id:
+                type:
+                - string
+                - 'null'
+                description: The job's outputs artifact (`report.json`, `rows.jsonl`).
+              created_at:
+                type: string
+                format: date-time
+                description: When.
+              created_by:
+                type: string
+                description: Who asked.
+              finished_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+                description: When it settled.
+              job_id:
+                type:
+                - string
+                - 'null'
+                description: The REWARD_PREVIEW job, `job_…` (also the report's id).
+              mode:
+                type: string
+                description: '`test`, `preview`, `regression` or `compare`.'
+              other_version_id:
+                type:
+                - string
+                - 'null'
+                description: The baseline (regression) or the second version (compare).
+              reason:
+                type:
+                - string
+                - 'null'
+                description: Why it is INVALID.
+              request:
+                type: object
+                description: What was asked.
+              results:
+                type:
+                - object
+                - 'null'
+                description: |-
+                  The server's results once READY: a test summary, the regression comparison, or
+                  statistics (histograms, rates, latency, length correlation, learnability, agreement).
+              state:
+                type: string
+                description: '`PENDING` until the job ends, then `READY` or `INVALID`.'
+              version_id:
+                type: string
+                description: The version checked, `rwdv_…`.
           description: The items on this page.
         next_cursor:
           type:
@@ -5205,6 +8976,32 @@ components:
             The ticket: `PUT` its `url` (the server's `/api/v1/transfer/{ticket}`, so
             `presigned` is false on every backend) with exactly the part's bytes. It expires after
             10 minutes and allows this one part's key and size.
+    PhaseComparison:
+      type: object
+      description: Estimated vs measured for one phase.
+      required:
+      - phase
+      properties:
+        actual_peak_gib:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Highest per-GPU peak measured in this phase (process peak, else reserved), GiB.
+        estimate_gib:
+          oneOf:
+          - $ref: '#/components/schemas/EstimateRange'
+            description: Estimated GPU memory per GPU, GiB (the run-wide estimate).
+          - type: 'null'
+        phase:
+          type: string
+          description: Phase.
+        ratio:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: '`actual / expected`.'
     PoolView:
       type: object
       description: A pool.
@@ -5239,6 +9036,69 @@ components:
         provider_kind:
           type: string
           description: '`agent`, `kubernetes`, `slurm` or `cloud_vm`.'
+    PreflightAlternative:
+      type: object
+      description: A configuration that may fit instead.
+      required:
+      - kind
+      - message
+      properties:
+        kind:
+          type: string
+          description: '`qlora`, `smaller_model` or `machine`.'
+        message:
+          type: string
+          description: What to do, in plain words.
+        node_id:
+          type:
+          - string
+          - 'null'
+          description: The machine, for `machine`.
+    PreflightMachine:
+      type: object
+      description: One machine's answer.
+      required:
+      - node_id
+      - hostname
+      - memory
+      - capacity_gib
+      - usable_gib
+      - verdict
+      properties:
+        capacity_gib:
+          type: number
+          format: double
+          description: Memory per GPU (or all of it), GiB.
+        hostname:
+          type: string
+          description: Host name.
+        memory:
+          $ref: '#/components/schemas/MemoryKind'
+          description: Which memory was compared.
+        node_id:
+          type: string
+          description: '`node_…`.'
+        usable_gib:
+          type: number
+          format: double
+          description: What the run may use after the headroom, GiB.
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+          description: This machine's verdict.
+    PreflightRequest:
+      type: object
+      description: '`POST /runs:preflight` body.'
+      required:
+      - project_id
+      - run
+      properties:
+        project_id:
+          type: string
+          description: Project, `prj_…`.
+        run:
+          type: object
+          description: The run, as for submit.
+      additionalProperties: false
     PresignRequest:
       type: object
       description: '`POST /uploads/{up}:presign` body.'
@@ -5416,6 +9276,34 @@ components:
       - exported_as
       - labelled_from
       - generated_by
+    ResourceActual:
+      type: object
+      description: One measured peak.
+      required:
+      - attempt_id
+      - device
+      - phase
+      - signal
+      - peak_gib
+      properties:
+        attempt_id:
+          type: string
+          description: '`att_…`.'
+        device:
+          type: string
+          description: GPU UUID, or empty for the whole host.
+        peak_gib:
+          type: number
+          format: double
+          description: Peak, GiB.
+        phase:
+          type: string
+          description: Phase, like `update`.
+        signal:
+          type: string
+          description: |-
+            `process_peak`, `torch_reserved_peak`, `torch_allocated_peak`, `host_rss_peak` or
+            `scratch_peak`.
     ResourceActualView:
       type: object
       description: Peak resource use of one attempt, device and phase.
@@ -5481,6 +9369,562 @@ components:
           type: integer
           format: int64
           description: The copy used.
+    RewardCaseExpect:
+      type: object
+      description: What a test case expects (Doc 06 §1.4.2).
+      properties:
+        absent_flags:
+          type: array
+          items:
+            type: string
+          description: Flags it must not carry.
+        components:
+          type: object
+          description: Per component id.
+        flags:
+          type: array
+          items:
+            type: string
+          description: Flags the sample must carry.
+        resolution:
+          type:
+          - string
+          - 'null'
+          description: '`SCORED`, `MASKED` or `FALLBACK_APPLIED`.'
+        total:
+          type:
+          - object
+          - 'null'
+          description: The sample's total; `null` expects no total (masked).
+      additionalProperties: false
+    RewardCaseSample:
+      type: object
+      description: The sample a test case scores.
+      required:
+      - prompt
+      - completion
+      properties:
+        completion:
+          type: string
+          description: The model's answer.
+        completion_token_count:
+          type: integer
+          format: int32
+          description: Tokens in the completion (length components read it).
+          minimum: 0
+        finish_reason:
+          type: string
+          description: '`stop`, `length`, `tool_calls` or `abort`.'
+        prompt:
+          type: string
+          description: The prompt as the model saw it.
+        reference:
+          type: object
+          description: 'What the answer is checked against (any JSON: a string, or `{answer, …}`).'
+      additionalProperties: false
+    RewardCodeBundle:
+      type: object
+      description: Code bundle of a version.
+      required:
+      - artifact_id
+      - bundle_sha256
+      - files
+      properties:
+        artifact_id:
+          type: string
+          description: '`art_…`.'
+        bundle_sha256:
+          type: string
+          description: sha256 over its `file <path> <sha256>` lines.
+        files:
+          type: array
+          items:
+            type: object
+          description: '`[{path, sha256, size}]`.'
+    RewardCompareRequest:
+      type: object
+      description: '`POST /rewards:compare`.'
+      required:
+      - a
+      - b
+      - samples
+      properties:
+        a:
+          type: string
+          description: The first version, `rwdv_…` (the report belongs to it).
+        b:
+          type: string
+          description: The second version, `rwdv_…`, of any reward in the same org.
+        samples:
+          $ref: '#/components/schemas/RewardPreviewRequest'
+          description: The samples both score.
+      additionalProperties: false
+    RewardComponent:
+      type: object
+      description: One component the reward sandbox ships (a row of the generated list).
+      required:
+      - ref
+      - version
+      - kind
+      - tier
+      - shape
+      - deterministic
+      - stateful
+      - beta
+      - value_range
+      - needs
+      - description
+      - param_schema
+      - code_sha256
+      properties:
+        beta:
+          type: boolean
+          description: 'Beta: may change.'
+        code_sha256:
+          type: string
+          description: sha256 of its source file.
+        description:
+          type: string
+          description: What it does.
+        deterministic:
+          type: boolean
+          description: Same input gives the same value.
+        kind:
+          type: string
+          description: '`builtin` (Tier 1) or `code_exec` (Tier 2: runs model-written code).'
+        needs:
+          type: array
+          items:
+            type: string
+          description: Sample fields it reads, like `reference`.
+        param_schema:
+          type: object
+          description: JSON Schema of its `params`.
+        ref:
+          type: string
+          description: '`builtin/<name>@<major>`.'
+        shape:
+          type: string
+          description: '`scalar.sequence`.'
+        stateful:
+          type: boolean
+          description: Keeps state between batches.
+        tier:
+          type: integer
+          format: int32
+          description: 'Sandbox tier: 1 or 2.'
+          minimum: 0
+        value_range:
+          type: array
+          items:
+            type: number
+            format: double
+          description: Lowest and highest value.
+        version:
+          type: string
+          description: Semver.
+    RewardComponentInfo:
+      allOf:
+      - $ref: '#/components/schemas/RewardComponent'
+        description: The component.
+      - type: object
+        required:
+        - listed
+        properties:
+          listed:
+            type: boolean
+            description: True unless it is no longer shipped by this server.
+      description: A component with whether it can be used now.
+    RewardComponentList:
+      type: object
+      description: '`GET /reward-components`.'
+      required:
+      - sdk_contract
+      - executor_sha256
+      - items
+      properties:
+        executor_sha256:
+          type: string
+          description: Identity of the executor environment (part of every content hash).
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RewardComponentInfo'
+          description: Components, by reference.
+        sdk_contract:
+          type: string
+          description: The reward SDK contract.
+    RewardCreateRequest:
+      type: object
+      description: '`POST /projects/{prj}/rewards`.'
+      required:
+      - name
+      properties:
+        description:
+          type: string
+          description: What it rewards.
+        name:
+          type: string
+          description: 'Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1–100).'
+        version:
+          oneOf:
+          - $ref: '#/components/schemas/RewardVersionCreateRequest'
+            description: The first version, if any.
+          - type: 'null'
+      additionalProperties: false
+    RewardDefinition:
+      type: object
+      description: A reward definition.
+      required:
+      - id
+      - project_id
+      - name
+      - description
+      - created_by
+      - created_at
+      - versions
+      properties:
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        created_by:
+          type: string
+          description: Who made it.
+        description:
+          type: string
+          description: Description.
+        id:
+          type: string
+          description: '`rwd_…`.'
+        name:
+          type: string
+          description: Name.
+        project_id:
+          type: string
+          description: '`prj_…`.'
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RewardVersionSummary'
+          description: Versions, newest first.
+    RewardPreviewRequest:
+      type: object
+      description: Which samples a preview or comparison scores.
+      required:
+      - dataset_artifact_id
+      properties:
+        completion_field:
+          type: string
+          description: The rows' completion field (for `stored`).
+        completions:
+          type: string
+          description: |-
+            `stored`: score the rows' own completions. `generate`: write `num_generations` answers
+            per prompt with the model (on the CPU).
+        dataset_artifact_id:
+          type: string
+          description: |-
+            A committed artifact of this project (or of the whole org) with the samples: JSON Lines
+            (`.jsonl`) or Parquet files, one sample per row.
+        max_new_tokens:
+          type: integer
+          format: int32
+          description: Most new tokens per written answer (1–1024).
+          minimum: 0
+        model_artifact_id:
+          type:
+          - string
+          - 'null'
+          description: The model's files, to write answers (an artifact, like a model version's files).
+        n:
+          type: integer
+          format: int32
+          description: Rows drawn at random (with `seed`); 1 to `rewards.max_preview_samples` samples in all.
+          minimum: 0
+        num_generations:
+          type: integer
+          format: int32
+          description: Answers per prompt when generating (1–16).
+          minimum: 0
+        prompt_field:
+          type: string
+          description: The rows' prompt field (text, or chat messages).
+        reference_field:
+          type: string
+          description: The rows' reference field (the answer components compare with).
+        seed:
+          type: integer
+          format: int64
+          description: Seed for drawing rows and writing answers.
+          minimum: 0
+      additionalProperties: false
+    RewardPublishCheck:
+      type: object
+      description: Whether `:publish` would work, and why not.
+      required:
+      - ok
+      - reasons
+      properties:
+        ok:
+          type: boolean
+          description: True when nothing blocks it.
+        reasons:
+          type: array
+          items:
+            type: string
+          description: What blocks it.
+    RewardReport:
+      type: object
+      description: A check and, once its job ended, its results.
+      required:
+      - mode
+      - state
+      - version_id
+      - request
+      - created_by
+      - created_at
+      properties:
+        artifact_id:
+          type:
+          - string
+          - 'null'
+          description: The job's outputs artifact (`report.json`, `rows.jsonl`).
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        created_by:
+          type: string
+          description: Who asked.
+        finished_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it settled.
+        job_id:
+          type:
+          - string
+          - 'null'
+          description: The REWARD_PREVIEW job, `job_…` (also the report's id).
+        mode:
+          type: string
+          description: '`test`, `preview`, `regression` or `compare`.'
+        other_version_id:
+          type:
+          - string
+          - 'null'
+          description: The baseline (regression) or the second version (compare).
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why it is INVALID.
+        request:
+          type: object
+          description: What was asked.
+        results:
+          type:
+          - object
+          - 'null'
+          description: |-
+            The server's results once READY: a test summary, the regression comparison, or
+            statistics (histograms, rates, latency, length correlation, learnability, agreement).
+        state:
+          type: string
+          description: '`PENDING` until the job ends, then `READY` or `INVALID`.'
+        version_id:
+          type: string
+          description: The version checked, `rwdv_…`.
+    RewardTestCase:
+      type: object
+      description: One test case.
+      required:
+      - position
+      - name
+      - sample
+      - expect
+      properties:
+        expect:
+          $ref: '#/components/schemas/RewardCaseExpect'
+          description: What must come out.
+        last_result:
+          type:
+          - object
+          - 'null'
+          description: The latest test run's outcome for it.
+        name:
+          type: string
+          description: Name.
+        position:
+          type: integer
+          format: int32
+          description: Order.
+        sample:
+          $ref: '#/components/schemas/RewardCaseSample'
+          description: The sample.
+    RewardVersion:
+      type: object
+      description: A reward version.
+      required:
+      - id
+      - reward_id
+      - project_id
+      - version_no
+      - state
+      - content_sha256
+      - hash_inputs
+      - sandbox_tier
+      - policy
+      - model_refs
+      - notes
+      - publishable
+      - test_cases
+      - created_by
+      - created_at
+      properties:
+        code:
+          oneOf:
+          - $ref: '#/components/schemas/RewardCodeBundle'
+            description: The code bundle, if any.
+          - type: 'null'
+        content_sha256:
+          type: string
+          description: sha256 of the canonical JSON of `hash_inputs`.
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        created_by:
+          type: string
+          description: Who made it.
+        deprecated_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it was deprecated.
+        exec_sha256:
+          type:
+          - string
+          - 'null'
+          description: The bundle hash the sandbox reported in the passing test run.
+        hash_inputs:
+          type: object
+          description: Exactly what the hash covers.
+        id:
+          type: string
+          description: '`rwdv_…`.'
+        model_refs:
+          type: array
+          items:
+            type: string
+          description: Model versions the policy reads.
+        notes:
+          type: string
+          description: Notes.
+        policy:
+          type: object
+          description: The policy.
+        project_id:
+          type: string
+          description: '`prj_…`.'
+        publishable:
+          $ref: '#/components/schemas/RewardPublishCheck'
+          description: Whether it can be published now.
+        published_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it was published.
+        regression:
+          type:
+          - object
+          - 'null'
+          description: Regression report against the previous published version.
+        reward_id:
+          type: string
+          description: '`rwd_…`.'
+        sandbox_tier:
+          type: string
+          description: '`standard` or `code_exec`.'
+        state:
+          type: string
+          description: State.
+        test_cases:
+          type: array
+          items:
+            $ref: '#/components/schemas/RewardTestCase'
+          description: Test cases.
+        test_summary:
+          type:
+          - object
+          - 'null'
+          description: Last test run's summary.
+        version_no:
+          type: integer
+          format: int32
+          description: 1, 2, …
+    RewardVersionCreateRequest:
+      type: object
+      description: '`POST /rewards/{rwd}/versions` (and `version` of a new reward).'
+      required:
+      - policy
+      properties:
+        code_artifact_id:
+          type:
+          - string
+          - 'null'
+          description: |-
+            `art_…`: a committed artifact with the code bundle (`components.yaml` and `.py`
+            files at its top level). Needed for `org/` and `hub/` components.
+        notes:
+          type: string
+          description: Notes shown with the version.
+        policy:
+          type: object
+          description: 'RewardPolicy v1 (`apiVersion: mrl.dev/reward/v1`).'
+        test_cases:
+          type: array
+          items:
+            type: object
+          description: |-
+            Test cases: `{name, sample: {prompt, completion, reference?, completion_token_count?,
+            finish_reason?}, expect: {total?, components?, flags?, absent_flags?, resolution?}}`.
+      additionalProperties: false
+    RewardVersionSummary:
+      type: object
+      description: A version in lists.
+      required:
+      - id
+      - version_no
+      - state
+      - content_sha256
+      - sandbox_tier
+      - created_at
+      properties:
+        content_sha256:
+          type: string
+          description: Content hash.
+        created_at:
+          type: string
+          format: date-time
+          description: When it was made.
+        id:
+          type: string
+          description: '`rwdv_…`.'
+        sandbox_tier:
+          type: string
+          description: '`standard` or `code_exec`.'
+        state:
+          type: string
+          description: DRAFT, TESTING, PUBLISHED, FAILED_TESTS or DEPRECATED.
+        version_no:
+          type: integer
+          format: int32
+          description: 1, 2, …
     RoleInfo:
       type: object
       description: One role a person holds.
@@ -5754,6 +10198,56 @@ components:
         submitted:
           type: object
           description: What was submitted (the whole request body).
+    RunEstimate:
+      type: object
+      description: An estimate as the API shows it (Doc 09 §6.5 `Estimate`).
+      required:
+      - verdict
+      - confidence
+      - assumptions
+      properties:
+        analytic_gpu_memory_gib:
+          oneOf:
+          - $ref: '#/components/schemas/EstimateRange'
+            description: The engine's own range before calibration, GiB.
+          - type: 'null'
+        assumptions:
+          type: array
+          items:
+            type: string
+          description: What the range assumes, in plain words.
+        calibration:
+          oneOf:
+          - $ref: '#/components/schemas/CalibrationView'
+            description: The correction from finished runs of the same kind.
+          - type: 'null'
+        confidence:
+          $ref: '#/components/schemas/Confidence'
+          description: '`high`, `medium` or `low`.'
+        estimate_id:
+          type:
+          - string
+          - 'null'
+          description: Id of the stored estimate (a UUID), when there is one.
+        per_gpu_memory_gib:
+          oneOf:
+          - $ref: '#/components/schemas/EstimateRange'
+            description: GPU memory per GPU, GiB, after calibration.
+          - type: 'null'
+        total_steps:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Planned optimizer steps.
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+          description: '`fits`, `tight`, `does_not_fit` or `unknown`.'
+        wall_seconds:
+          oneOf:
+          - $ref: '#/components/schemas/EstimateRange'
+            description: Wall time, seconds.
+          - type: 'null'
     RunKind:
       type: string
       description: Run kinds (other job kinds have no run).
@@ -5786,6 +10280,44 @@ components:
           items:
             $ref: '#/components/schemas/MetricSeriesView'
           description: Every series, oldest first.
+    RunPreflight:
+      type: object
+      description: The preflight answer.
+      required:
+      - verdict
+      - message
+      - machines
+      - changes
+      - alternatives
+      properties:
+        alternatives:
+          type: array
+          items:
+            $ref: '#/components/schemas/PreflightAlternative'
+          description: 'For `does_not_fit`: what may fit instead.'
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigChange'
+          description: 'For `tight`: the safety settings applied (already in the returned config).'
+        machines:
+          type: array
+          items:
+            $ref: '#/components/schemas/PreflightMachine'
+          description: Every connected machine that could run this, with its own verdict.
+        message:
+          type: string
+          description: What happens next, in plain words.
+        probe_steps:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: 'For `unknown`: the run''s first steps are measured, then the app decides.'
+          minimum: 0
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+          description: '`fits`, `tight`, `does_not_fit` or `unknown`.'
     RunProgressView:
       type: object
       description: The run's latest progress report.
@@ -5829,6 +10361,32 @@ components:
           type: string
           format: date-time
           description: When it arrived.
+    RunResources:
+      type: object
+      description: '`GET /runs/{run}/resources`.'
+      required:
+      - run_id
+      - phases
+      - actual
+      properties:
+        actual:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResourceActual'
+          description: Every measured peak of every attempt.
+        estimate:
+          oneOf:
+          - $ref: '#/components/schemas/RunEstimate'
+            description: The estimate of the run's config, if one was made (`runs:validate`).
+          - type: 'null'
+        phases:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhaseComparison'
+          description: 'Per phase: the estimate next to the measured peak.'
+        run_id:
+          type: string
+          description: '`run_…`.'
     RunSubmission:
       type: object
       description: '`POST /projects/{prj}/runs` body.'
@@ -6469,6 +11027,84 @@ components:
         id:
           type: string
           description: '`usr_…`.'
+    ValidateIssue:
+      type: object
+      description: One finding (Doc 09 §6.5).
+      required:
+      - severity
+      - code
+      - message
+      - hint
+      properties:
+        code:
+          type: string
+          description: Guidance code, like `MRL-CAP-250`.
+        hint:
+          type: string
+          description: What to do.
+        message:
+          type: string
+          description: What was found, in plain words.
+        path:
+          type:
+          - string
+          - 'null'
+          description: JSON Pointer into the submission, like `/config/engine/optim`.
+        severity:
+          $ref: '#/components/schemas/IssueSeverity'
+          description: '`error`, `warning` or `info`.'
+    ValidateResponse:
+      type: object
+      description: '`POST /projects/{prj}/runs:validate` answer (Doc 09 §6.5).'
+      required:
+      - ok
+      - issues
+      - resolved_config
+      - estimate
+      - checked
+      properties:
+        checked:
+          type: string
+          description: 'How far the checks went: `l0` (the app''s) or `l1` (also on a machine).'
+        engine_version_id:
+          type:
+          - string
+          - 'null'
+          description: The engine version the run would use (`engine_versions.id`).
+        estimate:
+          $ref: '#/components/schemas/RunEstimate'
+          description: Memory estimate with its verdict and confidence.
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidateIssue'
+          description: 'Every finding: the app''s checks (L0), the machine''s (L1) and the preflight.'
+        ok:
+          type: boolean
+          description: 'True when no issue is an error: submitting this would queue the run.'
+        preflight:
+          oneOf:
+          - $ref: '#/components/schemas/RunPreflight'
+            description: The Guardian preflight; absent when the settings have errors.
+          - type: 'null'
+        preset:
+          type:
+          - string
+          - 'null'
+          description: The preset applied, if any.
+        resolved_config:
+          type: object
+          description: |-
+            The config the run would get (preset, settings, defaults, and any safety settings
+            the preflight applied). Submit this to get the same run.
+    Verdict:
+      type: string
+      description: The four preflight verdicts (Doc 24 §3).
+      enum:
+      - fits
+      - tight
+      - does_not_fit
+      - unknown
     Workspace:
       type: object
       description: A workspace.
@@ -6530,3 +11166,11 @@ tags:
   description: 'Checkpoints: listing, verification and deletion.'
 - name: engines
   description: Training engines, their methods and what can run where.
+- name: models
+  description: Models and immutable model versions.
+- name: datasets
+  description: 'Datasets: versions, validation, records, diffs and exports.'
+- name: rewards
+  description: 'Reward Studio: reward definitions, versions, tests and publishing.'
+- name: desktop
+  description: 'The desktop app: first run, this computer, backups and updates (Solo only).'
