@@ -497,6 +497,7 @@ pub async fn version_action(
             super::jobs::merge(&state, &models, &ctx, mv, &headers, body(&raw)?).await
         }
         "export" => super::jobs::export(&state, &models, &ctx, mv, &headers, body(&raw)?).await,
+        // <mrl:model-version-actions P32> P32 arms (promotion) go right below this line.
         _ => Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into()),
     }
 }

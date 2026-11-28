@@ -22,6 +22,11 @@ dependencies = [
     "huggingface-hub==2.4.0",
     # <mrl:deps P29> P29 dependencies go right below this line.
     "mrl-rewards",
+    # <mrl:deps P31> P31 dependencies go right below this line.
+    # <mrl:deps P32> P32 dependencies go right below this line.
+    # <mrl:deps P33> P33 dependencies go right below this line.
+    # <mrl:deps P34> P34 dependencies go right below this line.
+    # <mrl:deps P35> P35 dependencies go right below this line.
 ]
 
 [project.scripts]
@@ -49,6 +54,11 @@ materialize_dataset = "mrl_runtime.builtin.materialize_dataset:MATERIALIZE_DATAS
 push_dataset_to_hub = "mrl_runtime.builtin.materialize_dataset:PUSH_DATASET_TO_HUB"
 # <mrl:builtin-tasks P29> P29 tasks go right below this line.
 reward_preview = "mrl_runtime.builtin.reward_preview:REWARD_PREVIEW"
+# <mrl:builtin-tasks P31> P31 tasks go right below this line.
+# <mrl:builtin-tasks P32> P32 tasks go right below this line.
+# <mrl:builtin-tasks P33> P33 tasks go right below this line.
+# <mrl:builtin-tasks P34> P34 tasks go right below this line.
+# <mrl:builtin-tasks P35> P35 tasks go right below this line.
 
 [dependency-groups]
 dev = ["hypothesis==6.170.14"]

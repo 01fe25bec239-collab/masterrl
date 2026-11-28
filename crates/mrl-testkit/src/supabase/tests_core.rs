@@ -1269,6 +1269,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             Action::EnginesRead,
             None,
         ),
+        // <mrl:roles-seed P31> P31 seed data for the role table goes right below this line.
+        // <mrl:roles-seed P32> P32 seed data for the role table goes right below this line.
+        // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
+        // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
+        // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
         // <mrl:roles-routes P26> P26 role-table rows go right below this line.
         row(
             Method::GET,
@@ -1595,6 +1600,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             Action::AdminManage,
             Some(json!({"theme": "dark"})),
         ),
+        // <mrl:roles-routes P31> P31 role-table rows go right below this line.
+        // <mrl:roles-routes P32> P32 role-table rows go right below this line.
+        // <mrl:roles-routes P33> P33 role-table rows go right below this line.
+        // <mrl:roles-routes P34> P34 role-table rows go right below this line.
+        // <mrl:roles-routes P35> P35 role-table rows go right below this line.
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
     let key_for = |method: &Method, path: &str| -> &'static [(&'static str, &'static str)] {
@@ -1715,6 +1725,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("DELETE", p) if p.starts_with("/api/v1/secrets/") => &[204],
             ("GET", _) => &[200],
             _ => &[],
+            // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
+            // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
+            // <mrl:roles-expected P33> P33 expected-status arms go right below this line.
+            // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
+            // <mrl:roles-expected P35> P35 expected-status arms go right below this line.
         }
     };
     for role in Role::ALL.into_iter().filter(|r| r.is_human()) {

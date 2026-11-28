@@ -38,4 +38,7 @@ export const navRegistry: readonly NavEntry[] = [
     keywords: ['profile', 'sign in', 'sign out', 'token', 'cli'],
     load: () => import('../features/account/AccountPage'),
   },
+  // <mrl:entries P32> P32 entries go right below this line.
+  // <mrl:entries P33> P33 entries go right below this line.
+  // <mrl:entries P34> P34 entries go right below this line.
 ];

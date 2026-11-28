@@ -1,0 +1,21 @@
+import type { ComponentType } from 'react';
+
+/** A page without its own nav entry, like a detail page. */
+export interface PageRoute {
+  /** Route path with params, e.g. `/machines/$machineId` (read them with `useParams({ strict: false })`). */
+  path: `/${string}`;
+  /** The page, code-split. */
+  load: () => Promise<{ default: ComponentType }>;
+}
+
+/**
+ * One entry per page (append-only, README §3.3). Example:
+ *   { path: '/machines/$machineId', load: () => import('../features/machines/MachinePage') },
+ */
+export const pageRoutes: readonly PageRoute[] = [
+  // <mrl:entries P31> P31 entries go right below this line.
+  // <mrl:entries P32> P32 entries go right below this line.
+  // <mrl:entries P33> P33 entries go right below this line.
+  // <mrl:entries P34> P34 entries go right below this line.
+  // <mrl:entries P35> P35 entries go right below this line.
+];

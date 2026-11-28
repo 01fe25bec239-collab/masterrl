@@ -38,3 +38,8 @@ spec:
     # <mrl:job-kinds P29> P29 job kinds go right below this line.
     - kind: REWARD_PREVIEW
       sandbox: code_exec   # no network, no secrets; the reward service runs in its own nested jail
+    # <mrl:job-kinds P31> P31 job kinds go right below this line.
+    # <mrl:job-kinds P32> P32 job kinds go right below this line.
+    # <mrl:job-kinds P33> P33 job kinds go right below this line.
+    # <mrl:job-kinds P34> P34 job kinds go right below this line.
+    # <mrl:job-kinds P35> P35 job kinds go right below this line.

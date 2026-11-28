@@ -999,7 +999,10 @@ pub async fn action(
     Extension(db): Extension<Db>,
     ctx: RequestContext,
     Path(segment): Path<String>,
+    body: Option<Json<serde_json::Value>>,
 ) -> Result<Json<Run>, JobsError> {
+    // <mrl:run-actions P31> P31 actions (`:branch`, `:resume`) go right below this line.
+    let _ = &body; // P31 replaces this line with its actions, which read the body.
     let Some(run) = segment.strip_suffix(":cancel") else {
         return Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into());
     };

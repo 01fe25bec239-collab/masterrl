@@ -889,6 +889,11 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         "Another backup, restore or update check is running.",
     ),
     (code(Env, 302), "The app is reconnecting to its core."),
+    // <mrl:errors P31> rows for P31 go right below this line.
+    // <mrl:errors P32> rows for P32 go right below this line.
+    // <mrl:errors P33> rows for P33 go right below this line.
+    // <mrl:errors P34> rows for P34 go right below this line.
+    // <mrl:errors P35> rows for P35 go right below this line.
 ];
 
 /// Every code with its title: the registry plus every capability rejection.
