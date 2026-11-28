@@ -16,13 +16,13 @@ default:
 fmt: (_cargo "fmt" "--all") (_pnpm "run" "--if-present" "format") (_uv "run" "ruff" "format" ".")
 
 # Lint all code
-lint: (_cargo "clippy" "--workspace" "--all-targets" "--" "-D" "warnings") (_pnpm "run" "--if-present" "lint") (_uv "run" "ruff" "check" ".")
+lint: (_cargo "clippy" "--workspace" "--all-targets" "--" "-D" "warnings") (_pnpm "-r" "--if-present" "run" "lint") (_uv "run" "ruff" "check" ".")
 
 # Run unit tests
-test: (_cargo "test" "--workspace") (_pnpm "run" "--if-present" "test") (_uv "run" "pytest")
+test: (_cargo "test" "--workspace") (_pnpm "-r" "--if-present" "run" "test") (_uv "run" "pytest")
 
 # Run integration tests against DATABASE_URL (Rust: #[ignore]d tests, Python: -m integration)
-test-integration: (_cargo "test" "--workspace" "--" "--ignored") (_pnpm "run" "--if-present" "test:integration")
+test-integration: (_cargo "test" "--workspace" "--" "--ignored") (_pnpm "-r" "--if-present" "run" "test:integration")
     @if [ -f pyproject.toml ]; then uv run pytest -m integration || [ $? -eq 5 ]; else echo "skipped: uv not set up yet"; fi
 
 # Regenerate code: the guidance catalog, then every executable in tools/gen/

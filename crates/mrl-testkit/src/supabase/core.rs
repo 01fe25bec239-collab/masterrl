@@ -123,6 +123,12 @@ pub fn config(mode: Mode, sb: &MockSupabase) -> Config {
     c.server.listeners.internal = any;
     c.auth = sb.auth_config();
     c.database = crate::pg::test_config();
+    // Each core keeps its gateway CA in a folder of its own. The default (the user's data
+    // folder) is shared by every test core, each with its own database, so parallel tests
+    // overwrote one another's CA and a restarted core met another's (MRL-NODE-183).
+    // ponytail: small folders left in the temp dir; a TempDir owned by the core if they pile up.
+    c.gateway.secrets_dir =
+        Some(std::env::temp_dir().join(format!("mrl-test-ca-{}", uuid::Uuid::new_v4().simple())));
     c
 }
 
@@ -201,7 +207,9 @@ impl CoreServer {
 
     /// Stops the server and starts it again with `config` on the same database and secret
     /// store (a settings change, or a switch between solo and team mode).
-    pub async fn restart(self, config: Config) -> Self {
+    pub async fn restart(self, mut config: Config) -> Self {
+        // The CA folder belongs to the core, like its database.
+        config.gateway.secrets_dir = self.config.gateway.secrets_dir.clone();
         if let Err(e) = self.server.shutdown().await {
             panic!("test core did not stop cleanly: {}", e.explain());
         }
