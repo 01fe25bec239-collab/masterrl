@@ -891,6 +891,24 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     (code(Env, 302), "The app is reconnecting to its core."),
     // <mrl:errors P31> rows for P31 go right below this line.
     // <mrl:errors P32> rows for P32 go right below this line.
+    (code(Val, 320), "The evaluation suite needs a change."),
+    (
+        code(Conflict, 320),
+        "An evaluation suite with this name already exists in this project.",
+    ),
+    (
+        code(ErrorFamily::State, 320),
+        "This model version or checkpoint can't be evaluated yet.",
+    ),
+    (
+        code(ErrorFamily::State, 321),
+        "These evaluations can't be compared.",
+    ),
+    (code(Data, 320), "The evaluation's results can't be used."),
+    (
+        code(Perm, 320),
+        "The items of this sealed suite are hidden from you.",
+    ),
     // <mrl:errors P33> rows for P33 go right below this line.
     // <mrl:errors P34> rows for P34 go right below this line.
     // <mrl:errors P35> rows for P35 go right below this line.

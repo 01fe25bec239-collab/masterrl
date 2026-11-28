@@ -2513,6 +2513,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-320")),
+            ("title", Value::Str("An evaluation suite with this name already exists in this project.")),
+            ("why", Value::Str("Suite names are unique in a project, so results never mix two different suites.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add a new version to the existing suite instead."),
+                    Value::Str("Or pick another name."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-DATA-001")),
             ("title", Value::Str("Your dataset did not pass its checks.")),
             ("why", Value::Str("Some rows are empty, are missing fields, or don't match the chosen format.")),
@@ -2609,6 +2620,17 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Add the dataset version again."),
                     Value::Str("If this keeps happening, check the storage settings and free space on the machine that ran the job."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-320")),
+            ("title", Value::Str("The evaluation's results can't be used.")),
+            ("why", Value::Str("The saved results don't match the suite, or the file changed after it was saved. A task, metric or number may be missing, or an item listed twice.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the evaluation again."),
+                    Value::Str("If it fails again, open the run's logs and report the problem with the evaluation engine."),
                 ])),
             ])),
         ]),
@@ -3728,6 +3750,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-PERM-320")),
+            ("title", Value::Str("The items of this sealed suite are hidden from you.")),
+            ("why", Value::Str("A sealed suite shows only its scores, so its test items don't leak into training data. People who can approve promotions can see the items.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Use the suite's scores and intervals; they are shown to everyone in the project."),
+                    Value::Str("Ask a maintainer if you need to look at individual items."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-QUOTA-001")),
             ("title", Value::Str("Your team reached its limit on jobs or GPUs.")),
             ("why", Value::Str("Your org limits how many jobs and GPUs a project can use at once.")),
@@ -4193,6 +4226,28 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-STATE-320")),
+            ("title", Value::Str("This model version or checkpoint can't be evaluated yet.")),
+            ("why", Value::Str("Only ready model versions and saved checkpoints can be evaluated, on ready datasets. Something is still importing, failed, or was removed.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait until the model version or dataset is ready, then try again."),
+                    Value::Str("Pick a saved checkpoint from the run's Checkpoints tab."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-321")),
+            ("title", Value::Str("These evaluations can't be compared.")),
+            ("why", Value::Str("Items pair up only between evaluations of the same suite version, and both need their results first.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait until both evaluations have results."),
+                    Value::Str("Compare evaluations that ran the same suite version, or run the baseline again on that version."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-STORE-001")),
             ("title", Value::Str("The app refused a storage path.")),
             ("why", Value::Str("The path points outside your workspace's storage area, or it has a part the app doesn't allow, like `..`.")),
@@ -4601,6 +4656,18 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Fix the test case named in the details."),
                     Value::Str("See the reward docs for the test case format."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-320")),
+            ("title", Value::Str("The evaluation suite needs a change.")),
+            ("why", Value::Str("A task, metric, dataset or setting in the suite can't be used as written. Every problem is listed with the field it is in.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("Use ready eval.v1 dataset versions of this project for every task."),
+                    Value::Str("Pick metrics the task's kind offers; the message lists them."),
                 ])),
             ])),
         ]),

@@ -58,6 +58,7 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
             )),
             // <mrl:launch-contributors P31> P31 launch contributors go right below this line.
             // <mrl:launch-contributors P32> P32 launch contributors go right below this line.
+            Arc::new(crate::modules::evals::launch::EvalInputs::new(db.clone())),
             // <mrl:launch-contributors P33> P33 launch contributors go right below this line.
             // <mrl:launch-contributors P34> P34 launch contributors go right below this line.
             // <mrl:launch-contributors P35> P35 launch contributors go right below this line.

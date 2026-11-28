@@ -2465,6 +2465,17 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CONFLICT-320",
+      "title": "An evaluation suite with this name already exists in this project.",
+      "why": "Suite names are unique in a project, so results never mix two different suites.",
+      "what_to_do": {
+        "steps": [
+          "Add a new version to the existing suite instead.",
+          "Or pick another name."
+        ]
+      }
+    },
+    {
       "code": "MRL-DATA-001",
       "title": "Your dataset did not pass its checks.",
       "why": "Some rows are empty, are missing fields, or don't match the chosen format.",
@@ -2561,6 +2572,17 @@ export const catalog = deepFreeze({
         "steps": [
           "Add the dataset version again.",
           "If this keeps happening, check the storage settings and free space on the machine that ran the job."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-320",
+      "title": "The evaluation's results can't be used.",
+      "why": "The saved results don't match the suite, or the file changed after it was saved. A task, metric or number may be missing, or an item listed twice.",
+      "what_to_do": {
+        "steps": [
+          "Run the evaluation again.",
+          "If it fails again, open the run's logs and report the problem with the evaluation engine."
         ]
       }
     },
@@ -3680,6 +3702,17 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-PERM-320",
+      "title": "The items of this sealed suite are hidden from you.",
+      "why": "A sealed suite shows only its scores, so its test items don't leak into training data. People who can approve promotions can see the items.",
+      "what_to_do": {
+        "steps": [
+          "Use the suite's scores and intervals; they are shown to everyone in the project.",
+          "Ask a maintainer if you need to look at individual items."
+        ]
+      }
+    },
+    {
       "code": "MRL-QUOTA-001",
       "title": "Your team reached its limit on jobs or GPUs.",
       "why": "Your org limits how many jobs and GPUs a project can use at once.",
@@ -4145,6 +4178,28 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-STATE-320",
+      "title": "This model version or checkpoint can't be evaluated yet.",
+      "why": "Only ready model versions and saved checkpoints can be evaluated, on ready datasets. Something is still importing, failed, or was removed.",
+      "what_to_do": {
+        "steps": [
+          "Wait until the model version or dataset is ready, then try again.",
+          "Pick a saved checkpoint from the run's Checkpoints tab."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-321",
+      "title": "These evaluations can't be compared.",
+      "why": "Items pair up only between evaluations of the same suite version, and both need their results first.",
+      "what_to_do": {
+        "steps": [
+          "Wait until both evaluations have results.",
+          "Compare evaluations that ran the same suite version, or run the baseline again on that version."
+        ]
+      }
+    },
+    {
       "code": "MRL-STORE-001",
       "title": "The app refused a storage path.",
       "why": "The path points outside your workspace's storage area, or it has a part the app doesn't allow, like `..`.",
@@ -4553,6 +4608,18 @@ export const catalog = deepFreeze({
         "steps": [
           "Fix the test case named in the details.",
           "See the reward docs for the test case format."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-320",
+      "title": "The evaluation suite needs a change.",
+      "why": "A task, metric, dataset or setting in the suite can't be used as written. Every problem is listed with the field it is in.",
+      "what_to_do": {
+        "steps": [
+          "Fix each field the message names.",
+          "Use ready eval.v1 dataset versions of this project for every task.",
+          "Pick metrics the task's kind offers; the message lists them."
         ]
       }
     },

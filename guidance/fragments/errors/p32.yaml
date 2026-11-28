@@ -1,0 +1,50 @@
+# P32 Evaluation Lab: suites, evaluations, results, benchmarks and promotion.
+errors:
+  - code: MRL-VAL-320
+    title: The evaluation suite needs a change.
+    why: A task, metric, dataset or setting in the suite can't be used as written. Every problem is listed with the field it is in.
+    what_to_do:
+      steps:
+        - Fix each field the message names.
+        - Use ready eval.v1 dataset versions of this project for every task.
+        - Pick metrics the task's kind offers; the message lists them.
+
+  - code: MRL-CONFLICT-320
+    title: An evaluation suite with this name already exists in this project.
+    why: Suite names are unique in a project, so results never mix two different suites.
+    what_to_do:
+      steps:
+        - Add a new version to the existing suite instead.
+        - Or pick another name.
+
+  - code: MRL-STATE-320
+    title: This model version or checkpoint can't be evaluated yet.
+    why: Only ready model versions and saved checkpoints can be evaluated, on ready datasets. Something is still importing, failed, or was removed.
+    what_to_do:
+      steps:
+        - Wait until the model version or dataset is ready, then try again.
+        - Pick a saved checkpoint from the run's Checkpoints tab.
+
+  - code: MRL-STATE-321
+    title: These evaluations can't be compared.
+    why: Items pair up only between evaluations of the same suite version, and both need their results first.
+    what_to_do:
+      steps:
+        - Wait until both evaluations have results.
+        - Compare evaluations that ran the same suite version, or run the baseline again on that version.
+
+  - code: MRL-DATA-320
+    title: The evaluation's results can't be used.
+    why: The saved results don't match the suite, or the file changed after it was saved. A task, metric or number may be missing, or an item listed twice.
+    what_to_do:
+      steps:
+        - Run the evaluation again.
+        - If it fails again, open the run's logs and report the problem with the evaluation engine.
+
+  - code: MRL-PERM-320
+    title: The items of this sealed suite are hidden from you.
+    why: A sealed suite shows only its scores, so its test items don't leak into training data. People who can approve promotions can see the items.
+    what_to_do:
+      steps:
+        - Use the suite's scores and intervals; they are shown to everyone in the project.
+        - Ask a maintainer if you need to look at individual items.

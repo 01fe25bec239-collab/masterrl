@@ -929,6 +929,53 @@ async fn every_route_answers_by_role_in_team_mode() {
         .await;
     // <mrl:roles-seed P31> P31 seed data for the role table goes right below this line.
     // <mrl:roles-seed P32> P32 seed data for the role table goes right below this line.
+    // P32 routes: a READY eval.v1 dataset version, a suite on it (made by the seeder) and one
+    // evaluation of the P26 model version (its run is rejected; the evaluation still exists).
+    let p32_dsv = mrl_domain::ids::DatasetVersionId::new();
+    {
+        let (o, p, d, v) = (
+            org.as_uuid(),
+            prj.as_uuid(),
+            uuid::Uuid::now_v7(),
+            p32_dsv.as_uuid(),
+        );
+        core.db
+            .seed(&format!(
+                "INSERT INTO datasets (id, org_id, project_id, name, eval_set, created_by)
+                 VALUES ('{d}', '{o}', '{p}', 'rbac-eval', true, 'seed');
+                 INSERT INTO dataset_versions (id, org_id, dataset_id, seq, schema_id, state,
+                   source_kind, content_sha256, ready_at, created_by)
+                 VALUES ('{v}', '{o}', '{d}', 1, 'eval.v1', 'READY', 'upload',
+                   decode(repeat('22', 32), 'hex'), now(), 'seed');"
+            ))
+            .await;
+    }
+    let p32_spec = json!({"tasks": [{"id": "t", "provider": "custom",
+        "dataset_version_id": p32_dsv.to_string(), "metrics": [{"name": "exact_match"}]}]});
+    let p32_suite = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{prj}/eval-suites"),
+            &Auth::Bearer(seed_jwt.clone()),
+            Some(json!({"name": "rbac-seed", "spec": p32_spec})),
+        )
+        .await;
+    assert_eq!(p32_suite.status, 201, "{}", p32_suite.text());
+    let p32_suite = p32_suite.json();
+    let p32_evs = p32_suite["id"].as_str().unwrap().to_owned();
+    let p32_evsv = p32_suite["versions"][0]["id"].as_str().unwrap().to_owned();
+    let p32_start = json!({"suite_version_id": p32_evsv, "model_version_id": p26_mv.to_string(),
+        "use_gpu": false});
+    let p32_eval = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{prj}/evaluations"),
+            &Auth::Bearer(seed_jwt.clone()),
+            Some(p32_start.clone()),
+        )
+        .await;
+    assert_eq!(p32_eval.status, 201, "{}", p32_eval.text());
+    let p32_evr = p32_eval.json()["id"].as_str().unwrap().to_owned();
     // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
@@ -1602,6 +1649,69 @@ async fn every_route_answers_by_role_in_team_mode() {
         ),
         // <mrl:roles-routes P31> P31 role-table rows go right below this line.
         // <mrl:roles-routes P32> P32 role-table rows go right below this line.
+        // P32 routes: the first allowed role makes the suite, later ones meet its name (409);
+        // the same spec answers the existing version (200). Each start makes an evaluation
+        // (201); comparing an evaluation with itself is 422.
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/eval-suites"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/eval-suites"),
+            Action::EvaluationsRun,
+            Some(json!({"name": "rbac-new", "spec": p32_spec})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/eval-suites/{p32_evs}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/eval-suites/{p32_evs}/versions"),
+            Action::EvaluationsRun,
+            Some(json!({"spec": p32_spec})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/eval-suite-versions/{p32_evsv}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/evaluations"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/evaluations"),
+            Action::EvaluationsRun,
+            Some(p32_start.clone()),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/evaluations/{p32_evr}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/evaluations/{p32_evr}/samples"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/evaluations:compare".into(),
+            Action::EvaluationsRead,
+            Some(json!({"candidate_evaluation_id": p32_evr, "baseline_evaluation_id": p32_evr})),
+        ),
         // <mrl:roles-routes P33> P33 role-table rows go right below this line.
         // <mrl:roles-routes P34> P34 role-table rows go right below this line.
         // <mrl:roles-routes P35> P35 role-table rows go right below this line.
@@ -1699,6 +1809,10 @@ async fn every_route_answers_by_role_in_team_mode() {
             (_, p) if p.starts_with("/api/v1/sync/") => &[409],
             // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
             // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
+            ("POST", p) if p.ends_with("/eval-suites") => &[201, 409],
+            ("POST", p) if p.starts_with("/api/v1/eval-suites/") => &[200, 201],
+            ("POST", p) if p.ends_with("/evaluations") => &[201],
+            ("POST", "/api/v1/evaluations:compare") => &[422],
             // <mrl:roles-expected P33> P33 expected-status arms go right below this line.
             // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
             // <mrl:roles-expected P35> P35 expected-status arms go right below this line.

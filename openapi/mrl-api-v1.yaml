@@ -1266,6 +1266,203 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/eval-suite-versions/{evsv}:
+    get:
+      tags:
+      - evaluations
+      operationId: get_eval_suite_version
+      parameters:
+      - name: evsv
+        in: path
+        description: Suite version id, `evsv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalSuiteVersion'
+        '404':
+          description: No such version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/eval-suites/{evs}:
+    get:
+      tags:
+      - evaluations
+      operationId: get_eval_suite
+      parameters:
+      - name: evs
+        in: path
+        description: Suite id, `evs_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The suite with its versions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalSuite'
+        '404':
+          description: No such suite.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/eval-suites/{evs}/versions:
+    post:
+      tags:
+      - evaluations
+      operationId: create_eval_suite_version
+      parameters:
+      - name: evs
+        in: path
+        description: Suite id, `evs_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvalSuiteVersionCreateRequest'
+        required: true
+      responses:
+        '200':
+          description: A version with the same spec exists; that version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalSuiteVersion'
+        '201':
+          description: A new version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalSuiteVersion'
+        '404':
+          description: No such suite.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The spec needs a change (MRL-VAL-320).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/evaluations/{evr}:
+    get:
+      tags:
+      - evaluations
+      operationId: get_evaluation
+      parameters:
+      - name: evr
+        in: path
+        description: Evaluation id, `evr_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The evaluation with its results.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evaluation'
+        '404':
+          description: No such evaluation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/evaluations/{evr}/samples:
+    get:
+      tags:
+      - evaluations
+      operationId: list_evaluation_samples
+      parameters:
+      - name: evr
+        in: path
+        description: Evaluation id, `evr_…`.
+        required: true
+        schema:
+          type: string
+      - name: task
+        in: query
+        description: Only this task.
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Per-item results, by task and position.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_EvaluationSample'
+        '403':
+          description: The suite is sealed (MRL-PERM-320).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such evaluation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/evaluations:compare:
+    post:
+      tags:
+      - evaluations
+      operationId: compare_evaluations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluationCompareRequest'
+        required: true
+      responses:
+        '200':
+          description: Paired change per task and metric, with 95% bootstrap intervals.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluationComparison'
+        '404':
+          description: No such evaluation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Different suite versions, or not READY (MRL-STATE-321).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/experiments/{exp}:
     get:
       tags:
@@ -2122,6 +2319,187 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '422':
           description: A field needs a change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/eval-suites:
+    get:
+      tags:
+      - evaluations
+      operationId: list_eval_suites
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's suites, by name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_EvalSuite'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - evaluations
+      operationId: create_eval_suite
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvalSuiteCreateRequest'
+        required: true
+      responses:
+        '201':
+          description: The suite with its first version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalSuite'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The name is taken (MRL-CONFLICT-320).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The spec needs a change (MRL-VAL-320).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/evaluations:
+    get:
+      tags:
+      - evaluations
+      operationId: list_evaluations
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: suite
+        in: query
+        description: Only this suite (`evs_…`).
+        required: false
+        schema:
+          type: string
+      - name: model_version
+        in: query
+        description: Only this model version (`mv_…`).
+        required: false
+        schema:
+          type: string
+      - name: checkpoint
+        in: query
+        description: Only this checkpoint (`ckpt_…`).
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's evaluations, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_Evaluation'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - evaluations
+      summary: |-
+        `POST /projects/{prj}/evaluations`: builds an EVAL run submission and hands it to the run
+        submit (same checks, idempotency and audit); the evaluation is saved with the run.
+      operationId: start_evaluation
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        description: A new random value per evaluation; a retry with the same key returns the same evaluation. Without one, every request starts a new evaluation.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluationCreateRequest'
+        required: true
+      responses:
+        '201':
+          description: The evaluation, with its run QUEUED (or REJECTED with the reasons).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evaluation'
+        '404':
+          description: No such project, suite version, model version or checkpoint.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The request needs a change.
           content:
             application/json:
               schema:
@@ -6160,6 +6538,627 @@ components:
           type: number
           format: double
           description: Low end.
+    EvalContamination:
+      type: object
+      description: Training data that overlaps a suite's data.
+      required:
+      - training_dataset_version_id
+      - eval_dataset_version_id
+      - overlap_ratio
+      properties:
+        eval_dataset_version_id:
+          type: string
+          description: The suite's dataset version, `dsv_…`.
+        overlap_ratio:
+          type: number
+          format: double
+          description: Share of the suite's items that also appear in the training data (0–1).
+        training_dataset_version_id:
+          type: string
+          description: The training dataset version, `dsv_…`.
+    EvalGeneration:
+      type: object
+      description: Generation settings. Deterministic by default (greedy, seed 0).
+      properties:
+        max_new_tokens:
+          type: integer
+          format: int32
+          description: Longest answer, in tokens (1–4096).
+          default: 64
+          minimum: 0
+        seed:
+          type: integer
+          format: int64
+          description: Random seed for sampling and resampling.
+          default: 0
+          minimum: 0
+        temperature:
+          type: number
+          format: double
+          description: 0 is greedy (0–2).
+          default: 0.0
+        use_chat_template:
+          type: boolean
+          description: Wrap text inputs as a user message when the model has a chat template.
+          default: true
+      additionalProperties: false
+    EvalLimits:
+      type: object
+      description: Size limits.
+      properties:
+        batch_size:
+          type: integer
+          format: int32
+          description: Items per batch (1–256).
+          default: 8
+          minimum: 0
+        checkpoint_every:
+          type: integer
+          format: int32
+          description: Save progress after this many items (1–100000), so a stopped run continues.
+          default: 200
+          minimum: 0
+        max_samples:
+          type: integer
+          format: int32
+          description: Most items per task unless the task says fewer.
+          default: 500
+          minimum: 0
+      additionalProperties: false
+    EvalMetricSpec:
+      type: object
+      description: One metric of a task.
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          description: A built-in metric, like `exact_match`.
+        params:
+          type: object
+          description: Its options (see the metric list).
+      additionalProperties: false
+    EvalSuite:
+      type: object
+      description: A suite.
+      required:
+      - id
+      - project_id
+      - name
+      - description
+      - sealed
+      - reuse_count
+      - versions
+      - contamination
+      - created_by
+      - created_at
+      properties:
+        contamination:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvalContamination'
+          description: This project's training data that overlaps the latest version's datasets.
+        created_at:
+          type: string
+          format: date-time
+          description: Created.
+        created_by:
+          type: string
+          description: Creator.
+        description:
+          type: string
+          description: Description.
+        id:
+          type: string
+          description: '`evs_…`.'
+        name:
+          type: string
+          description: Name.
+        project_id:
+          type: string
+          description: '`prj_…`.'
+        reuse_count:
+          type: integer
+          format: int64
+          description: Promotion decisions that used its results; many uses risk tuning to the test set.
+        sealed:
+          type: boolean
+          description: Aggregates only.
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvalSuiteVersion'
+          description: Versions, newest first.
+    EvalSuiteCreateRequest:
+      type: object
+      description: '`POST /projects/{prj}/eval-suites`.'
+      required:
+      - name
+      - spec
+      properties:
+        description:
+          type: string
+          description: What it measures.
+        name:
+          type: string
+          description: 'Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1–100).'
+        sealed:
+          type: boolean
+          description: Show aggregates only; per-sample results need the right to approve promotions.
+        spec:
+          $ref: '#/components/schemas/EvalSuiteSpec'
+          description: The first version's spec.
+      additionalProperties: false
+    EvalSuiteSpec:
+      type: object
+      description: A suite spec, as stored on a suite version (defaults filled in).
+      required:
+      - tasks
+      properties:
+        generation:
+          $ref: '#/components/schemas/EvalGeneration'
+          description: Generation settings.
+        limits:
+          $ref: '#/components/schemas/EvalLimits'
+          description: Size limits.
+        min_paired:
+          type: integer
+          format: int32
+          description: Fewest paired items for a comparison to call a difference better or worse.
+          minimum: 0
+        schema_version:
+          type: string
+          description: '`eval-suite/v1`.'
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvalTaskSpec'
+          description: 1 or more tasks.
+      additionalProperties: false
+    EvalSuiteVersion:
+      type: object
+      description: A suite version.
+      required:
+      - id
+      - suite_id
+      - seq
+      - spec
+      - spec_sha256
+      - dataset_version_ids
+      - created_by
+      - created_at
+      properties:
+        created_at:
+          type: string
+          format: date-time
+          description: Created.
+        created_by:
+          type: string
+          description: Creator.
+        dataset_version_ids:
+          type: array
+          items:
+            type: string
+          description: '`dsv_…`, in staging order.'
+        id:
+          type: string
+          description: '`evsv_…`.'
+        seq:
+          type: integer
+          format: int32
+          description: 1, 2, …
+        spec:
+          type: object
+          description: The spec.
+        spec_sha256:
+          type: string
+          description: Its content hash.
+        suite_id:
+          type: string
+          description: '`evs_…`.'
+    EvalSuiteVersionCreateRequest:
+      type: object
+      description: '`POST /eval-suites/{evs}/versions`.'
+      required:
+      - spec
+      properties:
+        spec:
+          $ref: '#/components/schemas/EvalSuiteSpec'
+          description: The spec.
+      additionalProperties: false
+    EvalTaskOutput:
+      type: string
+      description: How an `lmeval` task asks the model.
+      enum:
+      - multiple_choice
+      - generate_until
+    EvalTaskProvider:
+      type: string
+      description: Who runs a task.
+      enum:
+      - custom
+      - lmeval
+    EvalTaskSpec:
+      type: object
+      description: One task.
+      required:
+      - id
+      - provider
+      - dataset_version_id
+      - metrics
+      properties:
+        dataset_version_id:
+          type: string
+          description: The `eval.v1` dataset version, `dsv_…`.
+        id:
+          type: string
+          description: 'Unique in the suite: lowercase letters, digits, `.`, `_`, `-` (1–64).'
+        max_samples:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: At most this many items (the first ones, in the dataset's order).
+          minimum: 0
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvalMetricSpec'
+          description: 1–8 metrics.
+        output:
+          oneOf:
+          - $ref: '#/components/schemas/EvalTaskOutput'
+            description: '`lmeval` only: `multiple_choice` or `generate_until`.'
+          - type: 'null'
+        primary_metric:
+          type:
+          - string
+          - 'null'
+          description: The metric that decides comparisons; the first metric when absent.
+        provider:
+          $ref: '#/components/schemas/EvalTaskProvider'
+          description: '`custom` or `lmeval`.'
+      additionalProperties: false
+    EvalVerdict:
+      type: string
+      description: better, worse or inconclusive.
+      enum:
+      - better
+      - worse
+      - inconclusive
+    Evaluation:
+      type: object
+      description: An evaluation.
+      required:
+      - id
+      - project_id
+      - run_id
+      - job_id
+      - job_state
+      - suite_id
+      - suite_version_id
+      - suite_name
+      - suite_seq
+      - subject
+      - state
+      - warnings
+      - results
+      - sealed
+      - created_by
+      - created_at
+      properties:
+        baseline_evaluation_id:
+          type:
+          - string
+          - 'null'
+          description: '`evr_…` to compare with.'
+        created_at:
+          type: string
+          format: date-time
+          description: Created.
+        created_by:
+          type: string
+          description: Creator.
+        finished_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Finished.
+        id:
+          type: string
+          description: '`evr_…`.'
+        job_id:
+          type: string
+          description: Its job, `job_…`.
+        job_state:
+          type: string
+          description: The job's state (QUEUED, RUNNING, …).
+        project_id:
+          type: string
+          description: '`prj_…`.'
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvaluationResult'
+          description: Aggregates with 95% intervals (READY only).
+        run_id:
+          type: string
+          description: The EVAL run, `run_…`.
+        sealed:
+          type: boolean
+          description: Aggregates only (sealed suite).
+        state:
+          type: string
+          description: PENDING, READY or FAILED.
+        state_reason:
+          type:
+          - object
+          - 'null'
+          description: 'Why it failed: `{code?, message}`.'
+        subject:
+          $ref: '#/components/schemas/EvaluationSubject'
+          description: What was evaluated.
+        suite_id:
+          type: string
+          description: '`evs_…`.'
+        suite_name:
+          type: string
+          description: The suite's name.
+        suite_seq:
+          type: integer
+          format: int32
+          description: The version's seq.
+        suite_version_id:
+          type: string
+          description: '`evsv_…`.'
+        warnings:
+          type: array
+          items:
+            type: object
+          description: Plain warnings, like `contaminated_eval` (training data overlaps the suite's data).
+    EvaluationCompareRequest:
+      type: object
+      description: '`POST /evaluations:compare`.'
+      required:
+      - candidate_evaluation_id
+      - baseline_evaluation_id
+      properties:
+        baseline_evaluation_id:
+          type: string
+          description: The baseline, `evr_…` (same suite version).
+        candidate_evaluation_id:
+          type: string
+          description: The candidate, `evr_…`.
+      additionalProperties: false
+    EvaluationCompareRow:
+      type: object
+      description: One metric's paired comparison.
+      required:
+      - task
+      - metric
+      - primary
+      - higher_is_better
+      - n_paired
+      - unpaired_candidate
+      - unpaired_baseline
+      - candidate
+      - baseline
+      - delta
+      - delta_ci_lo
+      - delta_ci_hi
+      - verdict
+      - reason
+      properties:
+        baseline:
+          type: number
+          format: double
+          description: Baseline mean over paired items.
+        candidate:
+          type: number
+          format: double
+          description: Candidate mean over paired items.
+        delta:
+          type: number
+          format: double
+          description: Mean change (candidate − baseline).
+        delta_ci_hi:
+          type: number
+          format: double
+          description: High end.
+        delta_ci_lo:
+          type: number
+          format: double
+          description: 95% bootstrap interval of the change, low end.
+        higher_is_better:
+          type: boolean
+          description: Higher is better.
+        metric:
+          type: string
+          description: Metric.
+        n_paired:
+          type: integer
+          description: Items in both.
+          minimum: 0
+        primary:
+          type: boolean
+          description: The task's primary metric.
+        reason:
+          type: string
+          description: Why, in plain words.
+        task:
+          type: string
+          description: Task.
+        unpaired_baseline:
+          type: integer
+          description: Items only the baseline has.
+          minimum: 0
+        unpaired_candidate:
+          type: integer
+          description: Items only the candidate has.
+          minimum: 0
+        verdict:
+          $ref: '#/components/schemas/EvalVerdict'
+          description: better, worse or inconclusive.
+    EvaluationComparison:
+      type: object
+      description: A paired comparison.
+      required:
+      - candidate_evaluation_id
+      - baseline_evaluation_id
+      - suite_version_id
+      - rows
+      properties:
+        baseline_evaluation_id:
+          type: string
+          description: '`evr_…`.'
+        candidate_evaluation_id:
+          type: string
+          description: '`evr_…`.'
+        caution:
+          type:
+          - string
+          - 'null'
+          description: '`multiple_comparisons` when more than 5 metrics are compared (no correction applied).'
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvaluationCompareRow'
+          description: Per task and metric.
+        suite_version_id:
+          type: string
+          description: '`evsv_…`.'
+    EvaluationCreateRequest:
+      type: object
+      description: '`POST /projects/{prj}/evaluations` (send `Idempotency-Key` to make retries safe).'
+      required:
+      - suite_version_id
+      properties:
+        baseline_evaluation_id:
+          type:
+          - string
+          - 'null'
+          description: An earlier evaluation of the same suite version to compare with (`evr_…`).
+        checkpoint_id:
+          type:
+          - string
+          - 'null'
+          description: A COMMITTED checkpoint of a run in this project (`ckpt_…`).
+        model_version_id:
+          type:
+          - string
+          - 'null'
+          description: The model version to evaluate (`mv_…`); give this or `checkpoint_id`.
+        name:
+          type:
+          - string
+          - 'null'
+          description: The run's name; a default names the suite.
+        priority:
+          type: integer
+          format: int32
+          description: Higher runs first, −1000 to 1000.
+        suite_version_id:
+          type: string
+          description: '`evsv_…`.'
+        use_gpu:
+          type: boolean
+          description: Run on one GPU (default) or on CPU only.
+      additionalProperties: false
+    EvaluationResult:
+      type: object
+      description: One aggregate result.
+      required:
+      - task
+      - metric
+      - value
+      - ci_lo
+      - ci_hi
+      - n
+      - primary
+      - higher_is_better
+      properties:
+        ci_hi:
+          type: number
+          format: double
+          description: 95% bootstrap interval, high end.
+        ci_lo:
+          type: number
+          format: double
+          description: 95% bootstrap interval, low end.
+        higher_is_better:
+          type: boolean
+          description: Higher is better (false for losses).
+        metric:
+          type: string
+          description: Metric.
+        n:
+          type: integer
+          format: int32
+          description: Items scored.
+        primary:
+          type: boolean
+          description: The task's primary metric.
+        task:
+          type: string
+          description: Task id.
+        value:
+          type: number
+          format: double
+          description: Mean over items.
+    EvaluationSample:
+      type: object
+      description: One item's result.
+      required:
+      - task
+      - sample_id
+      - position
+      - input
+      - prediction
+      - scores
+      properties:
+        input:
+          type: string
+          description: Input.
+        position:
+          type: integer
+          format: int32
+          description: Position in the task.
+        prediction:
+          type: string
+          description: The model's answer or chosen option.
+        reference:
+          type:
+          - string
+          - 'null'
+          description: Reference.
+        sample_id:
+          type: string
+          description: Item id.
+        scores:
+          type: object
+          description: '`{metric: value}`.'
+        task:
+          type: string
+          description: Task id.
+    EvaluationSubject:
+      type: object
+      description: What was evaluated.
+      required:
+      - kind
+      - model_version_id
+      properties:
+        checkpoint_id:
+          type:
+          - string
+          - 'null'
+          description: '`ckpt_…`.'
+        kind:
+          type: string
+          description: '`model_version` or `checkpoint`.'
+        model_version_id:
+          type: string
+          description: '`mv_…` (the checkpoint''s base for checkpoints).'
     Experiment:
       type: object
       description: An experiment, as the API shows it.
@@ -7950,6 +8949,225 @@ components:
                 - object
                 - 'null'
                 description: The transform that made it.
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_EvalSuite:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A suite.
+            required:
+            - id
+            - project_id
+            - name
+            - description
+            - sealed
+            - reuse_count
+            - versions
+            - contamination
+            - created_by
+            - created_at
+            properties:
+              contamination:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalContamination'
+                description: This project's training data that overlaps the latest version's datasets.
+              created_at:
+                type: string
+                format: date-time
+                description: Created.
+              created_by:
+                type: string
+                description: Creator.
+              description:
+                type: string
+                description: Description.
+              id:
+                type: string
+                description: '`evs_…`.'
+              name:
+                type: string
+                description: Name.
+              project_id:
+                type: string
+                description: '`prj_…`.'
+              reuse_count:
+                type: integer
+                format: int64
+                description: Promotion decisions that used its results; many uses risk tuning to the test set.
+              sealed:
+                type: boolean
+                description: Aggregates only.
+              versions:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalSuiteVersion'
+                description: Versions, newest first.
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_Evaluation:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: An evaluation.
+            required:
+            - id
+            - project_id
+            - run_id
+            - job_id
+            - job_state
+            - suite_id
+            - suite_version_id
+            - suite_name
+            - suite_seq
+            - subject
+            - state
+            - warnings
+            - results
+            - sealed
+            - created_by
+            - created_at
+            properties:
+              baseline_evaluation_id:
+                type:
+                - string
+                - 'null'
+                description: '`evr_…` to compare with.'
+              created_at:
+                type: string
+                format: date-time
+                description: Created.
+              created_by:
+                type: string
+                description: Creator.
+              finished_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+                description: Finished.
+              id:
+                type: string
+                description: '`evr_…`.'
+              job_id:
+                type: string
+                description: Its job, `job_…`.
+              job_state:
+                type: string
+                description: The job's state (QUEUED, RUNNING, …).
+              project_id:
+                type: string
+                description: '`prj_…`.'
+              results:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvaluationResult'
+                description: Aggregates with 95% intervals (READY only).
+              run_id:
+                type: string
+                description: The EVAL run, `run_…`.
+              sealed:
+                type: boolean
+                description: Aggregates only (sealed suite).
+              state:
+                type: string
+                description: PENDING, READY or FAILED.
+              state_reason:
+                type:
+                - object
+                - 'null'
+                description: 'Why it failed: `{code?, message}`.'
+              subject:
+                $ref: '#/components/schemas/EvaluationSubject'
+                description: What was evaluated.
+              suite_id:
+                type: string
+                description: '`evs_…`.'
+              suite_name:
+                type: string
+                description: The suite's name.
+              suite_seq:
+                type: integer
+                format: int32
+                description: The version's seq.
+              suite_version_id:
+                type: string
+                description: '`evsv_…`.'
+              warnings:
+                type: array
+                items:
+                  type: object
+                description: Plain warnings, like `contaminated_eval` (training data overlaps the suite's data).
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_EvaluationSample:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: One item's result.
+            required:
+            - task
+            - sample_id
+            - position
+            - input
+            - prediction
+            - scores
+            properties:
+              input:
+                type: string
+                description: Input.
+              position:
+                type: integer
+                format: int32
+                description: Position in the task.
+              prediction:
+                type: string
+                description: The model's answer or chosen option.
+              reference:
+                type:
+                - string
+                - 'null'
+                description: Reference.
+              sample_id:
+                type: string
+                description: Item id.
+              scores:
+                type: object
+                description: '`{metric: value}`.'
+              task:
+                type: string
+                description: Task id.
           description: The items on this page.
         next_cursor:
           type:
@@ -11174,3 +12392,5 @@ tags:
   description: 'Reward Studio: reward definitions, versions, tests and publishing.'
 - name: desktop
   description: 'The desktop app: first run, this computer, backups and updates (Solo only).'
+- name: evaluations
+  description: 'Evaluation Lab: suites, evaluations and results.'
