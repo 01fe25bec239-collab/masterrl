@@ -403,4 +403,104 @@ mod tests {
         db.pool().close().await;
         bundle.stop().await.unwrap_or_else(|e| panic!("{e}"));
     }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL programs"]
+    async fn a_restore_killed_anywhere_opens_the_old_or_the_restored_data() {
+        use crate::pgbundle::{BundleOptions, FileSecretStore, PgBinaries, PgBundle};
+        let configured = std::env::var_os("MRL_TEST_PG_BIN").map(PathBuf::from);
+        let bins = PgBinaries::locate(configured.as_deref())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let opts = |d: &std::path::Path| BundleOptions {
+            data_dir: d.join("data"),
+            binaries: bins.clone(),
+            previous: None,
+            backups_keep: 1000,
+            secrets: Arc::new(FileSecretStore::new(d.join("secrets"))),
+        };
+        let read = |db: crate::db::Db| async move {
+            sqlx::query_scalar::<_, String>("SELECT v FROM notes")
+                .fetch_one(db.pool())
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        let mut seen = std::collections::BTreeMap::<String, u32>::new();
+        let mut finished_runs = 0;
+        for step in 0..120u64 {
+            let bundle = PgBundle::start(opts(dir.path()))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            let b = bundle.backups();
+            let db = crate::db::Db::connect_lazy(
+                &crate::config::DatabaseConfig::default(),
+                bundle.connect_options(),
+            );
+            sqlx::raw_sql("DROP TABLE IF EXISTS notes; CREATE TABLE notes (v text); INSERT INTO notes VALUES ('backup');")
+                .execute(db.pool()).await.unwrap_or_else(|e| panic!("{e}"));
+            let chosen = b.create("manual").await.unwrap_or_else(|e| panic!("{e}"));
+            sqlx::raw_sql("UPDATE notes SET v = 'current'")
+                .execute(db.pool())
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            db.pool().close().await;
+            let safeties_before = b
+                .list()
+                .unwrap_or_default()
+                .iter()
+                .filter(|f| file_name(f).contains("before-restore"))
+                .count();
+            let name = file_name(&chosen);
+            let b2 = b.clone();
+            let task = tokio::spawn(async move { restore_named(&b2, &name).await });
+            tokio::time::sleep(std::time::Duration::from_millis(step * 4)).await;
+            let done = task.is_finished();
+            task.abort();
+            // The core dies here (pg_restore is killed with it); PostgreSQL stops fast, ending
+            // whatever it was doing.
+            bundle.stop().await.unwrap_or_else(|e| panic!("{e}"));
+            let bundle = PgBundle::start(opts(dir.path()))
+                .await
+                .unwrap_or_else(|e| panic!("restart after step {step}: {e}"));
+            let db = crate::db::Db::connect_lazy(
+                &crate::config::DatabaseConfig::default(),
+                bundle.connect_options(),
+            );
+            let v = read(db.clone()).await;
+            let safeties = bundle
+                .backups()
+                .list()
+                .unwrap_or_default()
+                .iter()
+                .filter(|f| file_name(f).contains("before-restore"))
+                .count();
+            if v == "backup" {
+                assert!(
+                    safeties > safeties_before,
+                    "step {step}: restored without a safety backup"
+                );
+            }
+            assert!(v == "backup" || v == "current", "step {step}: {v}");
+            if done {
+                assert_eq!(v, "backup", "step {step}: a finished restore was lost");
+                finished_runs += 1;
+            }
+            *seen.entry(v).or_default() += 1;
+            let left: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_database WHERE datname LIKE 'masterrl_%'",
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(left, 0, "step {step}");
+            db.pool().close().await;
+            bundle.stop().await.unwrap_or_else(|e| panic!("{e}"));
+            if finished_runs >= 3 {
+                break;
+            }
+        }
+        eprintln!("outcomes: {seen:?}");
+        assert!(seen.contains_key("current") && seen.contains_key("backup"));
+    }
 }
