@@ -95,6 +95,14 @@ describe('core proxy', () => {
     );
     expect(pre.status).toBe(204);
     expect(pre.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
+    for (const authorization of ['', 'Bearer renderer-token']) {
+      const rejected = await proxyToCore(
+        call({ headers: { origin: 'http://localhost:5173', authorization } }),
+        opts({ target: () => null, allowOrigin: 'http://localhost:5173' }),
+      );
+      expect(rejected.status).toBe(authorization ? 503 : 401);
+      expect(rejected.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
+    }
     const other = await proxyToCore(
       call({ method: 'OPTIONS', headers: { origin: 'https://evil.example' } }),
       opts({ allowOrigin: 'http://localhost:5173' }),

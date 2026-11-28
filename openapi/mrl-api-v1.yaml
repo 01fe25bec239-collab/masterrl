@@ -586,7 +586,7 @@ paths:
       parameters:
       - name: since
         in: query
-        description: '`cursor` from the previous answer (an RFC 3339 time). Absent on the first call.'
+        description: '`cursor` from the previous answer. Omit on the first call.'
         required: false
         schema:
           type: string
@@ -696,6 +696,29 @@ paths:
           description: A team core (MRL-STATE-300)
         '422':
           description: Unknown step (MRL-VAL-003)
+  /api/v1/desktop/setup-preferences:
+    put:
+      tags:
+      - desktop
+      summary: Saves the theme and mode into the setup profile, keeping everything else in it.
+      operationId: desktop_put_setup_preferences
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DesktopSetupPreferences'
+        required: true
+      responses:
+        '200':
+          description: The saved theme and mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopSetupPreferences'
+        '409':
+          description: A team core (MRL-STATE-300)
+        '422':
+          description: An unknown theme or mode
   /api/v1/desktop/state:
     get:
       tags:
@@ -723,7 +746,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/DesktopUpdateReadiness'
         '409':
-          description: Busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300)
+          description: No bundled database (MRL-ENV-300), busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300)
+        '500':
+          description: The required backup failed (MRL-INTERNAL-300)
   /api/v1/engines:
     get:
       tags:
@@ -3293,7 +3318,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DesktopJobChange'
-          description: Changes from shortly before `since`, oldest first (at most 50).
+          description: Committed changes after `since`, in cursor order (at most 50).
         cursor:
           type: string
           description: Pass as `since` next time.
@@ -3574,6 +3599,21 @@ components:
         safety_backup:
           type: string
           description: The backup of the data from just before, to undo the restore.
+    DesktopSetupPreferences:
+      type: object
+      description: The preferences to change; a missing one keeps its saved value.
+      properties:
+        mode:
+          type:
+          - string
+          - 'null'
+          description: '`beginner` or `advanced`.'
+        theme:
+          type:
+          - string
+          - 'null'
+          description: '`system`, `light` or `dark`.'
+      additionalProperties: false
     DesktopState:
       type: object
       description: The desktop app's view of this core.
@@ -3647,7 +3687,7 @@ components:
           description: One entry per running job.
         ready:
           type: boolean
-          description: 'The backup is made (or there is no bundled database): go ahead.'
+          description: 'The backup is made: go ahead.'
     DownloadRequest:
       type: object
       description: '`POST /artifacts/{art}:download` body.'

@@ -21,7 +21,8 @@ import { CoreClient } from './core/client';
 import { proxyToCore } from './core/proxy';
 import { GrpcPortMemory } from './core/ports';
 import { CoreSupervisor, type CoreLaunch } from './core/supervisor';
-import { framesOf, CrashReports } from './crash/reports';
+import { NativeCrashes } from './crash/native';
+import { agentCrashFolder, CrashReports } from './crash/reports';
 import { deepLinkIn, routeDeepLink, SCHEME } from './deeplinks';
 import { registerIpc } from './ipc';
 import { NavQueue } from './nav';
@@ -90,8 +91,6 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 app.enableSandbox();
-// Crash dumps stay on this computer (Doc 22 §14); nothing is uploaded.
-crashReporter.start({ uploadToServer: false, compress: true });
 
 app.on('web-contents-created', (_event, contents) => {
   contents.setWindowOpenHandler(({ url }) => {
@@ -120,11 +119,14 @@ const agentConfig = agentConfigPath();
 const linkAgent = app.isPackaged || process.env.MRL_AGENT_CONFIG !== undefined;
 const settings = new SettingsStore(path.join(userData, 'desktop-settings.json'));
 const reports = new CrashReports(
-  [
-    path.join(userData, 'crash-reports'),
-    path.join(path.dirname(agentConfig), 'crash-reports'),
-  ].filter((d, i, all) => all.indexOf(d) === i),
+  [path.join(userData, 'crash-reports'), agentCrashFolder()].filter(
+    (d, i, all): d is string => Boolean(d) && all.indexOf(d) === i,
+  ),
 );
+// Native crashes of this process leave a local minidump (never uploaded), read on next start.
+app.setPath('crashDumps', path.join(userData, 'Crashpad'));
+const native = new NativeCrashes(app.getPath('crashDumps'), userData);
+native.startReporter(crashReporter);
 const nav = new NavQueue();
 const sleep = new SleepGuard(powerSaveBlocker);
 
@@ -145,7 +147,7 @@ async function coreLaunch(): Promise<CoreLaunch> {
       ...process.env,
       MRL_LAUNCH_SECRET: secret,
       MRL_CRASH_DIR: reports.folder,
-      MRL_DESKTOP__AGENT_CONFIG: agentConfig,
+      ...(process.env.MRL_AGENT_CONFIG ? { MRL_DESKTOP__AGENT_CONFIG: agentConfig } : {}),
       // The same gRPC port as last time, so running agents keep reaching the gateway.
       [GRPC_ENV]: process.env[GRPC_ENV] ?? `127.0.0.1:${String(await grpcPorts.choose())}`,
     },
@@ -176,7 +178,7 @@ const supervisor: CoreSupervisor = new CoreSupervisor({
       });
     }
   },
-  onLost: () => activity?.stop(),
+  onLost: () => activity?.stop({ reconnecting: true }),
 });
 const core = new CoreClient(() => supervisor.endpoint(), secret);
 const signIn = new SignIn({
@@ -186,7 +188,6 @@ const signIn = new SignIn({
   openBrowser: openInBrowser,
 });
 const updates = new Updates({
-  current: app.getVersion(),
   core,
   updater: async () => {
     const { autoUpdater } = await import('electron-updater');
@@ -203,8 +204,11 @@ const updates = new Updates({
 let win: BrowserWindow | null = null;
 let tray: AppTray | null = null;
 let quitting = false;
+let initialized = false;
+const coldLinks: string[] = [];
 
 function showWindow(route?: string): void {
+  if (!initialized || quitting) return;
   if (win) {
     if (win.isMinimized()) win.restore();
     win.show();
@@ -228,14 +232,19 @@ function showWindow(route?: string): void {
         message: `The window stopped: ${details.reason}`,
       })
       .then((id) => {
-        window.destroy();
-        showWindow(`/settings/crash/${id}`);
+        if (!window.isDestroyed() && !quitting) {
+          void window.loadURL(`${rendererUrl}#/settings/crash/${id}`);
+        }
       });
   });
   void window.loadURL(route ? `${rendererUrl}#${route}` : rendererUrl);
 }
 
 function handleDeepLink(raw: string): void {
+  if (!initialized) {
+    if (coldLinks.length < 16) coldLinks.push(raw);
+    return;
+  }
   routeDeepLink(raw, {
     completeSignIn: (flow, code) => signIn.complete(flow, code),
     navigate: (route) => {
@@ -244,10 +253,13 @@ function handleDeepLink(raw: string): void {
   });
 }
 
-process.on('uncaughtException', (e) => {
-  console.error('MasterRL:', e);
+process.on('uncaughtException', () => {
+  console.error('MasterRL: the desktop app stopped unexpectedly.');
   void reports
-    .write('desktop', { version: app.getVersion(), message: e.message, frames: framesOf(e.stack) })
+    .write('desktop', {
+      version: app.getVersion(),
+      message: 'The desktop app stopped unexpectedly.',
+    })
     .then((id) => {
       showWindow(`/settings/crash/${id}`);
     });
@@ -278,6 +290,7 @@ async function stopCore(): Promise<void> {
 
 void app.whenReady().then(async () => {
   if (!primary) return;
+  await native.collect(reports, app.getVersion()).catch(() => null);
   if (process.env.MRL_NO_PROTOCOL_REGISTER !== '1') {
     if (process.defaultApp && process.argv[1]) {
       app.setAsDefaultProtocolClient(SCHEME, process.execPath, [path.resolve(process.argv[1])]);
@@ -375,10 +388,27 @@ void app.whenReady().then(async () => {
     },
     'crash:delete': (id) => reports.delete(id),
     'crash:openIssue': async (id) => {
-      const url = await reports.issueUrl(id);
-      if (!isAllowedExternal(url)) return false;
-      await openInBrowser(url);
+      await openInBrowser(await reports.issueUrl(id));
       return true;
+    },
+    'workspace:open': async (address) => {
+      const profile = await core.call<{ team_memberships?: { address: string }[] }>(
+        'GET',
+        '/api/v1/sync/profile',
+      );
+      if (!profile.ok || !profile.value.team_memberships?.some((t) => t.address === address)) {
+        return false;
+      }
+      try {
+        const url = new URL(address);
+        const loopback =
+          url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+        if ((url.protocol !== 'https:' && !loopback) || url.username || url.password) return false;
+        await openInBrowser(url.href);
+        return true;
+      } catch {
+        return false;
+      }
     },
     'update:status': () => updates.status(),
     'update:check': () => updates.check(),
@@ -396,9 +426,11 @@ void app.whenReady().then(async () => {
     },
   });
   supervisor.start();
+  initialized = true;
   const link = deepLinkIn(process.argv);
   showWindow();
   if (link) handleDeepLink(link);
+  for (const url of coldLinks.splice(0)) handleDeepLink(url);
   if (settings.get().checkForUpdates && app.isPackaged) {
     setTimeout(() => void updates.check(), 10_000);
   }
@@ -421,6 +453,7 @@ app.on('before-quit', (event) => {
   quitting = true;
   void stopCore().finally(() => {
     tray?.destroy();
+    native.quitNormally();
     app.quit();
   });
 });

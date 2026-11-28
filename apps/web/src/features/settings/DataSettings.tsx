@@ -12,6 +12,7 @@ import {
 } from '@mrl/ui';
 import { getSession, mrl, useDesktopState, type Schemas } from '../../app/session';
 import { DesktopOnly } from './DesktopOnly';
+import { pendingOperation } from './pending-operation';
 
 /** Query key of `GET /api/v1/desktop/backups`. */
 export const BACKUPS_KEY = ['desktop', 'backups'] as const;
@@ -37,7 +38,12 @@ function Backups() {
     queryFn: () => mrl().GET('/api/v1/desktop/backups'),
   });
   const create = useMutation({
-    mutationFn: () => mrl().POST('/api/v1/desktop/backups'),
+    mutationFn: () =>
+      // Every "Back up now" makes the same thing: a retry after a lost reply is one backup.
+      pendingOperation('backup', '', (id) =>
+        mrl().POST('/api/v1/desktop/backups', { headers: { 'idempotency-key': id } }),
+      ),
+
     onSuccess: async (made) => {
       setSaid(`Backup made: ${formatDateTime(new Date(made.created_at ?? Date.now()))}.`);
       await queryClient.invalidateQueries({ queryKey: BACKUPS_KEY });

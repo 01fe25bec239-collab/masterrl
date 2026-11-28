@@ -471,7 +471,7 @@ class DesktopActivity(TypedDict):
     """Activity on this core."""
 
     changes: list[DesktopJobChange]
-    """Changes from shortly before `since`, oldest first (at most 50)."""
+    """Committed changes after `since`, in cursor order (at most 50)."""
 
     cursor: str
     """Pass as `since` next time."""
@@ -662,6 +662,16 @@ class DesktopRestored(TypedDict):
     """The backup of the data from just before, to undo the restore."""
 
 
+class DesktopSetupPreferences(TypedDict):
+    """The preferences to change; a missing one keeps its saved value."""
+
+    mode: NotRequired[str | None]
+    """`beginner` or `advanced`."""
+
+    theme: NotRequired[str | None]
+    """`system`, `light` or `dark`."""
+
+
 class DesktopState(TypedDict):
     """The desktop app's view of this core."""
 
@@ -710,7 +720,7 @@ class DesktopUpdateReadiness(TypedDict):
     """One entry per running job."""
 
     ready: bool
-    """The backup is made (or there is no bundled database): go ahead."""
+    """The backup is made: go ahead."""
 
 
 class DownloadRequest(TypedDict):
@@ -2457,6 +2467,7 @@ __all__ = [
     "DesktopOnboarding",
     "DesktopOnboardingUpdate",
     "DesktopRestored",
+    "DesktopSetupPreferences",
     "DesktopState",
     "DesktopUpdateCheckpoint",
     "DesktopUpdateReadiness",

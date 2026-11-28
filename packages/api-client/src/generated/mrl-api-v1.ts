@@ -398,6 +398,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/desktop/setup-preferences': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Saves the theme and mode into the setup profile, keeping everything else in it. */
+    put: operations['desktop_put_setup_preferences'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/desktop/state': {
     parameters: {
       query?: never;
@@ -1651,7 +1668,7 @@ export interface components {
     };
     /** @description Activity on this core. */
     DesktopActivity: {
-      /** @description Changes from shortly before `since`, oldest first (at most 50). */
+      /** @description Committed changes after `since`, in cursor order (at most 50). */
       changes: components['schemas']['DesktopJobChange'][];
       /** @description Pass as `since` next time. */
       cursor: string;
@@ -1813,6 +1830,13 @@ export interface components {
       /** @description The backup of the data from just before, to undo the restore. */
       safety_backup: string;
     };
+    /** @description The preferences to change; a missing one keeps its saved value. */
+    DesktopSetupPreferences: {
+      /** @description `beginner` or `advanced`. */
+      mode?: string | null;
+      /** @description `system`, `light` or `dark`. */
+      theme?: string | null;
+    };
     /** @description The desktop app's view of this core. */
     DesktopState: {
       /** @description True when this core runs its own PostgreSQL (backups work). */
@@ -1845,7 +1869,7 @@ export interface components {
       backup_error?: string | null;
       /** @description One entry per running job. */
       checkpoints: components['schemas']['DesktopUpdateCheckpoint'][];
-      /** @description The backup is made (or there is no bundled database): go ahead. */
+      /** @description The backup is made: go ahead. */
       ready: boolean;
     };
     /** @description `POST /artifacts/{art}:download` body. */
@@ -4507,7 +4531,7 @@ export interface operations {
   desktop_get_activity: {
     parameters: {
       query?: {
-        /** @description `cursor` from the previous answer (an RFC 3339 time). Absent on the first call. */
+        /** @description `cursor` from the previous answer. Omit on the first call. */
         since?: string;
       };
       header?: never;
@@ -4712,6 +4736,44 @@ export interface operations {
       };
     };
   };
+  desktop_put_setup_preferences: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DesktopSetupPreferences'];
+      };
+    };
+    responses: {
+      /** @description The saved theme and mode */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DesktopSetupPreferences'];
+        };
+      };
+      /** @description A team core (MRL-STATE-300) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description An unknown theme or mode */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   desktop_get_state: {
     parameters: {
       query?: never;
@@ -4755,8 +4817,15 @@ export interface operations {
           'application/json': components['schemas']['DesktopUpdateReadiness'];
         };
       };
-      /** @description Busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300) */
+      /** @description No bundled database (MRL-ENV-300), busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300) */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The required backup failed (MRL-INTERNAL-300) */
+      500: {
         headers: {
           [name: string]: unknown;
         };

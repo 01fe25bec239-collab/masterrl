@@ -1170,6 +1170,12 @@ async fn every_route_answers_by_role_in_team_mode() {
             Action::AdminManage,
             None,
         ),
+        row(
+            Method::PUT,
+            "/api/v1/desktop/setup-preferences".into(),
+            Action::AdminManage,
+            Some(json!({"theme": "dark"})),
+        ),
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
     let key_for = |method: &Method, path: &str| -> &'static [(&'static str, &'static str)] {

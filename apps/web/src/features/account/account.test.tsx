@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetSession, setDesktopBridge } from '../../app/session';
 import { fakeCore } from '../../app/session/fake-core';
-import { renderDesktop, seriousViolations } from '../../app/session/test-render';
+import { renderDesktop, axeViolations } from '../../app/session/test-render';
 
 afterEach(() => {
   setDesktopBridge(undefined);
@@ -17,12 +17,27 @@ describe('account', () => {
     const { container } = await renderDesktop('/account', { core });
     expect(await screen.findByText('Sam Example')).toBeDefined();
     expect(screen.getByText('Owner of this computer')).toBeDefined();
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
     await user.click(screen.getByRole('button', { name: 'Sign out' }));
     const dialog = await screen.findByRole('dialog', { name: 'Sign out?' });
     await user.click(within(dialog).getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByText('Signed out')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeDefined();
+  });
+
+  it('can load tokens beyond the first page', async () => {
+    const user = userEvent.setup();
+    const core = fakeCore({ step: 'done' });
+    core.state.tokens = Array.from({ length: 201 }, (_, index) => ({
+      id: `tok_${String(index)}`,
+      name: `Token ${String(index)}`,
+      prefix: 'mrl_pat_AbCd',
+      scopes: ['*'],
+      expires_at: '2027-02-26T00:00:00Z',
+    }));
+    await renderDesktop('/account', { core });
+    await user.click(await screen.findByRole('button', { name: 'Load more tokens' }));
+    expect(await screen.findByRole('button', { name: 'Remove Token 200' })).toBeDefined();
   });
 
   it('makes a command-line token, shows it once, and removes it', async () => {

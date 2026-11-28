@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { describeError, ProblemError } from '@mrl/api-client';
 import { AsyncView, Button, ConfirmDialog, formatDateTime, Icon, PlainError } from '@mrl/ui';
@@ -141,9 +141,12 @@ export function CliTokens() {
   const queryClient = useQueryClient();
   const [made, setMade] = useState<Schemas['NewToken'] | null>(null);
   const [revoking, setRevoking] = useState<Token | null>(null);
-  const tokens = useQuery({
+  const tokens = useInfiniteQuery({
     queryKey: TOKENS_KEY,
-    queryFn: () => mrl().GET('/api/v1/auth/tokens', { query: { limit: '200' } }),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      mrl().GET('/api/v1/auth/tokens', { query: { limit: '200', cursor: pageParam } }),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const revoke = useMutation({
     mutationFn: (id: string) => mrl().DELETE('/api/v1/auth/tokens/{id}', { path: { id } }),
@@ -174,19 +177,19 @@ export function CliTokens() {
       <AsyncView
         noun="your tokens"
         status={tokens.status}
-        data={tokens.data}
+        data={tokens.data?.pages.flatMap((page) => page.items)}
         error={describeError(tokens.error)}
         onRetry={() => void tokens.refetch()}
-        isEmpty={(page) => page.items.length === 0}
+        isEmpty={(items) => items.length === 0}
         empty={{
           icon: 'lock',
           title: 'No tokens',
           description: 'Make one above for the mrl command.',
         }}
       >
-        {(page) => (
+        {(items) => (
           <ul aria-label="Your tokens" className="flex flex-col divide-y divide-border">
-            {page.items.map((t) => (
+            {items.map((t) => (
               <li key={t.id} className="flex flex-wrap items-center gap-3 py-2">
                 <span className="min-w-0 flex-1">
                   <span className="font-medium">{t.name}</span>{' '}
@@ -214,6 +217,11 @@ export function CliTokens() {
           </ul>
         )}
       </AsyncView>
+      {tokens.hasNextPage && (
+        <Button disabled={tokens.isFetchingNextPage} onClick={() => void tokens.fetchNextPage()}>
+          Load more tokens
+        </Button>
+      )}
       <ConfirmDialog
         open={revoking !== null}
         title="Remove this token?"

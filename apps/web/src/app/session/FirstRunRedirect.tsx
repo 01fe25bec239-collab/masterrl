@@ -10,7 +10,7 @@ export function FirstRunRedirect() {
   const state = useDesktopState();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
-  const step = state.data?.onboarding.step;
+  const step = state.data?.onboarding.completed_at ? 'done' : state.data?.onboarding.step;
 
   useEffect(() => {
     if (!step || step === 'done') return;

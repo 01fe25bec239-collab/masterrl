@@ -109,6 +109,7 @@ export function fakeBridge(): FakeBridge {
       }),
       openIssue: vi.fn(() => Promise.resolve(true)),
     },
+    workspace: { open: vi.fn(() => Promise.resolve(true)) },
     update: {
       status: vi.fn(() => Promise.resolve(update)),
       check: vi.fn(() => Promise.resolve({ phase: 'available' as const, version: '1.1.0' })),

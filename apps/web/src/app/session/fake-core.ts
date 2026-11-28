@@ -20,6 +20,16 @@ export interface FakeCoreState {
   teams: Schemas['TeamMembership'][];
   backups: Schemas['DesktopBackup'][];
   tokens: Schemas['TokenInfo'][];
+  /** The setup profile's preferences on this core. */
+  preferences: Record<string, unknown>;
+  /** What each saved copy holds, by version (the core encrypts and keeps it remotely). */
+  saved: Record<number, unknown>;
+  /** Copy version made by each push `op_id`: a repeated op answers it again, like the core. */
+  pushedOps: Record<string, number>;
+  /** This many next pushes are saved, but their reply is lost. */
+  dropPushReplies: number;
+  /** Runs after each `GET /sync/profile` answer, e.g. to add a team "meanwhile". */
+  afterProfileRead?: () => void;
   /** Every call, as `METHOD /path` with its JSON body. */
   calls: { call: string; body: unknown; authorization: string | null }[];
 }
@@ -61,6 +71,10 @@ export function fakeCore(initial: Partial<FakeCoreState> = {}) {
     teams: [],
     backups: [],
     tokens: [],
+    preferences: {},
+    saved: {},
+    pushedOps: {},
+    dropPushReplies: 0,
     calls: [],
     ...initial,
   };
@@ -75,6 +89,14 @@ export function fakeCore(initial: Partial<FakeCoreState> = {}) {
     return body as Record<string, unknown> | undefined;
   };
   const json = (body: JsonBodyType, status = 200) => HttpResponse.json(body, { status });
+  const profile = () =>
+    ({
+      schema: 'setup-profile/v1',
+      machines: [],
+      preferences: s.preferences,
+      team_memberships: s.teams,
+      ui: {},
+    }) as JsonBodyType;
 
   const handlers = [
     http.get(url('/desktop/state'), async ({ request }) => {
@@ -143,7 +165,13 @@ export function fakeCore(initial: Partial<FakeCoreState> = {}) {
     }),
     http.get(url('/auth/tokens'), async ({ request }) => {
       await note(request, 'GET /auth/tokens');
-      return json({ items: s.tokens, next_cursor: null });
+      const query = new URL(request.url).searchParams;
+      const from = Number(query.get('cursor') ?? 0);
+      const limit = Number(query.get('limit') ?? 200);
+      return json({
+        items: s.tokens.slice(from, from + limit),
+        next_cursor: from + limit < s.tokens.length ? String(from + limit) : null,
+      });
     }),
     http.post(url('/auth/tokens'), async ({ request }) => {
       const body = await note(request, 'POST /auth/tokens');
@@ -184,9 +212,19 @@ export function fakeCore(initial: Partial<FakeCoreState> = {}) {
       return json({ recovery_key: 'RK-1111-2222-3333-4444' });
     }),
     http.post(url('/sync/push'), async ({ request }) => {
-      await note(request, 'POST /sync/push');
-      const version = (s.copies[0]?.version ?? 0) + 1;
-      s.copies = [{ version, at: '2026-11-28T12:00:00Z' }, ...s.copies];
+      const body = await note(request, 'POST /sync/push');
+      const op = typeof body?.op_id === 'string' ? body.op_id : crypto.randomUUID();
+      let version = s.pushedOps[op];
+      if (version === undefined) {
+        version = (s.copies[0]?.version ?? 0) + 1;
+        s.pushedOps[op] = version;
+        s.saved[version] = structuredClone(profile());
+        s.copies = [{ version, at: '2026-11-28T12:00:00Z' }, ...s.copies];
+      }
+      if (s.dropPushReplies > 0) {
+        s.dropPushReplies--;
+        return HttpResponse.error();
+      }
       return json({ version, at: '2026-11-28T12:00:00Z', copies: s.copies.length });
     }),
     http.post(url('/sync/restore'), async ({ request }) => {
@@ -194,19 +232,35 @@ export function fakeCore(initial: Partial<FakeCoreState> = {}) {
       if (body?.passphrase !== 'correct horse battery' && !body?.recovery_key) {
         return problem(422, 'MRL-VAL-001', 'That passphrase does not open this setup.');
       }
+      const version = typeof body.version === 'number' ? body.version : (s.copies[0]?.version ?? 1);
       return json({
-        version: s.copies[0]?.version ?? 1,
+        version,
         at: '2026-11-27T09:00:00Z',
-        profile: {
+        profile: (s.saved[version] as JsonBodyType | undefined) ?? {
           schema: 'setup-profile/v1',
           machines: [{ name: 'gpu-box', address: 'gpu-box.local', transport: { kind: 'direct' } }],
           team_memberships: s.teams,
+          preferences: { theme: 'dark', mode: 'advanced' },
         },
       });
     }),
+    http.put(url('/sync/profile'), async ({ request }) => {
+      const body = (await note(request, 'PUT /sync/profile')) ?? {};
+      s.teams = (body.team_memberships ?? []) as Schemas['TeamMembership'][];
+      s.preferences = (body.preferences ?? {}) as Record<string, unknown>;
+      return json(profile());
+    }),
     http.get(url('/sync/profile'), async ({ request }) => {
       await note(request, 'GET /sync/profile');
-      return json({ schema: 'setup-profile/v1', team_memberships: s.teams });
+      const answer = json(profile());
+      s.afterProfileRead?.();
+      return answer;
+    }),
+    http.put(url('/desktop/setup-preferences'), async ({ request }) => {
+      const body = (await note(request, 'PUT /desktop/setup-preferences')) ?? {};
+      // Like the core: only the given keys change, in one step.
+      s.preferences = { ...s.preferences, ...body };
+      return json({ theme: s.preferences.theme, mode: s.preferences.mode } as JsonBodyType);
     }),
   ];
   return { state: s, handlers, problem };

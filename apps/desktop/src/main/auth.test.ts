@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { isSignInPage, SignIn } from './auth';
 import { CoreClient } from './core/client';
 
@@ -51,6 +51,16 @@ function broker(loopback: boolean, onOpen: (url: string, s: SignIn) => void) {
 }
 
 describe('sign-in', () => {
+  it('cancels before the core has returned a sign-in address', async () => {
+    const openBrowser = vi.fn(() => Promise.resolve());
+    const client = new CoreClient(() => ({ port }), 'secret');
+    const s = new SignIn({ core: client, loopback: false, openBrowser });
+    const pending = s.start('github');
+    expect(s.cancel()).toBe(true);
+    await expect(pending).resolves.toEqual({ status: 'cancelled' });
+    expect(openBrowser).not.toHaveBeenCalled();
+  });
+
   it('finishes when the deep link comes back with the open flow', async () => {
     const opened: string[] = [];
     const s = broker(false, (url, b) => {

@@ -4,6 +4,8 @@ import { LAUNCH_SECRET_HEADER, type CoreEndpoint } from './supervisor';
 export interface CoreFailure {
   code: string;
   detail: string;
+  /** No answer came back (core away, timeout, dropped connection): the call may have run. */
+  lost?: true;
 }
 
 /** Calls the core from Electron main with the launch secret. */
@@ -21,18 +23,24 @@ export class CoreClient {
     path: `/api/${string}`,
     body?: unknown,
     timeoutMs = 30_000,
+    extraHeaders?: Record<string, string>,
   ): Promise<{ ok: true; value: T } | { ok: false; failure: CoreFailure }> {
     const ep = this.endpoint();
     if (!ep) {
       return {
         ok: false,
-        failure: { code: 'MRL-ENV-302', detail: 'The app is reconnecting to its core.' },
+        failure: {
+          code: 'MRL-ENV-302',
+          detail: 'The app is reconnecting to its core.',
+          lost: true,
+        },
       };
     }
     try {
       const r = await this.doFetch(`http://127.0.0.1:${String(ep.port)}${path}`, {
         method,
         headers: {
+          ...extraHeaders,
           [LAUNCH_SECRET_HEADER]: this.secret,
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
@@ -55,7 +63,7 @@ export class CoreClient {
     } catch {
       return {
         ok: false,
-        failure: { code: 'MRL-ENV-302', detail: 'The core did not answer in time.' },
+        failure: { code: 'MRL-ENV-302', detail: 'The core did not answer in time.', lost: true },
       };
     }
   }

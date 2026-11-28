@@ -1,6 +1,7 @@
 import { useQueries } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button, Dialog, Icon } from '@mrl/ui';
+import { getSession } from '../../app/session';
 import {
   workspaceSources,
   type WorkspaceEntry,
@@ -13,6 +14,8 @@ export function WorkspaceSwitcher({
 }: {
   sources?: readonly WorkspaceSource[];
 }) {
+  const bridge = getSession().desktop;
+  const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<WorkspaceEntry | null>(null);
   const results = useQueries({
@@ -55,7 +58,27 @@ export function WorkspaceSwitcher({
             <code className="rounded bg-surface p-2 text-sm break-all select-all">
               {picked.address}
             </code>
+            {failed && <p role="alert">This team address could not be opened.</p>}
             <div className="flex gap-2">
+              {bridge && picked.address && (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    if (!picked.address) return;
+                    void bridge.workspace.open(picked.address).then(
+                      (ok) => {
+                        if (ok) setOpen(false);
+                        else setFailed(true);
+                      },
+                      () => {
+                        setFailed(true);
+                      },
+                    );
+                  }}
+                >
+                  Open team
+                </Button>
+              )}
               <Button
                 size="sm"
                 onClick={() => void navigator.clipboard.writeText(picked.address ?? '')}
@@ -100,7 +123,10 @@ export function WorkspaceSwitcher({
                           className="flex w-full items-center gap-2 rounded-md p-2 text-left hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
                           onClick={() => {
                             if (e.current) setOpen(false);
-                            else setPicked(e);
+                            else {
+                              setFailed(false);
+                              setPicked(e);
+                            }
                           }}
                         >
                           <Icon name={e.current ? 'check' : 'circle'} />

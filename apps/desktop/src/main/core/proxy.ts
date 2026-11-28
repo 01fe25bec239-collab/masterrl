@@ -64,30 +64,37 @@ function cors(headers: Headers, request: Request, allowOrigin: string | undefine
  */
 export async function proxyToCore(request: Request, o: ProxyOptions): Promise<Response> {
   const url = new URL(request.url);
+  const respond = (response: Response) => {
+    cors(response.headers, request, o.allowOrigin);
+    return response;
+  };
   if (request.method === 'OPTIONS') {
     const headers = new Headers({
       'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE',
       'access-control-allow-headers': ['authorization', ...FORWARD].join(', '),
       'access-control-max-age': '600',
     });
-    cors(headers, request, o.allowOrigin);
-    return new Response(null, { status: 204, headers });
+    return respond(new Response(null, { status: 204, headers }));
   }
   if (!sameToken(request.headers.get('authorization'), o.token)) {
-    return problem(
-      401,
-      'MRL-AUTH-001',
-      'You need to sign in.',
-      'This request did not come from the app window.',
+    return respond(
+      problem(
+        401,
+        'MRL-AUTH-001',
+        'You need to sign in.',
+        'This request did not come from the app window.',
+      ),
     );
   }
   const target = o.target();
   const unavailable = () =>
-    problem(
-      503,
-      CORE_UNAVAILABLE,
-      'The app is reconnecting to its core.',
-      'MasterRL is restarting its core service. Training on your machines keeps running.',
+    respond(
+      problem(
+        503,
+        CORE_UNAVAILABLE,
+        'The app is reconnecting to its core.',
+        'MasterRL is restarting its core service. Training on your machines keeps running.',
+      ),
     );
   if (!target) return unavailable();
   const headers = new Headers();
@@ -118,6 +125,5 @@ export async function proxyToCore(request: Request, o: ProxyOptions): Promise<Re
   answer.headers.forEach((value, name) => {
     if (!DROP.includes(name)) out.set(name, value);
   });
-  cors(out, request, o.allowOrigin);
-  return new Response(answer.body, { status: answer.status, headers: out });
+  return respond(new Response(answer.body, { status: answer.status, headers: out }));
 }

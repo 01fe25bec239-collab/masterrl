@@ -33,15 +33,19 @@ export class SettingsStore {
 
   /** Saves a change (writes one at a time, each fully or not at all). */
   async set(patch: Partial<DesktopSettings>): Promise<DesktopSettings> {
-    this.current = schema.parse({ ...this.current, ...patch });
-    const text = JSON.stringify(this.current, null, 2);
-    this.writing = this.writing.then(async () => {
+    const write = this.writing.then(async () => {
+      const next = schema.parse({ ...this.current, ...patch });
       await mkdir(path.dirname(this.file), { recursive: true });
       const partial = `${this.file}.partial`;
-      await writeFile(partial, text, { mode: 0o600 });
+      await writeFile(partial, JSON.stringify(next, null, 2), { mode: 0o600 });
       await rename(partial, this.file);
+      this.current = next;
+      return next;
     });
-    await this.writing;
-    return this.current;
+    this.writing = write.then(
+      () => undefined,
+      () => undefined,
+    );
+    return write;
   }
 }

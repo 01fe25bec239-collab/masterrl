@@ -2,7 +2,6 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import path from 'node:path';
 import * as z from 'zod/mini';
 import type { CrashSummary } from '../ipc.registry';
-import { redact } from './redact';
 
 /** Format tag shared with the core's and agent's reports. */
 export const SCHEMA = 'mrl-crash/v1';
@@ -10,8 +9,6 @@ export const SCHEMA = 'mrl-crash/v1';
 export const ISSUES_URL = 'https://github.com/01fe25bec239-collab/masterrl/issues/new';
 /** Reports kept per program. */
 export const KEEP = 20;
-/** Browsers cut long addresses; keep the issue link well below that. */
-const MAX_URL = 7500;
 
 const reportSchema = z.object({
   schema: z.literal(SCHEMA),
@@ -30,14 +27,40 @@ export type CrashReport = z.output<typeof reportSchema>;
 
 const ID = /^[a-z][a-z0-9-]{0,40}-\d{1,16}-\d{1,10}$/;
 
-/** Every text field passes `redact` again on the way out, whoever wrote the file. */
+/** Same default state directory as the agent's crash hook. */
+export function agentCrashFolder(
+  platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (env.MRL_CRASH_DIR) return env.MRL_CRASH_DIR;
+  if (platform === 'win32') {
+    return env.LOCALAPPDATA && path.win32.join(env.LOCALAPPDATA, 'MasterRL', 'crash-reports');
+  }
+  if (platform === 'darwin') {
+    return (
+      env.HOME && path.posix.join(env.HOME, 'Library/Application Support/MasterRL/crash-reports')
+    );
+  }
+  const state = env.XDG_STATE_HOME || (env.HOME && path.posix.join(env.HOME, '.local/state'));
+  return state && path.posix.join(state, 'masterrl', 'crash-reports');
+}
+
+/** Reduce old and new reports to fields whose values come from the program. */
 function scrub(r: CrashReport): CrashReport {
+  const program = ['desktop', 'mrl-server', 'mrl-agent'].includes(r.program)
+    ? r.program
+    : 'unknown';
   return {
-    ...r,
-    thread: r.thread === undefined ? undefined : redact(r.thread),
-    message: redact(r.message),
-    location: r.location === undefined ? undefined : redact(r.location),
-    frames: r.frames?.slice(0, 64).map(redact),
+    schema: SCHEMA,
+    program,
+    version: /^\d+\.\d+\.\d+([+-][a-z0-9.-]+)?$/i.test(r.version) ? r.version : 'unknown',
+    commit: r.commit && /^[a-f0-9]{7,40}$/i.test(r.commit) ? r.commit : undefined,
+    os: ['darwin', 'macos', 'linux', 'windows'].includes(r.os) ? r.os : 'unknown',
+    arch: ['x64', 'arm64', 'x86_64', 'aarch64', 'x86'].includes(r.arch) ? r.arch : 'unknown',
+    time: /^\d{4}-\d{2}-\d{2}T[0-9:.]+Z$/.test(r.time) ? r.time : 'unknown',
+    message:
+      program === 'desktop' ? 'The desktop app stopped unexpectedly.' : 'A Rust process panicked.',
+    location: r.location && /^[a-z0-9_-]+\.rs:\d+$/i.test(r.location) ? r.location : undefined,
   };
 }
 
@@ -121,29 +144,15 @@ export class CrashReports {
     return true;
   }
 
-  /** GitHub's new-issue form, filled in with the report (cut to fit an address). */
+  /** The issue form receives only the report reviewed in the desktop app. */
   async issueUrl(id: string): Promise<string> {
-    const text = await this.read(id);
-    const r = JSON.parse(text) as CrashReport;
-    const title = `Crash: ${r.program} ${r.version}: ${r.message.slice(0, 80)}`;
-    const intro =
-      'What were you doing when it happened?\n\n\n' +
-      '<!-- The report below was made on your computer with paths, keys and data removed. ' +
-      'Check it before you submit. -->\n\n';
-    const build = (body: string) => {
-      const u = new URL(ISSUES_URL);
-      u.searchParams.set('title', title);
-      u.searchParams.set('labels', 'crash');
-      u.searchParams.set('body', `${intro}\`\`\`json\n${body}\n\`\`\``);
-      return u.toString();
-    };
-    let body = text;
-    let url = build(body);
-    while (url.length > MAX_URL && body.length > 200) {
-      body = `${body.slice(0, Math.floor(body.length * 0.8))}\n…(cut)`;
-      url = build(body);
-    }
-    return url;
+    const url = new URL(ISSUES_URL);
+    url.searchParams.set('title', 'MasterRL crash report');
+    url.searchParams.set(
+      'body',
+      `What were you doing when it happened?\n\n\`\`\`json\n${await this.read(id)}\n\`\`\``,
+    );
+    return url.href;
   }
 
   /** Writes a report of the app itself (main process or a window), redacted. */
@@ -173,13 +182,4 @@ export class CrashReports {
     }
     return id;
   }
-}
-
-/** Stack frames of a JavaScript error as function names only (no files or lines). */
-export function framesOf(stack: string | undefined): string[] {
-  return (stack ?? '')
-    .split('\n')
-    .map((l) => /^\s*at\s+([^\s(]+)/.exec(l)?.[1])
-    .filter((f): f is string => f !== undefined && !f.includes('/') && !f.includes('\\'))
-    .slice(0, 64);
 }

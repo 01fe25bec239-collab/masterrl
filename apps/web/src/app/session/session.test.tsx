@@ -11,7 +11,7 @@ import { followDeepLinks } from './deep-links';
 import { fakeBridge } from './fake-bridge';
 import { fakeCore } from './fake-core';
 import { mrl, proxiedFetch, resetSession, startSession } from './session';
-import { renderDesktop, seriousViolations } from './test-render';
+import { renderDesktop, axeViolations } from './test-render';
 
 afterEach(() => {
   setDesktopBridge(undefined);
@@ -101,7 +101,7 @@ describe('core status banner', () => {
     });
     const banner = await screen.findByText(/Reconnecting to MasterRL core…/);
     expect(banner.closest('[role="status"]')?.textContent).toMatch(/Next try in \d s/);
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
 
     act(() => {
       fake.setCore({

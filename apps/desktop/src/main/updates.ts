@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { CoreClient } from './core/client';
 import type { UpdateStatus } from './ipc.registry';
 
@@ -5,7 +6,10 @@ import type { UpdateStatus } from './ipc.registry';
 export interface Updater {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
-  checkForUpdates(): Promise<{ updateInfo: { version: string } } | null>;
+  checkForUpdates(): Promise<{
+    isUpdateAvailable: boolean;
+    updateInfo: { version: string };
+  } | null>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(): void;
   on(event: 'download-progress', listener: (p: { percent: number }) => void): unknown;
@@ -14,6 +18,7 @@ export interface Updater {
 interface Readiness {
   ready: boolean;
   checkpoints: { name: string; outcome: string }[];
+  backup?: string | null;
   backup_error?: string | null;
 }
 
@@ -21,8 +26,6 @@ export interface UpdatesOptions {
   /** Loads electron-updater only when first needed (keeps app start light). */
   updater: () => Promise<Updater>;
   core: CoreClient;
-  /** The running version. */
-  current: string;
 }
 
 /**
@@ -34,6 +37,12 @@ export interface UpdatesOptions {
 export class Updates {
   private state: UpdateStatus = { phase: 'idle' };
   private loaded: Promise<Updater> | null = null;
+  /**
+   * Idempotency key of the install attempt whose preparation got no answer. Sending it again
+   * replays that attempt; any answer ends the attempt, so the next one checkpoints and backs
+   * up afresh.
+   */
+  private unanswered: string | null = null;
 
   constructor(private readonly o: UpdatesOptions) {}
 
@@ -61,7 +70,7 @@ export class Updates {
       const found = await u.checkForUpdates();
       const version = found?.updateInfo.version;
       this.state =
-        version && version !== this.o.current
+        found?.isUpdateAvailable && version
           ? { phase: 'available', version }
           : { phase: 'up_to_date' };
     } catch {
@@ -77,24 +86,30 @@ export class Updates {
   async install(): Promise<UpdateStatus> {
     if (this.state.phase !== 'available' && this.state.phase !== 'ready') return this.state;
     const version = this.state.version;
+    const download = this.state.phase === 'available';
+    this.state = download
+      ? { phase: 'downloading', version, percent: 0 }
+      : { phase: 'preparing', version };
     try {
       const u = await this.updater();
-      if (this.state.phase === 'available') {
-        this.state = { phase: 'downloading', version, percent: 0 };
-        await u.downloadUpdate();
-      }
+      if (download) await u.downloadUpdate();
       this.state = { phase: 'preparing', version };
+      const key = this.unanswered ?? `desktop-update:${randomUUID()}`;
+      this.unanswered = key;
       const r = await this.o.core.call<Readiness>(
         'POST',
         '/api/v1/desktop/update/prepare',
         undefined,
         15 * 60_000,
+        { 'idempotency-key': key },
       );
+      // Still running on the core (MRL-IDEM-001) counts as unanswered too.
+      if (r.ok || (!r.failure.lost && r.failure.code !== 'MRL-IDEM-001')) this.unanswered = null;
       if (!r.ok) {
         this.state = { phase: 'ready', version, detail: r.failure.detail };
         return this.state;
       }
-      if (!r.value.ready) {
+      if (!r.value.ready || !r.value.backup) {
         this.state = {
           phase: 'ready',
           version,

@@ -226,6 +226,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         True,
     ),
+    "desktop_put_setup_preferences": Operation(
+        "PUT",
+        "/api/v1/desktop/setup-preferences",
+        (),
+        (),
+        (),
+        True,
+    ),
     "desktop_restore_backup": Operation(
         "POST",
         "/api/v1/desktop/backups/{name}/restore",

@@ -3,8 +3,7 @@
 //! database is backed up (P11).
 //!
 //! Agents and training keep running through the update (they are user services), so a refused
-//! or slow checkpoint does not block it: the answer lists what happened and `ready` is false
-//! only when the backup failed. The app asks the person before going on in that case.
+//! or slow checkpoint does not block it. An unavailable or failed database backup blocks it.
 
 use super::{api, backups, Desktop};
 use crate::app::AppState;
@@ -88,7 +87,7 @@ pub struct DesktopUpdateCheckpoint {
 /// Whether the app may install the update now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct DesktopUpdateReadiness {
-    /// The backup is made (or there is no bundled database): go ahead.
+    /// The backup is made: go ahead.
     pub ready: bool,
     /// One entry per running job.
     pub checkpoints: Vec<DesktopUpdateCheckpoint>,
@@ -128,7 +127,8 @@ fn outcome(
 
 #[utoipa::path(post, path = "/desktop/update/prepare", tag = "desktop", operation_id = "desktop_prepare_update",
     responses((status = 200, body = DesktopUpdateReadiness),
-        (status = 409, description = "Busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300)")))]
+        (status = 409, description = "No bundled database (MRL-ENV-300), busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300)"),
+        (status = 500, description = "The required backup failed (MRL-INTERNAL-300)")))]
 /// Saves emergency checkpoints of running jobs and backs the database up, before an update.
 pub async fn prepare_update(
     State(state): State<AppState>,
@@ -136,6 +136,7 @@ pub async fn prepare_update(
     ctx: RequestContext,
 ) -> Result<Json<DesktopUpdateReadiness>, JobsError> {
     api::guard(&state, &ctx).await?;
+    let b = backups::backups(&desktop)?;
     let _one = backups::exclusive(&desktop)?;
     let jobs: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(
         "SELECT j.id, r.name, j.kind FROM jobs j LEFT JOIN runs r ON r.id = j.run_id
@@ -156,29 +157,19 @@ pub async fn prepare_update(
         }
     }))
     .await;
-    let (backup, backup_error) = match desktop.db.backups() {
-        None => (None, None),
-        Some(b) => match b.create("before-update").await {
-            Ok(file) => (Some(backups::describe(&file).name), None),
-            Err(e) => (None, Some(e.to_string())),
-        },
-    };
-    let ready = backup_error.is_none();
+    let backup = b
+        .create("before-update")
+        .await
+        .map_err(|e| backups::failed("The update needs a database backup", e))?;
+    let backup = backups::describe(&backup).name;
     let mut tx = desktop.db.begin().await?;
-    api::audit(
-        &mut tx,
-        &state,
-        &ctx,
-        "desktop.prepare_update",
-        backup.as_deref().unwrap_or("no-backup"),
-    )
-    .await?;
+    api::audit(&mut tx, &state, &ctx, "desktop.prepare_update", &backup).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
     Ok(Json(DesktopUpdateReadiness {
-        ready,
+        ready: true,
         checkpoints,
-        backup,
-        backup_error,
+        backup: Some(backup),
+        backup_error: None,
     }))
 }
 

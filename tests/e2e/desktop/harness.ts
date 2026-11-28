@@ -379,6 +379,7 @@ export class Desktop {
     coreMb: number;
     rssMb: number;
     corePid: number | undefined;
+    postgresPid: number | undefined;
     /** The core's command line (to see which program runs). */
     coreArgs: string | undefined;
     /** Each app process, like `gpu-process 120`, to see where the shell's memory goes. */
@@ -398,6 +399,7 @@ export class Desktop {
       coreMb: memoryMb(coreTree),
       rssMb: Math.round(tree.reduce((n, p) => n + p.rssKb, 0) / 1024),
       corePid: core?.pid,
+      postgresPid: coreTree.find((p) => /(^|\/)postgres\s+-D\s/.test(p.args))?.pid,
       coreArgs: core?.args,
     };
   }

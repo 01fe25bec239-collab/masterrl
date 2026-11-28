@@ -5,8 +5,9 @@
 // Needs: `cargo build -p mrl-server`, `cargo test -p mrl-testkit --lib --no-run`,
 // `pnpm --filter web build`, `pnpm --filter desktop build:main`, PostgreSQL programs on PATH or
 // in MRL_PGBUNDLE__BIN_DIR. Run: `pnpm --filter desktop test:e2e`.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '../../../apps/desktop/e2e/pw';
 import type { Bridge } from '../../../apps/desktop/src/main/ipc.registry';
@@ -90,6 +91,9 @@ test('turn on sync and save the setup', async () => {
   const { page } = d;
   await ready(d);
   await page.getByRole('link', { name: 'Settings' }).click();
+  const appearance = page.getByRole('region', { name: 'Appearance' });
+  await appearance.getByText('Dark', { exact: true }).click();
+  await appearance.getByText('Advanced', { exact: true }).click();
   const sync = page.locator('section', {
     has: page.getByRole('heading', { name: 'Sync your setup' }),
   });
@@ -152,6 +156,10 @@ test('a second computer restores the saved setup', async () => {
   await page.getByLabel('Sync passphrase').fill(PASSPHRASE);
   await page.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect(page.getByText(/Your setup is back/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('mrl.prefs.v1')))
+    .toContain('"mode":"advanced"');
 });
 
 test('the core crashes: the app reconnects by itself and keeps working', async () => {
@@ -170,6 +178,45 @@ test('the core crashes: the app reconnects by itself and keeps working', async (
   expect(after).not.toBe(before);
   await page.getByRole('link', { name: 'Account' }).click();
   await expect(page.getByText('Signed in', { exact: true })).toBeVisible();
+});
+
+test('a native crash of the app leaves a local report, listed after the restart', async () => {
+  const crashy = new Computer('native-crash', supabase.url);
+  const d = await launch(crashy);
+  await d.coreReady();
+  // Chromium's crash reporter runs, local only: nothing is uploaded.
+  expect(await d.app.evaluate(({ crashReporter }) => crashReporter.getUploadToServer())).toBe(
+    false,
+  );
+  const gone = new Promise((resolve) => d.app.process().once('exit', resolve));
+  await d.app.evaluate(() => {
+    setTimeout(() => {
+      process.crash();
+    }, 50);
+  });
+  await gone;
+  open = null;
+  // The core sees its stdin close and stops, with its PostgreSQL.
+  await until('PostgreSQL to stop', () => (crashy.postgres().length === 0 ? true : undefined));
+  const again = await launch(crashy);
+  await again.coreReady();
+  const list = await again.page.evaluate(() =>
+    (window as unknown as { mrl: Bridge }).mrl.crash.list(),
+  );
+  const mine = list.filter((r) => r.program === 'desktop');
+  expect(mine.map((r) => r.message)).toEqual(['The desktop app stopped unexpectedly.']);
+  const text = await again.page.evaluate(
+    (id) => (window as unknown as { mrl: Bridge }).mrl.crash.read(id),
+    mine[0]?.id ?? '',
+  );
+  for (const leak of [crashy.home, homedir(), 'MDMP', 'mock-anon-key', '/Users/', '\\Users\\']) {
+    expect(text).not.toContain(leak);
+  }
+  // The raw minidump (process memory) is not kept.
+  const dumps = readdirSync(path.join(crashy.home, 'user-data', 'Crashpad'), {
+    recursive: true,
+  }).filter((f) => String(f).endsWith('.dmp'));
+  expect(dumps).toEqual([]);
 });
 
 test('a deep link opens the right screen; others are refused', async () => {
@@ -274,6 +321,8 @@ test('idle memory stays within budget', async () => {
   // Let start-up work (migrations, first backup, page load) settle.
   await d.page.waitForTimeout(10_000);
   const m = d.memory();
+  expect(m.corePid).toBeDefined();
+  expect(m.postgresPid).toBeDefined();
   budgets.shellMb = m.shellMb;
   budgets.coreMb = m.coreMb;
   budgets.rssSumMb = m.rssMb;
@@ -291,4 +340,7 @@ test('starts offline after the first sign-in', async () => {
   await page.getByRole('link', { name: 'Account' }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Profile' })).toBeVisible();
   await expect(page.getByText(/Signed in|Sign-in expired/)).toBeVisible();
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Back up now' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Backup made' })).toBeVisible();
 });

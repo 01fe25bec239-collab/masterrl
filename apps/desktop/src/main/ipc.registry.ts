@@ -106,8 +106,10 @@ export const ipcRegistry = {
   /** Copies the report (already redacted) to the clipboard. */
   'crash:copy': { input: z.tuple([crashId]), output: z.boolean() },
   'crash:delete': { input: z.tuple([crashId]), output: z.boolean() },
-  /** Opens GitHub's new-issue form, filled in with the report, for the person to review. */
+  /** Opens GitHub’s issue form after the person confirms sharing the report. */
   'crash:openIssue': { input: z.tuple([crashId]), output: z.boolean() },
+  /** Opens a known team workspace in the system browser. */
+  'workspace:open': { input: z.tuple([z.string().check(z.maxLength(2048))]), output: z.boolean() },
   'update:status': { input: z.tuple([]), output: updateStatusSchema },
   'update:check': { input: z.tuple([]), output: updateStatusSchema },
   /** Saves checkpoints and a backup through the core, then installs and restarts. */

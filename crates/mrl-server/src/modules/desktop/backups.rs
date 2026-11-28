@@ -101,7 +101,7 @@ pub fn describe(path: &std::path::Path) -> DesktopBackup {
     }
 }
 
-fn backups(desktop: &Desktop) -> Result<&Arc<Backups>, JobsError> {
+pub(super) fn backups(desktop: &Desktop) -> Result<&Arc<Backups>, JobsError> {
     desktop.db.backups().ok_or_else(|| {
         JobsError::domain(
             codes::NO_BUNDLED_DATABASE,
@@ -111,7 +111,7 @@ fn backups(desktop: &Desktop) -> Result<&Arc<Backups>, JobsError> {
     })
 }
 
-fn failed(what: &str, e: impl std::fmt::Display) -> JobsError {
+pub(super) fn failed(what: &str, e: impl std::fmt::Display) -> JobsError {
     JobsError::domain(
         codes::BACKUP_FAILED,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -181,6 +181,23 @@ pub async fn create_backup(
     Ok((StatusCode::CREATED, Json(made)))
 }
 
+/// Deletes restore copies a stopped restore left behind (each is as big as a backup). Runs
+/// under the one-at-a-time lock, so no restore is using them.
+fn remove_leftover_copies(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.filter_map(Result::ok) {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".restoring-") && name.ends_with(".tmp") {
+            if let Err(err) = std::fs::remove_file(e.path()) {
+                tracing::warn!(error = %err, "could not remove an old restore copy");
+            }
+        }
+    }
+}
+
 /// Restores backup `name` of `b`, keeping a `before-restore` backup of the current data.
 /// Returns that safety backup's file name.
 pub async fn restore_named(b: &Backups, name: &str) -> Result<String, JobsError> {
@@ -196,6 +213,7 @@ pub async fn restore_named(b: &Backups, name: &str) -> Result<String, JobsError>
                 "There is no backup with this name. Refresh the list and pick one again.",
             )
         })?;
+    remove_leftover_copies(b.dir());
     // A name the backup listing never shows, so a crash here leaves nothing that looks like one.
     let copy: PathBuf = b
         .dir()
@@ -274,6 +292,29 @@ mod tests {
         );
         assert_eq!(parse_stamp("2026-11-27"), None);
         assert_eq!(parts("other.dump"), None);
+    }
+
+    #[test]
+    fn copies_left_by_a_stopped_restore_are_removed() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        for name in [
+            ".restoring-0123abcd.tmp",
+            "masterrl-20261127T093000123Z-daily.dump",
+            "notes.tmp",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap_or_else(|e| panic!("{e}"));
+        }
+        remove_leftover_copies(dir.path());
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap_or_else(|e| panic!("{e}"))
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["masterrl-20261127T093000123Z-daily.dump", "notes.tmp"]
+        );
     }
 
     #[tokio::test]

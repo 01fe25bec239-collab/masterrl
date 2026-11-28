@@ -5,7 +5,7 @@ use super::{codes, Desktop};
 use crate::app::AppState;
 use crate::db::Tx;
 use crate::modules::jobs::JobsError;
-use crate::seams::{AuditEvent, AuditOutcome, RequestContext, Resource};
+use crate::seams::{AuditEvent, AuditOutcome, PrincipalKind, RequestContext, Resource};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::{Extension, Json};
@@ -30,6 +30,14 @@ pub async fn guard(state: &AppState, ctx: &RequestContext) -> Result<(), JobsErr
             StatusCode::CONFLICT,
             "This is a team server. These settings belong to the desktop app on your own computer.",
         ));
+    }
+    if ctx.principal.kind != PrincipalKind::LocalOwner || ctx.org.is_some() || ctx.project.is_some()
+    {
+        return Err(crate::error::ApiError::new(
+            crate::error::ErrorCode::Forbidden,
+            "Only this computer’s owner can manage desktop settings.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -93,7 +101,8 @@ pub struct DesktopOnboardingUpdate {
 
 async fn read_onboarding(desktop: &Desktop) -> Result<DesktopOnboarding, JobsError> {
     let row: Option<(String, Option<OffsetDateTime>)> = sqlx::query_as(
-        "SELECT onboarding_step, onboarding_completed_at FROM desktop_app_state WHERE id = 1",
+        "SELECT CASE WHEN onboarding_completed_at IS NOT NULL THEN 'done' ELSE onboarding_step END,
+                onboarding_completed_at FROM desktop_app_state WHERE id = 1",
     )
     .fetch_optional(desktop.db.pool())
     .await?;
@@ -148,7 +157,7 @@ pub async fn put_onboarding(
         );
     }
     let mut tx = desktop.db.begin().await?;
-    let row: (String, Option<OffsetDateTime>) = sqlx::query_as(
+    let changed: Option<(String, Option<OffsetDateTime>)> = sqlx::query_as(
         "INSERT INTO desktop_app_state (id, onboarding_step, onboarding_completed_at, updated_at)
          VALUES (1, $1, CASE WHEN $1 = 'done' THEN now() END, now())
          ON CONFLICT (id) DO UPDATE SET
@@ -156,15 +165,31 @@ pub async fn put_onboarding(
            onboarding_completed_at = COALESCE(desktop_app_state.onboarding_completed_at,
                                               EXCLUDED.onboarding_completed_at),
            updated_at = now()
+         WHERE desktop_app_state.onboarding_completed_at IS NULL
+           AND array_position($2, desktop_app_state.onboarding_step) < array_position($2, $1)
          RETURNING onboarding_step, onboarding_completed_at",
     )
     .bind(&body.step)
-    .fetch_one(&mut *tx)
+    .bind(&STEPS[..])
+    .fetch_optional(&mut *tx)
     .await?;
-    audit(&mut tx, &state, &ctx, "desktop.onboarding", &body.step).await?;
-    tx.commit().await.map_err(crate::db::DbError::from)?;
-    Ok(Json(DesktopOnboarding {
-        step: row.0,
-        completed_at: row.1,
-    }))
+    if let Some((step, completed_at)) = changed {
+        audit(&mut tx, &state, &ctx, "desktop.onboarding", &step).await?;
+        tx.commit().await.map_err(crate::db::DbError::from)?;
+        Ok(Json(DesktopOnboarding { step, completed_at }))
+    } else {
+        tx.commit().await.map_err(crate::db::DbError::from)?;
+        Ok(Json(read_onboarding(&desktop).await?))
+    }
+}
+
+/// Keeps error answers out of `Idempotency-Key` replays. "Busy" (409), a failed backup or a
+/// refused call can all go through when the same operation is sent again later; only a
+/// finished operation is answered again from the key.
+pub async fn errors_not_replayable(mut res: axum::response::Response) -> axum::response::Response {
+    if !res.status().is_success() {
+        res.extensions_mut()
+            .insert(crate::http::idempotency::NotReplayable);
+    }
+    res
 }

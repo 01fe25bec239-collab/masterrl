@@ -30,6 +30,7 @@ export default function AppSettings() {
   if (!bridge) return <DesktopOnly what="The app's own settings" />;
   return (
     <div className="flex flex-col gap-3">
+      {settings.failed && <p role="alert">Settings could not be saved. Try again.</p>}
       {settings.data && (
         <label className="flex items-center gap-2">
           <input

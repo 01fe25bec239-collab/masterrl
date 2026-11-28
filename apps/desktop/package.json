@@ -28,6 +28,14 @@
     "zod": "4.6.7"
   },
   "build": {
+    "protocols": [
+      {
+        "name": "MasterRL",
+        "schemes": [
+          "masterrl"
+        ]
+      }
+    ],
     "appId": "dev.masterrl.desktop",
     "productName": "MasterRL",
     "directories": {

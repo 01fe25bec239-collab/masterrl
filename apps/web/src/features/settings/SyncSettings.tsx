@@ -6,6 +6,8 @@ import { AsyncView, Button, formatDateTime, Icon, PlainError } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import { SYNC_STATUS_KEY } from '../onboarding/RestoreStep';
 import { RestoreForm } from './RestoreForm';
+import { getPrefs } from '../../app/prefs';
+import { pendingOperation } from './pending-operation';
 
 const MIN_PASSPHRASE = 12;
 
@@ -175,16 +177,23 @@ export default function SyncSettings() {
   const queryClient = useQueryClient();
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
-  // One id per save, reused when the person tries the same save again.
-  const [opId, setOpId] = useState<string | null>(null);
   const status = useQuery({
     queryKey: SYNC_STATUS_KEY,
     queryFn: () => mrl().GET('/api/v1/sync/status'),
   });
   const push = useMutation({
-    mutationFn: (op: string) => mrl().POST('/api/v1/sync/push', { body: { op_id: op } }),
+    mutationFn: async () => {
+      const { theme, mode } = getPrefs();
+      // Only these two change on the core, so teams or machines added meanwhile are kept.
+      await mrl().PUT('/api/v1/desktop/setup-preferences', { body: { theme, mode } });
+      // One operation per setup snapshot: a retry of this save reuses its ID; any other
+      // setup gets a new one, so it is never answered with an earlier save's receipt.
+      const snapshot = JSON.stringify(await mrl().GET('/api/v1/sync/profile'));
+      return pendingOperation('setup-sync', snapshot, (op) =>
+        mrl().POST('/api/v1/sync/push', { body: { op_id: op } }),
+      );
+    },
     onSuccess: async () => {
-      setOpId(null);
       await queryClient.invalidateQueries({ queryKey: SYNC_STATUS_KEY });
     },
   });
@@ -236,9 +245,7 @@ export default function SyncSettings() {
           );
         }
         const save = () => {
-          const op = opId ?? crypto.randomUUID();
-          setOpId(op);
-          push.mutate(op);
+          push.mutate();
         };
         return (
           <div className="flex flex-col gap-4">
