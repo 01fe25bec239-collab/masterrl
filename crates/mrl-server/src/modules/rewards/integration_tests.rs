@@ -32,7 +32,7 @@ struct Env {
     owner: Auth,
 }
 
-async fn person(env: &Env, name: &str, org: OrgId, role: Role) -> Auth {
+async fn person(env: &Env, name: &str, org: OrgId, role: Role, scope: Scope) -> Auth {
     let user = MockUser::new(&format!("{name}@example.com"), name);
     let auth = Auth::Bearer(env.sb.access_token(&user, 600));
     let me = env
@@ -46,11 +46,25 @@ async fn person(env: &Env, name: &str, org: OrgId, role: Role) -> Auth {
         .await
         .unwrap();
     let mut tx = env.core.db.db().begin().await.unwrap();
-    bind_role(&mut tx, org, UserId::from_uuid(id), role, Scope::Org)
+    bind_role(&mut tx, org, UserId::from_uuid(id), role, scope)
         .await
         .unwrap();
     tx.commit().await.unwrap();
     auth
+}
+
+async fn add_project(env: &Env) -> ProjectId {
+    let project = ProjectId::new();
+    sqlx::query(
+        "INSERT INTO projects (id, org_id, workspace_id, slug, name)
+         SELECT $1, org_id, workspace_id, 'other', 'Other' FROM projects WHERE id = $2",
+    )
+    .bind(project.as_uuid())
+    .bind(env.prj.as_uuid())
+    .execute(env.core.db.pool())
+    .await
+    .unwrap();
+    project
 }
 
 async fn seed_org(core: &CoreServer, org: OrgId, prj: ProjectId) {
@@ -67,8 +81,16 @@ async fn seed_org(core: &CoreServer, org: OrgId, prj: ProjectId) {
 }
 
 async fn env() -> Env {
+    env_with_roles(mrl_server::config::Role::ALL.to_vec()).await
+}
+
+async fn env_with_roles(roles: Vec<mrl_server::config::Role>) -> Env {
     let sb = MockSupabase::start().await;
-    let core = CoreServer::start(Mode::Team, &sb, TestDb::new().await, Arc::default()).await;
+    let mut config = crate::supabase::core::config(Mode::Team, &sb);
+    config.server.roles = roles;
+    let core = CoreServer::try_start(config, TestDb::new().await, Arc::default())
+        .await
+        .unwrap();
     let (org, prj) = (OrgId::new(), ProjectId::new());
     seed_org(&core, org, prj).await;
     let mut env = Env {
@@ -78,7 +100,7 @@ async fn env() -> Env {
         prj,
         owner: Auth::None,
     };
-    env.owner = person(&env, "owner", org, Role::Owner).await;
+    env.owner = person(&env, "owner", org, Role::Owner, Scope::Org).await;
     env
 }
 
@@ -179,10 +201,33 @@ async fn preview_job(env: &Env, version: Uuid, mode: &str, other: Option<Uuid>) 
         .unwrap()
 }
 
+async fn settle_check(env: &Env, job: &JobRow, outcome: &str) {
+    use mrl_server::modules::events::{Event, EventConsumer};
+    use mrl_server::modules::rewards::verifier::EndedEarly;
+    let db = env.core.db.db().clone();
+    let mut tx = db.begin().await.unwrap();
+    let event = Event {
+        id: 0,
+        event_id: Uuid::now_v7(),
+        org_id: Some(job.org_id),
+        aggregate_kind: "job".into(),
+        aggregate_id: job.id,
+        aggregate_seq: job.state_version + 1,
+        event_type: outcome.to_owned(),
+        schema_version: 1,
+        payload: json!({}),
+        trace_context: None,
+        created_at: time::OffsetDateTime::now_utc(),
+        xid: 0,
+    };
+    EndedEarly::new(db).handle(&mut tx, &event).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
 fn case(position: i32, correct: f64) -> Value {
     json!({"position": position, "total": correct, "resolution": "SCORED",
            "components": {"correct": correct, "format": 1.0}, "flags": [],
-           "statuses": {"correct": "OK", "format": "OK"}})
+           "statuses": {"correct": "OK", "format": "OK"}, "repeatable": true})
 }
 
 fn report(version: &str, mode: &str, cases: Value) -> Value {
@@ -324,7 +369,7 @@ async fn p29_versions_are_content_hashed_idempotent_validated_and_org_scoped() {
     // Another org's person sees none of it (404), and a viewer can't write (403).
     let (other_org, other_prj) = (OrgId::new(), ProjectId::new());
     seed_org(&env.core, other_org, other_prj).await;
-    let stranger = person(&env, "stranger", other_org, Role::Owner).await;
+    let stranger = person(&env, "stranger", other_org, Role::Owner, Scope::Org).await;
     for (m, path, body) in [
         (Method::GET, format!("/api/v1/rewards/{rwd}"), None),
         (Method::GET, format!("/api/v1/reward-versions/{v1}"), None),
@@ -343,7 +388,7 @@ async fn p29_versions_are_content_hashed_idempotent_validated_and_org_scoped() {
         let r = env.core.call(m.clone(), &path, &stranger, body).await;
         assert_eq!(r.status, 404, "{m} {path}: {}", r.text());
     }
-    let viewer = person(&env, "viewer", env.org, Role::Viewer).await;
+    let viewer = person(&env, "viewer", env.org, Role::Viewer, Scope::Org).await;
     let r = env
         .core
         .call(
@@ -423,6 +468,7 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
         None,
     );
     assert_eq!(verifier.verify(&job).await.unwrap(), Verification::Verified);
+    settle_check(&env, &job, "job.completed").await;
     let got = env
         .call(Method::GET, &format!("/api/v1/reward-versions/{v1}"), None)
         .await
@@ -447,6 +493,7 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
         verifier.verify(&job).await.unwrap(),
         Verification::Failed(_)
     ));
+    settle_check(&env, &job, "job.failed").await;
     let st: (String, String) = sqlx::query_as("SELECT r.state, v.state FROM reward_reports r JOIN reward_versions v ON v.id = r.version_id WHERE r.job_id = $1")
         .bind(job.id).fetch_one(env.core.db.pool()).await.unwrap();
     assert_eq!(st, ("INVALID".into(), "FAILED_TESTS".into()));
@@ -463,6 +510,8 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
         None,
     );
     assert_eq!(verifier.verify(&job).await.unwrap(), Verification::Verified);
+    assert_eq!(publish(v1.clone()).await.status, 409);
+    settle_check(&env, &job, "job.completed").await;
     // A replay after a crash finds the record settled: same answer, nothing written twice.
     let events = |id: Uuid| {
         let db = env.core.db.pool().clone();
@@ -478,6 +527,7 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
     };
     let before = events(uuid_of(&v1)).await;
     assert_eq!(verifier.verify(&job).await.unwrap(), Verification::Verified);
+    settle_check(&env, &job, "job.completed").await;
     assert_eq!(events(uuid_of(&v1)).await, before);
     let got = env
         .call(Method::GET, &format!("/api/v1/reward-versions/{v1}"), None)
@@ -489,6 +539,20 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
     );
     assert_eq!(got["exec_sha256"], "e".repeat(64));
     assert_eq!(got["publishable"]["ok"], true);
+    let preview = preview_job(&env, uuid_of(&v1), "preview", None).await;
+    let mut preview_report = report(&v1, "preview", json!([]));
+    preview_report["golden_samples"] = json!([{"prompt":"frozen", "completion":"observed"}]);
+    fixtures.put(preview.id, preview_report, Some(""));
+    assert_eq!(
+        verifier.verify(&preview).await.unwrap(),
+        Verification::Verified
+    );
+    // The job completed while its report delivery was still pending.
+    sqlx::query("UPDATE jobs SET state = 'COMPLETED' WHERE id = $1")
+        .bind(preview.id)
+        .execute(env.core.db.pool())
+        .await
+        .unwrap();
     let r = publish(v1.clone()).await;
     assert_eq!(
         (r.status, r.json()["state"].clone()),
@@ -506,7 +570,7 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
         .call(
             Method::POST,
             &format!("/api/v1/rewards/{rwd}/versions"),
-            Some(json!({"policy": policy(2.0), "test_cases": cases()})),
+            Some(json!({"policy": policy(2.0), "test_cases": [cases()[0].clone()]})),
         )
         .await
         .json()["id"]
@@ -514,20 +578,23 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
         .unwrap()
         .to_owned();
     let job = preview_job(&env, uuid_of(&v2), "test", None).await;
-    fixtures.put(
-        job.id,
-        report(&v2, "test", json!([case(0, 1.0), case(1, 0.0)])),
-        None,
-    );
+    fixtures.put(job.id, report(&v2, "test", json!([case(0, 1.0)])), None);
     assert_eq!(verifier.verify(&job).await.unwrap(), Verification::Verified);
+    settle_check(&env, &job, "job.completed").await;
     let r = publish(v2.clone()).await;
     assert_eq!(r.json()["code"], "MRL-STATE-291", "{}", r.text());
     assert!(r.json()["detail"].as_str().unwrap().contains("regression"));
     let job = preview_job(&env, uuid_of(&v2), "regression", Some(uuid_of(&v1))).await;
-    let mut reg = report(&v2, "regression", json!([case(0, 1.0), case(1, 1.0)]));
-    reg["baseline_cases"] = json!([case(0, 1.0), case(1, 0.0)]);
+    let mut reg = report(
+        &v2,
+        "regression",
+        json!([case(0, 1.0), case(1, 1.0), case(2, 1.0)]),
+    );
+    reg["other_content_sha256"] = json!("e".repeat(64));
+    reg["baseline_cases"] = json!([case(0, 1.0), case(1, 0.0), case(2, 1.0)]);
     fixtures.put(job.id, reg, None);
     assert_eq!(verifier.verify(&job).await.unwrap(), Verification::Verified);
+    settle_check(&env, &job, "job.completed").await;
     let got = env
         .call(Method::GET, &format!("/api/v1/reward-versions/{v2}"), None)
         .await
@@ -574,6 +641,40 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
         )
         .await;
     assert_eq!(r.status, 404);
+    let third = env
+        .call(
+            Method::POST,
+            &format!("/api/v1/reward-versions/{v3}:regression"),
+            None,
+        )
+        .await;
+    assert_eq!(third.status, 202, "{}", third.text());
+    let (_, staged, _) = builtin_row(&env, job_of(&third.json())).await;
+    assert_eq!(staged["other"]["version_id"], v2);
+    assert_eq!(staged["baseline_cases"][1]["name"], "wrong");
+    assert_eq!(staged["baseline_cases"][2]["sample"]["prompt"], "frozen");
+
+    let invalid = preview_job(&env, uuid_of(&v2), "preview", None).await;
+    let bad_rows = r#"{"i":0,"total":1.0,"resolution":"SCORED","components":{"bad\u0000":1.0}}"#;
+    fixtures.put(
+        invalid.id,
+        report(&v2, "preview", json!([])),
+        Some(bad_rows),
+    );
+    assert!(matches!(
+        verifier.verify(&invalid).await.unwrap(),
+        Verification::Failed(_)
+    ));
+    settle_check(&env, &invalid, "job.failed").await;
+    let reason: String = sqlx::query_scalar(
+        "SELECT reason FROM reward_reports WHERE job_id = $1 AND state = 'INVALID'",
+    )
+    .bind(invalid.id)
+    .fetch_one(env.core.db.pool())
+    .await
+    .unwrap();
+    assert!(reason.contains("NUL"));
+
     // Preview and compare reports get server-computed statistics; other jobs are not ours.
     let job = preview_job(&env, uuid_of(&v2), "preview", None).await;
     let rows = (0..8)
@@ -586,6 +687,7 @@ async fn p29_publish_needs_passing_sandbox_tests_and_a_regression_report() {
         .join("\n");
     fixtures.put(job.id, report(&v2, "preview", json!([])), Some(&rows));
     assert_eq!(verifier.verify(&job).await.unwrap(), Verification::Verified);
+    settle_check(&env, &job, "job.completed").await;
     let results: Value = sqlx::query_scalar("SELECT results FROM reward_reports WHERE job_id = $1")
         .bind(job.id)
         .fetch_one(env.core.db.pool())
@@ -647,13 +749,88 @@ async fn p29_published_versions_and_their_cases_are_immutable_in_the_database() 
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
+async fn p29_report_pages_hide_other_projects_and_exclude_their_cursors() {
+    let env = env().await;
+    let other = add_project(&env).await;
+    let make = |project: ProjectId| {
+        let env = &env;
+        async move {
+            let response = env
+                .call(
+                    Method::POST,
+                    &format!("/api/v1/projects/{project}/rewards"),
+                    Some(json!({"name": "math", "version": {"policy": policy(1.0)}})),
+                )
+                .await;
+            assert_eq!(response.status, 201, "{}", response.text());
+            response.json()["versions"][0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let a = make(env.prj).await;
+    let b = make(other).await;
+    preview_job(&env, uuid_of(&a), "compare", Some(uuid_of(&b))).await;
+    let legacy = preview_job(&env, uuid_of(&a), "compare", Some(uuid_of(&b))).await;
+    let artifact = seed_artifact(
+        &env,
+        "comparison",
+        "eval",
+        &[("rows.jsonl", b"{}".to_vec())],
+    )
+    .await;
+    sqlx::query("UPDATE reward_reports SET artifact_id = $2 WHERE job_id = $1")
+        .bind(legacy.id)
+        .bind(artifact)
+        .execute(env.core.db.pool())
+        .await
+        .unwrap();
+    let download = env
+        .call(
+            Method::POST,
+            &format!(
+                "/api/v1/artifacts/{}:download",
+                mrl_domain::ids::ArtifactId::from_uuid(artifact)
+            ),
+            Some(json!({"path": "rows.jsonl"})),
+        )
+        .await;
+    assert_eq!(download.status, 404, "{}", download.text());
+    let denied = env
+        .call(
+            Method::POST,
+            "/api/v1/rewards:compare",
+            Some(json!({"a": a, "b": b, "samples": {"dataset_artifact_id": "unused"}})),
+        )
+        .await;
+    assert_eq!(denied.status, 422, "{}", denied.text());
+    assert_eq!(denied.json()["errors"][0]["path"], "/b");
+    let reader = person(
+        &env,
+        "other-viewer",
+        env.org,
+        Role::Viewer,
+        Scope::Project(other),
+    )
+    .await;
+    for (version, auth) in [(&a, &env.owner), (&b, &reader), (&b, &env.owner)] {
+        let path = format!("/api/v1/reward-versions/{version}/reports?limit=1");
+        let hidden = env.core.call(Method::GET, &path, auth, None).await;
+        assert_eq!(hidden.status, 200, "{}", hidden.text());
+        assert_eq!(hidden.json()["items"], json!([]));
+        assert!(hidden.json()["next_cursor"].is_null());
+    }
+    env.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
 async fn p29_a_run_can_launch_only_with_a_published_reward() {
     use mrl_domain::ids::{DatasetVersionId, ModelVersionId};
     use mrl_server::modules::jobs::AttemptRow;
     use mrl_server::modules::rewards::launch::RewardInputs;
-    use mrl_server::modules::scheduler::pipeline::{
-        LaunchContributor, LaunchError, LaunchPlan, Placement,
-    };
+    use mrl_server::modules::scheduler::pipeline::{LaunchContributor, LaunchPlan, Placement};
     let env = env().await;
     let prj = env.prj;
     let made = env
@@ -665,20 +842,120 @@ async fn p29_a_run_can_launch_only_with_a_published_reward() {
         .await
         .json();
     let vtext = made["versions"][0]["id"].as_str().unwrap().to_owned();
-    let run = env
+    let body = json!({
+        "name": "r", "algorithm_id": "grpo", "reward_version_id": vtext,
+        "base_model_version_id": ModelVersionId::new().to_string(),
+        "dataset_version_ids": [DatasetVersionId::new().to_string()], "config": {}
+    });
+    let submit = |body: Value, key: &'static str| {
+        let env = &env;
+        async move {
+            env.core
+                .call_with(
+                    Method::POST,
+                    &format!("/api/v1/projects/{prj}/runs"),
+                    &env.owner,
+                    Some(body),
+                    &[("idempotency-key", key)],
+                )
+                .await
+        }
+    };
+    let mut missing = body.clone();
+    missing["reward_version_id"] = json!(RewardVersionId::new().to_string());
+    for (input, key) in [(missing, "p29-missing"), (body.clone(), "p29-draft")] {
+        let response = submit(input, key).await;
+        assert_eq!(response.status, 422, "{}", response.text());
+        assert_eq!(response.json()["errors"][0]["path"], "/reward_version_id");
+    }
+    sqlx::query("UPDATE reward_versions SET state = 'PUBLISHED', exec_sha256 = $2 WHERE id = $1")
+        .bind(uuid_of(&vtext))
+        .bind("d".repeat(64))
+        .execute(env.core.db.pool())
+        .await
+        .unwrap();
+    let other_project = add_project(&env).await;
+    let refused = env
         .core
         .call_with(
             Method::POST,
-            &format!("/api/v1/projects/{prj}/runs"),
+            &format!("/api/v1/projects/{other_project}/runs"),
             &env.owner,
-            Some(json!({
-            "name": "r", "algorithm_id": "grpo", "reward_version_id": vtext,
-            "base_model_version_id": ModelVersionId::new().to_string(),
-            "dataset_version_ids": [DatasetVersionId::new().to_string()], "config": {}})),
-            &[("idempotency-key", "p29-run")],
+            Some(body.clone()),
+            &[("idempotency-key", "p29-other-project")],
         )
         .await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert_eq!(refused.json()["errors"][0]["path"], "/reward_version_id");
+
+    let (foreign_org, foreign_project) = (OrgId::new(), ProjectId::new());
+    seed_org(&env.core, foreign_org, foreign_project).await;
+    let foreign = person(&env, "foreign-owner", foreign_org, Role::Owner, Scope::Org).await;
+    let response = env
+        .core
+        .call_with(
+            Method::POST,
+            &format!("/api/v1/projects/{foreign_project}/runs"),
+            &foreign,
+            Some(body.clone()),
+            &[("idempotency-key", "p29-foreign-org")],
+        )
+        .await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert_eq!(response.json()["errors"][0]["path"], "/reward_version_id");
+
+    let target = uuid_of(&vtext);
+    env.core
+        .db
+        .seed(&format!(
+            "CREATE FUNCTION reject_p29_submit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            IF EXISTS (SELECT 1 FROM lineage_edges
+                       WHERE to_id = '{target}' AND from_kind = 'run' AND relation = 'rewarded_by')
+            THEN RAISE EXCEPTION 'p29 test: fail after the reward lineage write'; END IF;
+            RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_p29_submit BEFORE INSERT ON audit_events
+            FOR EACH ROW WHEN (NEW.action = 'runs.submit') EXECUTE FUNCTION reject_p29_submit();"
+        ))
+        .await;
+    let rolled_back = submit(body.clone(), "p29-rollback").await;
+    assert!(
+        (500..600).contains(&rolled_back.status),
+        "{}",
+        rolled_back.text()
+    );
+    assert_eq!(env.core.db.count("lineage_edges").await, 0);
+    assert_eq!(env.core.db.count("runs").await, 0);
+    env.core
+        .db
+        .seed("DROP TRIGGER reject_p29_submit ON audit_events; DROP FUNCTION reject_p29_submit();")
+        .await;
+
+    let run = submit(body.clone(), "p29-run").await;
     assert_eq!(run.status, 201, "{}", run.text());
+    let run_id: mrl_domain::ids::RunId = run.json()["id"].as_str().unwrap().parse().unwrap();
+    let edge: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM lineage_edges WHERE org_id = $1 AND from_kind = 'run'
+           AND from_id = $2 AND relation = 'rewarded_by' AND to_kind = 'rwdv' AND to_id = $3",
+    )
+    .bind(env.org.to_string())
+    .bind(run_id.as_uuid())
+    .bind(uuid_of(&vtext))
+    .fetch_one(env.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(edge, 1);
+    let deprecated = env
+        .call(
+            Method::POST,
+            &format!("/api/v1/reward-versions/{vtext}:deprecate"),
+            None,
+        )
+        .await;
+    assert_eq!(deprecated.status, 200, "{}", deprecated.text());
+    let new_pin = submit(body, "p29-deprecated").await;
+    assert_eq!(new_pin.status, 422, "{}", new_pin.text());
+    assert_eq!(new_pin.json()["errors"][0]["path"], "/reward_version_id");
     let job_id = mrl_domain::ids::JobId::from_str(run.json()["job_id"].as_str().unwrap())
         .unwrap()
         .as_uuid();
@@ -709,19 +986,6 @@ async fn p29_a_run_can_launch_only_with_a_published_reward() {
     .store();
     let contributor = RewardInputs::with_store(env.core.db.db().clone(), store);
     let mut plan = LaunchPlan::default();
-    let draft = contributor
-        .contribute(&job, &attempt, &placement, &mut plan)
-        .await;
-    assert!(
-        matches!(&draft, Err(LaunchError::Fail(mrl_domain::failure::FailureClass::UserConfig, why)) if why.contains("DRAFT")),
-        "{draft:?}"
-    );
-    sqlx::query("UPDATE reward_versions SET state = 'PUBLISHED', exec_sha256 = $2 WHERE id = $1")
-        .bind(uuid_of(&vtext))
-        .bind("d".repeat(64))
-        .execute(env.core.db.pool())
-        .await
-        .unwrap();
     plan.launch.job_spec_json = json!({"run_id": "x"}).to_string();
     contributor
         .contribute(&job, &attempt, &placement, &mut plan)
@@ -939,7 +1203,10 @@ async fn wait_for(what: &str, mut ok: impl AsyncFnMut() -> bool) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs DATABASE_URL"]
 async fn p29_a_test_run_is_a_reward_preview_job_whose_report_publishes_the_version() {
-    let env = env().await;
+    use mrl_server::config::Role::{Api, Background};
+
+    // The API-only replica cannot dispatch the terminal event it writes.
+    let mut env = env_with_roles(vec![Api]).await;
     let prj = env.prj;
     let made = env
         .call(
@@ -1014,7 +1281,47 @@ async fn p29_a_test_run_is_a_reward_preview_job_whose_report_publishes_the_versi
         "{outputs:?}"
     );
     let art = register_outputs(&env, job, &outputs).await;
-    assert_eq!(verifier.verify(&row).await.unwrap(), Verification::Verified);
+    sqlx::query("UPDATE jobs SET state = 'FINALIZING' WHERE id = $1")
+        .bind(job)
+        .execute(env.core.db.pool())
+        .await
+        .unwrap();
+    let row = job_row(&env, job).await;
+    let chains = mrl_server::modules::jobs::Chains::new(vec![], vec![Arc::new(verifier)], vec![]);
+    let verdict = chains.verify(&row).await.unwrap();
+    let mut tx = env.core.db.db().begin().await.unwrap();
+    let done = mrl_server::modules::jobs::JobTransitions::verify_completion(&mut tx, &row, verdict)
+        .await
+        .unwrap();
+    assert_eq!(done.state, "COMPLETED");
+    tx.commit().await.unwrap();
+    let pending: String = sqlx::query_scalar("SELECT state FROM reward_reports WHERE job_id = $1")
+        .bind(job)
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(pending, "PENDING");
+    let mut config = env.core.config.clone();
+    config.server.roles.push(Background);
+    env.core = env.core.restart(config).await;
+    wait_for("the durable completion report after restart", async || {
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM reward_reports WHERE job_id = $1")
+                .bind(job)
+                .fetch_one(env.core.db.pool())
+                .await
+                .unwrap();
+        state == "READY"
+    })
+    .await;
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action = 'rewards.report_settled' AND target = $1",
+    )
+    .bind(JobId::from_uuid(job).to_string())
+    .fetch_one(env.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
     let got = env
         .call(Method::GET, &format!("/api/v1/reward-versions/{v1}"), None)
         .await
@@ -1117,7 +1424,7 @@ async fn p29_checks_need_their_inputs_and_a_job_that_ends_early_fails_its_tests(
         Some(json!({"dataset_artifact_id": ArtifactId::new().to_string()})),
     )
     .await;
-    assert_eq!(r.status, 422, "{}", r.text());
+    assert_eq!(r.status, 404, "{}", r.text());
     assert!(r.text().contains("No artifact"), "{}", r.text());
 
     // A preview stages the dataset as the folder input `dataset`.
@@ -1156,8 +1463,14 @@ async fn p29_checks_need_their_inputs_and_a_job_that_ends_early_fails_its_tests(
         let outputs = run_task(&env, &py, preview).await;
         register_outputs(&env, preview, &outputs).await;
         let verifier = ReportVerifier::registered(env.core.db.db().clone());
+        sqlx::query("UPDATE jobs SET state = 'FINALIZING' WHERE id = $1")
+            .bind(preview)
+            .execute(env.core.db.pool())
+            .await
+            .unwrap();
         let row = job_row(&env, preview).await;
         assert_eq!(verifier.verify(&row).await.unwrap(), Verification::Verified);
+        settle_check(&env, &row, "job.completed").await;
         let listed = call(Method::GET, format!("/reward-versions/{v0}/reports"), None)
             .await
             .json();
@@ -1166,7 +1479,29 @@ async fn p29_checks_need_their_inputs_and_a_job_that_ends_early_fails_its_tests(
         assert!(summary["learnability"].is_object(), "{listed}");
     }
 
-    // Comparing two versions of one org; a version with itself is refused.
+    let mut scoped_policy = policy(3.0);
+    scoped_policy["spec"]["normalization"] = json!({"final": "minmax"});
+    let normalized = call(
+        Method::POST,
+        format!("/rewards/{rwd}/versions"),
+        Some(json!({"policy": scoped_policy, "test_cases": cases()})),
+    )
+    .await;
+    assert_eq!(normalized.status, 201, "{}", normalized.text());
+    let normalized = normalized.json();
+    let refused = call(
+        Method::POST,
+        format!(
+            "/reward-versions/{}:preview",
+            normalized["id"].as_str().unwrap()
+        ),
+        Some(json!({"dataset_artifact_id": ds_id, "n": 257})),
+    )
+    .await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert_eq!(refused.json()["errors"][0]["path"], "/n");
+
+    // Comparing two versions of one project; a version with itself is refused.
     let v1 = call(
         Method::POST,
         format!("/rewards/{rwd}/versions"),

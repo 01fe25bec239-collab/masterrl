@@ -4,16 +4,19 @@ needs Linux with bubblewrap: see runner.py.)"""
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from mrl_rewards import server_bundle
 from mrl_rewards.policy.runtime import PolicyRuntime
+from mrl_runtime import rewards_client
 
 HERE = Path(__file__).resolve().parent
 
@@ -93,6 +96,37 @@ def _blocked(case: dict[str, Any], rule: list[str]) -> tuple[dict[str, Any], str
     flags = ["sandbox_violation"] if first == "violation" else []
     outcome = {"value": value, "status": status, "flags": flags, "diagnostics": {}}
     return {"started": True, "outcomes": [outcome] * len(case["samples"]), "error": None}, "ok"
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            rewards_client.RewardClientError(rewards_client.SANDBOX_VIOLATION, "stopped"),
+            "violation",
+        ),
+        (rewards_client.RewardInfraError(rewards_client.REWARD_INFRA, "stopped"), "died"),
+    ],
+)
+def test_the_judge_recognizes_a_sandbox_stop_reported_by_the_client(
+    planned: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: rewards_client.RewardClientError,
+    expected: str,
+) -> None:
+    case = next(case for case in planned["cases"] if case["id"] == "t2-control")
+    client = Mock()
+    client.score.side_effect = error
+    monkeypatch.setattr(rewards_client, "RewardClient", lambda *_args, **_kwargs: client)
+
+    result = runner.score(
+        argparse.Namespace(
+            plan=tmp_path / "plan.json", case=case["id"], socket="unused.sock", nonce="unused"
+        )
+    )
+
+    assert runner.how(case, result, {"ending": "failed"}) == [expected]
 
 
 def test_the_judge_passes_a_blocked_corpus_and_catches_escapes_and_leaks(

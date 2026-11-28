@@ -25,10 +25,10 @@ use crate::error::{ApiError, ErrorCode, FieldError};
 use crate::http::pagination::{Page, PageQuery};
 use crate::modules::artifacts::ArtifactStore;
 use crate::modules::jobs::{scope, JobsError, Projects};
-use crate::seams::{Decision, RequestContext, Resource};
+use crate::seams::{RequestContext, Resource};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
@@ -322,8 +322,50 @@ pub fn routes(
 pub(super) fn body<T: for<'de> Deserialize<'de>>(bytes: &Bytes) -> Result<T, RewardsError> {
     let raw: Value = serde_json::from_slice(bytes)
         .map_err(|e| bad_body(format!("The body is not JSON: {e}.")))?;
+    if has_out_of_range_integer(bytes) {
+        return Err(bad_body(
+            "Use integers between -9223372036854775808 and 18446744073709551615.".into(),
+        ));
+    }
     scope::no_nul(&raw)?;
     serde_json::from_value(raw).map_err(|e| bad_body(format!("The body could not be read: {e}.")))
+}
+
+// Inspect integer tokens in the validated JSON because Value rounds integers outside i64/u64.
+fn has_out_of_range_integer(mut input: &[u8]) -> bool {
+    let mut quoted = false;
+    while let Some((&byte, rest)) = input.split_first() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => {
+                input = &rest[1..];
+                continue;
+            }
+            b'-' | b'0'..=b'9' if !quoted => {
+                let end = rest
+                    .iter()
+                    .position(|b| !matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'-' | b'+'))
+                    .map_or(input.len(), |offset| offset + 1);
+                let digits = &input[usize::from(byte == b'-')..end];
+                if digits.iter().all(u8::is_ascii_digit)
+                    && std::str::from_utf8(&input[..end]).is_ok_and(|token| {
+                        if byte == b'-' {
+                            token.parse::<i64>().is_err()
+                        } else {
+                            token.parse::<u64>().is_err()
+                        }
+                    })
+                {
+                    return true;
+                }
+                input = &input[end..];
+                continue;
+            }
+            _ => {}
+        }
+        input = rest;
+    }
+    false
 }
 
 fn bad_body(message: String) -> RewardsError {
@@ -481,6 +523,37 @@ pub(super) async fn read_version(
     Ok(v)
 }
 
+/// Gets an artifact after applying the shared authorization response and project scope.
+pub(super) async fn project_artifact(
+    state: &AppState,
+    ctx: &RequestContext,
+    c: &Ctx,
+    (org, project): (Uuid, Uuid),
+    id: ArtifactId,
+) -> Result<crate::modules::artifacts::Artifact, RewardsError> {
+    let org_id = scope::org_text(org);
+    let storage_org = org_id
+        .as_deref()
+        .unwrap_or(crate::modules::artifacts::LOCAL_ORG);
+    let artifact = c
+        .store
+        .get(storage_org, id.as_uuid())
+        .await
+        .map_err(|e| RewardsError::from(crate::seams::SeamError::new("artifacts", e.to_string())))?
+        .ok_or_else(|| JobsError::not_found("artifact"))?;
+    let mut resource = artifact.resource(storage_org);
+    resource.org = org_id;
+    if artifact
+        .project_id
+        .as_deref()
+        .is_some_and(|p| p != ProjectId::from_uuid(project).to_string())
+    {
+        return Err(JobsError::not_found("artifact").into());
+    }
+    scope::authorize(state, ctx, "lineage.read", &resource).await?;
+    Ok(artifact)
+}
+
 /// Checks the code bundle artifact the caller names: visible to them (P19's `lineage.read`
 /// on it), committed, in the same project (or org-wide), and only top-level `.py` files plus
 /// `components.yaml`, within the size limits. Returns `(id, bundle hash, files)`.
@@ -503,35 +576,12 @@ async fn code_bundle(
     let id: ArtifactId = raw
         .parse()
         .map_err(|_| field("This is not an artifact id (art_…).".into()))?;
-    let store = &c.store;
-    let org_text =
-        scope::org_text(org).unwrap_or_else(|| crate::modules::artifacts::LOCAL_ORG.to_owned());
-    let found = store.get(&org_text, id.as_uuid()).await.map_err(|e| {
-        RewardsError::from(crate::seams::SeamError::new("artifacts", e.to_string()))
-    })?;
-    let visible = match &found {
-        Some(a) => {
-            state
-                .seams
-                .authorizer
-                .authorize(ctx, "lineage.read", &a.resource(&org_text))
-                .await?
-                == Decision::Allow
-        }
-        None => false,
-    };
-    let Some(a) = found.filter(|_| visible) else {
-        return Err(field("No artifact with this id exists.".into()));
-    };
+    let a = project_artifact(state, ctx, c, (org, project), id).await?;
     if a.state != "COMMITTED" {
         return Err(field(format!(
             "The artifact is {}; use a committed one.",
             a.state
         )));
-    }
-    let own_project = ProjectId::from_uuid(project).to_string();
-    if a.project_id.as_deref().is_some_and(|p| p != own_project) {
-        return Err(field("The artifact belongs to another project.".into()));
     }
     let files = a
         .manifest
@@ -620,6 +670,8 @@ async fn new_version(
         format: CONTENT_FORMAT.into(),
         sdk_contract: c.catalog.sdk_contract.clone(),
         policy: b.policy.clone(),
+        test_cases: serde_json::to_value(&cases)
+            .map_err(|e| bad_body(format!("The test cases could not be saved: {e}.")))?,
         components: checked.components.clone(),
         code_bundle_sha256: code.as_ref().map(|(_, h, _)| h.clone()),
         executor_sha256: c.catalog.executor_sha256.clone(),
@@ -855,6 +907,7 @@ async fn version_action(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(seg): Path<String>,
+    headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, RewardsError> {
     use super::check_api as checks;
@@ -866,10 +919,12 @@ async fn version_action(
         Some((id, "deprecate")) => Ok(deprecate_version(s, e, ctx, Path(id.to_owned()))
             .await?
             .into_response()),
-        Some((id, "test")) => checks::test_version(s, e, ctx, Path(id.to_owned())).await,
-        Some((id, "preview")) => checks::preview_version(s, e, ctx, Path(id.to_owned()), raw).await,
+        Some((id, "test")) => checks::test_version(s, e, ctx, headers, Path(id.to_owned())).await,
+        Some((id, "preview")) => {
+            checks::preview_version(s, e, ctx, headers, Path(id.to_owned()), raw).await
+        }
         Some((id, "regression")) => {
-            checks::regression_version(s, e, ctx, Path(id.to_owned())).await
+            checks::regression_version(s, e, ctx, headers, Path(id.to_owned())).await
         }
         _ => Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into()),
     }
@@ -910,6 +965,7 @@ async fn publish_version(
             blockers.join(" "),
         ));
     }
+    store::freeze_golden_samples(&mut tx, &v).await?;
     let v = store::step(&mut tx, &v, RewardVersionEvent::Publish, json!({})).await?;
     scope::audit(
         &mut tx,
@@ -984,4 +1040,22 @@ async fn list_components(
             })
             .collect(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_exact_integer_bounds_before_converting_to_value() {
+        for input in [
+            r#"{"n": 18446744073709551616}"#,
+            r#"{"n": [-9223372036854775809]}"#,
+        ] {
+            assert!(body::<Value>(&Bytes::from_static(input.as_bytes())).is_err());
+        }
+        let input = br#"{"n":[-9223372036854775808,18446744073709551615,1.2e99],
+                         "text":"escaped \" 18446744073709551616"}"#;
+        assert!(body::<Value>(&Bytes::from_static(input)).is_ok());
+    }
 }
