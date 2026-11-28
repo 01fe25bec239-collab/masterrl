@@ -326,6 +326,13 @@ async fn solo_launch_secret_stays_on_the_configured_proxy_request() {
         request.send().await.unwrap().status(),
         StatusCode::TEMPORARY_REDIRECT
     );
+    // The desktop app writes a new secret at its next launch; the running agent uses it.
+    std::fs::write(dir.path().join("launch-secret"), "next-launch\n").unwrap();
+    let again = client.request(reqwest::Method::GET, &proxied_url, &proxy);
+    assert_eq!(
+        again.build().unwrap().headers()["x-mrl-launch-secret"],
+        "next-launch"
+    );
     let url = format!("{base}/other");
     let absolute = ticket(&url, TicketMethod::Get, 10);
     assert_eq!(
