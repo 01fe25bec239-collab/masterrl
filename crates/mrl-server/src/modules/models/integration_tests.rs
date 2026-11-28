@@ -365,7 +365,18 @@ impl Env {
     }
 
     async fn launch(&self, org: Uuid, mv: Uuid) -> Result<LaunchPlan, LaunchError> {
-        let (job, attempt) = self.run_job(org).await;
+        self.launch_as(org, mv, |_| {}).await
+    }
+
+    /// [`Env::launch`] with the run job changed by `edit` first.
+    async fn launch_as(
+        &self,
+        org: Uuid,
+        mv: Uuid,
+        edit: impl FnOnce(&mut JobRow),
+    ) -> Result<LaunchPlan, LaunchError> {
+        let (mut job, attempt) = self.run_job(org).await;
+        edit(&mut job);
         let mut plan = LaunchPlan::default();
         plan.launch.engine_name = "trl".to_owned();
         plan.launch.job_spec_json =
@@ -609,6 +620,21 @@ async fn runs_need_the_license_accepted_and_custom_code_approved() {
         spec["base_model_sha256"],
         out.sha("model/model.safetensors")
     );
+    // A run's dry run (a probe job, no run) stages the same files; other jobs without a
+    // run stage none.
+    let probe = env
+        .launch_as(Uuid::nil(), mv, |j| {
+            j.run_id = None;
+            j.subject_ref = Some(json!({"kind": "run_probe"}));
+        })
+        .await
+        .unwrap();
+    assert_eq!(probe.inputs, plan.inputs);
+    let other = env
+        .launch_as(Uuid::nil(), mv, |j| j.run_id = None)
+        .await
+        .unwrap();
+    assert!(other.inputs.is_empty());
     // A run of another org never stages it.
     let foreign = env.launch(Uuid::now_v7(), mv).await;
     assert!(matches!(foreign, Err(LaunchError::Fail(..))), "{foreign:?}");

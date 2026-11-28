@@ -8,7 +8,10 @@ from pathlib import Path
 
 from helpers import FAST, LORA, attempt, issue_codes
 
+from mrl_adapter_trl.sft import dataset_roles
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
+from mrl_runtime.data.adapter import ShardWriter, write_manifest
+from mrl_runtime.data.readers import read_records
 
 PROBE = {"base_model_version_id": "mv_probe", "dataset_version_ids": ["dsv_probe"]}
 
@@ -48,3 +51,30 @@ def test_the_probe_checks_and_estimates_for_its_target_gpu(
     )  # fmt: skip
     assert allowed.prepared is not None
     assert not any("Fake 24 GB" in i.message for i in allowed.prepared.issues)
+
+
+def test_a_dataset_version_staged_as_a_folder_is_read_as_train_and_eval(
+    tmp_path: Path, model_dir: Path, train_file: Path
+) -> None:
+    """The scheduler stages a run's dataset version as the folder `dataset_0` (P27): its
+    `train` and `validation` splits are what the engine checks and trains on."""
+    folder = tmp_path / "dataset_0"
+    writer = ShardWriter(folder)
+    records = [r.value for r in read_records(train_file)]
+    for n, record in enumerate(records):
+        writer.add(record, "validation" if n % 4 == 0 else "train")
+    write_manifest(folder, "sft.messages.v1", writer.close())
+
+    roles = dataset_roles({"model": model_dir, "dataset_0": folder}, tmp_path)
+    assert sorted(roles) == ["dataset_0", "eval", "model", "train"]
+    seen = [len(list(read_records(roles[r]))) for r in ("train", "eval")]
+    assert sum(seen) == len(records)
+    assert min(seen) > 0
+
+    staged = {"model": model_dir, "dataset_0": folder}
+    run = attempt(
+        tmp_path / "run", "sft", FAST, staged, common=LORA, dry_run=True,
+        target_device=_target(bf16=True), **PROBE,
+    )  # fmt: skip
+    assert run.prepared is not None
+    assert run.prepared.ok, issue_codes(run)
