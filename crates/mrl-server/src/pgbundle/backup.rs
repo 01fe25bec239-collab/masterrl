@@ -70,29 +70,55 @@ impl Backups {
         Ok(path)
     }
 
-    /// Replaces the app database with `file`. Open connections to it are ended first.
+    /// Replaces the app database with `file`. The backup is restored into a database of its
+    /// own first; only a complete restore takes the app database's name (open connections to
+    /// the old one are ended). A crash at any point leaves either the old or the restored data,
+    /// which [`recover`] puts back under the app name when the server next starts.
     pub async fn restore(&self, file: &Path) -> Result<(), BundleError> {
         let _one_at_a_time = self.busy.lock().await;
-        let fail =
-            |e: sqlx::Error| BundleError::Backup(format!("could not reset the database: {e}"));
-        let mut conn = PgConnection::connect_with(&self.target.options("postgres"))
-            .await
-            .map_err(fail)?;
-        sqlx::raw_sql("DROP DATABASE IF EXISTS masterrl WITH (FORCE)")
-            .execute(&mut conn)
-            .await
-            .map_err(fail)?;
-        sqlx::raw_sql("CREATE DATABASE masterrl")
-            .execute(&mut conn)
-            .await
-            .map_err(fail)?;
-        let _ = conn.close().await;
+        let mut conn = admin(&self.target).await?;
+        exec(
+            &mut conn,
+            &format!("DROP DATABASE IF EXISTS {RESTORING} WITH (FORCE)"),
+        )
+        .await?;
+        exec(&mut conn, &format!("CREATE DATABASE {RESTORING}")).await?;
         let mut cmd = self.target.client(self.bins.tool("pg_restore"));
         cmd.arg("-d")
-            .arg(DATABASE)
+            .arg(RESTORING)
             .args(["--no-owner", "--exit-on-error", "--single-transaction"])
             .arg(file);
-        run(cmd, "pg_restore").await.map_err(BundleError::Backup)?;
+        if let Err(e) = run(cmd, "pg_restore").await {
+            let _ = exec(&mut conn, &format!("DROP DATABASE IF EXISTS {RESTORING}")).await;
+            return Err(BundleError::Backup(e));
+        }
+        exec(
+            &mut conn,
+            &format!("DROP DATABASE IF EXISTS {REPLACED} WITH (FORCE)"),
+        )
+        .await?;
+        // No new sessions, then end the open ones, so the rename can run.
+        exec(
+            &mut conn,
+            &format!("ALTER DATABASE {DATABASE} WITH ALLOW_CONNECTIONS false"),
+        )
+        .await?;
+        let renamed = rename_when_idle(&mut conn, DATABASE, REPLACED).await;
+        if let Err(e) = renamed {
+            let _ = exec(
+                &mut conn,
+                &format!("ALTER DATABASE {DATABASE} WITH ALLOW_CONNECTIONS true"),
+            )
+            .await;
+            return Err(e);
+        }
+        exec(
+            &mut conn,
+            &format!("ALTER DATABASE {RESTORING} RENAME TO {DATABASE}"),
+        )
+        .await?;
+        exec(&mut conn, &format!("DROP DATABASE {REPLACED} WITH (FORCE)")).await?;
+        let _ = conn.close().await;
         tracing::warn!(file = %file.display(), "database restored from backup");
         Ok(())
     }
@@ -130,6 +156,91 @@ impl Backups {
             .and_then(|m| SystemTime::now().duration_since(m).ok());
         age.is_none_or(|a| a >= every)
     }
+}
+
+/// A restore's new data until it is complete.
+const RESTORING: &str = "masterrl_restoring";
+/// The old data between the restore's two renames.
+const REPLACED: &str = "masterrl_replaced";
+
+/// Finishes or undoes a restore that a crash stopped (see [`Backups::restore`]); `conn` is to
+/// the `postgres` database. Runs before the app database is opened.
+pub(super) async fn recover(conn: &mut PgConnection) -> Result<(), BundleError> {
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT datname::text FROM pg_database WHERE datname = ANY($1)")
+            .bind([DATABASE, RESTORING, REPLACED])
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(reset_failed)?;
+    let has = |n: &str| names.iter().any(|x| x == n);
+    if !has(DATABASE) {
+        // Only between a restore's two renames, when the restored data is complete.
+        let back = if has(RESTORING) { RESTORING } else { REPLACED };
+        if has(back) {
+            tracing::warn!(from = back, "finishing a restore that was interrupted");
+            exec(conn, &format!("ALTER DATABASE {back} RENAME TO {DATABASE}")).await?;
+        }
+    } else if has(RESTORING) {
+        tracing::warn!("dropping a restore that was interrupted before it was complete");
+    }
+    exec(
+        conn,
+        &format!("DROP DATABASE IF EXISTS {RESTORING} WITH (FORCE)"),
+    )
+    .await?;
+    exec(
+        conn,
+        &format!("DROP DATABASE IF EXISTS {REPLACED} WITH (FORCE)"),
+    )
+    .await?;
+    if has(DATABASE) || has(RESTORING) || has(REPLACED) {
+        exec(
+            conn,
+            &format!("ALTER DATABASE {DATABASE} WITH ALLOW_CONNECTIONS true"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn admin(target: &Target) -> Result<PgConnection, BundleError> {
+    PgConnection::connect_with(&target.options("postgres"))
+        .await
+        .map_err(reset_failed)
+}
+
+async fn exec(conn: &mut PgConnection, sql: &str) -> Result<(), BundleError> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(conn)
+        .await
+        .map(|_| ())
+        .map_err(reset_failed)
+}
+
+/// Ends the sessions on `from` and renames it; a session still exiting is waited for.
+async fn rename_when_idle(
+    conn: &mut PgConnection,
+    from: &str,
+    to: &str,
+) -> Result<(), BundleError> {
+    let mut tries = 0;
+    loop {
+        sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()")
+            .bind(from)
+            .execute(&mut *conn)
+            .await
+            .map_err(reset_failed)?;
+        match exec(conn, &format!("ALTER DATABASE {from} RENAME TO {to}")).await {
+            Ok(()) => return Ok(()),
+            Err(_) if tries < 50 => tries += 1,
+            Err(e) => return Err(e),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn reset_failed(e: sqlx::Error) -> BundleError {
+    BundleError::Backup(format!("could not reset the database: {e}"))
 }
 
 /// `20261115T093000123Z`: sorts by time as text.

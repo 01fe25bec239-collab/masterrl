@@ -63,7 +63,7 @@ impl Throttle {
 pub struct TransferClient {
     http: reqwest::Client,
     server_url: Option<String>,
-    launch_secret: Option<reqwest::header::HeaderValue>,
+    launch_secret: Option<Arc<LaunchSecret>>,
     retries: u32,
     throttle: Option<Arc<Throttle>>,
 }
@@ -81,6 +81,43 @@ fn retryable(status: u16) -> bool {
     status == 429 || status >= 500
 }
 
+/// The Solo launch secret. The desktop app writes a new one at every launch, so each request
+/// reads the file again (keeping the last good value if it can't).
+#[derive(Debug)]
+struct LaunchSecret {
+    file: PathBuf,
+    last: std::sync::Mutex<reqwest::header::HeaderValue>,
+}
+
+impl LaunchSecret {
+    fn current(&self) -> reqwest::header::HeaderValue {
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(now) = read_launch_secret(&self.file) {
+            *last = now;
+        }
+        last.clone()
+    }
+}
+
+fn read_launch_secret(path: &Path) -> Result<reqwest::header::HeaderValue> {
+    let invalid = |reason: &str| AgentError::Config {
+        path: path.to_path_buf(),
+        reason: reason.to_owned(),
+    };
+    let value = std::fs::read_to_string(path)
+        .map_err(|_| invalid("the Solo launch secret file could not be read"))?;
+    let mut value = reqwest::header::HeaderValue::from_str(value.trim_end_matches(['\r', '\n']))
+        .map_err(|_| invalid("the Solo launch secret is not a valid header value"))?;
+    if value.is_empty() {
+        return Err(invalid("the Solo launch secret file is empty"));
+    }
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 impl TransferClient {
     /// A client with these settings.
     pub fn new(config: &TransferConfig) -> Result<Self> {
@@ -92,17 +129,7 @@ impl TransferClient {
                     path: path.clone(),
                     reason: reason.to_owned(),
                 };
-                let value = std::fs::read_to_string(path)
-                    .map_err(|_| invalid("the Solo launch secret file could not be read"))?;
-                let mut value =
-                    reqwest::header::HeaderValue::from_str(value.trim_end_matches(['\r', '\n']))
-                        .map_err(|_| {
-                            invalid("the Solo launch secret is not a valid header value")
-                        })?;
-                if value.is_empty() {
-                    return Err(invalid("the Solo launch secret file is empty"));
-                }
-                value.set_sensitive(true);
+                let value = read_launch_secret(path)?;
                 let server = config
                     .server_url
                     .as_deref()
@@ -119,7 +146,10 @@ impl TransferClient {
                 {
                     return Err(invalid("configure an HTTP or HTTPS Solo transfer base URL"));
                 }
-                Ok(value)
+                Ok(Arc::new(LaunchSecret {
+                    file: path.clone(),
+                    last: std::sync::Mutex::new(value),
+                }))
             })
             .transpose()?;
         let mut builder = reqwest::Client::builder()
@@ -193,7 +223,7 @@ impl TransferClient {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         });
         if let (Some(secret), Some(_)) = (&self.launch_secret, proxied) {
-            req = req.header("x-mrl-launch-secret", secret.clone());
+            req = req.header("x-mrl-launch-secret", secret.current());
         }
         req
     }

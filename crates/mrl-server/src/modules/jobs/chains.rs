@@ -117,6 +117,8 @@ pub struct SubmitScope {
     pub base_model_version_id: Uuid,
     /// Dataset versions.
     pub dataset_version_ids: Vec<Uuid>,
+    /// The reward version, if any.
+    pub reward_version_id: Option<Uuid>,
     /// The checkpoint the run starts from; submit has already checked the caller may read it.
     pub parent_checkpoint_id: Option<Uuid>,
     /// What the job asks the scheduler for. A resolver may narrow it (like a role's
@@ -142,13 +144,14 @@ pub trait SubmissionResolver: Send + Sync {
         resolved: serde_json::Value,
     ) -> Result<serde_json::Value, ResolveError>;
     /// Saves what `resolve` decided, in the submit transaction once the run row exists.
-    /// Validate (a dry run) never calls it. `Err` fails the submit and saves nothing.
+    /// Validate (a dry run) never calls it. `Err` fails the submit and saves nothing;
+    /// `Invalid` answers 422 (like a pin that changed before this transaction locked it).
     async fn record(
         &self,
         tx: &mut crate::Tx,
         run_id: Uuid,
         scope: &SubmitScope,
-    ) -> Result<(), SeamError> {
+    ) -> Result<(), ResolveError> {
         let _ = (tx, run_id, scope);
         Ok(())
     }
@@ -243,9 +246,10 @@ pub struct Chains {
 }
 
 impl Chains {
-    /// The members this build registers. Each part adds one line inside its block.
-    pub fn registered(db: &Db) -> Self {
-        let _ = db;
+    /// The members this build registers. Each part adds one line inside its block; a member
+    /// with settings reads them from `config` (like P28's `config.submission`).
+    pub fn registered(db: &Db, config: &crate::Config) -> Self {
+        let _ = (db, config);
         Self::new(
             vec![
                 Arc::new(SchemaChecks),
@@ -271,6 +275,7 @@ impl Chains {
                 // <mrl:completion-verifiers P29> P29 verifiers go right below this line.
             ],
             vec![
+                // <mrl:submission-resolvers P29> P29 resolvers go right below this line.
                 // <mrl:submission-resolvers> Resolvers go right below this line.
             ],
         )
@@ -372,7 +377,7 @@ impl Chains {
         tx: &mut crate::Tx,
         run_id: Uuid,
         scope: &SubmitScope,
-    ) -> Result<(), SeamError> {
+    ) -> Result<(), ResolveError> {
         for r in self.resolvers.iter() {
             r.record(tx, run_id, scope).await?;
         }
@@ -593,6 +598,7 @@ mod tests {
             algorithm_id: "sft".into(),
             base_model_version_id: Uuid::nil(),
             dataset_version_ids: vec![],
+            reward_version_id: None,
             parent_checkpoint_id: None,
             resources: crate::modules::runs::api::default_resources(),
             estimate_id: None,

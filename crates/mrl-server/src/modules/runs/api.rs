@@ -487,6 +487,14 @@ fn replay(row: &RunRow, fingerprint: &[u8]) -> Result<Response, JobsError> {
     Ok(response)
 }
 
+/// A resolver's answer: field errors are 422, a failed backend 503.
+fn resolve_error(e: ResolveError) -> JobsError {
+    match e {
+        ResolveError::Invalid(errors) => JobsError::Api(ApiError::validation(errors)),
+        ResolveError::Seam(s) => JobsError::Seam(s),
+    }
+}
+
 fn launch_input_error(e: artifacts::Error) -> JobsError {
     match e {
         artifacts::Error::Api(e) => e.into(),
@@ -512,16 +520,29 @@ pub struct CheckedInputs {
     pub(crate) grants: Vec<crate::modules::secrets::AuthorizedGrant>,
 }
 
-/// Submit's read-only access checks, shared with dry runs (P28's validate): the parent run
-/// and checkpoint, artifact inputs and secrets. One the caller can't read answers exactly
-/// like a missing one (404). Writes nothing.
+/// Submit's read-only checks, shared with dry runs (P28's validate): the body's own rules,
+/// the experiment, the parent run and checkpoint, artifact inputs and secrets. One the
+/// caller can't read answers exactly like a missing one (404). Writes nothing; submit then
+/// creates the run and its secret grants.
 pub async fn check_inputs(
     state: &AppState,
     db: &Db,
     ctx: &RequestContext,
-    org: Uuid,
+    (org, project): (Uuid, Uuid),
     sub: &RunSubmission,
 ) -> Result<CheckedInputs, JobsError> {
+    check_submission(sub)?;
+    if let Some(e) = sub.experiment_id {
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM experiments WHERE id = $1 AND org_id = $2 AND project_id = $3",
+        )
+        .bind(e.as_uuid())
+        .bind(org)
+        .bind(project)
+        .fetch_optional(db.pool())
+        .await?;
+        found.ok_or_else(|| JobsError::not_found("experiment"))?;
+    }
     if let Some(parent) = sub.parent_run_id {
         let parent_project: Option<Uuid> =
             sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1 AND org_id = $2")
@@ -687,7 +708,6 @@ pub async fn submit(
     scope::no_nul(&submitted)?;
     let sub: RunSubmission = serde_json::from_value(submitted.clone())
         .map_err(|e| bad_body(format!("The run could not be read: {e}.")))?;
-    check_submission(&sub)?;
     let fingerprint = Sha256::new()
         .chain_update(prj.as_bytes())
         .chain_update(b"\n")
@@ -703,7 +723,7 @@ pub async fn submit(
     let CheckedInputs {
         launch_inputs,
         grants,
-    } = check_inputs(&state, &db, &ctx, org, &sub).await?;
+    } = check_inputs(&state, &db, &ctx, (org, project), &sub).await?;
     let mut scope = SubmitScope {
         org_id: org,
         project_id: project,
@@ -715,6 +735,7 @@ pub async fn submit(
             .iter()
             .map(|d| d.as_uuid())
             .collect(),
+        reward_version_id: sub.reward_version_id.map(|r| r.as_uuid()),
         parent_checkpoint_id: sub.parent_checkpoint_id.map(|c| c.as_uuid()),
         resources: sub.resources.clone().unwrap_or_else(default_resources),
         estimate_id: None,
@@ -723,10 +744,7 @@ pub async fn submit(
     let resolved = chains
         .resolve(&mut scope, &sub.config)
         .await
-        .map_err(|e| match e {
-            ResolveError::Invalid(errors) => JobsError::Api(ApiError::validation(errors)),
-            ResolveError::Seam(s) => JobsError::Seam(s),
-        })?;
+        .map_err(resolve_error)?;
     let resources = scope.resources.clone();
     let spec = JobSpec {
         org_id: org,
@@ -734,7 +752,7 @@ pub async fn submit(
         kind: sub.kind.as_str().to_owned(),
         algorithm_id: sub.algorithm_id.clone(),
         base_model_version_id: sub.base_model_version_id.as_uuid(),
-        reward_version_id: sub.reward_version_id.map(|r| r.as_uuid()),
+        reward_version_id: scope.reward_version_id,
         dataset_version_ids: scope.dataset_version_ids.clone(),
         resolved: resolved.clone(),
         resources: resources.clone(),
@@ -816,7 +834,10 @@ pub async fn submit(
     }
     // Resolvers save their decisions (like the estimate `estimate_id` names) before the
     // immutable config row points at them.
-    chains.record(&mut tx, run_id, &scope).await?;
+    chains
+        .record(&mut tx, run_id, &scope)
+        .await
+        .map_err(resolve_error)?;
     sqlx::query(
         "INSERT INTO run_configs (run_id, org_id, submitted, resolved, resolved_sha256, \
            dataset_version_ids, seeds, launch_inputs, estimate_id) \
