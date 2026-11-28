@@ -153,9 +153,7 @@ class Service:
             for p in code:
                 (bundle / "code" / p.name).write_bytes(p.read_bytes())
         self.user_code = bool(code)
-        socket_dir = self.dir / "s"
-        socket_dir.mkdir()
-        self.socket = socket_dir / "s.sock"
+        self.socket = _socket_dir(self.dir) / "s.sock"
         self.nonce = secrets.token_hex(24)
         read, write = os.pipe()
         os.write(write, self.nonce.encode())
@@ -274,6 +272,23 @@ class Service:
                 self.proc.kill()
                 self.proc.wait()
         self.log.close()
+        if not self.socket.parent.is_relative_to(self.dir):
+            shutil.rmtree(self.socket.parent, ignore_errors=True)
+
+
+# A Unix socket path has at most 104 bytes on macOS (108 on Linux), counting the end byte.
+MAX_SOCKET_PATH = 103
+
+
+def _socket_dir(service_dir: Path) -> Path:
+    """The service's socket folder: `<service_dir>/s`, or a new folder under `/tmp` when
+    that path is too long for a socket (a deep agent state folder, like macOS's
+    `~/Library/Application Support`). The jail binds this folder wherever it is."""
+    inside = service_dir / "s"
+    if len(str(inside / "s.sock").encode()) <= MAX_SOCKET_PATH:
+        inside.mkdir()
+        return inside
+    return Path(tempfile.mkdtemp(prefix="mrl-rs-", dir="/tmp"))
 
 
 _PASS_ENV = (

@@ -46,8 +46,9 @@ impl LaunchContributor for ModelInputs {
         _placement: &Placement,
         plan: &mut LaunchPlan,
     ) -> Result<(), LaunchError> {
-        // Built-in jobs carry their own files; only runs train on a model version.
-        if job.run_id.is_none() {
+        // Built-in jobs carry their own files; runs and their dry runs (probes, whose
+        // `launch_spec` puts `base_model_version_id` in the job spec) train on a model version.
+        if job.run_id.is_none() && !crate::modules::jobs::is_probe(job) {
             return Ok(());
         }
         let mut spec: Value = serde_json::from_str(&plan.launch.job_spec_json).map_err(|e| {

@@ -101,6 +101,20 @@ def test_test_mode_scores_every_case_twice_and_reports_it(tmp: Path) -> None:
     assert [o.path for o in outputs] == [REPORT]
 
 
+def test_a_deep_temp_folder_still_gets_a_working_socket(
+    tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent points TMPDIR into the attempt's staging folder, which can be deeper than a
+    Unix socket path allows (macOS: 103 bytes); the socket then goes to a short folder."""
+    deep = tmp.joinpath(*["a-rather-long-folder-name"] * 5)
+    deep.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(deep))
+    before = set(Path("/tmp").glob("mrl-rs-*"))
+    report, _, _ = run(tmp, {"mode": "test", "reward": reward(), "cases": CASES})
+    assert [c["total"] for c in report["cases"]] == [1.0, 0.0]
+    assert set(Path("/tmp").glob("mrl-rs-*")) == before
+
+
 def test_preview_scores_seeded_samples_of_a_dataset(tmp: Path) -> None:
     data = tmp / "data.jsonl"
     data.write_text(

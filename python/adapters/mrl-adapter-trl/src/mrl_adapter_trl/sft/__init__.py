@@ -1,7 +1,8 @@
 """The `trl` engine, SFT family: `sft` and `cpt` on trl.SFTTrainer (full, LoRA, QLoRA).
 
 Staged inputs (JobContext.staged_paths): `model` (HF folder, safetensors), `train` and
-optionally `eval` (any format the P15 readers read), `resume_from` (a committed checkpoint),
+optionally `eval` (any format the P15 readers read; a run's dataset version arrives as the
+folder `dataset_0`, read by `dataset_roles`), `resume_from` (a committed checkpoint),
 `checkpoint` (export jobs). Checkpoints are HF Trainer folders (`hf-trainer-v1`): kind
 `full_resume` for full updates, `adapter_only` (adapter + optimizer state) for LoRA/QLoRA.
 """
@@ -12,7 +13,9 @@ optionally `eval` (any format the P15 readers read), `resume_from` (a committed 
 import importlib
 import json
 import shutil
+import tempfile
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import replace
 from functools import cache
 from itertools import chain, islice
 from pathlib import Path
@@ -51,6 +54,8 @@ from mrl_runtime.adapter import (
     ValidationReport,
     ValidationRequest,
 )
+from mrl_runtime.data.adapter import DatasetAdapter, canonical_json
+from mrl_runtime.data.adapter import input_name as dataset_input
 from mrl_runtime.data.readers import Limits, read_records
 from mrl_runtime.data.validate import CheckOptions, RecordValidator, validate_dataset
 from mrl_runtime.errors import FIELD_INVALID, FIELD_MISSING, METHOD_UNSUPPORTED
@@ -501,6 +506,30 @@ def _dataset_report(role: str, path: Path, algorithm: str) -> tuple[str | None, 
     return schema, []
 
 
+def dataset_roles(
+    staged: Mapping[str, Path], out: Path, limit: int | None = None
+) -> dict[str, Path]:
+    """`train` and `eval` from the dataset version the scheduler stages as the folder
+    `dataset_0` (its `train` and `validation` splits), written as JSONL under `out`.
+    Staged `train`/`eval` files (tests, the conformance engine) are kept as they are."""
+    first = dataset_input(0)
+    if "train" in staged or first not in staged:
+        return dict(staged)
+    # ponytail: copies the split once (at most `limit` records); read the shards in place
+    # if datasets outgrow the scratch disk. Later dataset versions are not read yet.
+    dataset = DatasetAdapter(staged[first])
+    roles = dict(staged)
+    for split, role in (("train", "train"), ("validation", "eval")):
+        if not dataset.splits.get(split):
+            continue
+        path = out / f"{role}.jsonl"
+        with path.open("w", encoding="utf-8") as f:
+            for record in islice(dataset.records(split), limit):
+                f.write(canonical_json(record) + "\n")
+        roles[role] = path
+    return roles
+
+
 class TrlSftEngine(BaseEngine):
     """TrainingEngine for `sft` and `cpt` (see the module docstring for inputs and outputs)."""
 
@@ -540,6 +569,14 @@ class TrlSftEngine(BaseEngine):
         return ProbeReport(True, versions, features)
 
     def validate(self, req: ValidationRequest) -> ValidationReport:
+        if "train" not in req.staged_paths and dataset_input(0) in req.staged_paths:
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    staged = dataset_roles(req.staged_paths, Path(tmp), L1_SAMPLE_RECORDS)
+                except ModelError as exc:
+                    where = f"/inputs/{dataset_input(0)}"
+                    return ValidationReport((Issue(exc.code, exc.message, path=where),))
+                return self.validate(replace(req, staged_paths=staged))
         cfg = req.config
         if cfg.algorithm not in ENGINE_MODELS:
             return ValidationReport(
@@ -609,6 +646,10 @@ class TrlSftEngine(BaseEngine):
         settings, issues = self._settings(cfg)
         if settings is None:
             raise ConfigError(issues[0].code, issues[0].message, issues[0].hint)
+        try:
+            ctx = replace(ctx, staged_paths=dataset_roles(ctx.staged_paths, ctx.scratch_dir))
+        except ModelError as exc:
+            raise DatasetError(exc.code, exc.message) from exc
         model_dir = ctx.staged_paths["model"]
         self._inspection = inspect_model(model_dir)
         self._resume = ctx.resume_from
