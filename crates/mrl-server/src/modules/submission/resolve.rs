@@ -455,7 +455,7 @@ impl SubmissionResolver for Presets {
         tx: &mut crate::Tx,
         run_id: Uuid,
         scope: &SubmitScope,
-    ) -> Result<(), SeamError> {
+    ) -> Result<(), crate::modules::jobs::ResolveError> {
         let Some(details) = scope.notes.get(super::policy::SAFETY_NOTE) else {
             return Ok(());
         };
@@ -470,7 +470,9 @@ impl SubmissionResolver for Presets {
             &Uuid::now_v7().to_string(),
         );
         event.project = Some(mrl_domain::ids::ProjectId::from_uuid(scope.project_id).to_string());
-        crate::modules::audit::write(tx, &event, details).await?;
+        crate::modules::audit::write(tx, &event, details)
+            .await
+            .map_err(SeamError::from)?;
         Ok(())
     }
 }

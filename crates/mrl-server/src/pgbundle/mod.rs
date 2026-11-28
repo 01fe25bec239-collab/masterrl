@@ -148,6 +148,15 @@ impl PgBundle {
     /// Locks the data folder, creates or upgrades the cluster, starts the server and its
     /// supervisor (crash restarts, daily backups).
     pub async fn start(o: BundleOptions) -> Result<PgBundle, BundleError> {
+        Self::start_until(o, &CancellationToken::new()).await
+    }
+
+    /// [`Self::start`], but `cancel` stops a server that is still starting (and returns an
+    /// error), so a core told to stop during start-up leaves no database server running.
+    pub async fn start_until(
+        o: BundleOptions,
+        cancel: &CancellationToken,
+    ) -> Result<PgBundle, BundleError> {
         create_private_dir(&o.data_dir).map_err(|e| {
             BundleError::Failed(format!("could not create {}: {e}", o.data_dir.display()))
         })?;
@@ -180,7 +189,7 @@ impl PgBundle {
         cluster::stop_leftover(&o.binaries, &pgdata).await;
         let target = new_target(&o.data_dir, password)?;
         let log = o.data_dir.join("postgres.log");
-        let child = cluster::launch(&o.binaries, &pgdata, &target, &log).await?;
+        let child = cluster::launch(&o.binaries, &pgdata, &target, &log, cancel).await?;
         let backups = Arc::new(Backups::new(
             o.binaries.clone(),
             target.clone(),
@@ -327,7 +336,7 @@ async fn restart(s: &Supervised, crashes: &mut VecDeque<Instant>) -> Option<Chil
             () = tokio::time::sleep(delay) => {}
         }
         cluster::stop_leftover(&s.bins, &s.pgdata).await;
-        match cluster::launch(&s.bins, &s.pgdata, &s.target, &s.log).await {
+        match cluster::launch(&s.bins, &s.pgdata, &s.target, &s.log, &s.stop).await {
             Ok(c) => {
                 tracing::warn!("bundled database restarted");
                 return Some(c);
