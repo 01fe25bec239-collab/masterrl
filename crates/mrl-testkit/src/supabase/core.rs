@@ -126,7 +126,7 @@ pub fn config(mode: Mode, sb: &MockSupabase) -> Config {
     // Each core keeps its gateway CA in a folder of its own. The default (the user's data
     // folder) is shared by every test core, each with its own database, so parallel tests
     // overwrote one another's CA and a restarted core met another's (MRL-NODE-183).
-    // ponytail: small folders left in the temp dir; a TempDir owned by the core if they pile up.
+    // `stop` removes it.
     c.gateway.secrets_dir =
         Some(std::env::temp_dir().join(format!("mrl-test-ca-{}", uuid::Uuid::new_v4().simple())));
     c
@@ -203,6 +203,12 @@ impl CoreServer {
             panic!("test core did not stop cleanly: {}", e.explain());
         }
         self.db.pool().close().await;
+        // The core's own CA folder (see `config`); a test that panics leaves its folder behind.
+        if let Some(dir) = &self.config.gateway.secrets_dir {
+            if dir.starts_with(std::env::temp_dir()) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
     }
 
     /// Stops the server and starts it again with `config` on the same database and secret
