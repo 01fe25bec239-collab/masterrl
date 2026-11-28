@@ -444,11 +444,14 @@ pub async fn cases(db: &Db, version: Uuid) -> Result<Vec<CaseRow>, RewardsError>
 /// Freezes the latest preview sample set only on the definition's first publication.
 pub(super) async fn freeze_golden_samples(tx: &mut Tx, v: &VersionRow) -> Result<(), RewardsError> {
     sqlx::query(
-        "UPDATE reward_definitions SET golden_samples = COALESCE((
-             SELECT golden_samples FROM reward_reports WHERE version_id = $2
-                   AND mode = 'preview' AND state = 'READY' AND golden_samples IS NOT NULL
-             ORDER BY job_id DESC LIMIT 1
-         ), '[]'::jsonb) WHERE id = $1 AND golden_samples IS NULL",
+        "UPDATE reward_definitions SET golden_version_id = COALESCE(golden_version_id, $2),
+                                      golden_samples = COALESCE((
+             SELECT r.golden_samples FROM reward_reports r
+             JOIN jobs j ON j.id = r.job_id AND j.state = 'COMPLETED'
+             WHERE r.version_id = COALESCE(reward_definitions.golden_version_id, $2)
+                 AND r.mode = 'preview' AND r.golden_samples IS NOT NULL
+             ORDER BY r.job_id DESC LIMIT 1
+         ), '[]'::jsonb) WHERE id = $1 AND (golden_samples IS NULL OR golden_version_id IS NULL)",
     )
     .bind(v.reward_id)
     .bind(v.id)
@@ -457,19 +460,19 @@ pub(super) async fn freeze_golden_samples(tx: &mut Tx, v: &VersionRow) -> Result
     Ok(())
 }
 
-/// The prior version's cases followed by the definition's frozen preview examples.
+/// The first published version's cases followed by the definition's frozen preview examples.
 pub(super) async fn regression_cases(
     db: &Db,
     baseline: Uuid,
 ) -> Result<Vec<CaseRow>, RewardsError> {
-    let mut cases = cases(db, baseline).await?;
-    let frozen: Option<Value> = sqlx::query_scalar(
-        "SELECT d.golden_samples FROM reward_definitions d
+    let (first, frozen): (Uuid, Option<Value>) = sqlx::query_as(
+        "SELECT COALESCE(d.golden_version_id, v.id), d.golden_samples FROM reward_definitions d
          JOIN reward_versions v ON v.reward_id = d.id WHERE v.id = $1",
     )
     .bind(baseline)
     .fetch_one(db.pool())
     .await?;
+    let mut cases = cases(db, first).await?;
     let first = cases.last().map_or(0, |c| c.position + 1);
     if let Some(Value::Array(samples)) = frozen {
         cases.extend(

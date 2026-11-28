@@ -322,8 +322,50 @@ pub fn routes(
 pub(super) fn body<T: for<'de> Deserialize<'de>>(bytes: &Bytes) -> Result<T, RewardsError> {
     let raw: Value = serde_json::from_slice(bytes)
         .map_err(|e| bad_body(format!("The body is not JSON: {e}.")))?;
+    if has_out_of_range_integer(bytes) {
+        return Err(bad_body(
+            "Use integers between -9223372036854775808 and 18446744073709551615.".into(),
+        ));
+    }
     scope::no_nul(&raw)?;
     serde_json::from_value(raw).map_err(|e| bad_body(format!("The body could not be read: {e}.")))
+}
+
+// Inspect integer tokens in the validated JSON because Value rounds integers outside i64/u64.
+fn has_out_of_range_integer(mut input: &[u8]) -> bool {
+    let mut quoted = false;
+    while let Some((&byte, rest)) = input.split_first() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => {
+                input = &rest[1..];
+                continue;
+            }
+            b'-' | b'0'..=b'9' if !quoted => {
+                let end = rest
+                    .iter()
+                    .position(|b| !matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'-' | b'+'))
+                    .map_or(input.len(), |offset| offset + 1);
+                let digits = &input[usize::from(byte == b'-')..end];
+                if digits.iter().all(u8::is_ascii_digit)
+                    && std::str::from_utf8(&input[..end]).is_ok_and(|token| {
+                        if byte == b'-' {
+                            token.parse::<i64>().is_err()
+                        } else {
+                            token.parse::<u64>().is_err()
+                        }
+                    })
+                {
+                    return true;
+                }
+                input = &input[end..];
+                continue;
+            }
+            _ => {}
+        }
+        input = rest;
+    }
+    false
 }
 
 fn bad_body(message: String) -> RewardsError {
@@ -998,4 +1040,22 @@ async fn list_components(
             })
             .collect(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_exact_integer_bounds_before_converting_to_value() {
+        for input in [
+            r#"{"n": 18446744073709551616}"#,
+            r#"{"n": [-9223372036854775809]}"#,
+        ] {
+            assert!(body::<Value>(&Bytes::from_static(input.as_bytes())).is_err());
+        }
+        let input = br#"{"n":[-9223372036854775808,18446744073709551615,1.2e99],
+                         "text":"escaped \" 18446744073709551616"}"#;
+        assert!(body::<Value>(&Bytes::from_static(input)).is_ok());
+    }
 }

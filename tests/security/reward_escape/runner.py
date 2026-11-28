@@ -170,7 +170,12 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
 
 def score(args: argparse.Namespace) -> dict[str, Any]:
     """Scores one case against its running service; writes r/<case>.json."""
-    from mrl_runtime.rewards_client import RewardClient, Sample  # noqa: PLC0415
+    from mrl_runtime.rewards_client import (  # noqa: PLC0415
+        SANDBOX_VIOLATION,
+        RewardClient,
+        RewardClientError,
+        Sample,
+    )
 
     doc = json.loads(Path(args.plan).read_text(encoding="utf-8"))
     case = next(c for c in doc["cases"] if c["id"] == args.case)
@@ -206,6 +211,8 @@ def score(args: argparse.Namespace) -> dict[str, Any]:
             )
     except Exception as e:  # the service died or refused: recorded, judged later
         result["error"] = f"{type(e).__name__}: {e}"
+        if isinstance(e, RewardClientError) and e.code == SANDBOX_VIOLATION:
+            result["sandbox_stopped"] = True
     finally:
         client.close()
     path = Path(args.plan).parent / "r" / f"{case['id']}.json"
@@ -231,7 +238,8 @@ def how(case: dict[str, Any], result: dict[str, Any], ending: dict[str, Any]) ->
         else:
             out.append("zero")
     if result.get("error") or len(out) < len(case["samples"]):
-        out.append("violation" if ending.get("ending") == "violation" else "died")
+        stopped = result.get("sandbox_stopped") is True or ending.get("ending") == "violation"
+        out.append("violation" if stopped else "died")
     return out
 
 

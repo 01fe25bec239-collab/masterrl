@@ -3,12 +3,12 @@
 use super::store;
 use crate::db::{Db, Tx};
 use crate::error::{ApiError, ErrorCode, FieldError};
-use crate::modules::artifacts::{Error, NodeLookup, LOCAL_ORG};
+use crate::modules::artifacts::{Artifact, DownloadGuard, Error, NodeLookup, LOCAL_ORG};
 use crate::modules::jobs::{scope, ResolveError, SubmissionResolver, SubmitScope};
 use crate::modules::lineage::{LineageWriter, NodeRef, Relation};
 use crate::seams::{Resource, SeamError};
 use async_trait::async_trait;
-use mrl_domain::ids::RewardId;
+use mrl_domain::ids::{JobId, RewardId};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -104,5 +104,44 @@ impl NodeLookup for RewardVersions {
                     scope::resource("reward", Some(reward), v.org_id, v.project_id),
                 )
             }))
+    }
+}
+
+#[async_trait]
+impl DownloadGuard for RewardVersions {
+    async fn check(
+        &self,
+        _state: &crate::app::AppState,
+        _ctx: &crate::seams::RequestContext,
+        _org: &str,
+        artifact: &Artifact,
+    ) -> Result<(), Error> {
+        if artifact.kind != "eval" {
+            return Ok(());
+        }
+        // The builtin sink registers the output before it saves the job's artifact ID.
+        let registering_job = (artifact.created_by == "system:builtin")
+            .then(|| artifact.name.split_once('-')?.0.parse::<JobId>().ok())
+            .flatten()
+            .map(|job| job.as_uuid());
+        let cross_project: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM reward_reports r
+                JOIN reward_versions b ON b.id = r.other_version_id
+                LEFT JOIN builtin_jobs j ON j.job_id = r.job_id
+                WHERE r.mode = 'compare'
+                  AND (b.org_id, b.project_id) <> (r.org_id, r.project_id)
+                  AND ($1 IN (r.artifact_id, r.prepared_artifact_id, j.artifact_id) OR r.job_id = $2)
+            )",
+        )
+        .bind(artifact.uuid())
+        .bind(registering_job)
+        .fetch_one(self.0.pool())
+        .await
+        .map_err(|e| ApiError::from(seam(e)))?;
+        if cross_project {
+            return Err(crate::modules::artifacts::not_found("artifact"));
+        }
+        Ok(())
     }
 }

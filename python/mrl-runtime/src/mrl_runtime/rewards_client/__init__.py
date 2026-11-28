@@ -385,13 +385,25 @@ class RewardClient:
         ]
         ordered: list[tuple[int, RewardOutcome]] = []
         latencies: list[float] = []
+        failure: RewardClientError | None = None
         for chunk_index, (indices, future) in enumerate(zip(chunks, futures, strict=True)):
-            got, latency = future.result()
+            try:
+                got, latency = future.result()
+            except RewardClientError as exc:
+                if exc.code == SANDBOX_VIOLATION:
+                    raise
+                if failure is None:
+                    failure = exc
+                continue
+            if any("sandbox_violation" in outcome.flags for outcome in got):
+                raise RewardClientError(SANDBOX_VIOLATION, "The sandbox stopped the reward code.")
             ordered.extend(
                 (index, replace(outcome, chunk_index=chunk_index, latency_ms=latency))
                 for index, outcome in zip(indices, got, strict=True)
             )
             latencies.append(latency)
+        if failure is not None:
+            raise failure
         ordered.sort(key=lambda pair: pair[0])
         out = [outcome for _, outcome in ordered]
         self._observe(desc, samples, out, latencies, time.monotonic() - start)
@@ -617,7 +629,12 @@ def check_response(  # noqa: PLR0912, PLR0915 (one check per untrusted field)
         if not problem:
             if len(comps) != len(bounds):
                 problem = "the reply is missing component results"
-            elif status is None or (status == "OK") != (resolution == "SCORED"):
+            elif (
+                status is None
+                or (status == "OK") != (resolution == "SCORED")
+                or (status == "OK" and any(value in _FAILED for value in statuses.values()))
+                or (status == "NOT_APPLICABLE" and resolution != "MASKED")
+            ):
                 problem = "the reply has an inconsistent sample status"
             elif not resolution:
                 problem = "the reply has no resolution"
