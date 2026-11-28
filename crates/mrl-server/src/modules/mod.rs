@@ -46,4 +46,5 @@ pub mod submission;
 // <mrl:modules P29> P29 `pub mod` lines go right below this line.
 pub mod rewards;
 // <mrl:modules P30> P30 `pub mod` lines go right below this line.
+pub mod desktop;
 // </mrl:modules>

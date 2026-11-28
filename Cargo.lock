@@ -2643,6 +2643,7 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "keyring",
+ "mrl-agent",
  "mrl-domain",
  "mrl-proto",
  "mrl-storage",

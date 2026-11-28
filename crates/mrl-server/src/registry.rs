@@ -121,6 +121,10 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
             config,
         )),
         // <mrl:register P30> P30 modules go right below this line.
+        Box::new(crate::modules::desktop::DesktopModule::new(
+            db.clone(),
+            config,
+        )),
         // </mrl:register>
     ]
 }
