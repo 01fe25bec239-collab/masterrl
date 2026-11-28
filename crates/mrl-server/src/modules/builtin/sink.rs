@@ -409,7 +409,7 @@ impl Outputs {
         let Ok(seams) = self.seams().await else {
             return Ok(None);
         };
-        let idem = crate::modules::artifacts::Idempotency {
+        let idem = Idempotency {
             key: format!("builtin-output-{job}-{attempt}"),
             request_sha256: mrl_storage::sha256_hex(manifest.to_string().as_bytes()),
         };
@@ -424,16 +424,6 @@ impl Outputs {
             project_id: Some(ProjectId::from_uuid(project).to_string()),
             links: Vec::new(),
             uploads: Default::default(),
-        };
-        // One key per attempt: a pass replayed after a restart (or racing another core's pass)
-        // gets the artifact registered first instead of a name clash.
-        let idem = Idempotency {
-            key: format!("builtin-outputs-{}", AttemptId::from_uuid(attempt)),
-            request_sha256: mrl_storage::sha256_hex(
-                serde_json::to_vec(&(&new.prefix, &new.manifest))
-                    .unwrap_or_default()
-                    .as_slice(),
-            ),
         };
         match self
             .store

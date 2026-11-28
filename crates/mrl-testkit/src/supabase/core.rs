@@ -207,7 +207,9 @@ impl CoreServer {
 
     /// Stops the server and starts it again with `config` on the same database and secret
     /// store (a settings change, or a switch between solo and team mode).
-    pub async fn restart(self, config: Config) -> Self {
+    pub async fn restart(self, mut config: Config) -> Self {
+        // The CA folder belongs to the core, like its database.
+        config.gateway.secrets_dir = self.config.gateway.secrets_dir.clone();
         if let Err(e) = self.server.shutdown().await {
             panic!("test core did not stop cleanly: {}", e.explain());
         }
