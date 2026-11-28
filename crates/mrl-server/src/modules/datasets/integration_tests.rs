@@ -1272,8 +1272,8 @@ impl Env {
         let staged = OutputsStaged {
             manifest_json: manifest.to_string(),
         };
-        outputs.on_staged(node, &at, &staged).await.unwrap();
-        outputs.on_staged(node, &at, &staged).await.unwrap();
+        outputs.on_staged(node, &at, &staged, false).await.unwrap();
+        outputs.on_staged(node, &at, &staged, false).await.unwrap();
         let nodes::Claim::Send(commands) = nodes::claim_commands(db, node, 1, 0).await.unwrap()
         else {
             panic!("the worker session should own its commands");

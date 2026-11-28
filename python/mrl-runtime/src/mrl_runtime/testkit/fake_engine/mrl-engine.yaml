@@ -23,7 +23,7 @@ spec:
       - id: cpu-uv
         kind: uv
         lockfile: uv.lock
-        lockSha256: ec3c00d938f16d920eedce66665816a425fd3ce6d0782b5857f534476e8bda0e
+        lockSha256: bbab9bda078259e76e445ccbdc59a66ef70b6e0663b75d4058ddf1d0fcf29249
         python: "3.12"
         platform: linux/amd64
         accelerator: { vendor: cpu }

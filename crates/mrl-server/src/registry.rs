@@ -1,5 +1,5 @@
 //! The list of modules this build registers. Each part adds one line inside the block,
-//! like `Box::new(crate::modules::runs::RunsModule::new(db.clone())),`.
+//! like `Box::new(crate::modules::runs::RunsModule::new(db.clone(), config)),`.
 //!
 //! Event consumers go inside `// <mrl:consumers>`, like
 //! `Arc::new(crate::modules::runs::RunSummary::new(db.clone())),`.
@@ -28,6 +28,7 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
         // <mrl:consumers P23> P23 consumers go right below this line.
         // <mrl:consumers P24> P24 consumers go right below this line.
         // <mrl:consumers P26> P26 consumers go right below this line.
+        Arc::new(crate::modules::models::outputs::ModelJobEnds),
         // <mrl:consumers P27> P27 consumers go right below this line.
         // <mrl:consumers P28> P28 consumers go right below this line.
         // <mrl:consumers P29> P29 consumers go right below this line.
@@ -96,6 +97,10 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
             config,
         )),
         // <mrl:register P26> P26 modules go right below this line.
+        Box::new(crate::modules::models::ModelsModule::new(
+            db.clone(),
+            config,
+        )),
         // <mrl:register P27> P27 modules go right below this line.
         Box::new(crate::modules::datasets::DatasetsModule::new(
             db.clone(),

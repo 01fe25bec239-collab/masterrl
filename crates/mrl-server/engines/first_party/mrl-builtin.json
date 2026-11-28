@@ -24,6 +24,14 @@
         {
           "kind": "IMPORT",
           "sandbox": "fetch"
+        },
+        {
+          "kind": "MERGE_ADAPTER",
+          "sandbox": "data_prep"
+        },
+        {
+          "kind": "EXPORT",
+          "sandbox": "fetch"
         }
       ],
       "runtime": {
@@ -34,7 +42,7 @@
             },
             "id": "cpu-uv",
             "kind": "uv",
-            "lockSha256": "1786f69699066e5f5aaee910a2236605dfb256d7e1efd3d25d41e009b248da59",
+            "lockSha256": "e0715921f3b8a557b145a8a91a845456f226ca38ef3c294e35be6ea1dddd7897",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "python": "3.12"

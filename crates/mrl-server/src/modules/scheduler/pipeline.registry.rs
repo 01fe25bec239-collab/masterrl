@@ -38,6 +38,7 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
                 db.clone(),
             )),
             // <mrl:launch-contributors P26> P26 launch contributors go right below this line.
+            Arc::new(crate::modules::models::launch::ModelInputs::new(db.clone())),
             // <mrl:launch-contributors P27> P27 launch contributors go right below this line.
             Arc::new(crate::modules::datasets::launch::DatasetInputs::new(
                 db.clone(),

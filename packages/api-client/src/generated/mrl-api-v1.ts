@@ -286,6 +286,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/checkpoints/{ckpt}:promote': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /checkpoints/{ckpt}:promote` (P23's route; `row` is authorized for
+     *     `checkpoints.read` in `scope`): after a full re-hash, the checkpoint's safetensors model
+     *     files become a new EXPERIMENTAL version of the model named after the run, inspected by an
+     *     import job (which copies the files, so checkpoint retention can't take them away).
+     */
+    post: operations['promote_checkpoint'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/checkpoints/{ckpt}:verify': {
     parameters: {
       query?: never;
@@ -621,6 +643,134 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/model-versions/{mv}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /model-versions/{mv}`: the version with its files and compatibility. */
+    get: operations['get_model_version'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:acknowledge-license': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `POST /model-versions/{mv}:acknowledge-license`: the project accepts this license text. */
+    post: operations['acknowledge_model_license'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:approve-remote-code': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /model-versions/{mv}:approve-remote-code`: the version's custom code may run, for
+     *     this exact revision.
+     */
+    post: operations['approve_model_remote_code'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:export': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /model-versions/{mv}:export`: the version as a standard Hugging Face folder, kept as
+     *     the job's artifact and sent to S3 or the Hub when asked.
+     */
+    post: operations['export_model_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:merge-adapter': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /model-versions/{mv}:merge-adapter`: a READY LoRA adapter merged into its
+     *     full-precision base, as a new full-weights version.
+     */
+    post: operations['merge_model_adapter'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/models/{mdl}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /models/{mdl}`. */
+    get: operations['get_model'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/models/{mdl}/versions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /models/{mdl}/versions`. */
+    get: operations['list_model_versions'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/nodes/{node}': {
     parameters: {
       query?: never;
@@ -779,6 +929,47 @@ export interface paths {
     put?: never;
     /** `POST /projects/{prj}/experiments` */
     post: operations['create_experiment'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/models': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /projects/{prj}/models`. */
+    get: operations['list_models'];
+    put?: never;
+    /**
+     * `POST /projects/{prj}/models`: a model with no versions yet (or the existing one of that
+     *     name).
+     */
+    post: operations['create_model'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/models:import': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /projects/{prj}/models:import`: a new version of the model, IMPORTING until its job
+     *     has fetched and inspected the files.
+     */
+    post: operations['import_model'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2293,6 +2484,34 @@ export interface components {
       /** @description New labels (replace the old ones). */
       tags?: string[] | null;
     };
+    /** @description `POST /model-versions/{mv}:export` body. */
+    ExportModel: {
+      /** @description `hf-safetensors` (the default; others answer MRL-MODEL-261 in this release). */
+      format?: string | null;
+      /** @description Where it goes. */
+      target?: components['schemas']['ExportTarget'];
+    };
+    /** @description Where an export goes. */
+    ExportTarget: {
+      /** @description S3-compatible endpoint (s3; default AWS). */
+      endpoint?: string | null;
+      /** @description `artifact` (default), `node_path`, `s3` or `hf_hub`. */
+      kind?: string | null;
+      /** @description Required machine id (`node_path`). */
+      node_id?: string | null;
+      /** @description Absolute destination directory on the selected machine (`node_path`). */
+      path?: string | null;
+      /** @description Make the Hub repository private (hf_hub; default true). */
+      private?: boolean | null;
+      /** @description S3 region (s3). */
+      region?: string | null;
+      /** @description `org/name` (hf_hub). */
+      repo?: string | null;
+      /** @description The credentials (`sec_…`): S3 keys as JSON, or a Hub write token. */
+      secret_id?: string | null;
+      /** @description `s3://bucket/prefix` (s3). */
+      url?: string | null;
+    };
     /** @description One field problem inside a 422 response. */
     FieldError: {
       /** @description Field-level code, like `MRL-VAL-003`. */
@@ -2367,6 +2586,45 @@ export interface components {
       /** @description `ok`. */
       status: string;
     };
+    /** @description `POST /projects/{prj}/models:import` body. */
+    ImportModel: {
+      /** @description For LoRA adapters: the READY base version (`mv_…`) they were trained on. */
+      base_model_version_id?: string | null;
+      /** @description Convert pickle-only weights (refused in this release: MRL-MODEL-260). */
+      convert_pickle?: boolean;
+      /** @description The model (created when missing). */
+      name: string;
+      /** @description Where the files come from. */
+      source: components['schemas']['ImportSource'];
+    };
+    /** @description Where an import's files come from. */
+    ImportSource:
+      | {
+          /** @enum {string} */
+          kind: 'hub';
+          /** @description `org/name`. */
+          repo: string;
+          /** @description Branch, tag or commit (default `main`); the version records the commit. */
+          revision?: string | null;
+          /** @description A Hub token secret (`sec_…`) for private or gated repositories. */
+          secret_id?: string | null;
+        }
+      | {
+          /** @description The files. */
+          files: {
+            [key: string]: string;
+          };
+          /** @enum {string} */
+          kind: 'upload';
+        }
+      | {
+          /** @enum {string} */
+          kind: 'node_path';
+          /** @description The machine (`node_…`); any machine when left out. */
+          node_id?: string | null;
+          /** @description Absolute folder path on the machine. */
+          path: string;
+        };
     /** @description A job, as the API shows it. */
     Job: {
       /**
@@ -2535,6 +2793,13 @@ export interface components {
       token_id?: string | null;
       user?: components['schemas']['UserInfo'] | null;
     };
+    /** @description `POST /model-versions/{mv}:merge-adapter` body. */
+    MergeAdapter: {
+      /** @description `auto` (keep each tensor's type), `float32`, `float16` or `bfloat16`. */
+      dtype?: string | null;
+      /** @description The model to add the merged version to (default: the adapter's model). */
+      name?: string | null;
+    };
     /** @description One point of a query answer. */
     MetricPointView: {
       /**
@@ -2614,6 +2879,145 @@ export interface components {
       /** @description Split, like `train` or `eval` (may be empty). */
       split: string;
     };
+    /** @description A started export. */
+    ModelExportJob: {
+      /** @description `job_…`; its outputs are the exported folder and `export-result.json`. */
+      job_id: string;
+      /** @description The exported version. */
+      model_version_id: string;
+    };
+    /** @description One file of a version. */
+    ModelFileInfo: {
+      /** @description `safetensors`, `gguf`, `json`, `txt` or `other`. */
+      format: string;
+      /** @description Path inside the model folder. */
+      path: string;
+      /** @description `weights`, `config`, `tokenizer`, `adapter`, `code` or `other`. */
+      role: string;
+      /** @description sha256 (hex). */
+      sha256: string;
+      /**
+       * Format: int64
+       * @description Bytes.
+       */
+      size: number;
+    };
+    /** @description A model as the API shows it. */
+    ModelInfo: {
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who created it. */
+      created_by: string;
+      /** @description Family of the newest READY version. */
+      family?: string | null;
+      /** @description `mdl_…`. */
+      id: string;
+      /** @description Unique name in the project. */
+      name: string;
+      /** @description `prj_…`. */
+      project_id: string;
+    };
+    /** @description A version's license and whether its project accepted it. */
+    ModelLicense: {
+      /** @description The project accepted exactly this text. */
+      acknowledged: boolean;
+      /** @description `spdx`, `custom` or `unknown`. */
+      kind?: string | null;
+      /** @description sha256 of the license text; `:acknowledge-license` names it. */
+      sha256?: string | null;
+      /** @description SPDX id, like `apache-2.0`. */
+      spdx?: string | null;
+    };
+    /** @description Body of the `/model-versions/{mv}:…` actions. */
+    ModelVersionAction: {
+      /** @description `:acknowledge-license`: the license text hash being accepted (`license.sha256`). */
+      license_sha256?: string | null;
+      /** @description `:approve-remote-code`: the revision being approved (the version's `revision`). */
+      revision?: string | null;
+    };
+    /** @description A model version as the API shows it. */
+    ModelVersionInfo: {
+      /** @description `architectures[0]`. */
+      architecture?: string | null;
+      /** @description The base of an adapter or merge. */
+      base_model_version_id?: string | null;
+      /** @description sha256 of the default chat template. */
+      chat_template_sha256?: string | null;
+      /** @description Per engine version and method: `{ok, problems[]}`. */
+      compatibility: Record<string, never>;
+      /**
+       * Format: int32
+       * @description Context length.
+       */
+      context_length?: number | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who created it. */
+      created_by: string;
+      /** @description Weight dtypes. */
+      dtypes: string[];
+      /** @description `decoder`, `decoder-moe`, `encoder`, `encoder-decoder`, `vlm` or `unknown`. */
+      family?: string | null;
+      /** @description Its files (only on `GET /model-versions/{mv}`). */
+      files?: components['schemas']['ModelFileInfo'][] | null;
+      /** @description `mv_…`. */
+      id: string;
+      /** @description The inspection report (P15), once inspected. */
+      inspection?: Record<string, never> | null;
+      /** @description Why it is INVALID: `{code, message}`. */
+      invalid_reason?: Record<string, never> | null;
+      /** @description `job_…` that inspects or builds it. */
+      job_id?: string | null;
+      /** @description `full_weights`, `adapter` or `inference_only` (once inspected). */
+      kind?: string | null;
+      /** @description License. */
+      license: components['schemas']['ModelLicense'];
+      /** @description `mdl_…`. */
+      model_id: string;
+      /** @description `model_type`. */
+      model_type?: string | null;
+      /**
+       * Format: int64
+       * @description Parameters.
+       */
+      param_count?: number | null;
+      /** @description Quantization, if any. */
+      quantization?: string | null;
+      /**
+       * Format: date-time
+       * @description When it became READY.
+       */
+      ready_at?: string | null;
+      /** @description The code is approved for this revision (or none is needed). */
+      remote_code_approved: boolean;
+      /** @description Who approved it. */
+      remote_code_approved_by?: string | null;
+      /** @description Ships its own Python code. */
+      requires_remote_code: boolean;
+      /** @description The revision approvals name. */
+      revision?: string | null;
+      /**
+       * Format: int32
+       * @description 1, 2, … within the model.
+       */
+      seq: number;
+      /** @description `hub`, `upload`, `node_path`, `checkpoint` or `merge`. */
+      source_kind: string;
+      /** @description Where it came from (`commit` is the pinned Hub revision). */
+      source_ref: Record<string, never>;
+      /** @description `EXPERIMENTAL`, `CANDIDATE`, `APPROVED` or `ARCHIVED`. */
+      stage: string;
+      /** @description `IMPORTING`, `READY`, `INVALID` or `ARCHIVED`. */
+      state: string;
+      /** @description The hash runs record as `base_model_sha256`. */
+      weights_sha256?: string | null;
+    };
     /** @description `POST /artifacts` body. */
     NewArtifact: {
       /** @description Lineage links written when the artifact commits. */
@@ -2666,6 +3070,11 @@ export interface components {
       relation: components['schemas']['Relation'];
       /** @description The other entity, when this artifact points at it (like `derived_from` a checkpoint). */
       to?: string | null;
+    };
+    /** @description `POST /projects/{prj}/models` body. */
+    NewModel: {
+      /** @description 1–128 letters, digits, dots, dashes or underscores. */
+      name: string;
     };
     /** @description `POST /secrets` body. */
     NewSecret: {
@@ -3172,6 +3581,114 @@ export interface components {
          * @description Bumped by every change; also the `ETag`.
          */
         version: number;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_ModelInfo: {
+      /** @description The items on this page. */
+      items: {
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        created_at: string;
+        /** @description Who created it. */
+        created_by: string;
+        /** @description Family of the newest READY version. */
+        family?: string | null;
+        /** @description `mdl_…`. */
+        id: string;
+        /** @description Unique name in the project. */
+        name: string;
+        /** @description `prj_…`. */
+        project_id: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_ModelVersionInfo: {
+      /** @description The items on this page. */
+      items: {
+        /** @description `architectures[0]`. */
+        architecture?: string | null;
+        /** @description The base of an adapter or merge. */
+        base_model_version_id?: string | null;
+        /** @description sha256 of the default chat template. */
+        chat_template_sha256?: string | null;
+        /** @description Per engine version and method: `{ok, problems[]}`. */
+        compatibility: Record<string, never>;
+        /**
+         * Format: int32
+         * @description Context length.
+         */
+        context_length?: number | null;
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        created_at: string;
+        /** @description Who created it. */
+        created_by: string;
+        /** @description Weight dtypes. */
+        dtypes: string[];
+        /** @description `decoder`, `decoder-moe`, `encoder`, `encoder-decoder`, `vlm` or `unknown`. */
+        family?: string | null;
+        /** @description Its files (only on `GET /model-versions/{mv}`). */
+        files?: components['schemas']['ModelFileInfo'][] | null;
+        /** @description `mv_…`. */
+        id: string;
+        /** @description The inspection report (P15), once inspected. */
+        inspection?: Record<string, never> | null;
+        /** @description Why it is INVALID: `{code, message}`. */
+        invalid_reason?: Record<string, never> | null;
+        /** @description `job_…` that inspects or builds it. */
+        job_id?: string | null;
+        /** @description `full_weights`, `adapter` or `inference_only` (once inspected). */
+        kind?: string | null;
+        /** @description License. */
+        license: components['schemas']['ModelLicense'];
+        /** @description `mdl_…`. */
+        model_id: string;
+        /** @description `model_type`. */
+        model_type?: string | null;
+        /**
+         * Format: int64
+         * @description Parameters.
+         */
+        param_count?: number | null;
+        /** @description Quantization, if any. */
+        quantization?: string | null;
+        /**
+         * Format: date-time
+         * @description When it became READY.
+         */
+        ready_at?: string | null;
+        /** @description The code is approved for this revision (or none is needed). */
+        remote_code_approved: boolean;
+        /** @description Who approved it. */
+        remote_code_approved_by?: string | null;
+        /** @description Ships its own Python code. */
+        requires_remote_code: boolean;
+        /** @description The revision approvals name. */
+        revision?: string | null;
+        /**
+         * Format: int32
+         * @description 1, 2, … within the model.
+         */
+        seq: number;
+        /** @description `hub`, `upload`, `node_path`, `checkpoint` or `merge`. */
+        source_kind: string;
+        /** @description Where it came from (`commit` is the pinned Hub revision). */
+        source_ref: Record<string, never>;
+        /** @description `EXPERIMENTAL`, `CANDIDATE`, `APPROVED` or `ARCHIVED`. */
+        stage: string;
+        /** @description `IMPORTING`, `READY`, `INVALID` or `ARCHIVED`. */
+        state: string;
+        /** @description The hash runs record as `base_model_sha256`. */
+        weights_sha256?: string | null;
       }[];
       /** @description Pass as `cursor` for the next page; `null` on the last page. */
       next_cursor?: string | null;
@@ -4861,6 +5378,38 @@ export interface operations {
       };
     };
   };
+  promote_checkpoint: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Checkpoint id, `ckpt_…`. */
+        ckpt: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The new IMPORTING version, in the model named after the run. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description Not COMMITTED, its bytes changed, or no safetensors weights (MRL-MODEL-265). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   verify_checkpoint: {
     parameters: {
       query?: never;
@@ -5678,6 +6227,260 @@ export interface operations {
       };
     };
   };
+  get_model_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The version with its files. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description No such model version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  acknowledge_model_license: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ModelVersionAction'];
+      };
+    };
+    responses: {
+      /** @description The version afterwards. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description Not READY (MRL-MODEL-263), or another license text (MRL-MODEL-266). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  approve_model_remote_code: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ModelVersionAction'];
+      };
+    };
+    responses: {
+      /** @description The version afterwards. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description Not READY (MRL-MODEL-263), or another revision (MRL-MODEL-266). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  export_model_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ExportModel'];
+      };
+    };
+    responses: {
+      /** @description The export job. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelExportJob'];
+        };
+      };
+      /** @description Not READY (MRL-MODEL-263), or code not approved (MRL-MODEL-002). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A format or target this release can't export to (MRL-MODEL-261). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  merge_model_adapter: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The adapter's version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MergeAdapter'];
+      };
+    };
+    responses: {
+      /** @description The new IMPORTING version; `job_id` builds it. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description Not a READY adapter with a full-precision base (MRL-MODEL-264, MRL-MODEL-263). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_model: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model id, `mdl_…`. */
+        mdl: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The model. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelInfo'];
+        };
+      };
+      /** @description No such model. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_model_versions: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Model id, `mdl_…`. */
+        mdl: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The model's versions, newest first (no files). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_ModelVersionInfo'];
+        };
+      };
+      /** @description No such model. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   get_node: {
     parameters: {
       query?: never;
@@ -6218,6 +7021,124 @@ export interface operations {
       };
       /** @description The name is taken. */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_models: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's models, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_ModelInfo'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_model: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['NewModel'];
+      };
+    };
+    responses: {
+      /** @description The model (also when it already existed). */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelInfo'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  import_model: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ImportModel'];
+      };
+    };
+    responses: {
+      /** @description The new IMPORTING version; `job_id` fills it in. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description No such project, upload or base version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The request is not valid. */
+      422: {
         headers: {
           [name: string]: unknown;
         };
