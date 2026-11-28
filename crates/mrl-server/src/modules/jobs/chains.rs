@@ -306,9 +306,13 @@ impl Chains {
                 // <mrl:completion-verifiers P28> P28 verifiers go right below this line.
                 Arc::new(crate::modules::submission::probe::ProbeVerifier),
                 // <mrl:completion-verifiers P29> P29 verifiers go right below this line.
+                Arc::new(crate::modules::rewards::verifier::ReportVerifier::registered(db.clone())),
             ],
             vec![
                 // <mrl:submission-resolvers P29> P29 resolvers go right below this line.
+                Arc::new(crate::modules::rewards::submission::RewardVersions::new(
+                    db.clone(),
+                )),
                 // <mrl:submission-resolvers> Resolvers go right below this line.
                 Arc::new(crate::modules::submission::resolve::Presets::new(
                     db.clone(),

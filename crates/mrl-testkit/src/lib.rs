@@ -60,6 +60,9 @@ mod p27_datasets;
 #[path = "../../mrl-server/src/modules/submission/integration_tests.rs"]
 mod p28_submission;
 // <mrl:testkit P29> P29 `pub mod` lines go right below this line.
+#[cfg(test)]
+#[path = "../../mrl-server/src/modules/rewards/integration_tests.rs"]
+mod p29_rewards;
 // <mrl:testkit P30> P30 `pub mod` lines go right below this line.
 
 /// The version of this crate, taken from its `Cargo.toml`.

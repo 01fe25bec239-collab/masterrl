@@ -117,7 +117,7 @@
             },
             "id": "cpu-uv",
             "kind": "uv",
-            "lockSha256": "bbab9bda078259e76e445ccbdc59a66ef70b6e0663b75d4058ddf1d0fcf29249",
+            "lockSha256": "3f97931337161e575bdac83f10e98f10e0b32e77ff669e629d6d1a1cc8ce3674",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "linux/amd64",

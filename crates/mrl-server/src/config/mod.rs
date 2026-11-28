@@ -102,6 +102,8 @@ pub struct Config {
     /// Run submission: the settings check on a machine, probe mode and memory headroom.
     pub submission: crate::modules::submission::SubmissionConfig,
     // <mrl:config P29> P29 settings fields go right below this line.
+    /// Reward Studio: test case, code bundle and preview limits.
+    pub rewards: crate::modules::rewards::RewardsConfig,
     // <mrl:config P30> P30 settings fields go right below this line.
 }
 

@@ -976,6 +976,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/rewards': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_rewards'];
+    put?: never;
+    post: operations['create_reward'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/runs': {
     parameters: {
       query?: never;
@@ -1025,6 +1041,182 @@ export interface paths {
     get: operations['get_scheduler_queue'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/reward-components': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_reward_components'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/reward-versions/{rwdv}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_reward_version'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/reward-versions/{rwdv}:deprecate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['deprecate_reward_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/reward-versions/{rwdv}:preview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['preview_reward_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/reward-versions/{rwdv}:publish': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['publish_reward_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/reward-versions/{rwdv}:regression': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['regression_reward_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/reward-versions/{rwdv}:test': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['test_reward_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/reward-versions/{rwdv}/reports': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_reward_reports'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/rewards:compare': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['compare_reward_versions'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/rewards/{rwd}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_reward'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/rewards/{rwd}/versions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['create_reward_version'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3935,6 +4127,72 @@ export interface components {
       next_cursor?: string | null;
     };
     /** @description One page of results. */
+    Page_RewardDefinition: {
+      /** @description The items on this page. */
+      items: {
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        created_at: string;
+        /** @description Who made it. */
+        created_by: string;
+        /** @description Description. */
+        description: string;
+        /** @description `rwd_…`. */
+        id: string;
+        /** @description Name. */
+        name: string;
+        /** @description `prj_…`. */
+        project_id: string;
+        /** @description Versions, newest first. */
+        versions: components['schemas']['RewardVersionSummary'][];
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_RewardReport: {
+      /** @description The items on this page. */
+      items: {
+        /** @description The job's outputs artifact (`report.json`, `rows.jsonl`). */
+        artifact_id?: string | null;
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        created_at: string;
+        /** @description Who asked. */
+        created_by: string;
+        /**
+         * Format: date-time
+         * @description When it settled.
+         */
+        finished_at?: string | null;
+        /** @description The REWARD_PREVIEW job, `job_…` (also the report's id). */
+        job_id?: string | null;
+        /** @description `test`, `preview`, `regression` or `compare`. */
+        mode: string;
+        /** @description The baseline (regression) or the second version (compare). */
+        other_version_id?: string | null;
+        /** @description Why it is INVALID. */
+        reason?: string | null;
+        /** @description What was asked. */
+        request: Record<string, never>;
+        /**
+         * @description The server's results once READY: a test summary, the regression comparison, or
+         *     statistics (histograms, rates, latency, length correlation, learnability, agreement).
+         */
+        results?: Record<string, never> | null;
+        /** @description `PENDING` until the job ends, then `READY` or `INVALID`. */
+        state: string;
+        /** @description The version checked, `rwdv_…`. */
+        version_id: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
     Page_Run: {
       /** @description The items on this page. */
       items: {
@@ -4305,6 +4563,321 @@ export interface components {
        * @description An older copy; the newest when absent.
        */
       version?: number | null;
+    };
+    /** @description What a test case expects (Doc 06 §1.4.2). */
+    RewardCaseExpect: {
+      /** @description Flags it must not carry. */
+      absent_flags?: string[];
+      /** @description Per component id. */
+      components?: Record<string, never>;
+      /** @description Flags the sample must carry. */
+      flags?: string[];
+      /** @description `SCORED`, `MASKED` or `FALLBACK_APPLIED`. */
+      resolution?: string | null;
+      /** @description The sample's total; `null` expects no total (masked). */
+      total?: Record<string, never> | null;
+    };
+    /** @description The sample a test case scores. */
+    RewardCaseSample: {
+      /** @description The model's answer. */
+      completion: string;
+      /**
+       * Format: int32
+       * @description Tokens in the completion (length components read it).
+       */
+      completion_token_count?: number;
+      /** @description `stop`, `length`, `tool_calls` or `abort`. */
+      finish_reason?: string;
+      /** @description The prompt as the model saw it. */
+      prompt: string;
+      /** @description What the answer is checked against (any JSON: a string, or `{answer, …}`). */
+      reference?: Record<string, never>;
+    };
+    /** @description Code bundle of a version. */
+    RewardCodeBundle: {
+      /** @description `art_…`. */
+      artifact_id: string;
+      /** @description sha256 over its `file <path> <sha256>` lines. */
+      bundle_sha256: string;
+      /** @description `[{path, sha256, size}]`. */
+      files: Record<string, never>[];
+    };
+    /** @description `POST /rewards:compare`. */
+    RewardCompareRequest: {
+      /** @description The first version, `rwdv_…` (the report belongs to it). */
+      a: string;
+      /** @description The second version, `rwdv_…`, of any reward in the same org. */
+      b: string;
+      /** @description The samples both score. */
+      samples: components['schemas']['RewardPreviewRequest'];
+    };
+    /** @description One component the reward sandbox ships (a row of the generated list). */
+    RewardComponent: {
+      /** @description Beta: may change. */
+      beta: boolean;
+      /** @description sha256 of its source file. */
+      code_sha256: string;
+      /** @description What it does. */
+      description: string;
+      /** @description Same input gives the same value. */
+      deterministic: boolean;
+      /** @description `builtin` (Tier 1) or `code_exec` (Tier 2: runs model-written code). */
+      kind: string;
+      /** @description Sample fields it reads, like `reference`. */
+      needs: string[];
+      /** @description JSON Schema of its `params`. */
+      param_schema: Record<string, never>;
+      /** @description `builtin/<name>@<major>`. */
+      ref: string;
+      /** @description `scalar.sequence`. */
+      shape: string;
+      /** @description Keeps state between batches. */
+      stateful: boolean;
+      /**
+       * Format: int32
+       * @description Sandbox tier: 1 or 2.
+       */
+      tier: number;
+      /** @description Lowest and highest value. */
+      value_range: number[];
+      /** @description Semver. */
+      version: string;
+    };
+    /** @description A component with whether it can be used now. */
+    RewardComponentInfo: components['schemas']['RewardComponent'] & {
+      /** @description True unless it is no longer shipped by this server. */
+      listed: boolean;
+    };
+    /** @description `GET /reward-components`. */
+    RewardComponentList: {
+      /** @description Identity of the executor environment (part of every content hash). */
+      executor_sha256: string;
+      /** @description Components, by reference. */
+      items: components['schemas']['RewardComponentInfo'][];
+      /** @description The reward SDK contract. */
+      sdk_contract: string;
+    };
+    /** @description `POST /projects/{prj}/rewards`. */
+    RewardCreateRequest: {
+      /** @description What it rewards. */
+      description?: string;
+      /** @description Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1–100). */
+      name: string;
+      version?: components['schemas']['RewardVersionCreateRequest'] | null;
+    };
+    /** @description A reward definition. */
+    RewardDefinition: {
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who made it. */
+      created_by: string;
+      /** @description Description. */
+      description: string;
+      /** @description `rwd_…`. */
+      id: string;
+      /** @description Name. */
+      name: string;
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description Versions, newest first. */
+      versions: components['schemas']['RewardVersionSummary'][];
+    };
+    /** @description Which samples a preview or comparison scores. */
+    RewardPreviewRequest: {
+      /** @description The rows' completion field (for `stored`). */
+      completion_field?: string;
+      /**
+       * @description `stored`: score the rows' own completions. `generate`: write `num_generations` answers
+       *     per prompt with the model (on the CPU).
+       */
+      completions?: string;
+      /**
+       * @description A committed artifact of this project (or of the whole org) with the samples: JSON Lines
+       *     (`.jsonl`) or Parquet files, one sample per row.
+       */
+      dataset_artifact_id: string;
+      /**
+       * Format: int32
+       * @description Most new tokens per written answer (1–1024).
+       */
+      max_new_tokens?: number;
+      /** @description The model's files, to write answers (an artifact, like a model version's files). */
+      model_artifact_id?: string | null;
+      /**
+       * Format: int32
+       * @description Rows drawn at random (with `seed`); 1 to `rewards.max_preview_samples` samples in all.
+       */
+      n?: number;
+      /**
+       * Format: int32
+       * @description Answers per prompt when generating (1–16).
+       */
+      num_generations?: number;
+      /** @description The rows' prompt field (text, or chat messages). */
+      prompt_field?: string;
+      /** @description The rows' reference field (the answer components compare with). */
+      reference_field?: string;
+      /**
+       * Format: int64
+       * @description Seed for drawing rows and writing answers.
+       */
+      seed?: number;
+    };
+    /** @description Whether `:publish` would work, and why not. */
+    RewardPublishCheck: {
+      /** @description True when nothing blocks it. */
+      ok: boolean;
+      /** @description What blocks it. */
+      reasons: string[];
+    };
+    /** @description A check and, once its job ended, its results. */
+    RewardReport: {
+      /** @description The job's outputs artifact (`report.json`, `rows.jsonl`). */
+      artifact_id?: string | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who asked. */
+      created_by: string;
+      /**
+       * Format: date-time
+       * @description When it settled.
+       */
+      finished_at?: string | null;
+      /** @description The REWARD_PREVIEW job, `job_…` (also the report's id). */
+      job_id?: string | null;
+      /** @description `test`, `preview`, `regression` or `compare`. */
+      mode: string;
+      /** @description The baseline (regression) or the second version (compare). */
+      other_version_id?: string | null;
+      /** @description Why it is INVALID. */
+      reason?: string | null;
+      /** @description What was asked. */
+      request: Record<string, never>;
+      /**
+       * @description The server's results once READY: a test summary, the regression comparison, or
+       *     statistics (histograms, rates, latency, length correlation, learnability, agreement).
+       */
+      results?: Record<string, never> | null;
+      /** @description `PENDING` until the job ends, then `READY` or `INVALID`. */
+      state: string;
+      /** @description The version checked, `rwdv_…`. */
+      version_id: string;
+    };
+    /** @description One test case. */
+    RewardTestCase: {
+      /** @description What must come out. */
+      expect: components['schemas']['RewardCaseExpect'];
+      /** @description The latest test run's outcome for it. */
+      last_result?: Record<string, never> | null;
+      /** @description Name. */
+      name: string;
+      /**
+       * Format: int32
+       * @description Order.
+       */
+      position: number;
+      /** @description The sample. */
+      sample: components['schemas']['RewardCaseSample'];
+    };
+    /** @description A reward version. */
+    RewardVersion: {
+      code?: components['schemas']['RewardCodeBundle'] | null;
+      /** @description sha256 of the canonical JSON of `hash_inputs`. */
+      content_sha256: string;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who made it. */
+      created_by: string;
+      /**
+       * Format: date-time
+       * @description When it was deprecated.
+       */
+      deprecated_at?: string | null;
+      /** @description The bundle hash the sandbox reported in the passing test run. */
+      exec_sha256?: string | null;
+      /** @description Exactly what the hash covers. */
+      hash_inputs: Record<string, never>;
+      /** @description `rwdv_…`. */
+      id: string;
+      /** @description Model versions the policy reads. */
+      model_refs: string[];
+      /** @description Notes. */
+      notes: string;
+      /** @description The policy. */
+      policy: Record<string, never>;
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description Whether it can be published now. */
+      publishable: components['schemas']['RewardPublishCheck'];
+      /**
+       * Format: date-time
+       * @description When it was published.
+       */
+      published_at?: string | null;
+      /** @description Regression report against the previous published version. */
+      regression?: Record<string, never> | null;
+      /** @description `rwd_…`. */
+      reward_id: string;
+      /** @description `standard` or `code_exec`. */
+      sandbox_tier: string;
+      /** @description State. */
+      state: string;
+      /** @description Test cases. */
+      test_cases: components['schemas']['RewardTestCase'][];
+      /** @description Last test run's summary. */
+      test_summary?: Record<string, never> | null;
+      /**
+       * Format: int32
+       * @description 1, 2, …
+       */
+      version_no: number;
+    };
+    /** @description `POST /rewards/{rwd}/versions` (and `version` of a new reward). */
+    RewardVersionCreateRequest: {
+      /**
+       * @description `art_…`: a committed artifact with the code bundle (`components.yaml` and `.py`
+       *     files at its top level). Needed for `org/` and `hub/` components.
+       */
+      code_artifact_id?: string | null;
+      /** @description Notes shown with the version. */
+      notes?: string;
+      /** @description RewardPolicy v1 (`apiVersion: mrl.dev/reward/v1`). */
+      policy: Record<string, never>;
+      /**
+       * @description Test cases: `{name, sample: {prompt, completion, reference?, completion_token_count?,
+       *     finish_reason?}, expect: {total?, components?, flags?, absent_flags?, resolution?}}`.
+       */
+      test_cases?: Record<string, never>[];
+    };
+    /** @description A version in lists. */
+    RewardVersionSummary: {
+      /** @description Content hash. */
+      content_sha256: string;
+      /**
+       * Format: date-time
+       * @description When it was made.
+       */
+      created_at: string;
+      /** @description `rwdv_…`. */
+      id: string;
+      /** @description `standard` or `code_exec`. */
+      sandbox_tier: string;
+      /** @description DRAFT, TESTING, PUBLISHED, FAILED_TESTS or DEPRECATED. */
+      state: string;
+      /**
+       * Format: int32
+       * @description 1, 2, …
+       */
+      version_no: number;
     };
     /** @description One role a person holds. */
     RoleInfo: {
@@ -7420,6 +7993,97 @@ export interface operations {
       };
     };
   };
+  list_rewards: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's rewards, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_RewardDefinition'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_reward: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RewardCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description The reward (with its first version when one was given). */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardDefinition'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-290). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The policy or test cases need a change (MRL-RWD-*, MRL-VAL-290). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_runs: {
     parameters: {
       query?: {
@@ -7596,6 +8260,432 @@ export interface operations {
         };
       };
       /** @description Bad query. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_reward_components: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Components the reward sandbox ships. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardComponentList'];
+        };
+      };
+    };
+  };
+  get_reward_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Reward version id, `rwdv_…`. */
+        rwdv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The version with its test cases and results. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardVersion'];
+        };
+      };
+      /** @description No such reward version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  deprecate_reward_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Reward version id, `rwdv_…`. */
+        rwdv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Deprecated (or already deprecated): new runs can't use it. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardVersion'];
+        };
+      };
+      /** @description No such reward version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Only a published version can be deprecated (MRL-STATE-290). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  preview_reward_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Reward version id, `rwdv_…`. */
+        rwdv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RewardPreviewRequest'];
+      };
+    };
+    responses: {
+      /** @description The preview started. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardReport'];
+        };
+      };
+      /** @description No such reward version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The samples need a change (MRL-VAL-*). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  publish_reward_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Reward version id, `rwdv_…`. */
+        rwdv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Published (or already published). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardVersion'];
+        };
+      };
+      /** @description No such reward version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Its checks haven't passed (MRL-STATE-291) or its state doesn't allow it (MRL-STATE-290). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  regression_reward_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Reward version id, `rwdv_…`. */
+        rwdv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The comparison with the published version started; publishing needs it. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardReport'];
+        };
+      };
+      /** @description No such reward version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description It is published (MRL-STATE-290), or no earlier version with test cases is published (MRL-STATE-292). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  test_reward_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Reward version id, `rwdv_…`. */
+        rwdv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The test run started: the version is TESTING until its report is in. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardReport'];
+        };
+      };
+      /** @description No such reward version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Its tests are running or it is published (MRL-STATE-290), or it has no test cases (MRL-STATE-292). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_reward_reports: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Reward version id, `rwdv_…`. */
+        rwdv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Checks of this version (and comparisons naming it), newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_RewardReport'];
+        };
+      };
+      /** @description No such reward version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  compare_reward_versions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RewardCompareRequest'];
+      };
+    };
+    responses: {
+      /** @description The comparison started; its report belongs to version a. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardReport'];
+        };
+      };
+      /** @description No such reward version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The request needs a change (MRL-VAL-*). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_reward: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Reward id, `rwd_…`. */
+        rwd: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The reward and its versions. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardDefinition'];
+        };
+      };
+      /** @description No such reward. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_reward_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Reward id, `rwd_…`. */
+        rwd: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RewardVersionCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description A version with the same content already exists; it is returned. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardVersion'];
+        };
+      };
+      /** @description A new DRAFT version. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RewardVersion'];
+        };
+      };
+      /** @description No such reward. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The policy or test cases need a change (MRL-RWD-*, MRL-VAL-290). */
       422: {
         headers: {
           [name: string]: unknown;

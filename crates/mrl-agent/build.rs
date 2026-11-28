@@ -26,13 +26,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR")?)
         .join("../../python")
         .canonicalize()?;
-    let runtime = root.join("mrl-runtime/src");
+    // Every local package the built-in env's lock installs (`mrl-runtime` and what it needs).
     let mut files = Vec::new();
-    runtime_files(&runtime, &mut files)?;
+    for package in ["mrl-runtime", "mrl-rewards"] {
+        runtime_files(&root.join(package).join("src"), &mut files)?;
+    }
     for name in [
         "builtin-env/uv.lock",
         "builtin-env/pyproject.toml",
         "mrl-runtime/pyproject.toml",
+        "mrl-rewards/pyproject.toml",
     ] {
         let file = root.join(name);
         files.push(file);

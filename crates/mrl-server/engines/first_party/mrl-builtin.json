@@ -32,6 +32,10 @@
         {
           "kind": "EXPORT",
           "sandbox": "fetch"
+        },
+        {
+          "kind": "REWARD_PREVIEW",
+          "sandbox": "code_exec"
         }
       ],
       "runtime": {
@@ -42,7 +46,7 @@
             },
             "id": "cpu-uv",
             "kind": "uv",
-            "lockSha256": "e0715921f3b8a557b145a8a91a845456f226ca38ef3c294e35be6ea1dddd7897",
+            "lockSha256": "c169253f39bcfb3c838a254f145fab5ef0f1c8cbef030674451c3b1edc3b3d43",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "python": "3.12"

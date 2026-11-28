@@ -288,6 +288,11 @@ impl ArtifactStore {
             )),
         );
         // <mrl:lineage-lookups P29> P29 lookups go right below this line.
+        let rewards = Arc::new(crate::modules::rewards::submission::RewardVersions::new(
+            self.db.clone(),
+        ));
+        self.add_lineage_lookup("rwdv", rewards.clone());
+        self.add_download_guard(rewards);
         self
     }
 
