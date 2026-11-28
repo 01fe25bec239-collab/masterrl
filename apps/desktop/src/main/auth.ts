@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CoreClient } from './core/client';
 import type { SignInResult } from './ipc.registry';
@@ -18,9 +18,8 @@ export interface SignInOptions {
 }
 
 interface Pending {
-  flow: string;
-  done: (r: { flow: string; code: string } | null) => void;
-  server?: Server;
+  cancel: AbortController;
+  callback?: { flow: string; accept: (code: string) => void };
 }
 
 /** The sign-in page address must be the sign-in service's own: https, or a local mock. */
@@ -52,78 +51,120 @@ export class SignIn {
   /** Called for the deep link and the loopback page. True when it finished the open sign-in. */
   complete(flow: string, code: string): boolean {
     const p = this.pending;
-    if (!p || p.flow !== flow) return false;
-    p.done({ flow, code });
+    if (!p || p.callback?.flow !== flow) return false;
+    const { accept } = p.callback;
+    p.callback = undefined;
+    accept(code);
     return true;
   }
 
-  /** Ends the open sign-in, if any. */
+  /** Ends the open sign-in before its callback is submitted. */
   cancel(): boolean {
-    const p = this.pending;
-    if (!p) return false;
-    p.done(null);
+    if (!this.pending) return false;
+    this.pending.cancel.abort();
+    this.pending = null;
     return true;
   }
 
   async start(provider: 'google' | 'github'): Promise<SignInResult> {
     this.cancel();
-    let server: Server | undefined;
-    let redirect = DEEP_LINK_REDIRECT;
-    if (this.o.loopback) {
-      server = createServer();
-      await new Promise<void>((r) => server?.listen(0, '127.0.0.1', r));
-      redirect = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/callback`;
+    const attempt: Pending = { cancel: new AbortController() };
+    this.pending = attempt;
+    const timer = setTimeout(() => {
+      if (this.pending === attempt) attempt.cancel.abort();
+    }, this.o.timeoutMs ?? SIGN_IN_TIMEOUT_MS);
+    const cancelled = new Promise<SignInResult>((resolve) => {
+      attempt.cancel.signal.addEventListener(
+        'abort',
+        () => {
+          resolve({ status: 'cancelled' });
+        },
+        {
+          once: true,
+        },
+      );
+    });
+    try {
+      return await Promise.race([cancelled, this.run(provider, attempt)]);
+    } finally {
+      clearTimeout(timer);
+      if (this.pending === attempt) this.pending = null;
     }
-    const close = () => server?.close();
-    const started = await this.o.core.call<{ authorize_url: string; flow_id: string }>(
-      'POST',
-      '/api/v1/auth/login',
-      { provider, redirect_uri: redirect },
-    );
-    if (!started.ok) {
-      close();
-      return { status: 'failed', ...started.failure };
-    }
-    const { authorize_url: page, flow_id: flow } = started.value;
-    if (!isSignInPage(page)) {
-      close();
+  }
+
+  private async run(provider: 'google' | 'github', attempt: Pending): Promise<SignInResult> {
+    const signal = attempt.cancel.signal;
+    const server = this.o.loopback ? createServer() : undefined;
+    try {
+      let redirect = DEEP_LINK_REDIRECT;
+      if (server) {
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen({ port: 0, host: '127.0.0.1', signal }, resolve);
+        });
+        if (signal.aborted) return { status: 'cancelled' };
+        redirect = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/callback`;
+      }
+      const started = await this.o.core.call<{ authorize_url: string; flow_id: string }>(
+        'POST',
+        '/api/v1/auth/login',
+        { provider, redirect_uri: redirect },
+      );
+      if (signal.aborted) return { status: 'cancelled' };
+      if (!started.ok) return { status: 'failed', ...started.failure };
+      const { authorize_url: page, flow_id: flow } = started.value;
+      if (!isSignInPage(page)) {
+        return {
+          status: 'failed',
+          code: 'MRL-AUTH-161',
+          detail: 'The sign-in page address was not one the app trusts.',
+        };
+      }
+      const code = await new Promise<string | null>((resolve) => {
+        attempt.callback = { flow, accept: resolve };
+        signal.addEventListener(
+          'abort',
+          () => {
+            resolve(null);
+          },
+          { once: true },
+        );
+        server?.on('request', (req, res) => {
+          try {
+            const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+            const f = url.searchParams.get('flow');
+            const c = url.searchParams.get('code');
+            if (
+              req.method === 'GET' &&
+              url.pathname === '/callback' &&
+              f &&
+              c &&
+              this.complete(f, c)
+            ) {
+              res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(CLOSE_TAB);
+              return;
+            }
+          } catch {
+            // Invalid callback URL.
+          }
+          res.writeHead(404).end();
+        });
+        void this.o.openBrowser(page).catch(() => {
+          resolve(null);
+        });
+      });
+      if (!code || this.pending !== attempt) return { status: 'cancelled' };
+      if (this.pending === attempt) this.pending = null;
+      const done = await this.o.core.call('POST', '/api/v1/auth/callback', { flow_id: flow, code });
+      return done.ok ? { status: 'signed_in' } : { status: 'failed', ...done.failure };
+    } catch {
       return {
         status: 'failed',
         code: 'MRL-AUTH-161',
-        detail: 'The sign-in page address was not one the app trusts.',
+        detail: 'The sign-in callback could not start.',
       };
+    } finally {
+      server?.close();
     }
-    const back = await new Promise<{ flow: string; code: string } | null>((resolve) => {
-      const timer = setTimeout(() => {
-        finish(null);
-      }, this.o.timeoutMs ?? SIGN_IN_TIMEOUT_MS);
-      const finish = (r: { flow: string; code: string } | null) => {
-        clearTimeout(timer);
-        if (this.pending?.flow === flow) this.pending = null;
-        close();
-        resolve(r);
-      };
-      this.pending = { flow, done: finish, server };
-      server?.on('request', (req, res) => {
-        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-        const f = url.searchParams.get('flow');
-        const c = url.searchParams.get('code');
-        if (req.method !== 'GET' || url.pathname !== '/callback' || !f || !c) {
-          res.writeHead(404).end();
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(CLOSE_TAB);
-        this.complete(f, c);
-      });
-      void this.o.openBrowser(page).catch(() => {
-        finish(null);
-      });
-    });
-    if (!back) return { status: 'cancelled' };
-    const done = await this.o.core.call('POST', '/api/v1/auth/callback', {
-      flow_id: back.flow,
-      code: back.code,
-    });
-    return done.ok ? { status: 'signed_in' } : { status: 'failed', ...done.failure };
   }
 }

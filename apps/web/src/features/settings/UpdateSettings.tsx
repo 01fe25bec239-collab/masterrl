@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@mrl/ui';
 import { getSession, type UpdateStatus } from '../../app/session';
 import { DesktopOnly } from './DesktopOnly';
@@ -17,7 +17,7 @@ function describe(s: UpdateStatus): string {
     case 'downloading':
       return `Downloading version ${s.version ?? ''}… ${String(Math.round(s.percent ?? 0))}%`;
     case 'ready':
-      return `Version ${s.version ?? ''} is ready to install.`;
+      return s.detail ?? `Version ${s.version ?? ''} is ready to install.`;
     case 'preparing':
       return 'Saving checkpoints of running training and backing up your data before the update…';
     case 'error':
@@ -31,32 +31,48 @@ export default function UpdateSettings() {
   const settings = useDesktopSettings();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const actionVersion = useRef(0);
 
   const phase = status?.phase;
   useEffect(() => {
     if (!bridge) return;
     let live = true;
-    const read = () =>
-      void bridge.update.status().then((s) => {
-        if (live) setStatus(s);
-      });
+    const read = () => {
+      const version = actionVersion.current;
+      void bridge.update.status().then(
+        (s) => {
+          if (live && version === actionVersion.current) setStatus(s);
+        },
+        () => undefined,
+      );
+    };
     if (phase === undefined) read();
     // Progress changes while checking, downloading and preparing.
     const timer =
-      phase === 'checking' || phase === 'downloading' || phase === 'preparing'
+      busy || phase === 'checking' || phase === 'downloading' || phase === 'preparing'
         ? setInterval(read, 1000)
         : undefined;
     return () => {
       live = false;
       clearInterval(timer);
     };
-  }, [bridge, phase]);
+  }, [bridge, phase, busy]);
 
   if (!bridge) return <DesktopOnly what="Updates" />;
   const run = (call: () => Promise<UpdateStatus>) => {
+    actionVersion.current++;
     setBusy(true);
     void call()
-      .then(setStatus)
+      .then(
+        (result) => {
+          actionVersion.current++;
+          setStatus(result);
+        },
+        () => {
+          actionVersion.current++;
+          setStatus({ phase: 'error' });
+        },
+      )
       .finally(() => {
         setBusy(false);
       });
@@ -96,6 +112,7 @@ export default function UpdateSettings() {
           backs up its data. Training on other machines keeps running.
         </p>
       )}
+      {settings.failed && <p role="alert">Settings could not be saved. Try again.</p>}
       {settings.data && (
         <label className="flex items-center gap-2">
           <input

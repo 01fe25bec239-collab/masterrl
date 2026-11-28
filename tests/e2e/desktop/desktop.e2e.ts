@@ -90,6 +90,9 @@ test('turn on sync and save the setup', async () => {
   const { page } = d;
   await ready(d);
   await page.getByRole('link', { name: 'Settings' }).click();
+  const appearance = page.getByRole('region', { name: 'Appearance' });
+  await appearance.getByText('Dark', { exact: true }).click();
+  await appearance.getByText('Advanced', { exact: true }).click();
   const sync = page.locator('section', {
     has: page.getByRole('heading', { name: 'Sync your setup' }),
   });
@@ -152,6 +155,10 @@ test('a second computer restores the saved setup', async () => {
   await page.getByLabel('Sync passphrase').fill(PASSPHRASE);
   await page.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect(page.getByText(/Your setup is back/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('mrl.prefs.v1')))
+    .toContain('"mode":"advanced"');
 });
 
 test('the core crashes: the app reconnects by itself and keeps working', async () => {
@@ -274,6 +281,8 @@ test('idle memory stays within budget', async () => {
   // Let start-up work (migrations, first backup, page load) settle.
   await d.page.waitForTimeout(10_000);
   const m = d.memory();
+  expect(m.corePid).toBeDefined();
+  expect(m.postgresPid).toBeDefined();
   budgets.shellMb = m.shellMb;
   budgets.coreMb = m.coreMb;
   budgets.rssSumMb = m.rssMb;
@@ -291,4 +300,7 @@ test('starts offline after the first sign-in', async () => {
   await page.getByRole('link', { name: 'Account' }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Profile' })).toBeVisible();
   await expect(page.getByText(/Signed in|Sign-in expired/)).toBeVisible();
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Back up now' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Backup made' })).toBeVisible();
 });

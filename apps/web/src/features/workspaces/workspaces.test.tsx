@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetSession, setDesktopBridge } from '../../app/session';
 import { fakeCore } from '../../app/session/fake-core';
-import { renderDesktop, seriousViolations } from '../../app/session/test-render';
+import { renderDesktop, axeViolations } from '../../app/session/test-render';
 import { workspaceSources } from './workspace-sources.registry';
 
 afterEach(() => {
@@ -24,7 +24,7 @@ describe('workspace switcher', () => {
       step: 'done',
       teams: [{ name: 'Research lab', address: 'https://core.lab.example', role: 'admin' }],
     });
-    const { container } = await renderDesktop('/', { core });
+    const { container, fake } = await renderDesktop('/', { core });
     await user.click(await screen.findByRole('button', { name: 'This computer' }));
     const dialog = await screen.findByRole('dialog', { name: 'Switch workspace' });
     expect(
@@ -34,8 +34,10 @@ describe('workspace switcher', () => {
     ).toBe('true');
     const team = await within(dialog).findByRole('button', { name: /Research lab/ });
     expect(team.textContent).toContain('Your role: admin');
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
     await user.click(team);
     expect(within(dialog).getByText('https://core.lab.example')).toBeDefined();
+    await user.click(within(dialog).getByRole('button', { name: 'Open team' }));
+    expect(fake.bridge.workspace.open).toHaveBeenCalledWith('https://core.lab.example');
   });
 });

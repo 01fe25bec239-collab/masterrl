@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { describeError, ProblemError } from '@mrl/api-client';
 import { Button, PlainError } from '@mrl/ui';
+import { setPrefs } from '../../app/prefs';
 import { mrl, type Schemas } from '../../app/session';
 
 /** Plain summary of what a restore brought back. */
@@ -31,6 +32,10 @@ export function RestoreForm({ version, onRestored }: RestoreFormProps) {
         body: useKey ? { recovery_key: secret.trim(), version } : { passphrase: secret, version },
       }),
     onSuccess: async (restored) => {
+      const prefs: Record<string, unknown> = restored.profile.preferences ?? {};
+      const { theme, mode } = prefs;
+      if (theme === 'system' || theme === 'light' || theme === 'dark') setPrefs({ theme });
+      if (mode === 'beginner' || mode === 'advanced') setPrefs({ mode });
       setSecret('');
       await queryClient.invalidateQueries({ queryKey: ['sync'] });
       await queryClient.invalidateQueries({ queryKey: ['workspaces'] });

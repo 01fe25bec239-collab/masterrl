@@ -2,6 +2,7 @@
 // and agent it bundles in resources/bin. PostgreSQL comes from PATH (or MRL_PGBUNDLE__BIN_DIR);
 // shipping it is P50's. Cold start is measured here, on the second launch (the first one
 // creates the database). Runs when the package exists; MRL_E2E_PACKAGE=1 makes it required.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -29,6 +30,17 @@ async function coreReady(d: Desktop): Promise<void> {
 }
 
 test('the dev package starts the core it bundles, within the cold-start budget', async () => {
+  if (process.platform === 'darwin') {
+    const info = path.resolve(packagedApp(), '../../Info.plist');
+    const protocols = execFileSync(
+      'plutil',
+      ['-extract', 'CFBundleURLTypes', 'json', '-o', '-', info],
+      {
+        encoding: 'utf8',
+      },
+    );
+    expect(protocols).toContain('"masterrl"');
+  }
   for (const name of ['mrl-server', 'mrl-agent']) {
     expect(existsSync(path.join(packagedBin(), exe(name))), `${name} in resources/bin`).toBe(true);
   }

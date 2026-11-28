@@ -47,6 +47,7 @@ export class ActivityMonitor {
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
   private training = false;
+  private generation = 0;
 
   constructor(private readonly o: ActivityOptions) {}
 
@@ -56,11 +57,12 @@ export class ActivityMonitor {
     this.timer = setInterval(() => void this.tick(), this.o.everyMs ?? 5000);
   }
 
-  /** Stops polling (the core went away). Training counts as stopped until the next answer. */
-  stop(): void {
+  /** Retain the last known training state while the core reconnects. */
+  stop({ reconnecting = false } = {}): void {
+    this.generation++;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    this.setTraining(false);
+    if (!reconnecting) this.setTraining(false);
     this.o.onRunning([]);
   }
 
@@ -74,10 +76,11 @@ export class ActivityMonitor {
   async tick(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    const generation = this.generation;
     try {
       const q = this.cursor ? `?since=${encodeURIComponent(this.cursor)}` : '';
       const r = await this.o.core.call<Activity>('GET', `/api/v1/desktop/activity${q}`);
-      if (!r.ok) return;
+      if (!r.ok || generation !== this.generation) return;
       const a = r.value;
       this.cursor = a.cursor;
       this.setTraining(a.training_active);

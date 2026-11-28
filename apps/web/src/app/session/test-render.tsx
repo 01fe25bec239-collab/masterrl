@@ -32,10 +32,10 @@ export async function renderDesktop(
   return { router, fake, core, ...view };
 }
 
-/** Serious and critical axe findings, as `rule: targets`. */
-export async function seriousViolations(container: HTMLElement): Promise<string[]> {
+/** Axe findings, as `rule: targets`. */
+export async function axeViolations(container: HTMLElement): Promise<string[]> {
   const results = await axe.run(container);
-  return results.violations
-    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
-    .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+  return results.violations.map(
+    (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`,
+  );
 }

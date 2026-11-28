@@ -1651,7 +1651,7 @@ export interface components {
     };
     /** @description Activity on this core. */
     DesktopActivity: {
-      /** @description Changes from shortly before `since`, oldest first (at most 50). */
+      /** @description Committed changes after `since`, in cursor order (at most 50). */
       changes: components['schemas']['DesktopJobChange'][];
       /** @description Pass as `since` next time. */
       cursor: string;
@@ -1845,7 +1845,7 @@ export interface components {
       backup_error?: string | null;
       /** @description One entry per running job. */
       checkpoints: components['schemas']['DesktopUpdateCheckpoint'][];
-      /** @description The backup is made (or there is no bundled database): go ahead. */
+      /** @description The backup is made: go ahead. */
       ready: boolean;
     };
     /** @description `POST /artifacts/{art}:download` body. */
@@ -4507,7 +4507,7 @@ export interface operations {
   desktop_get_activity: {
     parameters: {
       query?: {
-        /** @description `cursor` from the previous answer (an RFC 3339 time). Absent on the first call. */
+        /** @description `cursor` from the previous answer. Omit on the first call. */
         since?: string;
       };
       header?: never;
@@ -4755,8 +4755,15 @@ export interface operations {
           'application/json': components['schemas']['DesktopUpdateReadiness'];
         };
       };
-      /** @description Busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300) */
+      /** @description No bundled database (MRL-ENV-300), busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300) */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The required backup failed (MRL-INTERNAL-300) */
+      500: {
         headers: {
           [name: string]: unknown;
         };

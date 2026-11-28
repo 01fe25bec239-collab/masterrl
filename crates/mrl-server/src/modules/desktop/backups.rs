@@ -101,7 +101,7 @@ pub fn describe(path: &std::path::Path) -> DesktopBackup {
     }
 }
 
-fn backups(desktop: &Desktop) -> Result<&Arc<Backups>, JobsError> {
+pub(super) fn backups(desktop: &Desktop) -> Result<&Arc<Backups>, JobsError> {
     desktop.db.backups().ok_or_else(|| {
         JobsError::domain(
             codes::NO_BUNDLED_DATABASE,
@@ -111,7 +111,7 @@ fn backups(desktop: &Desktop) -> Result<&Arc<Backups>, JobsError> {
     })
 }
 
-fn failed(what: &str, e: impl std::fmt::Display) -> JobsError {
+pub(super) fn failed(what: &str, e: impl std::fmt::Display) -> JobsError {
     JobsError::domain(
         codes::BACKUP_FAILED,
         StatusCode::INTERNAL_SERVER_ERROR,

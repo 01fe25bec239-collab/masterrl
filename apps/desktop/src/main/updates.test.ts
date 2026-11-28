@@ -7,7 +7,11 @@ function setup(version: string | null, prepare: unknown) {
   const u: Updater = {
     autoDownload: true,
     autoInstallOnAppQuit: true,
-    checkForUpdates: vi.fn(() => Promise.resolve(version ? { updateInfo: { version } } : null)),
+    checkForUpdates: vi.fn(() =>
+      Promise.resolve(
+        version ? { isUpdateAvailable: version === '1.1.0', updateInfo: { version } } : null,
+      ),
+    ),
     downloadUpdate: vi.fn(() => {
       order.push('download');
       return Promise.resolve([]);
@@ -24,13 +28,13 @@ function setup(version: string | null, prepare: unknown) {
   return {
     u,
     order,
-    updates: new Updates({ updater: () => Promise.resolve(u), core, current: '1.0.0' }),
+    updates: new Updates({ updater: () => Promise.resolve(u), core }),
   };
 }
 
 describe('updates', () => {
-  it('finds nothing new when the feed has this version', async () => {
-    const { updates, u } = setup('1.0.0', null);
+  it('finds nothing new when the feed advertises an ineligible version', async () => {
+    const { updates, u } = setup('0.9.0', null);
     expect((await updates.check()).phase).toBe('up_to_date');
     expect(u.autoDownload).toBe(false);
     expect(u.autoInstallOnAppQuit).toBe(false);

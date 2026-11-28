@@ -43,6 +43,7 @@ describe('local agent settings', () => {
       '',
       '[transfer]',
       'server_url = "http://127.0.0.1:1"',
+      `server_launch_secret_file = ${JSON.stringify(link.secretFile)}`,
       'retries = 9',
       '',
       '[pool]',
@@ -65,7 +66,7 @@ describe('local agent settings', () => {
     for (const g of ['[gateway]\nlisten = "0.0.0.0:7000"', '[gateway]\ntransport = "tailscale"']) {
       const doc = parse(withLink(g, link)) as Record<string, Record<string, unknown>>;
       expect(doc.gateway?.server).toBeUndefined();
-      expect(doc.transfer?.server_url).toBe(link.serverUrl);
+      expect(doc.transfer?.server_url).toBeUndefined();
     }
   });
 
@@ -79,6 +80,11 @@ describe('local agent settings', () => {
       server_url: link.serverUrl,
       server_launch_secret_file: link.secretFile,
     });
+  });
+
+  it('never replaces a team endpoint', () => {
+    const config = '[gateway]\nserver = "team.example:9443"\n';
+    expect(withLink(config, link)).toBe(config);
   });
 
   it('refuses to touch a broken file', () => {

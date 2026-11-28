@@ -5,7 +5,10 @@ import type { UpdateStatus } from './ipc.registry';
 export interface Updater {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
-  checkForUpdates(): Promise<{ updateInfo: { version: string } } | null>;
+  checkForUpdates(): Promise<{
+    isUpdateAvailable: boolean;
+    updateInfo: { version: string };
+  } | null>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(): void;
   on(event: 'download-progress', listener: (p: { percent: number }) => void): unknown;
@@ -14,6 +17,7 @@ export interface Updater {
 interface Readiness {
   ready: boolean;
   checkpoints: { name: string; outcome: string }[];
+  backup?: string | null;
   backup_error?: string | null;
 }
 
@@ -21,8 +25,6 @@ export interface UpdatesOptions {
   /** Loads electron-updater only when first needed (keeps app start light). */
   updater: () => Promise<Updater>;
   core: CoreClient;
-  /** The running version. */
-  current: string;
 }
 
 /**
@@ -61,7 +63,7 @@ export class Updates {
       const found = await u.checkForUpdates();
       const version = found?.updateInfo.version;
       this.state =
-        version && version !== this.o.current
+        found?.isUpdateAvailable && version
           ? { phase: 'available', version }
           : { phase: 'up_to_date' };
     } catch {
@@ -77,24 +79,26 @@ export class Updates {
   async install(): Promise<UpdateStatus> {
     if (this.state.phase !== 'available' && this.state.phase !== 'ready') return this.state;
     const version = this.state.version;
+    const download = this.state.phase === 'available';
+    this.state = download
+      ? { phase: 'downloading', version, percent: 0 }
+      : { phase: 'preparing', version };
     try {
       const u = await this.updater();
-      if (this.state.phase === 'available') {
-        this.state = { phase: 'downloading', version, percent: 0 };
-        await u.downloadUpdate();
-      }
+      if (download) await u.downloadUpdate();
       this.state = { phase: 'preparing', version };
       const r = await this.o.core.call<Readiness>(
         'POST',
         '/api/v1/desktop/update/prepare',
         undefined,
         15 * 60_000,
+        { 'idempotency-key': `desktop-update:${version ?? 'current'}` },
       );
       if (!r.ok) {
         this.state = { phase: 'ready', version, detail: r.failure.detail };
         return this.state;
       }
-      if (!r.value.ready) {
+      if (!r.value.ready || !r.value.backup) {
         this.state = {
           phase: 'ready',
           version,

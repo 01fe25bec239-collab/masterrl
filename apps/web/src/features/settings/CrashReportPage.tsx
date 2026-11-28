@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { describeError } from '@mrl/api-client';
-import { AsyncView, Button, Icon, PageHeader } from '@mrl/ui';
+import { AsyncView, Button, ConfirmDialog, Icon, PageHeader } from '@mrl/ui';
 import { getSession } from '../../app/session';
 import { DesktopOnly } from './DesktopOnly';
 import { CRASH_LIST_KEY } from './PrivacySettings';
@@ -14,6 +14,7 @@ export default function CrashReportPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [said, setSaid] = useState('');
+  const [share, setShare] = useState(false);
   const report = useQuery({
     queryKey: ['crash', 'report', id],
     queryFn: () => {
@@ -81,18 +82,37 @@ export default function CrashReportPage() {
                 Copy report
               </Button>
               <Button
-                onClick={() =>
-                  void bridge.crash.openIssue(id).then((ok) => {
-                    setSaid(
-                      ok
-                        ? 'GitHub opened in your browser with the report filled in. Nothing is sent until you submit it there.'
-                        : 'GitHub could not be opened. Copy the report instead.',
-                    );
-                  })
-                }
+                onClick={() => {
+                  setShare(true);
+                }}
               >
                 Open a GitHub issue
               </Button>
+              <ConfirmDialog
+                open={share}
+                title="Share this crash report with GitHub?"
+                description="GitHub receives the report shown here when the issue form opens. You can edit the issue before posting it."
+                actionLabel="Share report and open GitHub"
+                danger={false}
+                onCancel={() => {
+                  setShare(false);
+                }}
+                onConfirm={() => {
+                  setShare(false);
+                  void bridge.crash.openIssue(id).then(
+                    (ok) => {
+                      setSaid(
+                        ok
+                          ? 'GitHub opened with the report filled in.'
+                          : 'GitHub could not be opened.',
+                      );
+                    },
+                    () => {
+                      setSaid('GitHub could not be opened.');
+                    },
+                  );
+                }}
+              />
               <Button
                 variant="danger"
                 disabled={remove.isPending}

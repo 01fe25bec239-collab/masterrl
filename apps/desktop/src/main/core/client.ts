@@ -21,6 +21,7 @@ export class CoreClient {
     path: `/api/${string}`,
     body?: unknown,
     timeoutMs = 30_000,
+    extraHeaders?: Record<string, string>,
   ): Promise<{ ok: true; value: T } | { ok: false; failure: CoreFailure }> {
     const ep = this.endpoint();
     if (!ep) {
@@ -33,6 +34,7 @@ export class CoreClient {
       const r = await this.doFetch(`http://127.0.0.1:${String(ep.port)}${path}`, {
         method,
         headers: {
+          ...extraHeaders,
           [LAUNCH_SECRET_HEADER]: this.secret,
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },

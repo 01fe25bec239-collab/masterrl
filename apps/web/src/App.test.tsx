@@ -65,11 +65,11 @@ async function renderApp(path = '/', entries: readonly NavEntry[] = nav) {
   return { router, ...view };
 }
 
-async function seriousViolations(container: HTMLElement) {
+async function axeViolations(container: HTMLElement) {
   const results = await axe.run(container);
-  return results.violations
-    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
-    .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+  return results.violations.map(
+    (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`,
+  );
 }
 
 describe('registries', () => {
@@ -96,7 +96,7 @@ describe('app shell', () => {
     );
     expect(screen.getByText('Support bot', { selector: 'dd' })).toBeDefined();
     expect(screen.getByText('Nothing to show yet')).toBeDefined();
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it('renders nav entries from the registry and routes to them', async () => {
@@ -138,13 +138,13 @@ describe('app shell', () => {
   it('shows a plain 404 page for unknown addresses', async () => {
     const { container } = await renderApp('/no/such/page');
     expect(await screen.findByRole('heading', { level: 1, name: 'Page not found' })).toBeDefined();
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it('shows the 403 page when the server says no access', async () => {
     const { container } = await renderApp('/secret');
     expect(await screen.findByRole('heading', { level: 1, name: 'No access' })).toBeDefined();
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it('explains a failed scope load and can retry', async () => {
@@ -179,6 +179,6 @@ describe('app shell', () => {
   it('settings page has no serious a11y problems', async () => {
     const { container } = await renderApp('/settings');
     expect(await screen.findByRole('heading', { level: 2, name: 'Appearance' })).toBeDefined();
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

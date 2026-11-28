@@ -21,6 +21,7 @@ export function useDesktopSettings() {
   });
   return {
     data: query.data,
+    failed: mutation.isError,
     save: (patch: Partial<DesktopSettings>) => {
       mutation.mutate(patch);
     },

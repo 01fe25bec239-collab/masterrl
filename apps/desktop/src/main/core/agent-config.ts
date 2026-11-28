@@ -81,6 +81,18 @@ export function withLink(text: string, link: AgentLink): string {
   } catch {
     throw new Error('The agent settings file has a mistake, so the app left it unchanged.');
   }
+  const transfer = table(doc.transfer);
+  const gateway = table(doc.gateway);
+  // An endpoint owned by another configuration must survive a desktop launch.
+  if (
+    transfer.server_launch_secret_file !== link.secretFile &&
+    (transfer.server_url !== undefined ||
+      gateway.server !== undefined ||
+      gateway.listen !== undefined ||
+      !dialsDirectly(doc))
+  ) {
+    return text;
+  }
   if (matches(doc, link)) return text;
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   let lines = text === '' ? [] : text.split(/\r?\n/);
@@ -122,7 +134,6 @@ export async function linkLocalAgent(
   secret: string,
   link: AgentLink,
 ): Promise<boolean> {
-  await writeAtomic(link.secretFile, secret, 0o600);
   let text = '';
   try {
     text = await readFile(configFile, 'utf8');
@@ -130,7 +141,11 @@ export async function linkLocalAgent(
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
   const next = withLink(text, link);
-  if (next === text) return false;
+  if (next === text) {
+    if (matches(parse(text), link)) await writeAtomic(link.secretFile, secret, 0o600);
+    return false;
+  }
+  await writeAtomic(link.secretFile, secret, 0o600);
   await writeAtomic(configFile, next, 0o600);
   return true;
 }

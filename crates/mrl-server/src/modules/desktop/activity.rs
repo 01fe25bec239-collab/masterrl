@@ -4,10 +4,7 @@
 //! - `training_active`: a job is training or saving right now (keeps the computer awake).
 //! - `changes`: jobs that finished, failed, were cancelled or paused, after `since`.
 //!
-//! Job timestamps come from each change's transaction start, so a change can commit a little
-//! after a later-stamped one. Changes are therefore returned from [`OVERLAP`] before `since`;
-//! the app shows each `(job_id, state_version)` once. The first call (no `since`) returns that
-//! window too, for the app to mark as already seen.
+//! Notifications follow the committed job outbox in transaction order.
 
 use super::{api, Desktop};
 use crate::app::AppState;
@@ -22,8 +19,7 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-/// How far before `since` changes are returned again (late commits).
-pub const OVERLAP: time::Duration = time::Duration::seconds(60);
+const LEGACY_OVERLAP: time::Duration = time::Duration::seconds(60);
 /// Most jobs listed in `running` and in `changes`.
 pub const LIMIT: i64 = 50;
 
@@ -46,7 +42,7 @@ pub const NOTIFIED: [&str; 4] = ["COMPLETED", "FAILED", "CANCELLED", "PAUSED"];
 #[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ActivityQuery {
-    /// `cursor` from the previous answer (an RFC 3339 time). Absent on the first call.
+    /// `cursor` from the previous answer. Omit on the first call.
     pub since: Option<String>,
 }
 
@@ -95,7 +91,7 @@ pub struct DesktopActivity {
     pub training_active: bool,
     /// Jobs on or getting a machine, oldest first (at most 50).
     pub running: Vec<DesktopJob>,
-    /// Changes from shortly before `since`, oldest first (at most 50).
+    /// Committed changes after `since`, in cursor order (at most 50).
     pub changes: Vec<DesktopJobChange>,
 }
 
@@ -110,17 +106,39 @@ fn run_text(run: Option<Uuid>) -> Option<String> {
     run.map(|r| RunId::from_uuid(r).to_string())
 }
 
-fn parse_since(since: Option<&str>) -> Result<Option<OffsetDateTime>, JobsError> {
-    since
-        .map(|s| {
-            OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).map_err(|_| {
-                JobsError::from(crate::error::ApiError::new(
-                    crate::error::ErrorCode::Pagination,
-                    "since must be the cursor from the previous answer.",
-                ))
-            })
-        })
-        .transpose()
+#[derive(Default)]
+struct Cursor {
+    xid: i64,
+    id: i64,
+    legacy: Option<OffsetDateTime>,
+}
+
+fn parse_since(since: Option<&str>) -> Result<Cursor, JobsError> {
+    let Some(since) = since else {
+        return Ok(Cursor::default());
+    };
+    if let Some((xid, id)) = since.split_once(':') {
+        if let (Ok(xid), Ok(id)) = (xid.parse::<i64>(), id.parse::<i64>()) {
+            if xid >= 0 && id >= 0 {
+                return Ok(Cursor {
+                    xid,
+                    id,
+                    legacy: None,
+                });
+            }
+        }
+    }
+    if let Ok(at) = OffsetDateTime::parse(since, &time::format_description::well_known::Rfc3339) {
+        return Ok(Cursor {
+            legacy: Some(at - LEGACY_OVERLAP),
+            ..Cursor::default()
+        });
+    }
+    Err(crate::error::ApiError::new(
+        crate::error::ErrorCode::Pagination,
+        "since must be the cursor from the previous answer.",
+    )
+    .into())
 }
 
 #[utoipa::path(get, path = "/desktop/activity", tag = "desktop", operation_id = "desktop_get_activity",
@@ -136,12 +154,12 @@ pub async fn get_activity(
     Query(q): Query<ActivityQuery>,
 ) -> Result<Json<DesktopActivity>, JobsError> {
     api::guard(&state, &ctx).await?;
-    let since = parse_since(q.since.as_deref())?;
+    let start = parse_since(q.since.as_deref())?;
     let pool = desktop.db.pool();
-    // One clock for the cursor and the window: the database's.
-    let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(pool)
-        .await?;
+    let watermark: i64 =
+        sqlx::query_scalar("SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint")
+            .fetch_one(pool)
+            .await?;
     let running = sqlx::query(
         "SELECT j.id, j.run_id, j.kind, j.state, j.started_at, r.name
            FROM jobs j LEFT JOIN runs r ON r.id = j.run_id
@@ -169,44 +187,46 @@ pub async fn get_activity(
             .bind(&TRAINING[..])
             .fetch_one(pool)
             .await?;
-    let from = since.unwrap_or(now) - OVERLAP;
-    let changes = sqlx::query(
-        "SELECT j.id, j.run_id, j.kind, j.state, j.state_version, j.updated_at, r.name
-           FROM jobs j LEFT JOIN runs r ON r.id = j.run_id
-          WHERE j.state = ANY($3) AND j.updated_at >= $1
-          ORDER BY j.updated_at, j.id LIMIT $2",
-    )
-    .bind(from)
-    .bind(LIMIT)
-    .bind(&NOTIFIED[..])
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .map(|row| -> Result<DesktopJobChange, sqlx::Error> {
-        let kind: String = row.try_get("kind")?;
-        Ok(DesktopJobChange {
-            job_id: JobId::from_uuid(row.try_get("id")?).to_string(),
-            run_id: run_text(row.try_get("run_id")?),
-            name: name_of(row.try_get("name")?, &kind),
-            state: row.try_get("state")?,
-            state_version: row.try_get("state_version")?,
-            at: row.try_get("updated_at")?,
-        })
-    })
-    .collect::<Result<Vec<_>, _>>()?;
-    // With a full page, continue from the last change shown, so none is skipped.
-    let cursor = match changes.last() {
-        Some(last) if changes.len() as i64 == LIMIT => last.at + OVERLAP,
-        _ => now,
-    };
-    let cursor = cursor
-        .format(&time::format_description::well_known::Rfc3339)
-        .map_err(|e| {
-            JobsError::from(crate::error::ApiError::new(
-                crate::error::ErrorCode::Internal,
-                format!("the activity cursor could not be written: {e}"),
-            ))
-        })?;
+    let mut cursor = format!("{watermark}:0");
+    let mut changes = Vec::new();
+    if q.since.is_some() {
+        let rows = sqlx::query(
+            "SELECT j.id, j.run_id, j.kind, o.payload->>'to' AS state,
+                    o.aggregate_seq AS state_version, o.created_at, r.name,
+                    o.xid::text::bigint AS xid, o.id AS outbox_id
+               FROM outbox_events o JOIN jobs j ON j.id = o.aggregate_id
+               LEFT JOIN runs r ON r.id = j.run_id
+              WHERE (o.xid, o.id) > (($1::bigint)::text::xid8, $2)
+                AND o.xid < ($3::bigint)::text::xid8
+                AND o.aggregate_kind = 'job' AND o.payload->>'to' = ANY($4)
+                AND ($5::timestamptz IS NULL OR o.created_at >= $5)
+              ORDER BY o.xid, o.id LIMIT $6",
+        )
+        .bind(start.xid)
+        .bind(start.id)
+        .bind(watermark)
+        .bind(&NOTIFIED[..])
+        .bind(start.legacy)
+        .bind(LIMIT)
+        .fetch_all(pool)
+        .await?;
+        if let Some(last) = rows.last().filter(|_| rows.len() as i64 == LIMIT) {
+            let xid: i64 = last.try_get("xid")?;
+            let id: i64 = last.try_get("outbox_id")?;
+            cursor = format!("{xid}:{id}");
+        }
+        for row in rows {
+            let kind: String = row.try_get("kind")?;
+            changes.push(DesktopJobChange {
+                job_id: JobId::from_uuid(row.try_get("id")?).to_string(),
+                run_id: run_text(row.try_get("run_id")?),
+                name: name_of(row.try_get("name")?, &kind),
+                state: row.try_get("state")?,
+                state_version: row.try_get("state_version")?,
+                at: row.try_get("created_at")?,
+            });
+        }
+    }
     Ok(Json(DesktopActivity {
         cursor,
         training_active,
@@ -228,7 +248,7 @@ mod tests {
     #[test]
     fn since_must_be_a_cursor() {
         assert!(parse_since(Some("yesterday")).is_err());
-        assert!(parse_since(None).is_ok_and(|s| s.is_none()));
-        assert!(parse_since(Some("2026-11-27T10:00:00Z")).is_ok_and(|s| s.is_some()));
+        assert!(parse_since(None).is_ok_and(|s| s.xid == 0));
+        assert!(parse_since(Some("2026-11-27T10:00:00Z")).is_ok_and(|s| s.legacy.is_some()));
     }
 }

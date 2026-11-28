@@ -84,13 +84,14 @@ function Onboarding({ saved }: { saved: Schemas['DesktopOnboarding'] }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [step, setStep] = useState<StepId>(() =>
-    saved.step === 'done' ? 'check' : stepFrom(saved.step),
+    saved.completed_at || saved.step === 'done' ? 'check' : stepFrom(saved.step),
   );
   const [reached, setReached] = useState(() =>
-    saved.step === 'done'
+    saved.completed_at || saved.step === 'done'
       ? STEPS.length - 1
       : STEPS.findIndex((s) => s.id === stepFrom(saved.step)),
   );
+  const saving = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const save = useMutation({
     mutationFn: (next: StepId | 'done') =>
@@ -103,31 +104,52 @@ function Onboarding({ saved }: { saved: Schemas['DesktopOnboarding'] }) {
   });
   const index = STEPS.findIndex((s) => s.id === step);
 
-  const go = (next: StepId) => {
-    setStep(next);
-    const at = STEPS.findIndex((s) => s.id === next);
-    if (at > reached) {
-      setReached(at);
-      // Saved so a restart (or a crash) comes back to this step.
-      save.mutate(next);
+  const go = async (next: StepId) => {
+    if (saving.current) return;
+    saving.current = true;
+    try {
+      const at = STEPS.findIndex((s) => s.id === next);
+      if (at > reached) {
+        const result = await save.mutateAsync(next);
+        if (result.step === 'done') {
+          await navigate({ to: '/' });
+          return;
+        }
+        setReached(
+          Math.max(
+            at,
+            STEPS.findIndex((s) => s.id === result.step),
+          ),
+        );
+      }
+      setStep(next);
+      requestAnimationFrame(() => heading.current?.focus());
+    } finally {
+      saving.current = false;
     }
-    requestAnimationFrame(() => heading.current?.focus());
   };
+  const move = (next: StepId) => void go(next).catch(() => undefined);
   const back =
     index > 0
       ? () => {
-          go(STEPS[index - 1]?.id ?? 'welcome');
+          move(STEPS[index - 1]?.id ?? 'welcome');
         }
       : undefined;
   const nextStep = STEPS[index + 1];
   const next = nextStep
     ? () => {
-        go(nextStep.id);
+        move(nextStep.id);
       }
     : undefined;
   const finish = async () => {
-    await save.mutateAsync('done');
-    await navigate({ to: '/' });
+    if (saving.current) return;
+    saving.current = true;
+    try {
+      await save.mutateAsync('done');
+      await navigate({ to: '/' });
+    } finally {
+      saving.current = false;
+    }
   };
   const failed = save.isError ? describeError(save.error) : null;
   const title = STEPS[index]?.title ?? '';
@@ -144,7 +166,7 @@ function Onboarding({ saved }: { saved: Schemas['DesktopOnboarding'] }) {
             status: i === index ? 'current' : i <= reached ? 'complete' : 'todo',
           }))}
           onSelect={(id) => {
-            go(stepFrom(id));
+            move(stepFrom(id));
           }}
         />
         <section aria-labelledby="onboarding-step">
@@ -174,7 +196,7 @@ function Onboarding({ saved }: { saved: Schemas['DesktopOnboarding'] }) {
               traceId={failed.traceId}
             />
           )}
-          {step === 'check' && save.isPending && (
+          {save.isPending && (
             <p role="status" className="mt-2 text-fg-muted">
               Saving…
             </p>

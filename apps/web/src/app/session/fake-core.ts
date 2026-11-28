@@ -143,7 +143,13 @@ export function fakeCore(initial: Partial<FakeCoreState> = {}) {
     }),
     http.get(url('/auth/tokens'), async ({ request }) => {
       await note(request, 'GET /auth/tokens');
-      return json({ items: s.tokens, next_cursor: null });
+      const query = new URL(request.url).searchParams;
+      const from = Number(query.get('cursor') ?? 0);
+      const limit = Number(query.get('limit') ?? 200);
+      return json({
+        items: s.tokens.slice(from, from + limit),
+        next_cursor: from + limit < s.tokens.length ? String(from + limit) : null,
+      });
     }),
     http.post(url('/auth/tokens'), async ({ request }) => {
       const body = await note(request, 'POST /auth/tokens');
@@ -201,8 +207,13 @@ export function fakeCore(initial: Partial<FakeCoreState> = {}) {
           schema: 'setup-profile/v1',
           machines: [{ name: 'gpu-box', address: 'gpu-box.local', transport: { kind: 'direct' } }],
           team_memberships: s.teams,
+          preferences: { theme: 'dark', mode: 'advanced' },
         },
       });
+    }),
+    http.put(url('/sync/profile'), async ({ request }) => {
+      const body = await note(request, 'PUT /sync/profile');
+      return json(body);
     }),
     http.get(url('/sync/profile'), async ({ request }) => {
       await note(request, 'GET /sync/profile');

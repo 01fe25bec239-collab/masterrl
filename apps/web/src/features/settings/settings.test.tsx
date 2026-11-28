@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { resetSession, setDesktopBridge } from '../../app/session';
 import { fakeBridge } from '../../app/session/fake-bridge';
 import { fakeCore } from '../../app/session/fake-core';
-import { renderDesktop, seriousViolations } from '../../app/session/test-render';
+import { renderDesktop, axeViolations } from '../../app/session/test-render';
 
 afterEach(() => {
   setDesktopBridge(undefined);
@@ -46,7 +46,7 @@ describe('settings', () => {
     expect(await screen.findByRole('list', { name: 'Backups' })).toBeDefined();
     expect(await screen.findByRole('list', { name: 'Crash reports' })).toBeDefined();
     expect(await screen.findByLabelText(/Closing the window keeps MasterRL running/)).toBeDefined();
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it('turns on sync and shows the recovery key once', async () => {
@@ -200,12 +200,19 @@ describe('crash report page', () => {
     ).toBeDefined();
     const report = await screen.findByRole('textbox', { name: 'Crash report' });
     expect((report as HTMLTextAreaElement).value).toContain('mrl-crash/v1');
-    expect(await seriousViolations(container)).toEqual([]);
+    expect(await axeViolations(container)).toEqual([]);
     await user.click(screen.getByRole('button', { name: 'Copy report' }));
     expect(fake.bridge.crash.copy).toHaveBeenCalledWith('mrl-server-1764320000000-42');
     expect(await screen.findByText(/Copied/)).toBeDefined();
     await user.click(screen.getByRole('button', { name: 'Open a GitHub issue' }));
+    expect(fake.bridge.crash.openIssue).not.toHaveBeenCalled();
+    const confirmation = await screen.findByRole('dialog', {
+      name: 'Share this crash report with GitHub?',
+    });
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Share report and open GitHub' }),
+    );
     expect(fake.bridge.crash.openIssue).toHaveBeenCalledWith('mrl-server-1764320000000-42');
-    expect(await screen.findByText(/Nothing is sent until you submit it there/)).toBeDefined();
+    expect(await screen.findByText(/GitHub opened with the report/)).toBeDefined();
   });
 });
