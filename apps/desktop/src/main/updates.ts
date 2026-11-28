@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { CoreClient } from './core/client';
 import type { UpdateStatus } from './ipc.registry';
 
@@ -36,6 +37,12 @@ export interface UpdatesOptions {
 export class Updates {
   private state: UpdateStatus = { phase: 'idle' };
   private loaded: Promise<Updater> | null = null;
+  /**
+   * Idempotency key of the install attempt whose preparation got no answer. Sending it again
+   * replays that attempt; any answer ends the attempt, so the next one checkpoints and backs
+   * up afresh.
+   */
+  private unanswered: string | null = null;
 
   constructor(private readonly o: UpdatesOptions) {}
 
@@ -87,13 +94,17 @@ export class Updates {
       const u = await this.updater();
       if (download) await u.downloadUpdate();
       this.state = { phase: 'preparing', version };
+      const key = this.unanswered ?? `desktop-update:${randomUUID()}`;
+      this.unanswered = key;
       const r = await this.o.core.call<Readiness>(
         'POST',
         '/api/v1/desktop/update/prepare',
         undefined,
         15 * 60_000,
-        { 'idempotency-key': `desktop-update:${version ?? 'current'}` },
+        { 'idempotency-key': key },
       );
+      // Still running on the core (MRL-IDEM-001) counts as unanswered too.
+      if (r.ok || (!r.failure.lost && r.failure.code !== 'MRL-IDEM-001')) this.unanswered = null;
       if (!r.ok) {
         this.state = { phase: 'ready', version, detail: r.failure.detail };
         return this.state;

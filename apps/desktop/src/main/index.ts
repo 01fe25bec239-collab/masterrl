@@ -6,6 +6,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  crashReporter,
   net,
   Notification,
   powerSaveBlocker,
@@ -20,6 +21,7 @@ import { CoreClient } from './core/client';
 import { proxyToCore } from './core/proxy';
 import { GrpcPortMemory } from './core/ports';
 import { CoreSupervisor, type CoreLaunch } from './core/supervisor';
+import { NativeCrashes } from './crash/native';
 import { agentCrashFolder, CrashReports } from './crash/reports';
 import { deepLinkIn, routeDeepLink, SCHEME } from './deeplinks';
 import { registerIpc } from './ipc';
@@ -121,6 +123,10 @@ const reports = new CrashReports(
     (d, i, all): d is string => Boolean(d) && all.indexOf(d) === i,
   ),
 );
+// Native crashes of this process leave a local minidump (never uploaded), read on next start.
+app.setPath('crashDumps', path.join(userData, 'Crashpad'));
+const native = new NativeCrashes(app.getPath('crashDumps'), userData);
+native.startReporter(crashReporter);
 const nav = new NavQueue();
 const sleep = new SleepGuard(powerSaveBlocker);
 
@@ -284,6 +290,7 @@ async function stopCore(): Promise<void> {
 
 void app.whenReady().then(async () => {
   if (!primary) return;
+  await native.collect(reports, app.getVersion()).catch(() => null);
   if (process.env.MRL_NO_PROTOCOL_REGISTER !== '1') {
     if (process.defaultApp && process.argv[1]) {
       app.setAsDefaultProtocolClient(SCHEME, process.execPath, [path.resolve(process.argv[1])]);
@@ -446,6 +453,7 @@ app.on('before-quit', (event) => {
   quitting = true;
   void stopCore().finally(() => {
     tray?.destroy();
+    native.quitNormally();
     app.quit();
   });
 });

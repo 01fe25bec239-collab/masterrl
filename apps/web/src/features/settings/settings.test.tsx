@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
+import { setPrefs } from '../../app/prefs';
 import { resetSession, setDesktopBridge } from '../../app/session';
 import { fakeBridge } from '../../app/session/fake-bridge';
 import { fakeCore } from '../../app/session/fake-core';
@@ -72,6 +73,83 @@ describe('settings', () => {
     await within(sync).findByText('Saved.');
     const push = core.state.calls.find((c) => c.call === 'POST /sync/push');
     expect((push?.body as { op_id?: string } | undefined)?.op_id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  const saveSetup = async (sync: HTMLElement, user: ReturnType<typeof userEvent.setup>) => {
+    const button = await within(sync).findByRole('button', { name: 'Save my setup now' });
+    await waitFor(() => {
+      expect(button).toHaveProperty('disabled', false);
+    });
+    await user.click(button);
+    await waitFor(() => {
+      expect(button).toHaveProperty('disabled', false);
+    });
+  };
+  const newest = (core: ReturnType<typeof fakeCore>) =>
+    core.state.saved[core.state.copies[0]?.version ?? 0] as {
+      preferences: Record<string, unknown>;
+      team_memberships: unknown[];
+    };
+
+  it('saves a changed setup as a new copy after a lost reply', async () => {
+    localStorage.clear();
+    const user = userEvent.setup();
+    const core = done({ signIn: 'active', syncSetUp: true, dropPushReplies: 1 });
+    setPrefs({ theme: 'dark' });
+    await renderDesktop('/settings', { core });
+    const sync = await section('Sync your setup');
+    await saveSetup(sync, user);
+    expect(core.state.copies).toHaveLength(1);
+    expect(within(sync).queryByText('Saved.')).toBeNull();
+    setPrefs({ theme: 'light' });
+    await saveSetup(sync, user);
+    await within(sync).findByText('Saved.');
+    expect(core.state.copies).toHaveLength(2);
+    expect(newest(core).preferences.theme).toBe('light');
+  });
+
+  it('retries an unchanged save as the same copy', async () => {
+    localStorage.clear();
+    const user = userEvent.setup();
+    const core = done({ signIn: 'active', syncSetUp: true, dropPushReplies: 1 });
+    setPrefs({ theme: 'dark' });
+    await renderDesktop('/settings', { core });
+    const sync = await section('Sync your setup');
+    await saveSetup(sync, user);
+    await saveSetup(sync, user);
+    await within(sync).findByText('Saved.');
+    const ops = core.state.calls
+      .filter((c) => c.call === 'POST /sync/push')
+      .map((c) => (c.body as { op_id: string }).op_id);
+    expect(ops).toHaveLength(2);
+    expect(ops[1]).toBe(ops[0]);
+    expect(core.state.copies).toHaveLength(1);
+  });
+
+  it('keeps a team added while the setup is saved, here and in the copy', async () => {
+    localStorage.clear();
+    const user = userEvent.setup();
+    const lab = { name: 'Lab', address: 'https://lab.example:8443', role: 'researcher' };
+    const core = done({ signIn: 'active', syncSetUp: true, preferences: { units: 'metric' } });
+    setPrefs({ theme: 'light', mode: 'advanced' });
+    await renderDesktop('/settings', { core });
+    const sync = await section('Sync your setup');
+    await within(sync).findByRole('button', { name: 'Save my setup now' });
+    await waitFor(() => {
+      expect(core.state.calls.some((c) => c.call === 'GET /sync/profile')).toBe(true);
+    });
+    // The team is added once, right after the save reads the profile.
+    core.state.afterProfileRead = () => {
+      core.state.teams = [lab];
+      core.state.afterProfileRead = undefined;
+    };
+    await saveSetup(sync, user);
+    await within(sync).findByText('Saved.');
+    const want = { units: 'metric', theme: 'light', mode: 'advanced' };
+    expect(core.state.teams).toEqual([lab]);
+    expect(core.state.preferences).toEqual(want);
+    expect(newest(core).team_memberships).toEqual([lab]);
+    expect(newest(core).preferences).toEqual(want);
   });
 
   it('restores an older copy of the setup', async () => {

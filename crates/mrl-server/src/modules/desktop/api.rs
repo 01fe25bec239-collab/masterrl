@@ -182,3 +182,14 @@ pub async fn put_onboarding(
         Ok(Json(read_onboarding(&desktop).await?))
     }
 }
+
+/// Keeps error answers out of `Idempotency-Key` replays. "Busy" (409), a failed backup or a
+/// refused call can all go through when the same operation is sent again later; only a
+/// finished operation is answered again from the key.
+pub async fn errors_not_replayable(mut res: axum::response::Response) -> axum::response::Response {
+    if !res.status().is_success() {
+        res.extensions_mut()
+            .insert(crate::http::idempotency::NotReplayable);
+    }
+    res
+}

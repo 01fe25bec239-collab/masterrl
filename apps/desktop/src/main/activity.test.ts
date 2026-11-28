@@ -28,6 +28,35 @@ function fakeCore(answers: unknown[]) {
 }
 
 describe('activity', () => {
+  it('starts over from now when the core cannot read the cursor', async () => {
+    const paths: string[] = [];
+    const answers = [
+      { ok: true, value: { cursor: 'old', training_active: false, running: [], changes: [] } },
+      { ok: false, failure: { code: 'MRL-VAL-005', detail: 'since must be the cursor' } },
+      { ok: true, value: { cursor: 'new', training_active: false, running: [], changes: [] } },
+    ];
+    const core = {
+      call: vi.fn((_m: string, p: string) => {
+        paths.push(p);
+        return Promise.resolve(answers.shift());
+      }),
+    } as unknown as CoreClient;
+    const m = new ActivityMonitor({
+      core,
+      onChange: () => undefined,
+      onTraining: () => undefined,
+      onRunning: () => undefined,
+    });
+    await m.tick();
+    await m.tick();
+    await m.tick();
+    expect(paths).toEqual([
+      '/api/v1/desktop/activity',
+      '/api/v1/desktop/activity?since=old',
+      '/api/v1/desktop/activity',
+    ]);
+  });
+
   it('marks the first answer as seen, then reports each change once', async () => {
     const answers = [
       { cursor: 'c1', training_active: false, running: [], changes: [change('a', 3)] },

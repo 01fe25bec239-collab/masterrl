@@ -80,7 +80,12 @@ export class ActivityMonitor {
     try {
       const q = this.cursor ? `?since=${encodeURIComponent(this.cursor)}` : '';
       const r = await this.o.core.call<Activity>('GET', `/api/v1/desktop/activity${q}`);
-      if (!r.ok || generation !== this.generation) return;
+      if (generation !== this.generation) return;
+      if (!r.ok) {
+        // A cursor the core can't read (from an older version): start over from now.
+        if (r.failure.code === 'MRL-VAL-005') this.cursor = undefined;
+        return;
+      }
       const a = r.value;
       this.cursor = a.cursor;
       this.setTraining(a.training_active);

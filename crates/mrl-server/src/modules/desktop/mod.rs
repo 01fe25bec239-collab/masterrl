@@ -7,6 +7,8 @@
 //!   notifications and the sleep blocker).
 //! - `GET|POST /desktop/backups`, `POST /desktop/backups/{name}/restore`: the bundled database's
 //!   backups (P11).
+//! - `PUT /desktop/setup-preferences`: the theme and mode, saved into the setup profile without
+//!   touching the rest of it.
 //! - `POST /desktop/update/prepare`: emergency checkpoints of running jobs and a backup before
 //!   the app installs an update.
 //!
@@ -20,6 +22,7 @@ pub mod activity;
 pub mod api;
 pub mod backups;
 pub mod doctor;
+pub mod preferences;
 pub mod update;
 
 use crate::app::{AppState, ServerModule};
@@ -162,6 +165,7 @@ impl DesktopModule {
         backups::create_backup,
         backups::restore_backup,
         update::prepare_update,
+        preferences::put_setup_preferences,
     ),
     components(schemas(
         api::DesktopState,
@@ -179,6 +183,7 @@ impl DesktopModule {
         backups::DesktopRestored,
         update::DesktopUpdateReadiness,
         update::DesktopUpdateCheckpoint,
+        preferences::DesktopSetupPreferences,
     )),
     tags((name = "desktop", description = "The desktop app: first run, this computer, backups and updates (Solo only)."))
 )]
@@ -204,9 +209,14 @@ impl ServerModule for DesktopModule {
                 post(backups::restore_backup),
             )
             .route("/desktop/update/prepare", post(update::prepare_update))
+            .route(
+                "/desktop/setup-preferences",
+                put(preferences::put_setup_preferences),
+            )
             .route_layer(axum::middleware::from_fn(
                 crate::modules::jobs::error::render,
             ))
+            .route_layer(axum::middleware::map_response(api::errors_not_replayable))
             .layer(Extension(self.desktop.clone()))
     }
 

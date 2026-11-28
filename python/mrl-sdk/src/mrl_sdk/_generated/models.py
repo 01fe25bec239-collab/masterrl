@@ -662,6 +662,16 @@ class DesktopRestored(TypedDict):
     """The backup of the data from just before, to undo the restore."""
 
 
+class DesktopSetupPreferences(TypedDict):
+    """The preferences to change; a missing one keeps its saved value."""
+
+    mode: NotRequired[str | None]
+    """`beginner` or `advanced`."""
+
+    theme: NotRequired[str | None]
+    """`system`, `light` or `dark`."""
+
+
 class DesktopState(TypedDict):
     """The desktop app's view of this core."""
 
@@ -2457,6 +2467,7 @@ __all__ = [
     "DesktopOnboarding",
     "DesktopOnboardingUpdate",
     "DesktopRestored",
+    "DesktopSetupPreferences",
     "DesktopState",
     "DesktopUpdateCheckpoint",
     "DesktopUpdateReadiness",

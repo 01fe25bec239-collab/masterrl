@@ -4,6 +4,8 @@ import { LAUNCH_SECRET_HEADER, type CoreEndpoint } from './supervisor';
 export interface CoreFailure {
   code: string;
   detail: string;
+  /** No answer came back (core away, timeout, dropped connection): the call may have run. */
+  lost?: true;
 }
 
 /** Calls the core from Electron main with the launch secret. */
@@ -27,7 +29,7 @@ export class CoreClient {
     if (!ep) {
       return {
         ok: false,
-        failure: { code: 'MRL-ENV-302', detail: 'The app is reconnecting to its core.' },
+        failure: { code: 'MRL-ENV-302', detail: 'The app is reconnecting to its core.', lost: true },
       };
     }
     try {
@@ -57,7 +59,7 @@ export class CoreClient {
     } catch {
       return {
         ok: false,
-        failure: { code: 'MRL-ENV-302', detail: 'The core did not answer in time.' },
+        failure: { code: 'MRL-ENV-302', detail: 'The core did not answer in time.', lost: true },
       };
     }
   }

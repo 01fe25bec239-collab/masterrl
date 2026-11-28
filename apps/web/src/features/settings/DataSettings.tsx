@@ -39,7 +39,8 @@ function Backups() {
   });
   const create = useMutation({
     mutationFn: () =>
-      pendingOperation('backup', (id) =>
+      // Every "Back up now" makes the same thing: a retry after a lost reply is one backup.
+      pendingOperation('backup', '', (id) =>
         mrl().POST('/api/v1/desktop/backups', { headers: { 'idempotency-key': id } }),
       ),
 

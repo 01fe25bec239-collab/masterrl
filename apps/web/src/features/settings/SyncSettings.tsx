@@ -182,23 +182,17 @@ export default function SyncSettings() {
     queryFn: () => mrl().GET('/api/v1/sync/status'),
   });
   const push = useMutation({
-    mutationFn: () =>
-      pendingOperation('setup-sync', async (op) => {
-        const profile = await mrl().GET('/api/v1/sync/profile');
-        const { theme, mode } = getPrefs();
-        await mrl().PUT('/api/v1/sync/profile', {
-          body: {
-            ...profile,
-            // The generated object type omits the open set of preference keys.
-            preferences: {
-              ...profile.preferences,
-              theme,
-              mode,
-            } as unknown as Schemas['SetupProfile']['preferences'],
-          },
-        });
-        return mrl().POST('/api/v1/sync/push', { body: { op_id: op } });
-      }),
+    mutationFn: async () => {
+      const { theme, mode } = getPrefs();
+      // Only these two change on the core, so teams or machines added meanwhile are kept.
+      await mrl().PUT('/api/v1/desktop/setup-preferences', { body: { theme, mode } });
+      // One operation per setup snapshot: a retry of this save reuses its ID; any other
+      // setup gets a new one, so it is never answered with an earlier save's receipt.
+      const snapshot = JSON.stringify(await mrl().GET('/api/v1/sync/profile'));
+      return pendingOperation('setup-sync', snapshot, (op) =>
+        mrl().POST('/api/v1/sync/push', { body: { op_id: op } }),
+      );
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: SYNC_STATUS_KEY });
     },
