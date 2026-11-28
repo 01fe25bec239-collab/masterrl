@@ -501,6 +501,439 @@ class CreateToken(TypedDict):
     """`["*"]`, or areas like `["runs:write", "datasets:read"]`."""
 
 
+class DatasetContamination(TypedDict):
+    """Overlap of a version with an evaluation version."""
+
+    eval_dataset_version_id: str
+    """`dsv_…` of the evaluation set."""
+
+    method: str
+    """`exact`."""
+
+    overlap_ratio: float
+    """Share of this version's records that share a prompt with it (0-1)."""
+
+    overlapping_rows: int
+    """How many."""
+
+
+class DatasetCreate(TypedDict):
+    """`POST /projects/{prj}/datasets`."""
+
+    card_md: NotRequired[str | None]
+    """Dataset card (Markdown)."""
+
+    consent_basis: NotRequired[str | None]
+    """Why the data may be used."""
+
+    description: NotRequired[str | None]
+    """Short description."""
+
+    eval_set: NotRequired[bool | None]
+    """Check new versions of other datasets for overlap with this one."""
+
+    license: NotRequired[str | None]
+    """SPDX licence id, `custom` or `unknown` (default)."""
+
+    name: str
+    """Unique in the project (1-200 characters)."""
+
+    permitted_use: NotRequired[list[str] | None]
+    """`research`, `commercial`, `internal`."""
+
+    sensitivity: NotRequired[str | None]
+    """`public`, `internal` (default), `confidential` or `restricted-pii`."""
+
+    source_urls: NotRequired[list[str] | None]
+    """Where the data came from (http or https links)."""
+
+
+class DatasetDiff(TypedDict):
+    """How two versions differ (Doc 08 §2.6)."""
+
+    against: DatasetVersionInfo
+    """The other."""
+
+    against_sample: list[dict[str, Any]]
+    """The first records of `against`."""
+
+    base: DatasetVersionInfo
+    """This version."""
+
+    base_sample: list[dict[str, Any]]
+    """The first records of this version."""
+
+    records: DatasetRecordDiff
+    """Record changes, by exact record hash."""
+
+    row_delta: int
+    """`against` rows minus these rows."""
+
+    same_content: bool
+    """Same content hash: the same records."""
+
+    same_schema: bool
+    """Both use the same schema."""
+
+
+class DatasetDiffRequest(TypedDict):
+    """`POST /dataset-versions/{dsv}:diff`."""
+
+    against: str
+    """The version to compare with (`dsv_…`): "added" means in it but not in this one."""
+
+
+class DatasetExport(TypedDict):
+    """An export."""
+
+    files: list[DatasetExportFile]
+    """The files, with download links."""
+
+    format: str
+    """The format asked for."""
+
+
+class DatasetExportFile(TypedDict):
+    """A file to download."""
+
+    expires_at: str
+    """When the link stops working."""
+
+    headers: dict[str, Any]
+    """Headers required by the download URL."""
+
+    path: str
+    """Path inside the export."""
+
+    sha256: str
+    """sha256 (hex): check the download against it."""
+
+    size: int
+    """Size in bytes."""
+
+    url: str
+    """Download URL, valid until `expires_at`."""
+
+
+class DatasetExportRequest(TypedDict):
+    """`POST /dataset-versions/{dsv}:export`."""
+
+    format: str
+    """`parquet` gives shard links. `jsonl` and `hub` queue export jobs."""
+
+    repo: NotRequired[str | None]
+    """Hub repository (owner/name) when the format is hub."""
+
+    secret_id: NotRequired[str | None]
+    """Secret with hub_push use when the format is hub."""
+
+
+class DatasetFileInfo(TypedDict):
+    """One stored file of a version."""
+
+    path: str
+    """Path inside the version."""
+
+    role: str
+    """`shard`, `original` or `derived`."""
+
+    rows: NotRequired[int | None]
+    """Rows (shards)."""
+
+    sha256: str
+    """sha256 (hex)."""
+
+    size: int
+    """Size in bytes."""
+
+    split: NotRequired[str | None]
+    """Split (shards)."""
+
+
+class DatasetInfo(TypedDict):
+    """A dataset."""
+
+    card_md: str
+    """Dataset card (Markdown, shown sanitized)."""
+
+    consent_basis: NotRequired[str | None]
+    """Why the data may be used."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Who made it."""
+
+    description: str
+    """Short description."""
+
+    eval_set: bool
+    """New versions of other datasets are checked for overlap with this one."""
+
+    id: str
+    """`ds_…`."""
+
+    license: str
+    """SPDX licence id, `custom` or `unknown`."""
+
+    name: str
+    """Unique in the project."""
+
+    permitted_use: list[str]
+    """`research`, `commercial`, `internal`."""
+
+    policy: DatasetPolicy
+    """What the sensitivity allows."""
+
+    project_id: str
+    """`prj_…`."""
+
+    sensitivity: str
+    """`public`, `internal`, `confidential` or `restricted-pii`."""
+
+    source_urls: list[str]
+    """Where the data came from."""
+
+    updated_at: str
+    """Last changed."""
+
+
+class DatasetInfoPage(TypedDict):
+    """One page of results."""
+
+    items: list[DatasetInfo]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class DatasetPatch(TypedDict):
+    """`PATCH /datasets/{ds}`: the fields to change (the name too)."""
+
+    card_md: NotRequired[str | None]
+    """New card."""
+
+    consent_basis: NotRequired[str | None]
+    """New consent basis."""
+
+    description: NotRequired[str | None]
+    """New description."""
+
+    eval_set: NotRequired[bool | None]
+    """Registered as an evaluation set."""
+
+    license: NotRequired[str | None]
+    """New licence."""
+
+    name: NotRequired[str | None]
+    """New name."""
+
+    permitted_use: NotRequired[list[str] | None]
+    """New permitted uses."""
+
+    sensitivity: NotRequired[str | None]
+    """New sensitivity."""
+
+    source_urls: NotRequired[list[str] | None]
+    """New source links."""
+
+
+class DatasetPolicy(TypedDict):
+    """What a dataset's sensitivity allows (P22/P23 read `sample_logging`)."""
+
+    export_allowed: bool
+    """Its files may be downloaded or exported."""
+
+    hub_push_allowed: bool
+    """It may be pushed to the Hugging Face Hub."""
+
+    sample_logging: bool
+    """Runs on it may log raw samples."""
+
+
+class DatasetRecord(TypedDict):
+    """One record."""
+
+    index: int
+    """Position in the version (0-based, in shard order)."""
+
+    record: dict[str, Any]
+    """The record. Show it as text only: it is untrusted."""
+
+
+class DatasetRecordDiff(TypedDict):
+    """Records that differ between two versions."""
+
+    added: int
+    """In `against` only."""
+
+    added_examples: list[str]
+    """Record hashes (sha256 of the record as canonical JSON) of some added records."""
+
+    removed: int
+    """In this version only."""
+
+    removed_examples: list[str]
+    """… of some removed records."""
+
+    unchanged: int
+    """In both."""
+
+
+class DatasetRecordsPage(TypedDict):
+    """A page of records."""
+
+    items: list[DatasetRecord]
+    """Records that match."""
+
+    next_cursor: NotRequired[str | None]
+    """Continue here; `null` at the end. A page may hold fewer than `limit` records when a"""
+
+    scanned: int
+    """Records looked at for this page."""
+
+
+class DatasetTokenizeRequest(TypedDict):
+    """Request to tokenize a dataset using a registered tokenizer artifact."""
+
+    context_length: NotRequired[int | None]
+    """Context window size."""
+
+    max_records: NotRequired[int | None]
+    """Maximum records to inspect, capped at 2000."""
+
+    tokenizer_artifact_id: str
+    """Committed tokenizer artifact in this project."""
+
+
+class DatasetTransformPreviewRequest(TypedDict):
+    """Request to preview a transform against a READY version."""
+
+    transform_spec: dict[str, Any]
+    """The transform/v1 specification."""
+
+
+class DatasetValidation(TypedDict):
+    """The validation report of a checked version."""
+
+    contamination: list[DatasetContamination]
+    """Overlap with registered evaluation sets."""
+
+    dataset_version_id: str
+    """`dsv_…`."""
+
+    report: NotRequired[dict[str, Any] | None]
+    """Counts, defect codes, invalid examples (record, code, field, message), duplicates,"""
+
+    state: str
+    """The version's state."""
+
+    state_reason: NotRequired[dict[str, Any] | None]
+    """Why it is INVALID."""
+
+    summary: NotRequired[dict[str, Any] | None]
+    """What the check wrote about the files (records per file, skipped files, images,"""
+
+
+class DatasetVersionInfo(TypedDict):
+    """A dataset version."""
+
+    byte_size: NotRequired[int | None]
+    """Bytes in its shards."""
+
+    content_sha256: NotRequired[str | None]
+    """sha256 over its sorted shard hashes (hex): the same records give the same value."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Who made it."""
+
+    dataset_id: str
+    """`ds_…`."""
+
+    files: NotRequired[list[DatasetFileInfo] | None]
+    """Its files (only on `GET /dataset-versions/{dsv}`)."""
+
+    id: str
+    """`dsv_…`."""
+
+    job_id: NotRequired[str | None]
+    """The job working on it (`job_…`), while it is being prepared."""
+
+    parent_version_id: NotRequired[str | None]
+    """The version it was made from."""
+
+    ready_at: NotRequired[str | None]
+    """Became READY."""
+
+    row_count: NotRequired[int | None]
+    """Rows."""
+
+    schema_id: str
+    """Canonical schema id, like `sft.messages.v1`."""
+
+    seq: int
+    """1, 2, … within the dataset."""
+
+    source_kind: str
+    """`upload`, `hub`, `remote_ref` or `transform`."""
+
+    source_ref: dict[str, Any]
+    """Where it came from (uploads, Hub repo with its commit SHA, link, parent)."""
+
+    splits: NotRequired[dict[str, Any] | None]
+    """Rows per split."""
+
+    state: str
+    """`INGESTING`, `VALIDATING`, `READY`, `INVALID` or `ARCHIVED`."""
+
+    state_reason: NotRequired[dict[str, Any] | None]
+    """Why it is INVALID: `{code, message}`."""
+
+    transform_spec: NotRequired[dict[str, Any] | None]
+    """The transform that made it."""
+
+
+class DatasetVersionInfoPage(TypedDict):
+    """One page of results."""
+
+    items: list[DatasetVersionInfo]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+DatasetVersionSource = dict[str, Any]
+"""The source for a new dataset version."""
+
+
+class DatasetWorkAccepted(TypedDict):
+    """A queued dataset operation."""
+
+    job_id: str
+    """ID to poll on this version."""
+
+
+class DatasetWorkResult(TypedDict):
+    """What a queued preview or export job produced."""
+
+    export: NotRequired[dict[str, Any]]
+
+    failure: NotRequired[str | None]
+    """Terminal failure, if any."""
+
+    report: NotRequired[dict[str, Any] | None]
+    """Tokenization or transform preview report."""
+
+    state: str
+    """Current job state."""
+
+
 class DownloadRequest(TypedDict):
     """`POST /artifacts/{art}:download` body."""
 
@@ -684,6 +1117,47 @@ class ExperimentPatch(TypedDict):
     """New labels (replace the old ones)."""
 
 
+class ExportModel(TypedDict):
+    """`POST /model-versions/{mv}:export` body."""
+
+    format: NotRequired[str | None]
+    """`hf-safetensors` (the default; others answer MRL-MODEL-261 in this release)."""
+
+    target: NotRequired[ExportTarget]
+    """Where it goes."""
+
+
+class ExportTarget(TypedDict):
+    """Where an export goes."""
+
+    endpoint: NotRequired[str | None]
+    """S3-compatible endpoint (s3; default AWS)."""
+
+    kind: NotRequired[str | None]
+    """`artifact` (default), `node_path`, `s3` or `hf_hub`."""
+
+    node_id: NotRequired[str | None]
+    """Required machine id (`node_path`)."""
+
+    path: NotRequired[str | None]
+    """Absolute destination directory on the selected machine (`node_path`)."""
+
+    private: NotRequired[bool | None]
+    """Make the Hub repository private (hf_hub; default true)."""
+
+    region: NotRequired[str | None]
+    """S3 region (s3)."""
+
+    repo: NotRequired[str | None]
+    """`org/name` (hf_hub)."""
+
+    secret_id: NotRequired[str | None]
+    """The credentials (`sec_…`): S3 keys as JSON, or a Hub write token."""
+
+    url: NotRequired[str | None]
+    """`s3://bucket/prefix` (s3)."""
+
+
 class FieldError(TypedDict):
     """One field problem inside a 422 response."""
 
@@ -765,6 +1239,25 @@ class Health(TypedDict):
     status: str
     """`ok`."""
 
+
+class ImportModel(TypedDict):
+    """`POST /projects/{prj}/models:import` body."""
+
+    base_model_version_id: NotRequired[str | None]
+    """For LoRA adapters: the READY base version (`mv_…`) they were trained on."""
+
+    convert_pickle: NotRequired[bool]
+    """Convert pickle-only weights (refused in this release: MRL-MODEL-260)."""
+
+    name: str
+    """The model (created when missing)."""
+
+    source: ImportSource
+    """Where the files come from."""
+
+
+ImportSource = dict[str, Any]
+"""Where an import's files come from."""
 
 IssueSeverity = Literal["error", "warning", "info"]
 """How serious an issue is."""
@@ -957,6 +1450,16 @@ MemoryKind = Literal["gpu", "unified", "system"]
 """Which memory a machine check is about."""
 
 
+class MergeAdapter(TypedDict):
+    """`POST /model-versions/{mv}:merge-adapter` body."""
+
+    dtype: NotRequired[str | None]
+    """`auto` (keep each tensor's type), `float32`, `float16` or `bfloat16`."""
+
+    name: NotRequired[str | None]
+    """The model to add the merged version to (default: the adapter's model)."""
+
+
 class MetricPointView(TypedDict):
     """One point of a query answer."""
 
@@ -1033,6 +1536,200 @@ class MetricSeriesView(TypedDict):
     """Split, like `train` or `eval` (may be empty)."""
 
 
+class ModelExportJob(TypedDict):
+    """A started export."""
+
+    job_id: str
+    """`job_…`; its outputs are the exported folder and `export-result.json`."""
+
+    model_version_id: str
+    """The exported version."""
+
+
+class ModelFileInfo(TypedDict):
+    """One file of a version."""
+
+    format: str
+    """`safetensors`, `gguf`, `json`, `txt` or `other`."""
+
+    path: str
+    """Path inside the model folder."""
+
+    role: str
+    """`weights`, `config`, `tokenizer`, `adapter`, `code` or `other`."""
+
+    sha256: str
+    """sha256 (hex)."""
+
+    size: int
+    """Bytes."""
+
+
+class ModelInfo(TypedDict):
+    """A model as the API shows it."""
+
+    created_at: str
+    """When."""
+
+    created_by: str
+    """Who created it."""
+
+    family: NotRequired[str | None]
+    """Family of the newest READY version."""
+
+    id: str
+    """`mdl_…`."""
+
+    name: str
+    """Unique name in the project."""
+
+    project_id: str
+    """`prj_…`."""
+
+
+class ModelInfoPage(TypedDict):
+    """One page of results."""
+
+    items: list[ModelInfo]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class ModelLicense(TypedDict):
+    """A version's license and whether its project accepted it."""
+
+    acknowledged: bool
+    """The project accepted exactly this text."""
+
+    kind: NotRequired[str | None]
+    """`spdx`, `custom` or `unknown`."""
+
+    sha256: NotRequired[str | None]
+    """sha256 of the license text; `:acknowledge-license` names it."""
+
+    spdx: NotRequired[str | None]
+    """SPDX id, like `apache-2.0`."""
+
+
+class ModelVersionAction(TypedDict):
+    """Body of the `/model-versions/{mv}:…` actions."""
+
+    license_sha256: NotRequired[str | None]
+    """`:acknowledge-license`: the license text hash being accepted (`license.sha256`)."""
+
+    revision: NotRequired[str | None]
+    """`:approve-remote-code`: the revision being approved (the version's `revision`)."""
+
+
+class ModelVersionInfo(TypedDict):
+    """A model version as the API shows it."""
+
+    architecture: NotRequired[str | None]
+    """`architectures[0]`."""
+
+    base_model_version_id: NotRequired[str | None]
+    """The base of an adapter or merge."""
+
+    chat_template_sha256: NotRequired[str | None]
+    """sha256 of the default chat template."""
+
+    compatibility: dict[str, Any]
+    """Per engine version and method: `{ok, problems[]}`."""
+
+    context_length: NotRequired[int | None]
+    """Context length."""
+
+    created_at: str
+    """When."""
+
+    created_by: str
+    """Who created it."""
+
+    dtypes: list[str]
+    """Weight dtypes."""
+
+    family: NotRequired[str | None]
+    """`decoder`, `decoder-moe`, `encoder`, `encoder-decoder`, `vlm` or `unknown`."""
+
+    files: NotRequired[list[ModelFileInfo] | None]
+    """Its files (only on `GET /model-versions/{mv}`)."""
+
+    id: str
+    """`mv_…`."""
+
+    inspection: NotRequired[dict[str, Any] | None]
+    """The inspection report (P15), once inspected."""
+
+    invalid_reason: NotRequired[dict[str, Any] | None]
+    """Why it is INVALID: `{code, message}`."""
+
+    job_id: NotRequired[str | None]
+    """`job_…` that inspects or builds it."""
+
+    kind: NotRequired[str | None]
+    """`full_weights`, `adapter` or `inference_only` (once inspected)."""
+
+    license: ModelLicense
+    """License."""
+
+    model_id: str
+    """`mdl_…`."""
+
+    model_type: NotRequired[str | None]
+    """`model_type`."""
+
+    param_count: NotRequired[int | None]
+    """Parameters."""
+
+    quantization: NotRequired[str | None]
+    """Quantization, if any."""
+
+    ready_at: NotRequired[str | None]
+    """When it became READY."""
+
+    remote_code_approved: bool
+    """The code is approved for this revision (or none is needed)."""
+
+    remote_code_approved_by: NotRequired[str | None]
+    """Who approved it."""
+
+    requires_remote_code: bool
+    """Ships its own Python code."""
+
+    revision: NotRequired[str | None]
+    """The revision approvals name."""
+
+    seq: int
+    """1, 2, … within the model."""
+
+    source_kind: str
+    """`hub`, `upload`, `node_path`, `checkpoint` or `merge`."""
+
+    source_ref: dict[str, Any]
+    """Where it came from (`commit` is the pinned Hub revision)."""
+
+    stage: str
+    """`EXPERIMENTAL`, `CANDIDATE`, `APPROVED` or `ARCHIVED`."""
+
+    state: str
+    """`IMPORTING`, `READY`, `INVALID` or `ARCHIVED`."""
+
+    weights_sha256: NotRequired[str | None]
+    """The hash runs record as `base_model_sha256`."""
+
+
+class ModelVersionInfoPage(TypedDict):
+    """One page of results."""
+
+    items: list[ModelVersionInfo]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
 class NewArtifact(TypedDict):
     """`POST /artifacts` body."""
 
@@ -1089,6 +1786,13 @@ class NewLink(TypedDict):
 
     to: NotRequired[str | None]
     """The other entity, when this artifact points at it (like `derived_from` a checkpoint)."""
+
+
+class NewModel(TypedDict):
+    """`POST /projects/{prj}/models` body."""
+
+    name: str
+    """1-128 letters, digits, dots, dashes or underscores."""
 
 
 class NewSecret(TypedDict):
@@ -2450,6 +3154,29 @@ __all__ = [
     "CreateEnrollmentToken",
     "CreatePool",
     "CreateToken",
+    "DatasetContamination",
+    "DatasetCreate",
+    "DatasetDiff",
+    "DatasetDiffRequest",
+    "DatasetExport",
+    "DatasetExportFile",
+    "DatasetExportRequest",
+    "DatasetFileInfo",
+    "DatasetInfo",
+    "DatasetInfoPage",
+    "DatasetPatch",
+    "DatasetPolicy",
+    "DatasetRecord",
+    "DatasetRecordDiff",
+    "DatasetRecordsPage",
+    "DatasetTokenizeRequest",
+    "DatasetTransformPreviewRequest",
+    "DatasetValidation",
+    "DatasetVersionInfo",
+    "DatasetVersionInfoPage",
+    "DatasetVersionSource",
+    "DatasetWorkAccepted",
+    "DatasetWorkResult",
     "DownloadRequest",
     "Edge",
     "Endpoint",
@@ -2462,10 +3189,14 @@ __all__ = [
     "Experiment",
     "ExperimentPage",
     "ExperimentPatch",
+    "ExportModel",
+    "ExportTarget",
     "FieldError",
     "GpuView",
     "Graph",
     "Health",
+    "ImportModel",
+    "ImportSource",
     "IssueSeverity",
     "Job",
     "JobPage",
@@ -2478,14 +3209,24 @@ __all__ = [
     "Machine",
     "Me",
     "MemoryKind",
+    "MergeAdapter",
     "MetricPointView",
     "MetricQueryResult",
     "MetricSeriesPoints",
     "MetricSeriesView",
+    "ModelExportJob",
+    "ModelFileInfo",
+    "ModelInfo",
+    "ModelInfoPage",
+    "ModelLicense",
+    "ModelVersionAction",
+    "ModelVersionInfo",
+    "ModelVersionInfoPage",
     "NewArtifact",
     "NewExperiment",
     "NewItem",
     "NewLink",
+    "NewModel",
     "NewSecret",
     "NewToken",
     "NewUpload",

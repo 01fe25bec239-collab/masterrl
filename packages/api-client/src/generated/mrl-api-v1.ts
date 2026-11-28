@@ -286,6 +286,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/checkpoints/{ckpt}:promote': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /checkpoints/{ckpt}:promote` (P23's route; `row` is authorized for
+     *     `checkpoints.read` in `scope`): after a full re-hash, the checkpoint's safetensors model
+     *     files become a new EXPERIMENTAL version of the model named after the run, inspected by an
+     *     import job (which copies the files, so checkpoint retention can't take them away).
+     */
+    post: operations['promote_checkpoint'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/checkpoints/{ckpt}:verify': {
     parameters: {
       query?: never;
@@ -300,6 +322,202 @@ export interface paths {
      *     segment): re-reads every stored byte (`full_rehash`).
      */
     post: operations['verify_checkpoint'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /dataset-versions/{dsv}`. */
+    get: operations['get_dataset_version'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}:diff': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `:diff`. */
+    post: operations['diff_dataset_versions'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}:export': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Download links for the version's files in `format`. Refused (403 MRL-PERM-270) for a
+     *     `restricted-pii` dataset; audited as `datasets.export`.
+     */
+    post: operations['export_dataset_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}:tokenize-preview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Queues a tokenization histogram. */
+    post: operations['tokenize_dataset_preview'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}:transform-preview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Queues a preview on the first 20 rows. */
+    post: operations['preview_dataset_transform'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}/records': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /dataset-versions/{dsv}/records?cursor&limit&filter`. */
+    get: operations['list_dataset_records'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}/stats': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /dataset-versions/{dsv}/stats`. */
+    get: operations['get_dataset_stats'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}/validation': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /dataset-versions/{dsv}/validation`. */
+    get: operations['get_dataset_validation'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/dataset-versions/{dsv}/work/{job}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Reads a version-scoped preview or export job result. */
+    get: operations['get_dataset_work'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/datasets/{ds}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /datasets/{ds}`. */
+    get: operations['get_dataset'];
+    put?: never;
+    post?: never;
+    /**
+     * `DELETE /datasets/{ds}`: the dataset and its versions disappear for everyone (runs that
+     *     already staged them keep their copies). Its name is free again.
+     */
+    delete: operations['delete_dataset'];
+    options?: never;
+    head?: never;
+    /** `PATCH /datasets/{ds}`. */
+    patch: operations['update_dataset'];
+    trace?: never;
+  };
+  '/api/v1/datasets/{ds}/versions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /datasets/{ds}/versions`. */
+    get: operations['list_dataset_versions'];
+    put?: never;
+    /** Creates a version and queues its first INT-6 job. */
+    post: operations['create_dataset_version'];
     delete?: never;
     options?: never;
     head?: never;
@@ -417,6 +635,134 @@ export interface paths {
     };
     /** Reads the lineage graph around a node. */
     get: operations['query'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /model-versions/{mv}`: the version with its files and compatibility. */
+    get: operations['get_model_version'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:acknowledge-license': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `POST /model-versions/{mv}:acknowledge-license`: the project accepts this license text. */
+    post: operations['acknowledge_model_license'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:approve-remote-code': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /model-versions/{mv}:approve-remote-code`: the version's custom code may run, for
+     *     this exact revision.
+     */
+    post: operations['approve_model_remote_code'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:export': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /model-versions/{mv}:export`: the version as a standard Hugging Face folder, kept as
+     *     the job's artifact and sent to S3 or the Hub when asked.
+     */
+    post: operations['export_model_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:merge-adapter': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /model-versions/{mv}:merge-adapter`: a READY LoRA adapter merged into its
+     *     full-precision base, as a new full-weights version.
+     */
+    post: operations['merge_model_adapter'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/models/{mdl}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /models/{mdl}`. */
+    get: operations['get_model'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/models/{mdl}/versions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /models/{mdl}/versions`. */
+    get: operations['list_model_versions'];
     put?: never;
     post?: never;
     delete?: never;
@@ -553,6 +899,24 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/datasets': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /projects/{prj}/datasets`. */
+    get: operations['list_datasets'];
+    put?: never;
+    /** `POST /projects/{prj}/datasets`. */
+    post: operations['create_dataset'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/experiments': {
     parameters: {
       query?: never;
@@ -565,6 +929,47 @@ export interface paths {
     put?: never;
     /** `POST /projects/{prj}/experiments` */
     post: operations['create_experiment'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/models': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** `GET /projects/{prj}/models`. */
+    get: operations['list_models'];
+    put?: never;
+    /**
+     * `POST /projects/{prj}/models`: a model with no versions yet (or the existing one of that
+     *     name).
+     */
+    post: operations['create_model'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/models:import': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /projects/{prj}/models:import`: a new version of the model, IMPORTING until its job
+     *     has fetched and inspected the files.
+     */
+    post: operations['import_model'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1608,6 +2013,401 @@ export interface components {
       /** @description `["*"]`, or areas like `["runs:write", "datasets:read"]`. */
       scopes: string[];
     };
+    /** @description Overlap of a version with an evaluation version. */
+    DatasetContamination: {
+      /** @description `dsv_…` of the evaluation set. */
+      eval_dataset_version_id: string;
+      /** @description `exact`. */
+      method: string;
+      /**
+       * Format: double
+       * @description Share of this version's records that share a prompt with it (0–1).
+       */
+      overlap_ratio: number;
+      /**
+       * Format: int64
+       * @description How many.
+       */
+      overlapping_rows: number;
+    };
+    /** @description `POST /projects/{prj}/datasets`. */
+    DatasetCreate: {
+      /** @description Dataset card (Markdown). */
+      card_md?: string | null;
+      /** @description Why the data may be used. */
+      consent_basis?: string | null;
+      /** @description Short description. */
+      description?: string | null;
+      /** @description Check new versions of other datasets for overlap with this one. */
+      eval_set?: boolean | null;
+      /** @description SPDX licence id, `custom` or `unknown` (default). */
+      license?: string | null;
+      /** @description Unique in the project (1–200 characters). */
+      name: string;
+      /** @description `research`, `commercial`, `internal`. */
+      permitted_use?: string[] | null;
+      /** @description `public`, `internal` (default), `confidential` or `restricted-pii`. */
+      sensitivity?: string | null;
+      /** @description Where the data came from (http or https links). */
+      source_urls?: string[] | null;
+    };
+    /** @description How two versions differ (Doc 08 §2.6). */
+    DatasetDiff: {
+      /** @description The other. */
+      against: components['schemas']['DatasetVersionInfo'];
+      /** @description The first records of `against`. */
+      against_sample: Record<string, never>[];
+      /** @description This version. */
+      base: components['schemas']['DatasetVersionInfo'];
+      /** @description The first records of this version. */
+      base_sample: Record<string, never>[];
+      /** @description Record changes, by exact record hash. */
+      records: components['schemas']['DatasetRecordDiff'];
+      /**
+       * Format: int64
+       * @description `against` rows minus these rows.
+       */
+      row_delta: number;
+      /** @description Same content hash: the same records. */
+      same_content: boolean;
+      /** @description Both use the same schema. */
+      same_schema: boolean;
+    };
+    /** @description `POST /dataset-versions/{dsv}:diff`. */
+    DatasetDiffRequest: {
+      /** @description The version to compare with (`dsv_…`): "added" means in it but not in this one. */
+      against: string;
+    };
+    /** @description An export. */
+    DatasetExport: {
+      /** @description The files, with download links. */
+      files: components['schemas']['DatasetExportFile'][];
+      /** @description The format asked for. */
+      format: string;
+    };
+    /** @description A file to download. */
+    DatasetExportFile: {
+      /**
+       * Format: date-time
+       * @description When the link stops working.
+       */
+      expires_at: string;
+      /** @description Headers required by the download URL. */
+      headers: {
+        [key: string]: string;
+      };
+      /** @description Path inside the export. */
+      path: string;
+      /** @description sha256 (hex): check the download against it. */
+      sha256: string;
+      /**
+       * Format: int64
+       * @description Size in bytes.
+       */
+      size: number;
+      /** @description Download URL, valid until `expires_at`. */
+      url: string;
+    };
+    /** @description `POST /dataset-versions/{dsv}:export`. */
+    DatasetExportRequest: {
+      /** @description `parquet` gives shard links. `jsonl` and `hub` queue export jobs. */
+      format: string;
+      /** @description Hub repository (owner/name) when the format is hub. */
+      repo?: string | null;
+      /** @description Secret with hub_push use when the format is hub. */
+      secret_id?: string | null;
+    };
+    /** @description One stored file of a version. */
+    DatasetFileInfo: {
+      /** @description Path inside the version. */
+      path: string;
+      /** @description `shard`, `original` or `derived`. */
+      role: string;
+      /**
+       * Format: int64
+       * @description Rows (shards).
+       */
+      rows?: number | null;
+      /** @description sha256 (hex). */
+      sha256: string;
+      /**
+       * Format: int64
+       * @description Size in bytes.
+       */
+      size: number;
+      /** @description Split (shards). */
+      split?: string | null;
+    };
+    /** @description A dataset. */
+    DatasetInfo: {
+      /** @description Dataset card (Markdown, shown sanitized). */
+      card_md: string;
+      /** @description Why the data may be used. */
+      consent_basis?: string | null;
+      /**
+       * Format: date-time
+       * @description Created.
+       */
+      created_at: string;
+      /** @description Who made it. */
+      created_by: string;
+      /** @description Short description. */
+      description: string;
+      /** @description New versions of other datasets are checked for overlap with this one. */
+      eval_set: boolean;
+      /** @description `ds_…`. */
+      id: string;
+      /** @description SPDX licence id, `custom` or `unknown`. */
+      license: string;
+      /** @description Unique in the project. */
+      name: string;
+      /** @description `research`, `commercial`, `internal`. */
+      permitted_use: string[];
+      /** @description What the sensitivity allows. */
+      policy: components['schemas']['DatasetPolicy'];
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description `public`, `internal`, `confidential` or `restricted-pii`. */
+      sensitivity: string;
+      /** @description Where the data came from. */
+      source_urls: string[];
+      /**
+       * Format: date-time
+       * @description Last changed.
+       */
+      updated_at: string;
+    };
+    /** @description `PATCH /datasets/{ds}`: the fields to change (the name too). */
+    DatasetPatch: {
+      /** @description New card. */
+      card_md?: string | null;
+      /** @description New consent basis. */
+      consent_basis?: string | null;
+      /** @description New description. */
+      description?: string | null;
+      /** @description Registered as an evaluation set. */
+      eval_set?: boolean | null;
+      /** @description New licence. */
+      license?: string | null;
+      /** @description New name. */
+      name?: string | null;
+      /** @description New permitted uses. */
+      permitted_use?: string[] | null;
+      /** @description New sensitivity. */
+      sensitivity?: string | null;
+      /** @description New source links. */
+      source_urls?: string[] | null;
+    };
+    /** @description What a dataset's sensitivity allows (P22/P23 read `sample_logging`). */
+    DatasetPolicy: {
+      /** @description Its files may be downloaded or exported. */
+      export_allowed: boolean;
+      /** @description It may be pushed to the Hugging Face Hub. */
+      hub_push_allowed: boolean;
+      /** @description Runs on it may log raw samples. */
+      sample_logging: boolean;
+    };
+    /** @description One record. */
+    DatasetRecord: {
+      /**
+       * Format: int64
+       * @description Position in the version (0-based, in shard order).
+       */
+      index: number;
+      /** @description The record. Show it as text only: it is untrusted. */
+      record: Record<string, never>;
+    };
+    /** @description Records that differ between two versions. */
+    DatasetRecordDiff: {
+      /**
+       * Format: int64
+       * @description In `against` only.
+       */
+      added: number;
+      /** @description Record hashes (sha256 of the record as canonical JSON) of some added records. */
+      added_examples: string[];
+      /**
+       * Format: int64
+       * @description In this version only.
+       */
+      removed: number;
+      /** @description … of some removed records. */
+      removed_examples: string[];
+      /**
+       * Format: int64
+       * @description In both.
+       */
+      unchanged: number;
+    };
+    /** @description A page of records. */
+    DatasetRecordsPage: {
+      /** @description Records that match. */
+      items: components['schemas']['DatasetRecord'][];
+      /**
+       * @description Continue here; `null` at the end. A page may hold fewer than `limit` records when a
+       *     filter matches few: follow the cursor to keep looking.
+       */
+      next_cursor?: string | null;
+      /**
+       * Format: int64
+       * @description Records looked at for this page.
+       */
+      scanned: number;
+    };
+    /** @description Request to tokenize a dataset using a registered tokenizer artifact. */
+    DatasetTokenizeRequest: {
+      /**
+       * Format: int32
+       * @description Context window size.
+       */
+      context_length?: number | null;
+      /**
+       * Format: int32
+       * @description Maximum records to inspect, capped at 2000.
+       */
+      max_records?: number | null;
+      /** @description Committed tokenizer artifact in this project. */
+      tokenizer_artifact_id: string;
+    };
+    /** @description Request to preview a transform against a READY version. */
+    DatasetTransformPreviewRequest: {
+      /** @description The transform/v1 specification. */
+      transform_spec: Record<string, never>;
+    };
+    /** @description The validation report of a checked version. */
+    DatasetValidation: {
+      /** @description Overlap with registered evaluation sets. */
+      contamination: components['schemas']['DatasetContamination'][];
+      /** @description `dsv_…`. */
+      dataset_version_id: string;
+      /**
+       * @description Counts, defect codes, invalid examples (record, code, field, message), duplicates,
+       *     leakage and which checks were full or sampled.
+       */
+      report?: Record<string, never> | null;
+      /** @description The version's state. */
+      state: string;
+      /** @description Why it is INVALID. */
+      state_reason?: Record<string, never> | null;
+      /**
+       * @description What the check wrote about the files (records per file, skipped files, images,
+       *     leakage by evaluation version).
+       */
+      summary?: Record<string, never> | null;
+    };
+    /** @description A dataset version. */
+    DatasetVersionInfo: {
+      /**
+       * Format: int64
+       * @description Bytes in its shards.
+       */
+      byte_size?: number | null;
+      /** @description sha256 over its sorted shard hashes (hex): the same records give the same value. */
+      content_sha256?: string | null;
+      /**
+       * Format: date-time
+       * @description Created.
+       */
+      created_at: string;
+      /** @description Who made it. */
+      created_by: string;
+      /** @description `ds_…`. */
+      dataset_id: string;
+      /** @description Its files (only on `GET /dataset-versions/{dsv}`). */
+      files?: components['schemas']['DatasetFileInfo'][] | null;
+      /** @description `dsv_…`. */
+      id: string;
+      /** @description The job working on it (`job_…`), while it is being prepared. */
+      job_id?: string | null;
+      /** @description The version it was made from. */
+      parent_version_id?: string | null;
+      /**
+       * Format: date-time
+       * @description Became READY.
+       */
+      ready_at?: string | null;
+      /**
+       * Format: int64
+       * @description Rows.
+       */
+      row_count?: number | null;
+      /** @description Canonical schema id, like `sft.messages.v1`. */
+      schema_id: string;
+      /**
+       * Format: int32
+       * @description 1, 2, … within the dataset.
+       */
+      seq: number;
+      /** @description `upload`, `hub`, `remote_ref` or `transform`. */
+      source_kind: string;
+      /** @description Where it came from (uploads, Hub repo with its commit SHA, link, parent). */
+      source_ref: Record<string, never>;
+      /** @description Rows per split. */
+      splits?: Record<string, never> | null;
+      /** @description `INGESTING`, `VALIDATING`, `READY`, `INVALID` or `ARCHIVED`. */
+      state: string;
+      /** @description Why it is INVALID: `{code, message}`. */
+      state_reason?: Record<string, never> | null;
+      /** @description The transform that made it. */
+      transform_spec?: Record<string, never> | null;
+    };
+    /** @description The source for a new dataset version. */
+    DatasetVersionSource:
+      | {
+          /** @description Canonical dataset schema. */
+          schema_id: string;
+          /** @enum {string} */
+          source: 'upload';
+          /** @description Completed upload IDs. */
+          uploads: string[];
+        }
+      | {
+          /** @description Optional repository config. */
+          config?: string | null;
+          /** @description Hub repository, owner/name. */
+          repo: string;
+          /** @description Branch, tag or commit. Defaults to main. */
+          revision?: string | null;
+          /** @description Canonical dataset schema. */
+          schema_id: string;
+          /** @description Project or org secret with hub_import use. */
+          secret_id?: string | null;
+          /** @enum {string} */
+          source: 'hub';
+          /** @description Optional split. */
+          split?: string | null;
+        }
+      | {
+          /** @description Canonical dataset schema. */
+          schema_id: string;
+          /** @enum {string} */
+          source: 'remote';
+          /** @description HTTPS file URL. */
+          url: string;
+        }
+      | {
+          /** @description Parent dataset version ID. */
+          parent_version_id: string;
+          /** @enum {string} */
+          source: 'transform';
+          /** @description The transform/v1 specification. */
+          transform_spec: Record<string, never>;
+        };
+    /** @description A queued dataset operation. */
+    DatasetWorkAccepted: {
+      /** @description ID to poll on this version. */
+      job_id: string;
+    };
+    /** @description What a queued preview or export job produced. */
+    DatasetWorkResult: {
+      export?: components['schemas']['DatasetExport'] | null;
+      /** @description Terminal failure, if any. */
+      failure?: string | null;
+      /** @description Tokenization or transform preview report. */
+      report?: Record<string, never> | null;
+      /** @description Current job state. */
+      state: string;
+    };
     /** @description `POST /artifacts/{art}:download` body. */
     DownloadRequest: {
       /** @description A file path from the manifest. */
@@ -1787,6 +2587,34 @@ export interface components {
       /** @description New labels (replace the old ones). */
       tags?: string[] | null;
     };
+    /** @description `POST /model-versions/{mv}:export` body. */
+    ExportModel: {
+      /** @description `hf-safetensors` (the default; others answer MRL-MODEL-261 in this release). */
+      format?: string | null;
+      /** @description Where it goes. */
+      target?: components['schemas']['ExportTarget'];
+    };
+    /** @description Where an export goes. */
+    ExportTarget: {
+      /** @description S3-compatible endpoint (s3; default AWS). */
+      endpoint?: string | null;
+      /** @description `artifact` (default), `node_path`, `s3` or `hf_hub`. */
+      kind?: string | null;
+      /** @description Required machine id (`node_path`). */
+      node_id?: string | null;
+      /** @description Absolute destination directory on the selected machine (`node_path`). */
+      path?: string | null;
+      /** @description Make the Hub repository private (hf_hub; default true). */
+      private?: boolean | null;
+      /** @description S3 region (s3). */
+      region?: string | null;
+      /** @description `org/name` (hf_hub). */
+      repo?: string | null;
+      /** @description The credentials (`sec_…`): S3 keys as JSON, or a Hub write token. */
+      secret_id?: string | null;
+      /** @description `s3://bucket/prefix` (s3). */
+      url?: string | null;
+    };
     /** @description One field problem inside a 422 response. */
     FieldError: {
       /** @description Field-level code, like `MRL-VAL-003`. */
@@ -1861,6 +2689,45 @@ export interface components {
       /** @description `ok`. */
       status: string;
     };
+    /** @description `POST /projects/{prj}/models:import` body. */
+    ImportModel: {
+      /** @description For LoRA adapters: the READY base version (`mv_…`) they were trained on. */
+      base_model_version_id?: string | null;
+      /** @description Convert pickle-only weights (refused in this release: MRL-MODEL-260). */
+      convert_pickle?: boolean;
+      /** @description The model (created when missing). */
+      name: string;
+      /** @description Where the files come from. */
+      source: components['schemas']['ImportSource'];
+    };
+    /** @description Where an import's files come from. */
+    ImportSource:
+      | {
+          /** @enum {string} */
+          kind: 'hub';
+          /** @description `org/name`. */
+          repo: string;
+          /** @description Branch, tag or commit (default `main`); the version records the commit. */
+          revision?: string | null;
+          /** @description A Hub token secret (`sec_…`) for private or gated repositories. */
+          secret_id?: string | null;
+        }
+      | {
+          /** @description The files. */
+          files: {
+            [key: string]: string;
+          };
+          /** @enum {string} */
+          kind: 'upload';
+        }
+      | {
+          /** @enum {string} */
+          kind: 'node_path';
+          /** @description The machine (`node_…`); any machine when left out. */
+          node_id?: string | null;
+          /** @description Absolute folder path on the machine. */
+          path: string;
+        };
     /**
      * @description How serious an issue is.
      * @enum {string}
@@ -2039,6 +2906,13 @@ export interface components {
      * @enum {string}
      */
     MemoryKind: 'gpu' | 'unified' | 'system';
+    /** @description `POST /model-versions/{mv}:merge-adapter` body. */
+    MergeAdapter: {
+      /** @description `auto` (keep each tensor's type), `float32`, `float16` or `bfloat16`. */
+      dtype?: string | null;
+      /** @description The model to add the merged version to (default: the adapter's model). */
+      name?: string | null;
+    };
     /** @description One point of a query answer. */
     MetricPointView: {
       /**
@@ -2118,6 +2992,145 @@ export interface components {
       /** @description Split, like `train` or `eval` (may be empty). */
       split: string;
     };
+    /** @description A started export. */
+    ModelExportJob: {
+      /** @description `job_…`; its outputs are the exported folder and `export-result.json`. */
+      job_id: string;
+      /** @description The exported version. */
+      model_version_id: string;
+    };
+    /** @description One file of a version. */
+    ModelFileInfo: {
+      /** @description `safetensors`, `gguf`, `json`, `txt` or `other`. */
+      format: string;
+      /** @description Path inside the model folder. */
+      path: string;
+      /** @description `weights`, `config`, `tokenizer`, `adapter`, `code` or `other`. */
+      role: string;
+      /** @description sha256 (hex). */
+      sha256: string;
+      /**
+       * Format: int64
+       * @description Bytes.
+       */
+      size: number;
+    };
+    /** @description A model as the API shows it. */
+    ModelInfo: {
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who created it. */
+      created_by: string;
+      /** @description Family of the newest READY version. */
+      family?: string | null;
+      /** @description `mdl_…`. */
+      id: string;
+      /** @description Unique name in the project. */
+      name: string;
+      /** @description `prj_…`. */
+      project_id: string;
+    };
+    /** @description A version's license and whether its project accepted it. */
+    ModelLicense: {
+      /** @description The project accepted exactly this text. */
+      acknowledged: boolean;
+      /** @description `spdx`, `custom` or `unknown`. */
+      kind?: string | null;
+      /** @description sha256 of the license text; `:acknowledge-license` names it. */
+      sha256?: string | null;
+      /** @description SPDX id, like `apache-2.0`. */
+      spdx?: string | null;
+    };
+    /** @description Body of the `/model-versions/{mv}:…` actions. */
+    ModelVersionAction: {
+      /** @description `:acknowledge-license`: the license text hash being accepted (`license.sha256`). */
+      license_sha256?: string | null;
+      /** @description `:approve-remote-code`: the revision being approved (the version's `revision`). */
+      revision?: string | null;
+    };
+    /** @description A model version as the API shows it. */
+    ModelVersionInfo: {
+      /** @description `architectures[0]`. */
+      architecture?: string | null;
+      /** @description The base of an adapter or merge. */
+      base_model_version_id?: string | null;
+      /** @description sha256 of the default chat template. */
+      chat_template_sha256?: string | null;
+      /** @description Per engine version and method: `{ok, problems[]}`. */
+      compatibility: Record<string, never>;
+      /**
+       * Format: int32
+       * @description Context length.
+       */
+      context_length?: number | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who created it. */
+      created_by: string;
+      /** @description Weight dtypes. */
+      dtypes: string[];
+      /** @description `decoder`, `decoder-moe`, `encoder`, `encoder-decoder`, `vlm` or `unknown`. */
+      family?: string | null;
+      /** @description Its files (only on `GET /model-versions/{mv}`). */
+      files?: components['schemas']['ModelFileInfo'][] | null;
+      /** @description `mv_…`. */
+      id: string;
+      /** @description The inspection report (P15), once inspected. */
+      inspection?: Record<string, never> | null;
+      /** @description Why it is INVALID: `{code, message}`. */
+      invalid_reason?: Record<string, never> | null;
+      /** @description `job_…` that inspects or builds it. */
+      job_id?: string | null;
+      /** @description `full_weights`, `adapter` or `inference_only` (once inspected). */
+      kind?: string | null;
+      /** @description License. */
+      license: components['schemas']['ModelLicense'];
+      /** @description `mdl_…`. */
+      model_id: string;
+      /** @description `model_type`. */
+      model_type?: string | null;
+      /**
+       * Format: int64
+       * @description Parameters.
+       */
+      param_count?: number | null;
+      /** @description Quantization, if any. */
+      quantization?: string | null;
+      /**
+       * Format: date-time
+       * @description When it became READY.
+       */
+      ready_at?: string | null;
+      /** @description The code is approved for this revision (or none is needed). */
+      remote_code_approved: boolean;
+      /** @description Who approved it. */
+      remote_code_approved_by?: string | null;
+      /** @description Ships its own Python code. */
+      requires_remote_code: boolean;
+      /** @description The revision approvals name. */
+      revision?: string | null;
+      /**
+       * Format: int32
+       * @description 1, 2, … within the model.
+       */
+      seq: number;
+      /** @description `hub`, `upload`, `node_path`, `checkpoint` or `merge`. */
+      source_kind: string;
+      /** @description Where it came from (`commit` is the pinned Hub revision). */
+      source_ref: Record<string, never>;
+      /** @description `EXPERIMENTAL`, `CANDIDATE`, `APPROVED` or `ARCHIVED`. */
+      stage: string;
+      /** @description `IMPORTING`, `READY`, `INVALID` or `ARCHIVED`. */
+      state: string;
+      /** @description The hash runs record as `base_model_sha256`. */
+      weights_sha256?: string | null;
+    };
     /** @description `POST /artifacts` body. */
     NewArtifact: {
       /** @description Lineage links written when the artifact commits. */
@@ -2170,6 +3183,11 @@ export interface components {
       relation: components['schemas']['Relation'];
       /** @description The other entity, when this artifact points at it (like `derived_from` a checkpoint). */
       to?: string | null;
+    };
+    /** @description `POST /projects/{prj}/models` body. */
+    NewModel: {
+      /** @description 1–128 letters, digits, dots, dashes or underscores. */
+      name: string;
     };
     /** @description `POST /secrets` body. */
     NewSecret: {
@@ -2452,6 +3470,111 @@ export interface components {
       next_cursor?: string | null;
     };
     /** @description One page of results. */
+    Page_DatasetInfo: {
+      /** @description The items on this page. */
+      items: {
+        /** @description Dataset card (Markdown, shown sanitized). */
+        card_md: string;
+        /** @description Why the data may be used. */
+        consent_basis?: string | null;
+        /**
+         * Format: date-time
+         * @description Created.
+         */
+        created_at: string;
+        /** @description Who made it. */
+        created_by: string;
+        /** @description Short description. */
+        description: string;
+        /** @description New versions of other datasets are checked for overlap with this one. */
+        eval_set: boolean;
+        /** @description `ds_…`. */
+        id: string;
+        /** @description SPDX licence id, `custom` or `unknown`. */
+        license: string;
+        /** @description Unique in the project. */
+        name: string;
+        /** @description `research`, `commercial`, `internal`. */
+        permitted_use: string[];
+        /** @description What the sensitivity allows. */
+        policy: components['schemas']['DatasetPolicy'];
+        /** @description `prj_…`. */
+        project_id: string;
+        /** @description `public`, `internal`, `confidential` or `restricted-pii`. */
+        sensitivity: string;
+        /** @description Where the data came from. */
+        source_urls: string[];
+        /**
+         * Format: date-time
+         * @description Last changed.
+         */
+        updated_at: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_DatasetVersionInfo: {
+      /** @description The items on this page. */
+      items: {
+        /**
+         * Format: int64
+         * @description Bytes in its shards.
+         */
+        byte_size?: number | null;
+        /** @description sha256 over its sorted shard hashes (hex): the same records give the same value. */
+        content_sha256?: string | null;
+        /**
+         * Format: date-time
+         * @description Created.
+         */
+        created_at: string;
+        /** @description Who made it. */
+        created_by: string;
+        /** @description `ds_…`. */
+        dataset_id: string;
+        /** @description Its files (only on `GET /dataset-versions/{dsv}`). */
+        files?: components['schemas']['DatasetFileInfo'][] | null;
+        /** @description `dsv_…`. */
+        id: string;
+        /** @description The job working on it (`job_…`), while it is being prepared. */
+        job_id?: string | null;
+        /** @description The version it was made from. */
+        parent_version_id?: string | null;
+        /**
+         * Format: date-time
+         * @description Became READY.
+         */
+        ready_at?: string | null;
+        /**
+         * Format: int64
+         * @description Rows.
+         */
+        row_count?: number | null;
+        /** @description Canonical schema id, like `sft.messages.v1`. */
+        schema_id: string;
+        /**
+         * Format: int32
+         * @description 1, 2, … within the dataset.
+         */
+        seq: number;
+        /** @description `upload`, `hub`, `remote_ref` or `transform`. */
+        source_kind: string;
+        /** @description Where it came from (uploads, Hub repo with its commit SHA, link, parent). */
+        source_ref: Record<string, never>;
+        /** @description Rows per split. */
+        splits?: Record<string, never> | null;
+        /** @description `INGESTING`, `VALIDATING`, `READY`, `INVALID` or `ARCHIVED`. */
+        state: string;
+        /** @description Why it is INVALID: `{code, message}`. */
+        state_reason?: Record<string, never> | null;
+        /** @description The transform that made it. */
+        transform_spec?: Record<string, never> | null;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
     Page_Experiment: {
       /** @description The items on this page. */
       items: {
@@ -2571,6 +3694,114 @@ export interface components {
          * @description Bumped by every change; also the `ETag`.
          */
         version: number;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_ModelInfo: {
+      /** @description The items on this page. */
+      items: {
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        created_at: string;
+        /** @description Who created it. */
+        created_by: string;
+        /** @description Family of the newest READY version. */
+        family?: string | null;
+        /** @description `mdl_…`. */
+        id: string;
+        /** @description Unique name in the project. */
+        name: string;
+        /** @description `prj_…`. */
+        project_id: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_ModelVersionInfo: {
+      /** @description The items on this page. */
+      items: {
+        /** @description `architectures[0]`. */
+        architecture?: string | null;
+        /** @description The base of an adapter or merge. */
+        base_model_version_id?: string | null;
+        /** @description sha256 of the default chat template. */
+        chat_template_sha256?: string | null;
+        /** @description Per engine version and method: `{ok, problems[]}`. */
+        compatibility: Record<string, never>;
+        /**
+         * Format: int32
+         * @description Context length.
+         */
+        context_length?: number | null;
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        created_at: string;
+        /** @description Who created it. */
+        created_by: string;
+        /** @description Weight dtypes. */
+        dtypes: string[];
+        /** @description `decoder`, `decoder-moe`, `encoder`, `encoder-decoder`, `vlm` or `unknown`. */
+        family?: string | null;
+        /** @description Its files (only on `GET /model-versions/{mv}`). */
+        files?: components['schemas']['ModelFileInfo'][] | null;
+        /** @description `mv_…`. */
+        id: string;
+        /** @description The inspection report (P15), once inspected. */
+        inspection?: Record<string, never> | null;
+        /** @description Why it is INVALID: `{code, message}`. */
+        invalid_reason?: Record<string, never> | null;
+        /** @description `job_…` that inspects or builds it. */
+        job_id?: string | null;
+        /** @description `full_weights`, `adapter` or `inference_only` (once inspected). */
+        kind?: string | null;
+        /** @description License. */
+        license: components['schemas']['ModelLicense'];
+        /** @description `mdl_…`. */
+        model_id: string;
+        /** @description `model_type`. */
+        model_type?: string | null;
+        /**
+         * Format: int64
+         * @description Parameters.
+         */
+        param_count?: number | null;
+        /** @description Quantization, if any. */
+        quantization?: string | null;
+        /**
+         * Format: date-time
+         * @description When it became READY.
+         */
+        ready_at?: string | null;
+        /** @description The code is approved for this revision (or none is needed). */
+        remote_code_approved: boolean;
+        /** @description Who approved it. */
+        remote_code_approved_by?: string | null;
+        /** @description Ships its own Python code. */
+        requires_remote_code: boolean;
+        /** @description The revision approvals name. */
+        revision?: string | null;
+        /**
+         * Format: int32
+         * @description 1, 2, … within the model.
+         */
+        seq: number;
+        /** @description `hub`, `upload`, `node_path`, `checkpoint` or `merge`. */
+        source_kind: string;
+        /** @description Where it came from (`commit` is the pinned Hub revision). */
+        source_ref: Record<string, never>;
+        /** @description `EXPERIMENTAL`, `CANDIDATE`, `APPROVED` or `ARCHIVED`. */
+        stage: string;
+        /** @description `IMPORTING`, `READY`, `INVALID` or `ARCHIVED`. */
+        state: string;
+        /** @description The hash runs record as `base_model_sha256`. */
+        weights_sha256?: string | null;
       }[];
       /** @description Pass as `cursor` for the next page; `null` on the last page. */
       next_cursor?: string | null;
@@ -4419,6 +5650,38 @@ export interface operations {
       };
     };
   };
+  promote_checkpoint: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Checkpoint id, `ckpt_…`. */
+        ckpt: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The new IMPORTING version, in the model named after the run. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description Not COMMITTED, its bytes changed, or no safetensors weights (MRL-MODEL-265). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   verify_checkpoint: {
     parameters: {
       query?: never;
@@ -4442,6 +5705,500 @@ export interface operations {
       };
       /** @description The checkpoint is not COMMITTED (MRL-STATE-230). */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_dataset_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset version id, `dsv_…`. */
+        dsv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The version with its files. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetVersionInfo'];
+        };
+      };
+      /** @description No such version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  diff_dataset_versions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset version id, `dsv_…`. */
+        dsv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DatasetDiffRequest'];
+      };
+    };
+    responses: {
+      /** @description Schema, rows and record changes, with samples. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetDiff'];
+        };
+      };
+      /** @description A version is not ready (MRL-DATA-002). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  export_dataset_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset version id, `dsv_…`. */
+        dsv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DatasetExportRequest'];
+      };
+    };
+    responses: {
+      /** @description Download links for every file. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetExport'];
+        };
+      };
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetWorkAccepted'];
+        };
+      };
+      /** @description The dataset is restricted personal data (MRL-PERM-270). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The version is not ready (MRL-DATA-002). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  tokenize_dataset_preview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset version ID */
+        dsv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DatasetTokenizeRequest'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetWorkAccepted'];
+        };
+      };
+    };
+  };
+  preview_dataset_transform: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset version ID */
+        dsv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DatasetTransformPreviewRequest'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetWorkAccepted'];
+        };
+      };
+    };
+  };
+  list_dataset_records: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `next_cursor` from the previous page. */
+        cursor: string | null;
+        /** @description Dataset version id, `dsv_…`. */
+        dsv: string;
+        /** @description A filter expression, like `len(completion) > 0 and lang == 'en'`. */
+        filter: string | null;
+        /** @description Records per page, 1–100 (default 20). */
+        limit: string | null;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Records in order, filtered. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetRecordsPage'];
+        };
+      };
+      /** @description The filter can't be read (MRL-VAL-006) or the cursor is wrong. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The version is not ready (MRL-DATA-002). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_dataset_stats: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset version id, `dsv_…`. */
+        dsv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Field lengths, role counts and turns per record. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Record<string, never>;
+        };
+      };
+      /** @description The version is not ready (MRL-DATA-002). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_dataset_validation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset version id, `dsv_…`. */
+        dsv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The report (empty while the version is still being checked). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetValidation'];
+        };
+      };
+      /** @description No such version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_dataset_work: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset version ID */
+        dsv: string;
+        /** @description Dataset job ID */
+        job: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetWorkResult'];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_dataset: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset id, `ds_…`. */
+        ds: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The dataset. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetInfo'];
+        };
+      };
+      /** @description No such dataset. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  delete_dataset: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset id, `ds_…`. */
+        ds: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Deleted (also when it already was). */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such dataset. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  update_dataset: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset id, `ds_…`. */
+        ds: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DatasetPatch'];
+      };
+    };
+    responses: {
+      /** @description The dataset afterwards. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetInfo'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-270). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A field needs a change. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_dataset_versions: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Dataset id, `ds_…`. */
+        ds: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Its versions, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_DatasetVersionInfo'];
+        };
+      };
+      /** @description No such dataset. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_dataset_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Dataset ID */
+        ds: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DatasetVersionSource'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetVersionInfo'];
+        };
+      };
+      422: {
         headers: {
           [name: string]: unknown;
         };
@@ -4732,6 +6489,260 @@ export interface operations {
           'application/json': components['schemas']['Graph'];
         };
       };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_model_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The version with its files. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description No such model version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  acknowledge_model_license: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ModelVersionAction'];
+      };
+    };
+    responses: {
+      /** @description The version afterwards. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description Not READY (MRL-MODEL-263), or another license text (MRL-MODEL-266). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  approve_model_remote_code: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ModelVersionAction'];
+      };
+    };
+    responses: {
+      /** @description The version afterwards. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description Not READY (MRL-MODEL-263), or another revision (MRL-MODEL-266). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  export_model_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ExportModel'];
+      };
+    };
+    responses: {
+      /** @description The export job. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelExportJob'];
+        };
+      };
+      /** @description Not READY (MRL-MODEL-263), or code not approved (MRL-MODEL-002). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A format or target this release can't export to (MRL-MODEL-261). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  merge_model_adapter: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The adapter's version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MergeAdapter'];
+      };
+    };
+    responses: {
+      /** @description The new IMPORTING version; `job_id` builds it. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description Not a READY adapter with a full-precision base (MRL-MODEL-264, MRL-MODEL-263). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_model: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model id, `mdl_…`. */
+        mdl: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The model. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelInfo'];
+        };
+      };
+      /** @description No such model. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_model_versions: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Model id, `mdl_…`. */
+        mdl: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The model's versions, newest first (no files). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_ModelVersionInfo'];
+        };
+      };
+      /** @description No such model. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -5145,6 +7156,88 @@ export interface operations {
       };
     };
   };
+  list_datasets: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's datasets, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_DatasetInfo'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_dataset: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DatasetCreate'];
+      };
+    };
+    responses: {
+      /** @description The new dataset. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DatasetInfo'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-270). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A field needs a change. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_experiments: {
     parameters: {
       query?: {
@@ -5200,6 +7293,124 @@ export interface operations {
       };
       /** @description The name is taken. */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_models: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's models, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_ModelInfo'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_model: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['NewModel'];
+      };
+    };
+    responses: {
+      /** @description The model (also when it already existed). */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelInfo'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  import_model: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ImportModel'];
+      };
+    };
+    responses: {
+      /** @description The new IMPORTING version; `job_id` fills it in. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelVersionInfo'];
+        };
+      };
+      /** @description No such project, upload or base version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The request is not valid. */
+      422: {
         headers: {
           [name: string]: unknown;
         };
