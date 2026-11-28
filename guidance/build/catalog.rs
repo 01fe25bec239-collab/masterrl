@@ -2308,6 +2308,61 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CAP-280")),
+            ("title", Value::Str("This run is estimated not to fit in memory.")),
+            ("why", Value::Str("The app compared the run's estimated memory with every connected machine that can run it. None has enough left after the memory it keeps free.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Try the alternatives in Details, like QLoRA, a smaller model or another machine."),
+                    Value::Str("Or lower the batch size or sequence length and check again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-281")),
+            ("title", Value::Str("This run can't resume from that checkpoint.")),
+            ("why", Value::Str("Only the same method on the same major engine version can resume a checkpoint. Its training state would not load correctly otherwise.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Resume with the engine version and method named in Details."),
+                    Value::Str("Or start a new run that uses the checkpoint's weights as its starting model."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-282")),
+            ("title", Value::Str("No machine checked these settings.")),
+            ("why", Value::Str("The app checks a run's settings on a connected machine and estimates its memory there. No machine was connected, or none answered in time, so only the app's own checks ran.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Connect a machine in Machines, or wait until one is online, and check again."),
+                    Value::Str("You can still submit; the run starts in probe mode and is measured first."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-283")),
+            ("title", Value::Str("This engine checks its settings only when the run starts.")),
+            ("why", Value::Str("This engine has no settings check before the run, so the app checked what it could alone. Problems the engine finds show up at the start.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Submit the run and watch its first minutes."),
+                    Value::Str("Or choose an engine that checks settings ahead of time."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-284")),
+            ("title", Value::Str("The run starts with safety settings to fit in memory.")),
+            ("why", Value::Str("The estimated memory is close to what the machine can give. The app turned on settings that use less memory; Details list each change and why.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review the changes in Details; they are already in the settings."),
+                    Value::Str("Or pick a bigger machine to run without them."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CONFLICT-001")),
             ("title", Value::Str("Someone changed this item after you opened it.")),
             ("why", Value::Str("The version you edited is older than the saved one.")),
@@ -2426,6 +2481,28 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-270")),
+            ("title", Value::Str("This project already has a dataset with that name.")),
+            ("why", Value::Str("Dataset names are unique within a project, so you can tell them apart in runs and reports.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Pick another name."),
+                    Value::Str("Or add a new version to the dataset that already has this name."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-290")),
+            ("title", Value::Str("A reward with this name already exists in this project.")),
+            ("why", Value::Str("Reward names are unique within a project so you can tell them apart.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Pick another name."),
+                    Value::Str("Or add a new version to the existing reward."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CONFLICT-300")),
             ("title", Value::Str("Another backup, restore or update check is running.")),
             ("why", Value::Str("The app does one of these at a time, so they don't get in each other's way.")),
@@ -2486,6 +2563,52 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Check the dataset version id in the run settings."),
                     Value::Str("Import the dataset first if it isn't in the app yet."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-270")),
+            ("title", Value::Str("This dataset has images, and the app can't train on images yet.")),
+            ("why", Value::Str("Records with images are a picture-and-text format. Training on pictures comes in a later version of the app, so the app doesn't keep these records now.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Remove the images from the records and add the dataset again as text only."),
+                    Value::Str("Or keep the file and add it again once picture training is available."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-271")),
+            ("title", Value::Str("The app refused to unpack this archive.")),
+            ("why", Value::Str("The archive writes outside its folder, holds links, has too many files, or unpacks to far more than its size. Details says which.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Unpack the archive on your computer and check what is inside."),
+                    Value::Str("Pack only the data files again, in plain folders, and add the new archive."),
+                    Value::Str("Or add the data files one by one without an archive."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-272")),
+            ("title", Value::Str("The app could not download this dataset.")),
+            ("why", Value::Str("The address isn't public `https://`, the server refused, the download is too big, or the connection broke. Details says which.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the address, the repository name and the revision."),
+                    Value::Str("For a private Hugging Face dataset, add an access token in Settings and pick it."),
+                    Value::Str("Try again. If the dataset is very large, raise the size limit or add the files yourself."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-273")),
+            ("title", Value::Str("The dataset job finished, but its results are damaged.")),
+            ("why", Value::Str("A file the job wrote is missing, cut short, or doesn't match its checksum. The version is marked as not usable.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add the dataset version again."),
+                    Value::Str("If this keeps happening, check the storage settings and free space on the machine that ran the job."),
                 ])),
             ])),
         ]),
@@ -3314,6 +3437,84 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-260")),
+            ("title", Value::Str("Turning pickle weights into safetensors isn't available yet.")),
+            ("why", Value::Str("Pickle files can run code when they are loaded, so the app accepts only safetensors weights. A safe, sandboxed conversion is planned for a later release.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Look for a safetensors copy of this model on the Hub (many repos have one, or a \"safetensors\" branch)."),
+                    Value::Str("Or convert it yourself on a machine you trust and upload the safetensors files."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-261")),
+            ("title", Value::Str("This export format isn't available yet.")),
+            ("why", Value::Str("Exports to llama.cpp files or quantized formats come in a later release. Today a model version exports as standard Hugging Face safetensors files.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Export without a format (Hugging Face safetensors)."),
+                    Value::Str("Convert the exported files with the llama.cpp tools if you need that format now."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-262")),
+            ("title", Value::Str("This project hasn't accepted the model's license yet.")),
+            ("why", Value::Str("Every model comes with license terms. Before the first run on a model version, someone in the project must read and accept its license.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the model version and read its license."),
+                    Value::Str("Accept it (acknowledge the license), then submit the run again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-263")),
+            ("title", Value::Str("This model version isn't ready.")),
+            ("why", Value::Str("A model version can be used only after its files are checked. This one is still being checked, or it failed the checks.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait for the import to finish and refresh."),
+                    Value::Str("If it failed, read the reason on the version and import it again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-264")),
+            ("title", Value::Str("This adapter needs a full-precision base model.")),
+            ("why", Value::Str("A LoRA adapter only adds small changes to the ready base model version it was trained on. Merging also needs a base that isn't quantized.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Import the base model the adapter was trained on first."),
+                    Value::Str("Import or merge the adapter with that base model version."),
+                    Value::Str("To merge, use the full-precision (not 4-bit or 8-bit) base."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-265")),
+            ("title", Value::Str("This checkpoint can't become a model version.")),
+            ("why", Value::Str("Only a saved checkpoint that holds model weights or an adapter can be promoted. Checkpoints still being saved, damaged ones, and ones holding only resume state can't.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Promote the run's final checkpoint after the run has completed."),
+                    Value::Str("If the checkpoint is damaged, promote an earlier one."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-266")),
+            ("title", Value::Str("This model version changed since you looked at it.")),
+            ("why", Value::Str("Approving custom code or accepting a license applies to exactly what you reviewed. The request named another revision or license text than the version holds.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Refresh the model version."),
+                    Value::Str("Review its revision and license again, then confirm once more."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-NODE-121")),
             ("title", Value::Str("The agent could not save or read its local files.")),
             ("why", Value::Str("The disk may be full, or the agent may not have permission to use its state folder.")),
@@ -3512,6 +3713,17 @@ pub static CATALOG: Value = Value::Map(&[
             ("what_to_do", Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Create a pool and add a machine to it, or ask an admin to open a pool to your organization."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-PERM-270")),
+            ("title", Value::Str("This dataset holds personal data, so it can't leave the app.")),
+            ("why", Value::Str("Its sensitivity is set to restricted personal data. Exports and uploads to Hugging Face are turned off for it, and training doesn't log its records.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Use the dataset inside the app only."),
+                    Value::Str("If the data is not personal, an admin can change the dataset's sensitivity first."),
                 ])),
             ])),
         ]),
@@ -3757,6 +3969,109 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-RWD-290")),
+            ("title", Value::Str("This reward uses a learned reward model or a judge model, which isn't available yet.")),
+            ("why", Value::Str("Rewards that call a trained reward model or a judge model arrive in a later release. Today a reward can use built-in components and your own code.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Remove the `model.*` or `judge` components from the reward."),
+                    Value::Str("Use built-in components, like `builtin/math.verify@1`, or your own code instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-291")),
+            ("title", Value::Str("The reward service sent an answer the app can't trust.")),
+            ("why", Value::Str("The answer had the wrong number of scores, scores for other samples, or values that aren't numbers. The app counts those samples as failed instead of guessing.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Look at the reward diagnostics for the samples marked failed."),
+                    Value::Str("If your own reward code returns the scores, check that it returns one finite number per sample."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-292")),
+            ("title", Value::Str("The reward service runs a different reward than this job uses.")),
+            ("why", Value::Str("The job pins one reward version by its content hash. The reward service reported another hash, so its files changed or belong to another version.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Start the job again so the app sends the pinned reward files."),
+                    Value::Str("If it happens again, test the reward version again and use the new result."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-293")),
+            ("title", Value::Str("The reward service stopped working.")),
+            ("why", Value::Str("The reward service didn't answer, or too many samples failed, and one retry didn't help. The job stops instead of training on missing rewards.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Look at the job log for the reward service's last messages."),
+                    Value::Str("Check that the reward doesn't run longer than its time limit per sample."),
+                    Value::Str("Retry the job. It may have been a short problem on the machine."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-294")),
+            ("title", Value::Str("The sandbox stopped the reward code.")),
+            ("why", Value::Str("The reward code tried something the reward sandbox doesn't allow, like opening a network connection or reading another job's files.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Look at the audit log entry for what the code tried."),
+                    Value::Str("Change the reward code so it only reads its inputs and returns a score."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-295")),
+            ("title", Value::Str("Custom reward code can't run on this machine.")),
+            ("why", Value::Str("Custom reward code runs only in the reward sandbox. That sandbox needs Linux with bubblewrap, so macOS and Windows machines refuse custom code.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the reward on a Linux machine with bubblewrap installed."),
+                    Value::Str("Or use only built-in components, which run everywhere."),
+                ])),
+                ("linux", Value::List(&[
+                    Value::Str("Run `sudo apt install bubblewrap` on Ubuntu or Debian."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-296")),
+            ("title", Value::Str("The reward preview can't write answers on this machine.")),
+            ("why", Value::Str("Writing fresh answers with a model needs PyTorch and Transformers in the preview's environment. This machine's environment doesn't have them.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Preview with the answers stored in the dataset (`completions` set to `stored`)."),
+                    Value::Str("Or run the preview on a machine whose environment has PyTorch and Transformers."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-297")),
+            ("title", Value::Str("The results of a reward check could not be read.")),
+            ("why", Value::Str("The reward check finished, but its report is missing, damaged or doesn't match the reward version.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the check again."),
+                    Value::Str("If it fails again, look at the job log for the reason."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-298")),
+            ("title", Value::Str("The command took too long or printed too much.")),
+            ("why", Value::Str("Commands in the command sandbox have a time limit and a limit on how much they print. This command passed one of them, so the app stopped it.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Make the command finish sooner, or print less."),
+                    Value::Str("Raise the limit in the provider settings if the command needs more."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-STATE-160")),
             ("title", Value::Str("Setup sync isn't turned on yet.")),
             ("why", Value::Str("Sync needs a passphrase first. The app locks your setup with it before it leaves this computer.")),
@@ -3830,6 +4145,39 @@ pub static CATALOG: Value = Value::Map(&[
                     Value::Str("Refresh to see the checkpoint's state."),
                     Value::Str("If it is still being saved, wait a moment and try again."),
                     Value::Str("If it is damaged, use an earlier checkpoint of the same run."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-290")),
+            ("title", Value::Str("This reward version can't take that step right now.")),
+            ("why", Value::Str("Each step needs a certain state. For example, only a published version can be deprecated, and a version being tested can't be tested again.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Refresh to see the version's state."),
+                    Value::Str("Create a new version if you need to change the reward."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-291")),
+            ("title", Value::Str("This reward version can't be published until its checks pass.")),
+            ("why", Value::Str("A version is published only after its test cases pass in the sandbox. When an earlier version is published, a comparison with it must also exist.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the version's tests, and fix the reward if a case fails."),
+                    Value::Str("If an earlier version is published, run the comparison with it, then publish again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-292")),
+            ("title", Value::Str("This reward version has nothing to check against yet.")),
+            ("why", Value::Str("A test run needs the version's test cases. A comparison needs an earlier published version of the same reward, with test cases.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("To run tests, create a version with test cases."),
+                    Value::Str("To compare, publish an earlier version first. A first version needs no comparison."),
                 ])),
             ])),
         ]),
@@ -4231,6 +4579,28 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Use a path inside the attempt folder, like `data/train.jsonl`."),
                     Value::Str("If the app sent the path, report it as a problem with the app."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-280")),
+            ("title", Value::Str("No engine here offers this preset.")),
+            ("why", Value::Str("A preset is a ready-made set of settings for one method of one engine. None of the engines here offers a preset with this name for this method, or several do.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Pick a preset listed in the method's settings form."),
+                    Value::Str("If several engines offer it, name the engine in common.engine."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-290")),
+            ("title", Value::Str("A reward test case can't be read.")),
+            ("why", Value::Str("Each test case needs a name, a sample with a prompt and an answer, and at least one expected result. Details names the case and the field.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix the test case named in the details."),
+                    Value::Str("See the reward docs for the test case format."),
                 ])),
             ])),
         ]),

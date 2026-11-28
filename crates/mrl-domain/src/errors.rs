@@ -746,9 +746,129 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         "This checkpoint can't resume training.",
     ),
     // <mrl:errors P26> rows for P26 go right below this line.
+    (
+        code(Model, 260),
+        "Turning pickle weights into safetensors isn't available yet.",
+    ),
+    (code(Model, 261), "This export format isn't available yet."),
+    (
+        code(Model, 262),
+        "This project hasn't accepted the model's license yet.",
+    ),
+    (code(Model, 263), "This model version isn't ready."),
+    (
+        code(Model, 264),
+        "This adapter needs a full-precision base model.",
+    ),
+    (
+        code(Model, 265),
+        "This checkpoint can't become a model version.",
+    ),
+    (
+        code(Model, 266),
+        "This model version changed since you looked at it.",
+    ),
     // <mrl:errors P27> rows for P27 go right below this line.
+    (
+        code(Data, 270),
+        "This dataset has images, and the app can't train on images yet.",
+    ),
+    (code(Data, 271), "The app refused to unpack this archive."),
+    (code(Data, 272), "The app could not download this dataset."),
+    (
+        code(Data, 273),
+        "The dataset job finished, but its results are damaged.",
+    ),
+    (
+        code(Conflict, 270),
+        "This project already has a dataset with that name.",
+    ),
+    (
+        code(Perm, 270),
+        "This dataset holds personal data, so it can't leave the app.",
+    ),
     // <mrl:errors P28> rows for P28 go right below this line.
+    (
+        code(ErrorFamily::Cap, 280),
+        "This run is estimated not to fit in memory.",
+    ),
+    (
+        code(ErrorFamily::Cap, 281),
+        "This run can't resume from that checkpoint.",
+    ),
+    (
+        code(ErrorFamily::Cap, 282),
+        "No machine checked these settings.",
+    ),
+    (
+        code(ErrorFamily::Cap, 283),
+        "This engine checks its settings only when the run starts.",
+    ),
+    (
+        code(ErrorFamily::Cap, 284),
+        "The run starts with safety settings to fit in memory.",
+    ),
+    (
+        code(ErrorFamily::Val, 280),
+        "No engine here offers this preset.",
+    ),
     // <mrl:errors P29> rows for P29 go right below this line.
+    (
+        code(ErrorFamily::Rwd, 290),
+        "This reward uses a learned reward model or a judge model, which isn't available yet.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 291),
+        "The reward service sent an answer the app can't trust.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 292),
+        "The reward service runs a different reward than this job uses.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 293),
+        "The reward service stopped working.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 294),
+        "The sandbox stopped the reward code.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 295),
+        "Custom reward code can't run on this machine.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 296),
+        "The reward preview can't write answers on this machine.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 297),
+        "The results of a reward check could not be read.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 298),
+        "The command took too long or printed too much.",
+    ),
+    (
+        code(ErrorFamily::State, 290),
+        "This reward version can't take that step right now.",
+    ),
+    (
+        code(ErrorFamily::State, 291),
+        "This reward version can't be published until its checks pass.",
+    ),
+    (
+        code(ErrorFamily::State, 292),
+        "This reward version has nothing to check against yet.",
+    ),
+    (
+        code(ErrorFamily::Conflict, 290),
+        "A reward with this name already exists in this project.",
+    ),
+    (
+        code(ErrorFamily::Val, 290),
+        "A reward test case can't be read.",
+    ),
     // <mrl:errors P30> rows for P30 go right below this line.
     (
         code(ErrorFamily::State, 300),
