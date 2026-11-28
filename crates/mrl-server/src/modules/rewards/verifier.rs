@@ -581,12 +581,25 @@ impl ReportVerifier {
             });
         }
         let prepared = serde_json::to_value(&outcome).map_err(seam)?;
+        let (outcome, prepared) = if scope::no_nul(&prepared).is_ok() {
+            (outcome, prepared)
+        } else {
+            let invalid = Err("the reward check output contains a NUL character".to_owned());
+            let prepared = serde_json::to_value(&invalid).map_err(seam)?;
+            (invalid, prepared)
+        };
+        let golden = match &outcome {
+            Ok(Outcome::Preview { golden_samples, .. }) => Some(json!(golden_samples)),
+            _ => None,
+        };
         sqlx::query(
-            "UPDATE reward_reports SET prepared_result = $2, prepared_artifact_id = $3 WHERE id = $1",
+            "UPDATE reward_reports SET prepared_result = $2, prepared_artifact_id = $3,
+                                       golden_samples = $4 WHERE id = $1",
         )
         .bind(report.id)
         .bind(prepared)
         .bind(files.artifact_id)
+        .bind(golden)
         .execute(&mut *tx)
         .await?;
         tx.commit().await.map_err(crate::db::DbError::from)?;
@@ -717,17 +730,7 @@ impl EventConsumer for EndedEarly {
                         summary
                     }
                     Outcome::Results(results) => results,
-                    Outcome::Preview {
-                        results,
-                        golden_samples,
-                    } => {
-                        sqlx::query("UPDATE reward_reports SET golden_samples = $2 WHERE id = $1")
-                            .bind(report.id)
-                            .bind(json!(golden_samples))
-                            .execute(&mut **tx)
-                            .await?;
-                        results
-                    }
+                    Outcome::Preview { results, .. } => results,
                     Outcome::Regression(results) => {
                         let definition: Uuid = sqlx::query_scalar(
                             "SELECT reward_id FROM reward_versions WHERE id = $1",

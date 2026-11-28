@@ -156,6 +156,40 @@ pub(super) async fn start(
     idem: Option<&Idempotency>,
 ) -> Result<ReportRow, RewardsError> {
     let v = check.version;
+    let (count, path) = match check.mode {
+        Mode::Test => (check.cases.len() as u64, "/test_cases"),
+        Mode::Regression => (check.baseline_cases.len() as u64, "/baseline_cases"),
+        Mode::Preview | Mode::Compare => {
+            let preview = check.preview.as_ref().unwrap_or(&Value::Null);
+            let n = preview["n"].as_u64().unwrap_or_default();
+            let generations = if preview["completions"] == "generate" {
+                preview["num_generations"].as_u64().unwrap_or(1)
+            } else {
+                1
+            };
+            let path = if check.mode == Mode::Compare {
+                "/samples/n"
+            } else {
+                "/n"
+            };
+            (n.saturating_mul(generations), path)
+        }
+    };
+    for version in std::iter::once(v).chain(check.other) {
+        super::policy::check_normalizer(&version.policy)
+            .map_err(|error| RewardsError::fields(vec![error]))?;
+        if count > super::policy::MAX_WHOLE_BATCH && super::policy::whole_batch(&version.policy) {
+            return Err(RewardsError::fields(vec![crate::error::FieldError::new(
+                path,
+                crate::error::ErrorCode::FieldValue,
+                format!(
+                    "This reward normalizes the whole batch and supports up to {} samples.",
+                    super::policy::MAX_WHOLE_BATCH
+                ),
+                "Use fewer samples or a normalization that works across batches.",
+            )]));
+        }
+    }
     let job = builtin::submit(
         tx,
         BuiltinJob {

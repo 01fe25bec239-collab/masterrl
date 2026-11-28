@@ -583,11 +583,11 @@ pub(super) async fn compare_versions(
     let b: CompareBody = body(&raw)?;
     let a = read_version(&state, &ctx, &c, &b.a, "rewards.write").await?;
     let other = read_version(&state, &ctx, &c, &b.b, "rewards.read").await?;
-    if a.id == other.id || a.org_id != other.org_id {
+    if a.id == other.id || (a.org_id, a.project_id) != (other.org_id, other.project_id) {
         let message = if a.id == other.id {
             "Compare two different versions."
         } else {
-            "Both versions must belong to the same organization."
+            "Both versions must belong to the same project."
         };
         return Err(RewardsError::fields(vec![field(
             "/b",
@@ -651,50 +651,28 @@ pub(super) async fn list_reports(
 ) -> Result<Json<Page<ReportView>>, RewardsError> {
     let v = read_version(&state, &ctx, &c, &rwdv, "rewards.read").await?;
     let page = q.resolve()?;
-    let mut after = scope::after::<JobId>(&page, |j| j.as_uuid())?;
-    let mut visible = Vec::with_capacity(page.fetch());
-    let mut permissions = std::collections::HashMap::from([(v.project_id, true)]);
-    while visible.len() < page.fetch() {
-        let rows = sqlx::query_as::<_, ReportRow>(concat!(
-            "SELECT ",
-            crate::reward_report_cols!(),
-            " FROM reward_reports WHERE org_id = $1 AND (version_id = $2 OR other_version_id = $2)
-               AND job_id IS NOT NULL AND ($3::uuid IS NULL OR job_id < $3)
-             ORDER BY job_id DESC LIMIT $4"
-        ))
-        .bind(v.org_id)
-        .bind(v.id)
-        .bind(after)
-        .bind(page.fetch() as i64)
-        .fetch_all(c.db.pool())
-        .await?;
-        let exhausted = rows.len() < page.fetch();
-        after = rows.last().and_then(|row| row.job_id);
-        for report in rows {
-            let readable = match permissions.entry(report.project_id) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) => *entry.insert(
-                    scope::allowed(
-                        &state,
-                        &ctx,
-                        "rewards.read",
-                        &scope::resource("reward", None, report.org_id, report.project_id),
-                    )
-                    .await?,
-                ),
-            };
-            if readable {
-                visible.push(report);
-                if visible.len() == page.fetch() {
-                    break;
-                }
-            }
-        }
-        if exhausted {
-            break;
-        }
-    }
-    let (rows, next_cursor) = scope::cut(visible, &page, |row| {
+    let after = scope::after::<JobId>(&page, |j| j.as_uuid())?;
+    // Old comparisons could include another project's data. Exclude them before paging.
+    let rows = sqlx::query_as::<_, ReportRow>(concat!(
+        "SELECT ",
+        crate::reward_report_cols!(),
+        " FROM reward_reports r WHERE org_id = $1 AND project_id = $2
+           AND (version_id = $3 OR other_version_id = $3)
+           AND NOT EXISTS (
+               SELECT 1 FROM reward_versions b WHERE b.id = r.other_version_id
+                 AND (b.org_id, b.project_id) <> (r.org_id, r.project_id)
+           )
+           AND job_id IS NOT NULL AND ($4::uuid IS NULL OR job_id < $4)
+         ORDER BY job_id DESC LIMIT $5"
+    ))
+    .bind(v.org_id)
+    .bind(v.project_id)
+    .bind(v.id)
+    .bind(after)
+    .bind(page.fetch() as i64)
+    .fetch_all(c.db.pool())
+    .await?;
+    let (rows, next_cursor) = scope::cut(rows, &page, |row| {
         row.job_id
             .map(|job| JobId::from_uuid(job).to_string())
             .unwrap_or_default()

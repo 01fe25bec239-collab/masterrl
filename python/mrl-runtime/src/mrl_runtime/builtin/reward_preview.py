@@ -250,14 +250,11 @@ class Service:
     def score(self, samples: Sequence[Sample]) -> list[RewardOutcome]:
         """Scores a batch and reports sandbox termination distinctly from service downtime."""
         try:
-            outcomes = self.client.score(samples)
+            return self.client.score(samples)
         except RewardInfraError as e:
             if self.violated_sandbox():
                 raise MrlError(SANDBOX_VIOLATION, "The sandbox stopped the reward service.") from e
             raise
-        if any("sandbox_violation" in outcome.flags for outcome in outcomes):
-            raise MrlError(SANDBOX_VIOLATION, "The sandbox stopped the reward code.")
-        return outcomes
 
     def excerpt(self) -> str:
         """The end of the service's log."""

@@ -88,6 +88,45 @@ fn model_ids(v: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
+// The sandboxed service advertises a 256-sample RPC limit and carries checkpoints in
+// gRPC metadata capped at 6,000 bytes (server_bundle/serve.py).
+pub(super) const MAX_WHOLE_BATCH: u64 = 256;
+
+pub(super) fn whole_batch(policy: &Value) -> bool {
+    let norm = &policy["spec"]["normalization"];
+    norm["per_component"] == "zscore_running"
+        || matches!(norm["final"].as_str(), Some("minmax" | "zscore_running"))
+}
+
+pub(super) fn check_normalizer(policy: &Value) -> Result<(), FieldError> {
+    let norm = &policy["spec"]["normalization"];
+    // Each compact JSON entry needs at most 96 bytes beyond its ASCII component ID.
+    let component_bytes: usize = if norm["per_component"] == "zscore_running" {
+        policy["spec"]["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|component| component["id"].as_str().map_or(0, str::len) + 96)
+            .sum()
+    } else {
+        0
+    };
+    let final_bytes = if norm["final"] == "zscore_running" {
+        105
+    } else {
+        0
+    };
+    if 2 + component_bytes + final_bytes > 6000 {
+        return Err(problem(
+            "/policy/spec/normalization",
+            codes::POLICY_INVALID,
+            "The running normalizer needs too much space for its checkpoint.".into(),
+            "Use fewer components, shorter component IDs, or a different normalization.",
+        ));
+    }
+    Ok(())
+}
+
 /// Checks `policy`. `code_bundle` is the bundle hash when the version has code.
 pub fn check(
     policy: &Value,
@@ -132,6 +171,9 @@ pub fn check(
         return Err(schema_problems);
     }
     let mut out = Vec::new();
+    if let Err(error) = check_normalizer(policy) {
+        out.push(error);
+    }
     if policy.pointer("/metadata/signal").and_then(Value::as_str) == Some("scalar.step") {
         out.push(problem(
             "/policy/metadata/signal",
@@ -489,6 +531,21 @@ pub fn parse_cases(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn running_checkpoint_reserves_space_for_each_component() {
+        let mut policy = json!({
+            "spec": {
+                "normalization": { "per_component": "zscore_running" },
+                "components": [{"id": "one"}]
+            }
+        });
+        assert!(check_normalizer(&policy).is_ok());
+        policy["spec"]["components"] = json!((0..80)
+            .map(|i| json!({"id": format!("component-{i}-{}", "x".repeat(50))}))
+            .collect::<Vec<_>>());
+        assert!(check_normalizer(&policy).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 

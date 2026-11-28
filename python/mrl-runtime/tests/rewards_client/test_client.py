@@ -197,6 +197,10 @@ class Hostile:
         if self.mode == "fail" or (self.mode == "flaky" and len(self.requests) == 1):
             context.abort(grpc.StatusCode.FAILED_PRECONDITION, "MRL-RWD-144: too many failures")
         ids = [s.sample_id for s in request.samples]
+        if self.mode == "mixed_stops":
+            if ids[0] == "0:0":
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "ordinary refusal")
+            context.abort(grpc.StatusCode.ABORTED, SANDBOX_VIOLATION)
 
         def score(sid: str, value: float | None = 0.5, total: float | None = 0.5) -> pb.SampleScore:
             comp = pb.ComponentScore(component_id="c", status=pb.SCORE_STATUS_OK)
@@ -335,6 +339,37 @@ def test_a_failed_batch_is_retried_once_with_the_same_request_id_then_reward_inf
     with pytest.raises(RewardInfraError) as e:
         client(path, health_wait_s=1).score(samples(2))
     assert e.value.code == "MRL-RWD-293"
+
+
+def test_a_sandbox_stop_takes_precedence_over_an_earlier_chunk_refusal(
+    hostile: tuple[Hostile, Path],
+) -> None:
+    h, path = hostile
+    h.mode = "mixed_stops"
+    c = client(path, health_wait_s=1)
+    try:
+        with pytest.raises(RewardClientError) as rejected:
+            c.score(samples(10))
+        assert rejected.value.code == SANDBOX_VIOLATION
+        assert sum(request.samples[0].sample_id == "0:8" for request in h.requests) == 1
+    finally:
+        c.close()
+
+
+def test_an_ok_sample_cannot_include_a_failed_component() -> None:
+    desc = RewardDescription(
+        "v", "h", "scalar.sequence", (ComponentDescription("c", "r", 1, 0, 1, 1, True),), 8, 1
+    )
+    row = pb.SampleScore(
+        sample_id="0:0",
+        total=1,
+        status=pb.SCORE_STATUS_OK,
+        resolution=pb.RESOLUTION_SCORED,
+        components=[pb.ComponentScore(component_id="c", status=pb.SCORE_STATUS_ERROR)],
+    )
+    (outcome,) = check_response(desc, ["0:0"], pb.ScoreResponse(scores=[row]))
+    assert outcome.value is None
+    assert outcome.worst_status == "INVALID_OUTPUT"
 
 
 def test_check_response_accepts_masks_and_fallbacks() -> None:
