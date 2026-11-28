@@ -931,6 +931,29 @@ async fn p29_a_run_can_launch_only_with_a_published_reward() {
         .seed("DROP TRIGGER reject_p29_submit ON audit_events; DROP FUNCTION reject_p29_submit();")
         .await;
 
+    // Deprecated after `resolve` checked the pin but before `record` locks it: 422, nothing saved.
+    env.core
+        .db
+        .seed(&format!(
+            "CREATE FUNCTION deprecate_p29_pin() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            UPDATE reward_versions SET state = 'DEPRECATED', deprecated_at = now()
+             WHERE id = '{target}';
+            RETURN NEW;
+         END $$;
+         CREATE TRIGGER deprecate_p29_pin BEFORE INSERT ON runs
+            FOR EACH ROW EXECUTE FUNCTION deprecate_p29_pin();"
+        ))
+        .await;
+    let raced = submit(body.clone(), "p29-race").await;
+    assert_eq!(raced.status, 422, "{}", raced.text());
+    assert_eq!(raced.json()["errors"][0]["path"], "/reward_version_id");
+    assert_eq!(env.core.db.count("lineage_edges").await, 0);
+    assert_eq!(env.core.db.count("runs").await, 0);
+    env.core
+        .db
+        .seed("DROP TRIGGER deprecate_p29_pin ON runs; DROP FUNCTION deprecate_p29_pin();")
+        .await;
+
     let run = submit(body.clone(), "p29-run").await;
     assert_eq!(run.status, 201, "{}", run.text());
     let run_id: mrl_domain::ids::RunId = run.json()["id"].as_str().unwrap().parse().unwrap();

@@ -66,16 +66,17 @@ impl SubmissionResolver for RewardVersions {
         tx: &mut Tx,
         run_id: Uuid,
         scope: &SubmitScope,
-    ) -> Result<(), SeamError> {
+    ) -> Result<(), ResolveError> {
         let Some(id) = scope.reward_version_id else {
             return Ok(());
         };
-        // Deprecation and accepting a new pin must have a consistent order.
+        // Deprecation and accepting a new pin must have a consistent order: a pin deprecated
+        // after `resolve` checked it is refused here (422), and the submit saves nothing.
         store::lock_version(tx, id)
             .await
             .map_err(seam)?
             .filter(|v| usable(v, scope))
-            .ok_or_else(|| seam("The reward version changed while submitting this run."))?;
+            .ok_or_else(invalid)?;
         let org = scope::org_text(scope.org_id);
         LineageWriter::link(
             tx,
@@ -85,7 +86,7 @@ impl SubmissionResolver for RewardVersions {
             NodeRef::new("rwdv", id),
         )
         .await
-        .map_err(seam)
+        .map_err(|e| seam(e).into())
     }
 }
 
