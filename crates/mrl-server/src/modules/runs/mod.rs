@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod experiments;
+// <mrl:run-modules P31> P31 `pub mod` lines go right below this line.
 
 use crate::app::{AppState, ServerModule};
 use crate::db::Db;
