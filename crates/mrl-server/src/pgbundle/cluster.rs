@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
+use tokio_util::sync::CancellationToken;
 
 /// How long a starting server may take to accept connections.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -163,6 +164,7 @@ pub async fn launch(
     pgdata: &Path,
     target: &Target,
     log: &Path,
+    cancel: &CancellationToken,
 ) -> Result<Child, BundleError> {
     let failed = |what: &str, e: std::io::Error| BundleError::Failed(format!("{what}: {e}"));
     if log.exists() {
@@ -202,7 +204,15 @@ pub async fn launch(
                 tail(&text, 10)
             )));
         }
+        // A stop while it starts (crash recovery can take a while) stops it cleanly.
+        if cancel.is_cancelled() {
+            stop_starting(bins, pgdata, &mut child).await;
+            return Err(BundleError::Failed(
+                "the database start was cancelled because the core is stopping".into(),
+            ));
+        }
         if let Ok(mut conn) = PgConnection::connect_with(&target.options("postgres")).await {
+            super::backup::recover(&mut conn).await?;
             let exists: Option<i32> =
                 sqlx::query_scalar("SELECT 1 FROM pg_database WHERE datname = $1")
                     .bind(DATABASE)
@@ -231,6 +241,26 @@ pub async fn launch(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Stops a server that was just started: `pg_ctl stop` needs its pid file, which it writes a
+/// moment after it starts.
+async fn stop_starting(bins: &PgBinaries, pgdata: &Path, child: &mut Child) {
+    let pid_file = pgdata.join("postmaster.pid");
+    for _ in 0..200 {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        if pid_file.exists() {
+            if stop(bins, pgdata).await.is_ok() {
+                let _ = child.wait().await;
+                return;
+            }
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = child.kill().await;
 }
 
 #[cfg(test)]
