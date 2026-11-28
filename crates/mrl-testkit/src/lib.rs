@@ -92,6 +92,11 @@ mod tests {
     }
 }
 // <mrl:testkit P31> P31 `pub mod` lines go right below this line.
+#[path = "../../../tools/invariants/src/lib.rs"]
+pub mod invariants;
+#[cfg(test)]
+#[path = "../../mrl-server/src/modules/runs/branch/integration_tests.rs"]
+mod p31_branch;
 // <mrl:testkit P32> P32 `pub mod` lines go right below this line.
 // <mrl:testkit P33> P33 `pub mod` lines go right below this line.
 // <mrl:testkit P34> P34 `pub mod` lines go right below this line.

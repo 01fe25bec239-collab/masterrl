@@ -1,0 +1,60 @@
+name: ci-m1
+
+# P31 M1 acceptance against PostgreSQL: `:branch` and `:resume` through the production-wired
+# submit path (access, resolvers, validators, Idempotency-Key, lineage, audit), the invariant
+# checker (`tools/invariants`, `just invariants`) and the role table with the new routes.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-m1-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  m1:
+    name: m1 (postgres)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DATABASE_URL: postgres://mrl:mrl-dev-only@127.0.0.1:55432/masterrl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          components: clippy
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+
+      - name: start PostgreSQL
+        run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
+
+      - name: P31 integration tests (branch, resume, invariants)
+        run: cargo test -p mrl-testkit --locked --lib p31_ -- --ignored --test-threads 4
+
+      - name: role table (every route, team mode)
+        run: cargo test -p mrl-testkit --locked --lib every_route_answers_by_role_in_team_mode -- --ignored
+
+      - name: invariant checker lint
+        run: cargo clippy --locked --manifest-path tools/invariants/Cargo.toml --target-dir target/invariants -- -D warnings
+
+      - name: just invariants on a migrated database
+        run: |
+          cargo build --locked -p mrl-server
+          psql "$DATABASE_URL" -c "CREATE DATABASE mrl_m1_invariants"
+          url="${DATABASE_URL%/*}/mrl_m1_invariants"
+          MRL_DATABASE__URL="$url" target/debug/mrl-server migrate
+          DATABASE_URL="$url" just invariants
+
+      - name: service logs
+        if: failure()
+        run: docker compose -f deploy/local/compose.yaml logs postgres

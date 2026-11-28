@@ -131,6 +131,7 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
             config,
         )),
         // <mrl:register P31> P31 modules go right below this line.
+        Box::new(crate::modules::runs::branch::BranchModule),
         // <mrl:register P32> P32 modules go right below this line.
         // <mrl:register P33> P33 modules go right below this line.
         // <mrl:register P34> P34 modules go right below this line.

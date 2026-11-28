@@ -1417,6 +1417,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/runs/{run}:branch': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `POST /runs/{run}:branch` */
+    post: operations['branch_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/runs/{run}:cancel': {
     parameters: {
       query?: never;
@@ -1428,6 +1445,23 @@ export interface paths {
     put?: never;
     /** `POST /runs/{run}:cancel` (axum sees `/runs/{run}` with the action in the segment). */
     post: operations['cancel_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}:resume': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `POST /runs/{run}:resume` */
+    post: operations['resume_run'];
     delete?: never;
     options?: never;
     head?: never;
@@ -5292,6 +5326,18 @@ export interface components {
       /** @description File path as listed in the artifact manifest. */
       path: string;
     };
+    /** @description `POST /runs/{run}:branch` body. */
+    RunBranchRequest: {
+      /** @description The COMMITTED checkpoint of this run to start from, `ckpt_…`; default its latest. */
+      checkpoint_id?: string | null;
+      /**
+       * @description A JSON Merge Patch over the parent's submitted `config` (lists replace, `null` removes).
+       *     The new config is checked like a new submission.
+       */
+      config_patch?: Record<string, never> | null;
+      /** @description The new run's name; default `<parent name> (branch)`. */
+      name?: string | null;
+    };
     /** @description One config setting whose value differs between the runs. */
     RunCompareDiff: {
       /** @description JSON pointer into the resolved config, like `/hyperparameters/lr`. */
@@ -5467,6 +5513,11 @@ export interface components {
       phases: components['schemas']['PhaseComparison'][];
       /** @description `run_…`. */
       run_id: string;
+    };
+    /** @description `POST /runs/{run}:resume` body (may be empty). */
+    RunResumeRequest: {
+      /** @description The COMMITTED checkpoint of this run to continue from, `ckpt_…`; default its latest. */
+      checkpoint_id?: string | null;
     };
     /** @description `POST /projects/{prj}/runs` body. */
     RunSubmission: {
@@ -9468,6 +9519,72 @@ export interface operations {
       };
     };
   };
+  branch_run: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description A retry with the same key gets the same run. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Run id, `run_…`. */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RunBranchRequest'];
+      };
+    };
+    responses: {
+      /** @description The new run, QUEUED or REJECTED (with every problem). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Run'];
+        };
+      };
+      /** @description You may read this run but not start runs in its project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run, or no such committed checkpoint of it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The run has no committed checkpoint (MRL-STATE-311). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The body or the patched config needs a change. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   cancel_run: {
     parameters: {
       query?: never;
@@ -9491,6 +9608,72 @@ export interface operations {
       };
       /** @description The run already finished (MRL-STATE-170). */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  resume_run: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description A retry with the same key gets the same answer. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Run id, `run_…`. */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RunResumeRequest'];
+      };
+    };
+    responses: {
+      /** @description The run that continues: this one (QUEUED) when it was paused, else a new run. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Run'];
+        };
+      };
+      /** @description You may read this run but not start runs in its project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run, or no such committed checkpoint of it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The run can't resume in its state (MRL-STATE-310) or has no committed checkpoint (MRL-STATE-311). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The run's settings no longer pass the checks. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

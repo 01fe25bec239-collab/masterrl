@@ -3094,6 +3094,19 @@ class RunArtifactInput(TypedDict):
     """File path as listed in the artifact manifest."""
 
 
+class RunBranchRequest(TypedDict):
+    """`POST /runs/{run}:branch` body."""
+
+    checkpoint_id: NotRequired[str | None]
+    """The COMMITTED checkpoint of this run to start from, `ckpt_…`; default its latest."""
+
+    config_patch: NotRequired[dict[str, Any] | None]
+    """A JSON Merge Patch over the parent's submitted `config` (lists replace, `null` removes)."""
+
+    name: NotRequired[str | None]
+    """The new run's name; default `<parent name> (branch)`."""
+
+
 class RunCompareDiff(TypedDict):
     """One config setting whose value differs between the runs."""
 
@@ -3303,6 +3316,13 @@ class RunResources(TypedDict):
 
     run_id: str
     """`run_…`."""
+
+
+class RunResumeRequest(TypedDict):
+    """`POST /runs/{run}:resume` body (may be empty)."""
+
+    checkpoint_id: NotRequired[str | None]
+    """The COMMITTED checkpoint of this run to continue from, `ckpt_…`; default its latest."""
 
 
 class RunSubmission(TypedDict):
@@ -3980,6 +4000,7 @@ __all__ = [
     "RoleInfo",
     "Run",
     "RunArtifactInput",
+    "RunBranchRequest",
     "RunCompareDiff",
     "RunCompareRequest",
     "RunCompareResult",
@@ -3993,6 +4014,7 @@ __all__ = [
     "RunPreflight",
     "RunProgressView",
     "RunResources",
+    "RunResumeRequest",
     "RunSubmission",
     "SamplePage",
     "SampleView",
