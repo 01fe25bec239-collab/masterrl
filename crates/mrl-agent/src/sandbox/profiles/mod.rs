@@ -31,7 +31,7 @@ pub mod reward;
 use std::path::{Path, PathBuf};
 
 use super::{SandboxBackend, SandboxProfile};
-use crate::exec::{ExecSpec, ExitReport, Limits};
+use crate::exec::{ExecSpec, ExitReport, LimitSupport, Limits};
 use crate::{AgentError, Result};
 
 /// Code of the platform gate's refusal (guidance: p29.yaml).
@@ -640,20 +640,26 @@ pub fn env_options(env: &[(String, String)]) -> Vec<String> {
     out
 }
 
+fn has_required_limits(support: &LimitSupport) -> bool {
+    support.cpu && support.memory && support.pids
+}
+
 /// Wraps `spec` for the hardened profile `profile` with `backend`. Profiles that aren't
 /// hardened go to `backend.wrap` unchanged. Without an isolating bubblewrap backend the
-/// limits still apply and custom code stays refused ([`user_code_gate`]).
+/// available limits still apply. Custom code requires Linux, bubblewrap and all three limits.
 pub fn wrap(
     backend: &dyn SandboxBackend,
     profile: &SandboxProfile,
     mut spec: ExecSpec,
     allowed_paths: &[PathBuf],
+    support: &LimitSupport,
 ) -> Result<ExecSpec> {
     let Some(h) = hardening(profile.name) else {
         return backend.wrap(profile, spec, allowed_paths);
     };
     spec.limits = effective_limits(&h, spec.limits);
     spec.gpus.clear();
+    spec.env.remove(USER_CODE_ENV);
     let isolating = backend.isolates() && backend.name() == "bubblewrap";
     if !isolating {
         spec.env.insert(PROFILE_ENV.into(), profile.name.into());
@@ -663,12 +669,16 @@ pub fn wrap(
     let files = sandbox_dir(&spec);
     let mut env = sandbox_env(profile, &h, &spec);
     let mut extra = Vec::new();
-    if profile.name == code_exec::NAME {
+    let limits_enforced = has_required_limits(support);
+    if profile.name == code_exec::NAME && limits_enforced {
         let (vars, binds) = code_exec::jail_files(&spec)?;
         env.extend(vars);
         extra.extend(binds);
     }
-    if cfg!(target_os = "linux") {
+    if cfg!(target_os = "linux")
+        && limits_enforced
+        && matches!(profile.name, reward::NAME | code_exec::NAME)
+    {
         env.push((USER_CODE_ENV.into(), "1".into()));
     }
     let mut opts = env_options(&env);
@@ -890,6 +900,49 @@ mod tests {
             "the preview worker talks to the agent"
         );
         assert!(!env.iter().any(|(k, _)| k.starts_with("MRL_CREDENTIAL")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapping_only_enables_user_code_with_isolation_and_all_required_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = ExecSpec::new("preview", "worker", &[], dir.path());
+        spec.env.insert(USER_CODE_ENV.into(), "1".into());
+        let profile = code_exec::profile();
+        let backend = crate::sandbox::bwrap::Bubblewrap::new(Some("/usr/bin/bwrap".into()));
+
+        for (cpu, memory, pids) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let support = LimitSupport {
+                cpu,
+                memory,
+                pids,
+                ..Default::default()
+            };
+            wrap(&backend, &profile, spec.clone(), &[], &support).unwrap();
+            let args = std::fs::read(sandbox_dir(&spec).join("args")).unwrap();
+            let args: Vec<_> = args.split(|&b| b == 0).collect();
+            assert_eq!(
+                args.windows(3)
+                    .any(|w| w == [b"--setenv".as_slice(), USER_CODE_ENV.as_bytes(), b"1"]),
+                cfg!(target_os = "linux") && cpu && memory && pids,
+                "{support:?}"
+            );
+
+            let plain = wrap(
+                &super::super::NoSandbox,
+                &profile,
+                spec.clone(),
+                &[],
+                &support,
+            )
+            .unwrap();
+            assert!(!plain.env.contains_key(USER_CODE_ENV));
+        }
     }
 
     #[test]

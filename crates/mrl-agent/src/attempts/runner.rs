@@ -862,8 +862,13 @@ impl Runner {
                         .unwrap_or("worker"),
                 )?;
                 // Hardened profiles (reward, code_exec, …) get P29's limits and isolation.
-                let wrapped =
-                    crate::sandbox::profiles::wrap(backend.as_ref(), &profile, spec, &allowed)?;
+                let wrapped = crate::sandbox::profiles::wrap(
+                    backend.as_ref(),
+                    &profile,
+                    spec,
+                    &allowed,
+                    &self.sh.ctx.executor.limit_support(),
+                )?;
                 #[cfg(unix)]
                 let wrapped = if backend.isolates() {
                     keep_alive(wrapped)

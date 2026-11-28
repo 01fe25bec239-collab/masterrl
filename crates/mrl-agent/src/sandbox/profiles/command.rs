@@ -155,7 +155,13 @@ pub fn spec(backend: &dyn SandboxBackend, c: &CommandSpec) -> Result<ExecSpec, P
     spec.env = c.env.iter().cloned().collect();
     spec.limits = c.limits;
     let profile = if c.network { profile_net() } else { profile() };
-    Ok(super::wrap(backend, &profile, spec, &c.read_paths)?)
+    Ok(super::wrap(
+        backend,
+        &profile,
+        spec,
+        &c.read_paths,
+        &crate::exec::LimitSupport::default(),
+    )?)
 }
 
 /// Runs `c` to its end, its time limit, its output limit or `cancel`.

@@ -220,8 +220,8 @@ pub async fn supervise_with(
     backoff: Duration,
     mut on_event: impl FnMut(Event) + Send,
 ) -> Result<Outcome, ProfileError> {
-    let support = executor.limit_support();
-    if (launch.user_code || launch.tier2) && !(support.cpu && support.memory && support.pids) {
+    if (launch.user_code || launch.tier2) && !super::has_required_limits(&executor.limit_support())
+    {
         return Err(ProfileError::UserCodeRefused(
             "the reward sandbox needs CPU, memory and process limits".into(),
         ));

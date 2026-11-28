@@ -104,6 +104,30 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn the_supervisor_cannot_start_custom_code_without_process_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Bubblewrap::new(Some("/usr/bin/bwrap".into()));
+        let spec = ExecSpec::new("w", "/bin/sh", &["-c", "true"], dir.path());
+        super::super::wrap(
+            &backend,
+            &profile(),
+            spec,
+            &[],
+            &crate::exec::LimitSupport {
+                cpu: true,
+                memory: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let args = std::fs::read(dir.path().join("sandbox/args")).unwrap();
+        let args = String::from_utf8_lossy(&args);
+        for key in [JAIL_ENV, SUPERVISOR_ENV, "MRL_USER_CODE_ALLOWED"] {
+            assert!(!args.contains(key), "{args:?}");
+        }
+    }
+
+    #[test]
     fn the_supervisor_gets_jail_filters_and_keeps_its_worker_session() {
         let dir = tempfile::tempdir().unwrap();
         let mut spec = ExecSpec::new("w", "/bin/sh", &["-c", "true"], dir.path());
@@ -115,6 +139,12 @@ mod tests {
             &profile(),
             spec,
             &[Path::new("/env").to_path_buf()],
+            &crate::exec::LimitSupport {
+                cpu: true,
+                memory: true,
+                pids: true,
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(s.program, "/bin/sh");
