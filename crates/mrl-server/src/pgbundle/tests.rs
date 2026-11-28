@@ -9,7 +9,7 @@ use super::*;
 use crate::config::DatabaseConfig;
 use crate::db::{self, Db};
 use sqlx::migrate::{Migration, MigrationType, Migrator};
-use sqlx::SqlSafeStr;
+use sqlx::{Connection, SqlSafeStr};
 use std::borrow::Cow;
 
 async fn binaries() -> Option<PgBinaries> {
@@ -150,6 +150,102 @@ async fn backups_restore_and_keep_the_newest() {
     assert!(!list.contains(&file), "oldest went first");
     d.pool().close().await;
     b.stop().await.unwrap();
+}
+
+async fn admin_sql(b: &PgBundle, sql: &str) {
+    let mut c = sqlx::PgConnection::connect_with(&b.target.options("postgres"))
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(&mut c)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL programs"]
+async fn a_restore_cut_off_by_a_crash_is_finished_or_undone_on_the_next_start() {
+    let Some(bins) = binaries().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let b = PgBundle::start(options(dir.path(), bins.clone(), 7))
+        .await
+        .unwrap();
+    let d = db(&b);
+    sqlx::raw_sql("CREATE TABLE notes (v text); INSERT INTO notes VALUES ('old');")
+        .execute(d.pool())
+        .await
+        .unwrap();
+    d.pool().close().await;
+    // Crash between the two renames: the restored data is complete, the app name is gone.
+    admin_sql(&b, "CREATE DATABASE masterrl_restoring TEMPLATE masterrl").await;
+    let mut r = sqlx::PgConnection::connect_with(&b.target.options("masterrl_restoring"))
+        .await
+        .unwrap();
+    sqlx::raw_sql("UPDATE notes SET v = 'restored'")
+        .execute(&mut r)
+        .await
+        .unwrap();
+    r.close().await.unwrap();
+    admin_sql(&b, "ALTER DATABASE masterrl WITH ALLOW_CONNECTIONS false").await;
+    admin_sql(&b, "ALTER DATABASE masterrl RENAME TO masterrl_replaced").await;
+    b.stop().await.unwrap();
+    let b = PgBundle::start(options(dir.path(), bins.clone(), 7))
+        .await
+        .unwrap();
+    let d = db(&b);
+    let v: String = sqlx::query_scalar("SELECT v FROM notes")
+        .fetch_one(d.pool())
+        .await
+        .unwrap();
+    assert_eq!(v, "restored");
+    let left = count(
+        &d,
+        "SELECT count(*) FROM pg_database WHERE datname LIKE 'masterrl_%'",
+    )
+    .await;
+    assert_eq!(left, 0);
+    d.pool().close().await;
+    // Crash before the first rename: the app database is fenced and the restore incomplete.
+    admin_sql(&b, "CREATE DATABASE masterrl_restoring").await;
+    admin_sql(&b, "ALTER DATABASE masterrl WITH ALLOW_CONNECTIONS false").await;
+    b.stop().await.unwrap();
+    let b = PgBundle::start(options(dir.path(), bins, 7)).await.unwrap();
+    let d = db(&b);
+    let v: String = sqlx::query_scalar("SELECT v FROM notes")
+        .fetch_one(d.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        v, "restored",
+        "the app database is open again and unchanged"
+    );
+    let left = count(
+        &d,
+        "SELECT count(*) FROM pg_database WHERE datname LIKE 'masterrl_%'",
+    )
+    .await;
+    assert_eq!(left, 0);
+    d.pool().close().await;
+    b.stop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL programs"]
+async fn a_start_cancelled_while_the_server_starts_leaves_none_running() {
+    let Some(bins) = binaries().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let started = PgBundle::start_until(options(dir.path(), bins.clone(), 7), &cancel).await;
+    assert!(started.is_err(), "a cancelled start fails");
+    let pid = dir
+        .path()
+        .join("data")
+        .join("pgdata")
+        .join("postmaster.pid");
+    assert!(!pid.exists(), "the server was stopped again");
+    let again = PgBundle::start(options(dir.path(), bins, 7)).await.unwrap();
+    again.stop().await.unwrap();
 }
 
 #[tokio::test]

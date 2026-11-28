@@ -147,7 +147,12 @@ async fn run(cli: Cli) -> Result<(), Failure> {
     }
     let telemetry = telemetry::init(&config.telemetry)?;
     let secrets_dir = pgbundle::data_dir(&config.pgbundle)?.join("secrets");
-    let (db, bundle) = open_database(&config, &env, &secrets_dir).await?;
+    let (db, bundle) = match open_database(&config, &env, &secrets_dir, &stop).await {
+        Ok(opened) => opened,
+        // Told to stop while the bundled database was starting: it is stopped again.
+        Err(_) if stop.is_cancelled() => return Ok(()),
+        Err(e) => return Err(e),
+    };
     // Before any migration runs, so SQLx's checksum check passes (see the function); only on
     // runs that may write migration metadata.
     let repaired = if writes_migrations(cli.command.as_ref(), db.auto_migrate()) {
@@ -263,6 +268,7 @@ async fn open_database(
     config: &Config,
     env: &[(String, String)],
     secrets_dir: &std::path::Path,
+    stop: &CancellationToken,
 ) -> Result<(Db, Option<PgBundle>), Failure> {
     let lazy = |url: &str| -> Result<Db, Failure> {
         let options: PgConnectOptions = url.parse().map_err(|_| {
@@ -309,7 +315,7 @@ async fn open_database(
     )
     .await?;
     let options = BundleOptions::from_config(p, binaries, secrets).await?;
-    let bundle = PgBundle::start(options).await?;
+    let bundle = PgBundle::start_until(options, stop).await?;
     let db =
         Db::connect_lazy(&config.database, bundle.connect_options()).with_backups(bundle.backups());
     Ok((db, Some(bundle)))
