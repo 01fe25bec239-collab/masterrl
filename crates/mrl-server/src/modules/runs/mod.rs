@@ -26,7 +26,7 @@ impl RunsModule {
     /// The module with every registered chain member and project directory
     /// ([`Chains::registered`], [`Projects::registered`]).
     pub fn new(db: Db, config: &crate::Config) -> Self {
-        let chains = Chains::registered(&db);
+        let chains = Chains::registered(&db, config);
         let projects = Projects::registered(&db);
         let artifacts = crate::modules::artifacts::ArtifactsModule::new(db.clone(), config).store();
         Self {
