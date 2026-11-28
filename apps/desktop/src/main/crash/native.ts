@@ -3,6 +3,9 @@ import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { CrashReports } from './reports';
 
+/** How far a file's time may lag `Date.now()`. */
+const CLOCK_SLACK_MS = 2000;
+
 /** The part of Electron's `crashReporter` this uses. */
 export interface NativeCrashReporter {
   start(options: {
@@ -73,7 +76,9 @@ export class NativeCrashes {
     for (const file of await dumps(this.dumpDir)) {
       try {
         const at = (await stat(file)).mtimeMs;
-        if (startedAt !== null && at >= startedAt) newest = Math.max(newest, at);
+        // File times can lag the clock a little (coarse kernel clocks); older minidumps were
+        // deleted by the previous start anyway.
+        if (startedAt !== null && at >= startedAt - CLOCK_SLACK_MS) newest = Math.max(newest, at);
       } catch {
         // gone meanwhile
       }

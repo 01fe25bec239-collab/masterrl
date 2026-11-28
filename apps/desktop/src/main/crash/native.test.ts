@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,7 +42,10 @@ describe('native crashes', () => {
   it('turns a crash of the last run into a report and deletes the minidump', async () => {
     const { reports, native } = setup();
     expect(await native.collect(reports, '1.2.3')).toBeNull();
-    await dump('a.dmp');
+    // Written within the first moments, with a file time just before the recorded start.
+    const file = await dump('a.dmp');
+    const early = new Date(Date.now() - 500);
+    await utimes(file, early, early);
     // The process died: the next start finds its marker and the new minidump.
     const id = await native.collect(reports, '1.2.3');
     expect(id).toMatch(/^desktop-\d+-\d+$/);
