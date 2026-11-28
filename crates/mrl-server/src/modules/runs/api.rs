@@ -999,7 +999,8 @@ pub async fn action(
     Extension(db): Extension<Db>,
     ctx: RequestContext,
     Path(segment): Path<String>,
-    body: Option<Json<serde_json::Value>>,
+    // The raw request body (may be empty): `:cancel` takes none, P31's actions parse theirs.
+    body: axum::body::Bytes,
 ) -> Result<Json<Run>, JobsError> {
     // <mrl:run-actions P31> P31 actions (`:branch`, `:resume`) go right below this line.
     let _ = &body; // P31 replaces this line with its actions, which read the body.

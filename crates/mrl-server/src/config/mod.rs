@@ -533,6 +533,11 @@ impl Config {
         // <mrl:validate P29> P29 checks (push to `problems`) go right below this line.
         // <mrl:validate P30> P30 checks (push to `problems`) go right below this line.
         problems.extend(self.desktop.problems());
+        // <mrl:validate P31> P31 checks (push to `problems`) go right below this line.
+        // <mrl:validate P32> P32 checks (push to `problems`) go right below this line.
+        // <mrl:validate P33> P33 checks (push to `problems`) go right below this line.
+        // <mrl:validate P34> P34 checks (push to `problems`) go right below this line.
+        // <mrl:validate P35> P35 checks (push to `problems`) go right below this line.
         if problems.is_empty() {
             Ok(())
         } else {
@@ -541,11 +546,6 @@ impl Config {
                 problems.join("; "),
             ))
         }
-        // <mrl:validate P31> P31 checks (push to `problems`) go right below this line.
-        // <mrl:validate P32> P32 checks (push to `problems`) go right below this line.
-        // <mrl:validate P33> P33 checks (push to `problems`) go right below this line.
-        // <mrl:validate P34> P34 checks (push to `problems`) go right below this line.
-        // <mrl:validate P35> P35 checks (push to `problems`) go right below this line.
     }
 
     /// True when this process takes on `role`.

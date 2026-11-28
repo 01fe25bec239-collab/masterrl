@@ -927,6 +927,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             p = PoolId::from_str(&pool).unwrap().as_uuid()
         ))
         .await;
+    // <mrl:roles-seed P31> P31 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P32> P32 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
     let mut routes: Vec<(Method, String, Action, Option<Value>)> = base
         .iter()
         .map(|(m, p, a, b)| (m.clone(), (*p).to_owned(), *a, b.clone()))
@@ -1269,11 +1274,6 @@ async fn every_route_answers_by_role_in_team_mode() {
             Action::EnginesRead,
             None,
         ),
-        // <mrl:roles-seed P31> P31 seed data for the role table goes right below this line.
-        // <mrl:roles-seed P32> P32 seed data for the role table goes right below this line.
-        // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
-        // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
-        // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
         // <mrl:roles-routes P26> P26 role-table rows go right below this line.
         row(
             Method::GET,
@@ -1697,6 +1697,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             // P30 routes: desktop settings belong to the desktop app (MRL-STATE-300).
             (_, p) if p.starts_with("/api/v1/desktop/") => &[409],
             (_, p) if p.starts_with("/api/v1/sync/") => &[409],
+            // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
+            // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
+            // <mrl:roles-expected P33> P33 expected-status arms go right below this line.
+            // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
+            // <mrl:roles-expected P35> P35 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],
             ("DELETE", "/api/v1/auth/session") => &[204],
             ("DELETE", p) if p.starts_with("/api/v1/auth/tokens/") => &[404],
@@ -1725,11 +1730,6 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("DELETE", p) if p.starts_with("/api/v1/secrets/") => &[204],
             ("GET", _) => &[200],
             _ => &[],
-            // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
-            // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
-            // <mrl:roles-expected P33> P33 expected-status arms go right below this line.
-            // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
-            // <mrl:roles-expected P35> P35 expected-status arms go right below this line.
         }
     };
     for role in Role::ALL.into_iter().filter(|r| r.is_human()) {

@@ -246,6 +246,11 @@ pub async fn action(
         return crate::modules::models::jobs::promote(&state, &ctx, &service, row, scope, &headers)
             .await;
     }
+    // <mrl:checkpoint-actions P31> P31 actions go right below this line.
+    // <mrl:checkpoint-actions P32> P32 actions go right below this line.
+    // <mrl:checkpoint-actions P33> P33 actions go right below this line.
+    // <mrl:checkpoint-actions P34> P34 actions go right below this line.
+    // <mrl:checkpoint-actions P35> P35 actions go right below this line.
     let Some(ckpt) = segment.strip_suffix(":verify") else {
         return Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into());
     };
@@ -266,11 +271,6 @@ pub async fn action(
     .await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
     Ok(Json(view(&row, None)).into_response())
-    // <mrl:checkpoint-actions P31> P31 actions (`:promote`) go right below this line.
-    // <mrl:checkpoint-actions P32> P32 actions (`:promote`) go right below this line.
-    // <mrl:checkpoint-actions P33> P33 actions (`:promote`) go right below this line.
-    // <mrl:checkpoint-actions P34> P34 actions (`:promote`) go right below this line.
-    // <mrl:checkpoint-actions P35> P35 actions (`:promote`) go right below this line.
 }
 
 /// `DELETE /checkpoints/{ckpt}`: TOMBSTONED, objects deleted in the background. Refused while
