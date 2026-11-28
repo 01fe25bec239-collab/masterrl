@@ -6,8 +6,9 @@
 //! failure and answered with an empty upload; [`super::OutputsVerifier`] then fails the job.
 
 use crate::db::Db;
+use crate::error::ErrorCode;
 use crate::modules::artifacts::{
-    ArtifactStore, ArtifactsModule, NewArtifact, LOCAL_ORG, TICKET_TTL,
+    ArtifactStore, ArtifactsModule, Idempotency, NewArtifact, LOCAL_ORG, TICKET_TTL,
 };
 use crate::modules::jobs::{scope, JobsError};
 use crate::modules::nodes::commands::{envelope_len, CommandKind, CommandSender, NewCommand};
@@ -408,7 +409,7 @@ impl Outputs {
         let Ok(seams) = self.seams().await else {
             return Ok(None);
         };
-        let idem = crate::modules::artifacts::Idempotency {
+        let idem = Idempotency {
             key: format!("builtin-output-{job}-{attempt}"),
             request_sha256: mrl_storage::sha256_hex(manifest.to_string().as_bytes()),
         };
@@ -430,7 +431,12 @@ impl Outputs {
             .await
         {
             Ok(a) => Ok(Some(a.uuid())),
-            Err(e) if e.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE => Ok(None),
+            Err(e)
+                if e.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    || e.code() == ErrorCode::IdempotencyInProgress.as_str() =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(format!("{}: {e}", e.code())),
         }
     }
