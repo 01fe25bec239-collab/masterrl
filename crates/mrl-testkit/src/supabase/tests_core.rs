@@ -1466,7 +1466,12 @@ async fn every_route_answers_by_role_in_team_mode() {
             // (its file is not in storage), so promoting it is 409.
             ("POST", p) if p.ends_with(":promote") => &[409],
             ("POST", p) if p.ends_with("/models:import") => &[202],
-            ("POST", p) if p.ends_with(":merge-adapter") || p.ends_with(":export") => &[202],
+            ("POST", p)
+                if p.starts_with("/api/v1/model-versions/")
+                    && (p.ends_with(":merge-adapter") || p.ends_with(":export")) =>
+            {
+                &[202]
+            }
             ("POST", p) if p.starts_with("/api/v1/projects/") && p.ends_with("/models") => &[201],
             ("POST", p) if p.starts_with("/api/v1/model-versions/") => &[200],
             // <mrl:roles-expected P27> P27 expected-status arms go right below this line.
