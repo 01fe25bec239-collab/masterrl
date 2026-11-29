@@ -4412,6 +4412,11 @@ components:
           - string
           - 'null'
           description: Failure class of an error exit.
+        failure_sub_code:
+          type:
+          - string
+          - 'null'
+          description: The worker's own failure sub-code as it reported it (like `OOM_GPU`), if any.
         id:
           type: string
           description: '`att_…`.'
@@ -7678,6 +7683,11 @@ components:
                 - string
                 - 'null'
                 description: Failure class of an error exit.
+              failure_sub_code:
+                type:
+                - string
+                - 'null'
+                description: The worker's own failure sub-code as it reported it (like `OOM_GPU`), if any.
               id:
                 type: string
                 description: '`att_…`.'
