@@ -937,11 +937,11 @@ async fn every_route_answers_by_role_in_team_mode() {
         crate::p22_telemetry::Seeded {
             org: foreign_org.as_uuid(),
             project: foreign_project.as_uuid(),
-            run: Uuid::now_v7(),
-            job: Uuid::now_v7(),
-            attempt: Uuid::now_v7(),
+            run: uuid::Uuid::now_v7(),
+            job: uuid::Uuid::now_v7(),
+            attempt: uuid::Uuid::now_v7(),
             attempt_no: 1,
-            node: Uuid::now_v7(),
+            node: uuid::Uuid::now_v7(),
         },
         json!({}),
     )
