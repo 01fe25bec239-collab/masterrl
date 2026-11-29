@@ -423,7 +423,9 @@ pub async fn find_run(db: &Db, id: Uuid) -> Result<Option<RunRow>, JobsError> {
     .await?)
 }
 
-async fn find_by_key(
+/// The run `created_by` submitted in `org` with `key` (see [`submit_keyed`]). Callers
+/// authorize before they answer with it.
+pub async fn find_by_key(
     db: &Db,
     org: Uuid,
     created_by: &str,
@@ -702,18 +704,56 @@ pub async fn submit(
                 "Send an Idempotency-Key header with a new random value for this run.",
             )
         })?;
-    let (org, project) = project_scope(&state, &ctx, &projects, &prj, "runs.submit").await?;
-    let submitted: Value = serde_json::from_slice(&body)
-        .map_err(|e| bad_body(format!("The body is not JSON: {e}.")))?;
-    scope::no_nul(&submitted)?;
-    let sub: RunSubmission = serde_json::from_value(submitted.clone())
-        .map_err(|e| bad_body(format!("The run could not be read: {e}.")))?;
     let fingerprint = Sha256::new()
         .chain_update(prj.as_bytes())
         .chain_update(b"\n")
         .chain_update(&body)
         .finalize()
         .to_vec();
+    submit_keyed(
+        &state,
+        db,
+        chains,
+        projects,
+        &ctx,
+        &prj,
+        Keyed { key, fingerprint },
+        &body,
+    )
+    .await
+}
+
+/// The durable dedupe record of a submit: the run row keeps both, written in the
+/// transaction that creates it.
+pub struct Keyed {
+    /// Idempotency key, scoped per org and principal.
+    pub key: String,
+    /// What the caller asked for; a retry with the key and another fingerprint gets 422.
+    pub fingerprint: Vec<u8>,
+}
+
+/// [`submit`] with the caller's key and fingerprint, for actions that submit a run on the
+/// caller's behalf (P31 `:branch`, `:resume`): their fingerprint covers their own request,
+/// not the derived submission. Every call checks `runs.submit` on the project first, a
+/// replay too.
+#[allow(clippy::too_many_arguments)]
+pub async fn submit_keyed(
+    state: &AppState,
+    db: Db,
+    chains: Chains,
+    projects: Projects,
+    ctx: &RequestContext,
+    prj: &str,
+    Keyed { key, fingerprint }: Keyed,
+    body: &[u8],
+) -> Result<Response, JobsError> {
+    let (state, ctx) = (state.clone(), ctx.clone());
+    let (org, project) = project_scope(&state, &ctx, &projects, prj, "runs.submit").await?;
+    let submitted: Value = serde_json::from_slice(body)
+        .map_err(|e| bad_body(format!("The body is not JSON: {e}.")))?;
+    scope::no_nul(&submitted)?;
+    let sub: RunSubmission = serde_json::from_value(submitted.clone())
+        .map_err(|e| bad_body(format!("The run could not be read: {e}.")))?;
     let who = ctx.principal.id.clone();
     if let Some(existing) = find_by_key(&db, org, &who, &key, &fingerprint).await? {
         return replay(&existing, &fingerprint);
