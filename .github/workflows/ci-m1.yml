@@ -150,7 +150,7 @@ jobs:
           uv sync --locked && uv run --locked python tools/fixtures/make_fixtures.py
 
       - name: chaos suite
-        run: uv run --script tests/chaos/chaos.py
+        run: uv run --script tests/chaos/chaos.py --strict-ux
 
       - name: logs and summaries
         if: always()

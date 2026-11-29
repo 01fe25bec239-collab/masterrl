@@ -999,12 +999,13 @@ pub async fn action(
     Extension(db): Extension<Db>,
     ctx: RequestContext,
     Path(segment): Path<String>,
+    // `Idempotency-Key` for P31's actions, which keep their own durable records.
+    headers: HeaderMap,
     // The raw request body (may be empty): `:cancel` takes none, P31's actions parse theirs.
     body: axum::body::Bytes,
-) -> Result<Json<Run>, JobsError> {
+) -> Result<Response, JobsError> {
     // <mrl:run-actions P31> P31 actions (`:branch`, `:resume`) go right below this line.
-    if let Some(answer) =
-        crate::modules::runs::branch::action(&state, &db, &ctx, &segment, &body).await
+    if let Some(answer) = super::branch::action(&state, &db, &ctx, &segment, &headers, &body).await
     {
         return answer;
     }
@@ -1017,7 +1018,7 @@ pub async fn action(
     let row = find_run(&db, row.id)
         .await?
         .ok_or_else(|| JobsError::not_found("run"))?;
-    Ok(Json(row.view()))
+    Ok(Json(row.view()).into_response())
 }
 
 /// `GET /runs/{run}/config`

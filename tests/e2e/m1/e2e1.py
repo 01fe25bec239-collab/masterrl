@@ -31,13 +31,14 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stack import Sse, Stack, StackError, fresh_work, log
+from stack import Sse, Stack, StackError, db_id, fresh_work, log
 
 MAX_STEPS = 300  # long enough that the cancel lands mid-run
 SAVE_STEPS = 10
 SEED = 1234
 WINDOW = 20  # steps after the resume point compared with the reference
-TOLERANCE = 0.05
+GPU_TOLERANCE = 0.05
+CPU_TOLERANCE = 0.0001
 
 GENERATE = """
 import sys, torch
@@ -73,12 +74,20 @@ class Run:
     def checkpoints(self, run: str) -> list[dict]:
         return self.stack.api("GET", f"/runs/{run}/checkpoints?limit=100")["items"]
 
-    def losses(self, run: str) -> dict[int, float]:
-        """`train/loss` of `run` by step, from the metrics query."""
-        q = self.stack.api(
-            "GET", f"/runs/{run}/metrics/query?series=train/loss&axis=step&max_points=10000"
+    def losses(self, run: str, attempt: str | None = None) -> list[tuple[int, float]]:
+        """Loss by step from raw batches. History queries collapse same-step points."""
+        sql = (
+            "SELECT p.step, p.value FROM metric_points p "
+            "JOIN metric_series s ON s.id = p.series_id "
+            "WHERE s.run_id = :'run' AND s.name = 'train/loss' "
+            "AND (NULLIF(:'attempt', '') IS NULL OR p.attempt_id = NULLIF(:'attempt', '')::uuid) "
+            "ORDER BY p.batch_id, p.step"
         )
-        return {int(p["x"]): p["value"] for series in q["series"] for p in series["points"]}
+        raw = self.stack.sql(sql, run=db_id(run), attempt=db_id(attempt) if attempt else "")
+        return [
+            (int(step), float(loss))
+            for step, loss in (line.split("|") for line in raw.splitlines())
+        ]
 
     # ---- stages ----------------------------------------------------------------------
     def seed(self) -> tuple[str, str, str]:
@@ -156,52 +165,112 @@ class Run:
         self.clean("the cancel")
         return rid, latest, latest_step, ref["id"]
 
-    def resume(self, rid: str, latest: str, latest_step: int, ref: str) -> dict:
+    def resume(
+        self,
+        cancelled: tuple[str, str, int, str],
+        *,
+        gpu: bool = False,
+        max_steps: int = MAX_STEPS,
+        branch_steps: int | None = None,
+        paused: bool = False,
+    ) -> dict:
         """`:resume` of the CANCELLED run: a branch from its latest checkpoint that runs to
         COMPLETED, its loss over the next WINDOW steps matching the reference run's."""
         s = self.stack
-        resumed = s.api("POST", f"/runs/{rid}:resume", key=f"e2e1-resume-{uuid.uuid4()}")
+        rid, latest, latest_step, ref = cancelled
+        action = "branch" if branch_steps is not None else "resume"
+        body = (
+            None
+            if branch_steps is None
+            else {
+                "checkpoint_id": latest,
+                "config_patch": {"engine": {"max_steps": branch_steps}},
+            }
+        )
+        if paused:
+            # The API has no pause action. Set up the PAUSED state after the original worker
+            # exited and released its reservation. Resume and the next attempt are real.
+            s.sql(
+                "UPDATE jobs SET state = 'PAUSED', state_version = state_version + 1, "
+                "finished_at = NULL, state_reason = NULL, failure_class = NULL "
+                "WHERE run_id = :'run' AND state = 'CANCELLED'",
+                run=db_id(rid),
+            )
+        key = f"e2e1-resume-{uuid.uuid4()}"
+        resumed = s.api("POST", f"/runs/{rid}:{action}", body, key=key)
         child = resumed["id"]
-        if resumed["parent_checkpoint_id"] != latest:
-            raise StackError(f"resume started from {resumed['parent_checkpoint_id']}, not {latest}")
+        replay = s.api("POST", f"/runs/{rid}:{action}", body, key=key)
+        if replay["id"] != child:
+            raise StackError(f"{action} retry returned {replay['id']}, expected {child}")
+        if paused:
+            if child != rid:
+                raise StackError(f"paused resume started child {child}")
+        elif resumed["parent_checkpoint_id"] != latest:
+            raise StackError(
+                f"resume started from {resumed['parent_checkpoint_id']}, expected {latest}"
+            )
         window = range(latest_step + 1, latest_step + 1 + WINDOW)
         reference = s.wait(
-            lambda: (got := self.losses(ref)) and all(k in got for k in window) and got,
+            lambda: (got := dict(self.losses(ref))) and all(k in got for k in window) and got,
             1800,
             f"reference loss through step {window[-1]}",
         )
-        s.api("POST", f"/runs/{ref}:cancel")  # the window is all it is for
+        if s.run_state(ref)["state"] not in {"COMPLETED", "CANCELLED", "FAILED", "REJECTED"}:
+            status, result = s.call("POST", f"/runs/{ref}:cancel")
+            if status != 200 and (status != 409 or s.run_state(ref)["state"] != "COMPLETED"):
+                raise StackError(f"cancelling reference answered {status}: {result}")
         done = s.wait_run(child, {"COMPLETED"}, 1800)
-        resumed = self.losses(child)
-        if not resumed:
-            raise StackError("the resumed run has no train/loss")
-        first_step = min(resumed)
-        if first_step <= latest_step:
-            raise StackError(f"the resumed run logged step {first_step}, not after {latest_step}")
-        missing = [k for k in window if k not in resumed]
-        if missing:
-            raise StackError(f"the resumed run has no loss at steps {missing}")
+        attempt = s.api("GET", f"/runs/{child}/attempts")["items"][-1]["id"]
+        pinned = s.sql(
+            "SELECT resume_from_checkpoint_id FROM job_attempts WHERE id = :'attempt'",
+            attempt=db_id(attempt),
+        )
+        if pinned != str(db_id(latest)):
+            raise StackError(f"attempt {attempt} pinned {pinned}, expected {latest}")
+        points = self.losses(child, attempt if paused else None)
+        steps = [k for k, _ in points]
+        last = branch_steps if branch_steps is not None else max_steps
+        if steps != list(range(latest_step + 1, last + 1)):
+            raise StackError(
+                f"expected one loss per step {latest_step + 1} through {last}, got {steps}"
+            )
+        resumed = dict(points)
         mean_resumed = sum(resumed[k] for k in window) / WINDOW
         mean_ref = sum(reference[k] for k in window) / WINDOW
-        drift = abs(mean_resumed - mean_ref) / mean_ref
-        if not math.isfinite(mean_resumed) or drift > TOLERANCE:
-            raise StackError(
-                f"steps {window[0]}-{window[-1]}: resumed mean loss {mean_resumed:.4f}, "
-                f"reference {mean_ref:.4f} ({drift:.1%} apart, over {TOLERANCE:.0%})"
-            )
+        drift = abs(mean_resumed - mean_ref) / max(abs(mean_ref), 1e-12)
+        first_delta = abs(resumed[window[0]] - reference[window[0]])
+        error, limit = (drift, GPU_TOLERANCE) if gpu else (first_delta, CPU_TOLERANCE)
+        if not math.isfinite(error) or error > limit:
+            raise StackError(f"{action} loss difference {error:.6g} exceeds {limit:.6g}")
         self.step(
-            "resume → COMPLETED",
+            f"{'paused resume' if paused else action} → COMPLETED",
             run=child,
-            first_step=first_step,
+            first_step=steps[0],
             window_mean_loss=round(mean_resumed, 4),
             reference_mean_loss=round(mean_ref, 4),
             window_drift=round(drift, 5),
-            step_k1_delta=abs(resumed[window[0]] - reference[window[0]]),
+            step_k1_delta=first_delta,
             last_step=max(resumed),
             final_checkpoint=done["final_checkpoint_id"],
         )
         self.clean("completion")
         return done
+
+    def reject_bad_branch(self, prj: str, cancelled: tuple[str, str, int, str], sub: dict) -> None:
+        rid, checkpoint, _, _ = cancelled
+        bad = {"learning_rate": "invalid"}
+        config = {**sub["config"], "engine": {**sub["config"]["engine"], **bad}}
+        check = self.stack.api("POST", f"/projects/{prj}/runs:validate", {**sub, "config": config})
+        codes = {issue["code"] for issue in check["issues"] if issue["severity"] == "error"}
+        status, branch = self.stack.call(
+            "POST",
+            f"/runs/{rid}:branch",
+            {"checkpoint_id": checkpoint, "config_patch": {"engine": bad}},
+        )
+        if not codes or not (status == 422 or branch.get("state") == "REJECTED"):
+            raise StackError(f"invalid branch was not refused: {status} {branch}")
+        if not any(code in json.dumps(branch) for code in codes):
+            raise StackError(f"invalid branch omitted validator codes {codes}: {branch}")
 
     def ship(self, prj: str, done: dict) -> None:
         """Promote → merge → export to a node folder → re-import → generate."""
@@ -297,11 +366,18 @@ def main() -> int:
         stack.up()
         e2e.step("stack", node=stack.node_id)
         prj, mv, dsv = e2e.seed()
-        rid, latest, latest_step, ref = e2e.train_and_cancel(prj, submission(mv, dsv))
-        done = e2e.resume(rid, latest, latest_step, ref)
+        sub = submission(mv, dsv)
+        cancelled = e2e.train_and_cancel(prj, sub)
+        _, _, latest_step, _ = cancelled
+        done = e2e.resume(cancelled)
+        branch_steps = latest_step + WINDOW
+        e2e.resume(cancelled, branch_steps=branch_steps)
+        e2e.reject_bad_branch(prj, cancelled, sub)
+        e2e.resume(cancelled, paused=True)
         e2e.ship(prj, done)
+        e2e.clean("export and re-import")
         e2e.summary["ok"] = True
-    except (StackError, RuntimeError, StopIteration, KeyError) as e:
+    except (RuntimeError, StopIteration, KeyError, subprocess.SubprocessError) as e:
         e2e.summary.update(ok=False, error=f"{type(e).__name__}: {e}")
         log(f"FAIL {e2e.summary['error']}")
         e2e.summary["failed_jobs"] = stack.failures()

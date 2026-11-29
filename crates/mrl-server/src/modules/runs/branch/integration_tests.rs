@@ -33,6 +33,7 @@ struct World {
     latest: CheckpointId,
     /// A checkpoint of the run that is still being written.
     writing: CheckpointId,
+    _objects: tempfile::TempDir,
 }
 
 async fn person(core: &CoreServer, sb: &MockSupabase, name: &str) -> (Auth, UserId) {
@@ -66,7 +67,11 @@ async fn grant(core: &CoreServer, org: OrgId, user: UserId, role: Role) {
 /// A team core with one org and project, an owner, and a run with three checkpoints.
 async fn world() -> World {
     let sb = MockSupabase::start().await;
-    let core = CoreServer::try_start(config(Mode::Team, &sb), TestDb::new().await, Arc::default())
+    let objects = tempfile::tempdir().unwrap();
+    let mut settings = config(Mode::Team, &sb);
+    let path = objects.path().display().to_string().replace('\\', "/");
+    settings.object_store.url = Some(format!("file:///{}", path.trim_start_matches('/')));
+    let core = CoreServer::try_start(settings, TestDb::new().await, Arc::default())
         .await
         .unwrap_or_else(|e| panic!("test core did not start: {}", e.explain()));
     let (org, ws, prj) = (OrgId::new(), WorkspaceId::new(), ProjectId::new());
@@ -127,6 +132,19 @@ async fn world() -> World {
             w = writing.as_uuid(),
         ))
         .await;
+    let store =
+        mrl_server::modules::artifacts::ArtifactsModule::new(core.db.db().clone(), &core.config)
+            .store();
+    let objects_store = store.org_store(&org.to_string()).await.unwrap();
+    for checkpoint in [early, latest] {
+        let path = format!("orgs/{org}/checkpoints/{checkpoint}/file");
+        objects_store.put(&path, "checkpoint".into()).await.unwrap();
+        core.db.seed(&format!(
+            "INSERT INTO checkpoint_files (checkpoint_id, org_id, path, role, object_key, sha256, size_bytes)
+             VALUES ('{}', '{}', 'file', 'weights', '{}', decode('{}', 'hex'), 10);",
+            checkpoint.as_uuid(), org.as_uuid(), path, mrl_storage::sha256_hex(b"checkpoint"),
+        )).await;
+    }
     World {
         core,
         sb,
@@ -137,6 +155,7 @@ async fn world() -> World {
         early,
         latest,
         writing,
+        _objects: objects,
     }
 }
 
@@ -237,7 +256,8 @@ async fn a_branch_is_a_new_run_from_the_checkpoint_through_submit() {
         json!({"engine": {"learning_rate": 0.0001, "max_steps": 40}})
     );
 
-    // The same key and body answer the same run; another body with it is refused.
+    // Simulate a lost reply with no middleware cache. The run transaction owns replay.
+    w.core.db.seed("DELETE FROM idempotency_keys").await;
     let again = w
         .post(
             &w.owner,
@@ -508,6 +528,72 @@ async fn other_orgs_get_404_and_readers_without_runs_submit_get_403() {
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
+async fn replay_checks_current_project_access_for_both_actions() {
+    let w = world().await;
+    w.set_state("FAILED").await;
+    let actions = [format!("{}:branch", w.run), format!("{}:resume", w.run)];
+    for action in &actions {
+        let first = w.post(&w.owner, action, None, Some(action)).await;
+        assert_eq!(first.status, 200, "{}", first.text());
+    }
+    w.core
+        .db
+        .seed("UPDATE role_bindings SET role = 'viewer' WHERE role = 'owner'")
+        .await;
+    for action in &actions {
+        let revoked = w.post(&w.owner, action, None, Some(action)).await;
+        assert_eq!(revoked.status, 403, "{}", revoked.text());
+    }
+    w.core.db.seed("DELETE FROM role_bindings").await;
+    for action in &actions {
+        let hidden = w.post(&w.owner, action, None, Some(action)).await;
+        assert_eq!(hidden.status, 404, "{}", hidden.text());
+    }
+    w.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn paused_run_with_no_checkpoint_cannot_restart_from_scratch() {
+    let w = world().await;
+    w.set_state("PAUSED").await;
+    w.core
+        .db
+        .seed("UPDATE runs SET latest_committed_checkpoint_id = NULL")
+        .await;
+    let response = w
+        .post(&w.owner, &format!("{}:resume", w.run), None, Some("pause"))
+        .await;
+    assert_eq!(response.status, 409, "{}", response.text());
+    assert_eq!(response.json()["code"], "MRL-STATE-311");
+    w.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn branch_refuses_a_weights_only_checkpoint() {
+    let w = world().await;
+    w.core
+        .db
+        .seed(&format!(
+            "UPDATE checkpoints SET kind = 'weights_only' WHERE id = '{}'",
+            w.latest.as_uuid()
+        ))
+        .await;
+    let response = w
+        .post(&w.owner, &format!("{}:branch", w.run), None, None)
+        .await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        response.text().contains("only weights"),
+        "{}",
+        response.text()
+    );
+    w.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
 async fn the_invariant_checker_names_each_broken_rule() {
     let w = world().await;
     let db = w.core.db.db().clone();
@@ -516,14 +602,18 @@ async fn the_invariant_checker_names_each_broken_rule() {
         Vec::<String>::new()
     );
     let r = RunId::from_str(&w.run).unwrap().as_uuid();
-    // A COMPLETED run whose final checkpoint isn't set, and a commit after the attempt was lost.
+    // A missing final checkpoint and a commit after a failed attempt's replacement launched.
     w.core
         .db
         .seed(&format!(
             "UPDATE jobs SET state = 'COMPLETED' WHERE id = '{job}';
-             UPDATE job_attempts SET state = 'LOST', ended_at = now() - interval '1 minute'
-               WHERE job_id = '{job}';",
-            job = w.job
+             INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, created_at)
+             VALUES ('{attempt}', '{org}', '{job}', 2, 2, 'EXITED_ERROR', now());
+             INSERT INTO outbox_events (event_id, aggregate_kind, aggregate_id, aggregate_seq, type, payload)
+             VALUES ('{launched}', 'attempt', '{attempt}', 0, 'attempt.created', '{{}}'),
+                    ('{committed}', 'checkpoint', '{latest}', 2, 'checkpoint.committed', '{{}}');",
+            job = w.job, org = w.org.as_uuid(), latest = w.latest.as_uuid(),
+            attempt = Uuid::now_v7(), launched = Uuid::now_v7(), committed = Uuid::now_v7()
         ))
         .await;
     let broken = crate::invariants::check(&db).await.unwrap();
