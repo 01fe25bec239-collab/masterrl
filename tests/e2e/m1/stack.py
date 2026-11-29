@@ -267,7 +267,7 @@ class Stack:
     def start_storage(self) -> None:
         """A private SeaweedFS (same image and S3 keys as the dev stack) with the bucket."""
         self.storage_port = free_port()
-        self.storage = f"mrl-m1-s3-{self.db_name}"
+        name = self.storage = f"mrl-m1-s3-{self.db_name}"
         s3 = ROOT / "deploy" / "local" / "seaweedfs" / "s3.json"
         subprocess.run(
             [
@@ -275,7 +275,7 @@ class Stack:
                 "run",
                 "-d",
                 "--name",
-                self.storage,
+                name,
                 "-p",
                 f"127.0.0.1:{self.storage_port}:8333",
                 "-v",
@@ -296,7 +296,7 @@ class Stack:
                 [
                     "docker",
                     "exec",
-                    self.storage,
+                    name,
                     "sh",
                     "-c",
                     "echo 's3.bucket.create -name masterrl-dev' | weed shell",
@@ -311,9 +311,12 @@ class Stack:
 
     def pause_storage(self, seconds: float) -> None:
         """Freezes the private SeaweedFS for `seconds` (every request hangs, then resumes)."""
-        subprocess.run(["docker", "pause", self.storage], check=True, capture_output=True)
+        name = self.storage
+        if name is None:
+            raise StackError("this stack has no private object store to pause")
+        subprocess.run(["docker", "pause", name], check=True, capture_output=True)
         time.sleep(seconds)
-        subprocess.run(["docker", "unpause", self.storage], check=True, capture_output=True)
+        subprocess.run(["docker", "unpause", name], check=True, capture_output=True)
 
     # ---- HTTP and CLI ----------------------------------------------------------------
     def api(

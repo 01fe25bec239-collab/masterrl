@@ -31,8 +31,8 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e" / "m1"))
-from e2e1 import Run, submission
-from stack import ROOT, Stack, StackError, fresh_work, log
+from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]  (on sys.path above)
+from stack import ROOT, Stack, StackError, fresh_work, log  # pyright: ignore[reportMissingImports]  (on sys.path above)
 
 STEPS = 150
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "REJECTED"}

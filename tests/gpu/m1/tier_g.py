@@ -42,8 +42,16 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "e2e" / "m1"))
-from e2e1 import GENERATE, Run, project_of, submission
-from stack import ROOT, SECRET, Stack, StackError, fresh_work, log, sha256_file
+from e2e1 import GENERATE, Run, project_of, submission  # pyright: ignore[reportMissingImports]  (on sys.path above)
+from stack import (  # pyright: ignore[reportMissingImports]  (on sys.path above)
+    ROOT,
+    SECRET,
+    Stack,
+    StackError,
+    fresh_work,
+    log,
+    sha256_file,
+)
 
 AGENT_PORT = 7443
 
