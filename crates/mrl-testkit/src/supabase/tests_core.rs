@@ -930,6 +930,14 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P31> P31 seed data for the role table goes right below this line.
     // <mrl:roles-seed P32> P32 seed data for the role table goes right below this line.
     // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
+    let p33_install = uuid::Uuid::now_v7();
+    core.db
+        .seed(&format!(
+            "INSERT INTO machine_installs (id, pool_id, target, created_by, state, finished_at)
+             VALUES ('{p33_install}', '{p}', 'seed-box', 'seed', 'FAILED', now());",
+            p = PoolId::from_str(&pool).unwrap().as_uuid()
+        ))
+        .await;
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
     let mut routes: Vec<(Method, String, Action, Option<Value>)> = base
@@ -1603,6 +1611,85 @@ async fn every_route_answers_by_role_in_team_mode() {
         // <mrl:roles-routes P31> P31 role-table rows go right below this line.
         // <mrl:roles-routes P32> P32 role-table rows go right below this line.
         // <mrl:roles-routes P33> P33 role-table rows go right below this line.
+        row(
+            Method::GET,
+            "/api/v1/machines".into(),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/transport-advice".into(),
+            Action::ComputeRead,
+            Some(json!({"ssh": true})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/ssh-check".into(),
+            Action::ComputeManage,
+            Some(json!({"host": "127.0.0.1", "port": 1})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/ssh-trust".into(),
+            Action::ComputeManage,
+            Some(json!({"host": "127.0.0.1", "port": 1, "fingerprint": "SHA256:x"})),
+        ),
+        row(
+            Method::GET,
+            "/api/v1/machines/ssh-hosts".into(),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/connection-test".into(),
+            Action::ComputeManage,
+            Some(json!({"endpoint": {"kind": "direct", "address": "127.0.0.1:1"}})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/installs".into(),
+            Action::ComputeManage,
+            Some(json!({"pool": pool, "target": "127.0.0.1", "port": 1})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/installs/{p33_install}"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/install-command".into(),
+            Action::ComputeManage,
+            Some(json!({"pool": pool, "system": "linux",
+                "endpoint": {"kind": "direct", "address": "127.0.0.1:7443"}})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{node}/attempts"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/update-agent"),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{node}/doctor"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/doctor/run"),
+            Action::ComputeManage,
+            None,
+        ),
         // <mrl:roles-routes P34> P34 role-table rows go right below this line.
         // <mrl:roles-routes P35> P35 role-table rows go right below this line.
     ]);
@@ -1700,6 +1787,23 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
             // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
             // <mrl:roles-expected P33> P33 expected-status arms go right below this line.
+            // P33 routes: the advice and checks answer 200 (problems are in the report); the
+            // trust of a host that doesn't answer is 422; an install starts (202) unless an
+            // earlier role's is still running (409); the seeded machine has no SSH link and the
+            // P18 rows above remove it, so updating it is 409 or 404 and its doctor can't run
+            // from here (503).
+            ("POST", "/api/v1/machines/transport-advice") => &[200],
+            ("POST", "/api/v1/machines/ssh-check") => &[200],
+            ("POST", "/api/v1/machines/ssh-trust") => &[422],
+            ("POST", "/api/v1/machines/connection-test") => &[200],
+            ("POST", "/api/v1/machines/installs") => &[202, 409],
+            ("POST", "/api/v1/machines/install-command") => &[201],
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/update-agent") => {
+                &[409, 404]
+            }
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/doctor/run") => {
+                &[503]
+            }
             // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
             // <mrl:roles-expected P35> P35 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],

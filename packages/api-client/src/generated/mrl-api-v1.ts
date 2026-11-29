@@ -786,6 +786,242 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/machines': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Every machine in the pools the caller can see, with what the list shows. */
+    get: operations['machines_list'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/attempts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The attempts running (or starting) on a machine. */
+    get: operations['machines_attempts'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/doctor': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** A machine's latest Environment Doctor report: what it can do, can't do, and what to install. */
+    get: operations['machines_get_doctor'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/doctor/run': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Runs the Environment Doctor on the machine now (over SSH, or here for this computer) and
+     *     saves the report.
+     */
+    post: operations['machines_run_doctor'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/update-agent': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Updates the agent on a machine the app reaches over SSH (or on this computer): the install
+     *     again, which keeps the machine's identity and its running attempts.
+     */
+    post: operations['machines_update_agent'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/connection-test': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Tries to reach a machine's agent the way the core would, step by step, with plain fixes. */
+    post: operations['machines_connection_test'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/install-command': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * A one-line install for a machine the app can't reach by SSH: run it there and the core
+     *     finishes the enrollment over the chosen transport.
+     */
+    post: operations['machines_install_command'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/installs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Installs (or updates) the agent on a machine over SSH, or on this computer, and joins it to
+     *     the pool. Runs in the background; follow it with `GET /machines/installs/{install}`.
+     */
+    post: operations['machines_start_install'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/installs/{install}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** An install and its steps so far. */
+    get: operations['machines_get_install'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/ssh-check': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Signs in over SSH and finds the machine's system: the wizard's step before the install. */
+    post: operations['machines_ssh_check'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/ssh-hosts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The hosts in this computer's `~/.ssh/config`, to pick from. */
+    get: operations['machines_ssh_hosts'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/ssh-trust': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Trusts a host's SSH key after the person compared its fingerprint. The key compared is the
+     *     key saved (one handshake), so a host that shows another key is never trusted.
+     */
+    post: operations['machines_trust_host_key'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/transport-advice': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Which way to connect a machine, from three plain questions. */
+    post: operations['machines_transport_advice'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/model-versions/{mv}': {
     parameters: {
       query?: never;
@@ -2201,6 +2437,15 @@ export interface components {
       /** @description Every method of every live engine version. */
       items: components['schemas']['CapabilityItem'][];
     };
+    /** @description One step of a connection test. */
+    Check: {
+      /** @description What happened, in plain words. */
+      detail: string;
+      /** @description Short step name, like `tcp`. */
+      name: string;
+      /** @description Whether the step worked. */
+      ok: boolean;
+    };
     /** @description One file of a checkpoint. */
     CheckpointFileInfo: {
       /** @description Path inside the checkpoint. */
@@ -2297,6 +2542,19 @@ export interface components {
       path: string;
       /** @description Why, in plain words. */
       why: string;
+    };
+    /** @description The result of [`Transport::connection_test`]. */
+    ConnectionReport: {
+      /** @description The error code of the failing step, if any. */
+      code?: string | null;
+      /** @description True when every step worked. */
+      ok: boolean;
+      /** @description Steps in order; the first failing one is last. */
+      steps: components['schemas']['Check'][];
+      /** @description What it tried to reach. */
+      target: string;
+      /** @description The transport tested. */
+      transport: components['schemas']['TransportKind'];
     };
     /** @description A saved copy (metadata only). */
     CopyInfo: {
@@ -3430,6 +3688,376 @@ export interface components {
       /** @description How to reach it. */
       transport: components['schemas']['Transport'];
     };
+    /** @description An attempt on a machine. */
+    MachineAttempt: {
+      /** @description `att_…`. */
+      attempt_id: string;
+      /** @description `job_…`. */
+      job_id: string;
+      /** @description Job kind, like `TRAIN`. */
+      kind: string;
+      /** @description Its role on this machine, like `trainer`. */
+      role: string;
+      /** @description `run_…` for training and evaluation jobs. */
+      run_id?: string | null;
+      /**
+       * Format: date-time
+       * @description When it started.
+       */
+      started_at?: string | null;
+      /** @description PENDING, LAUNCHING or RUNNING. */
+      state: string;
+    };
+    /** @description `GET /machines/{node}/attempts`. */
+    MachineAttemptList: {
+      /**
+       * Format: int64
+       * @description Attempts in projects the caller can't see.
+       */
+      hidden: number;
+      /** @description Attempts the caller may see (their project's runs). */
+      items: components['schemas']['MachineAttempt'][];
+    };
+    /** @description One check, like "NVIDIA driver". */
+    MachineDoctorCheck: {
+      /** @description Check name, like `nvidia_driver`. */
+      check: string;
+      /** @description Guidance code with the fix for a warning or failure (steps per OS). */
+      code?: string | null;
+      /** @description `ok`, `warn`, `fail` or `not_applicable`. */
+      outcome: string;
+      /** @description One plain line. */
+      summary: string;
+    };
+    /** @description Something to install to unlock more. */
+    MachineDoctorInstall: {
+      /**
+       * Format: double
+       * @description Download size, high estimate in GB.
+       */
+      download_gb_high: number;
+      /**
+       * Format: double
+       * @description Download size, low estimate in GB.
+       */
+      download_gb_low: number;
+      /** @description Component id, like `pytorch`. */
+      id: string;
+      /** @description Plain name. */
+      name: string;
+      /** @description What it does. */
+      summary: string;
+      /**
+       * @description True for system parts the person installs (driver, CUDA, WSL2, Python); false for
+       *     packages the app downloads into its own environments when a task needs them.
+       */
+      system: boolean;
+    };
+    /** @description A machine's Environment Doctor report. */
+    MachineDoctorReport: {
+      /** @description "This machine can". */
+      can: components['schemas']['MachineDoctorTask'][];
+      /** @description "It can't". */
+      cannot: components['schemas']['MachineDoctorTask'][];
+      /** @description Check results. */
+      checks: components['schemas']['MachineDoctorCheck'][];
+      /** @description What models fit here, in plain words. */
+      fits?: string | null;
+      /** @description Matching hardware profile, like `nvidia-24gb`. */
+      hardware_profile?: string | null;
+      /** @description Platform id, like `macos-apple-silicon`. */
+      platform: string;
+      /** @description "To unlock more, install". */
+      to_install: components['schemas']['MachineDoctorInstall'][];
+    };
+    /** @description A machine's doctor state. */
+    MachineDoctorState: {
+      /** @description True when the app can run the doctor there itself (SSH, or this computer). */
+      can_run: boolean;
+      /** @description How to get a report when it can't, in plain words. */
+      how?: string | null;
+      latest?: components['schemas']['MachineDoctorView'] | null;
+      /** @description `node_…`. */
+      node_id: string;
+    };
+    /** @description A task the machine can or can't do. */
+    MachineDoctorTask: {
+      /** @description What stops it here ("can't" only). */
+      blocked_by?: string | null;
+      /**
+       * Format: double
+       * @description Download still needed first, high estimate in GB ("can" only).
+       */
+      download_first_gb_high?: number | null;
+      /**
+       * Format: double
+       * @description Download still needed first, low estimate in GB ("can" only).
+       */
+      download_first_gb_low?: number | null;
+      /** @description Plain name. */
+      name: string;
+      /** @description A note from the catalog. */
+      note?: string | null;
+      /** @description Task id, like `sft-lora`. */
+      task: string;
+    };
+    /** @description A saved report. */
+    MachineDoctorView: {
+      /** @description `node_…`. */
+      node_id: string;
+      /** @description The report. */
+      report: components['schemas']['MachineDoctorReport'];
+      /** @description `ssh` (run on the machine over SSH) or `local` (this computer). */
+      source: string;
+      /**
+       * Format: date-time
+       * @description When it was taken.
+       */
+      taken_at: string;
+    };
+    /** @description The command to paste on the machine. */
+    MachineInstallCommand: {
+      /** @description What to do first, in plain words. */
+      before: string;
+      /**
+       * @description One line for the machine's terminal (PowerShell on Windows). Holds a single-use join
+       *     token: shown once.
+       */
+      command: string;
+      /**
+       * Format: date-time
+       * @description When the token in it stops working.
+       */
+      expires_at: string;
+    };
+    /** @description `POST /machines/install-command`. */
+    MachineInstallCommandRequest: {
+      /**
+       * @description How the core reaches the agent: `direct`, `tailscale` or `cloudflare_tunnel` (SSH
+       *     installs itself instead).
+       */
+      endpoint: components['schemas']['Endpoint'];
+      /** @description `pool_…` the machine joins. */
+      pool: string;
+      /** @description `linux`, `macos` or `windows` (the command for that system's terminal). */
+      system: string;
+    };
+    /** @description `POST /machines/installs`. */
+    MachineInstallRequest: {
+      /**
+       * @description A password for this install only (never stored). Keys are tried first; when only the
+       *     password works, your SSH public key is added on the machine so the app can reconnect.
+       */
+      password?: string | null;
+      /** @description `pool_…` the machine joins. */
+      pool: string;
+      /**
+       * Format: int32
+       * @description SSH port (default: from `~/.ssh/config`, else 22).
+       */
+      port?: number | null;
+      /** @description `this_computer`, or the SSH host, address or `~/.ssh/config` alias. */
+      target: string;
+      /** @description SSH user (default: from `~/.ssh/config`, else this account's name). */
+      user?: string | null;
+    };
+    /** @description One install step. */
+    MachineInstallStep: {
+      /** @description What happened, in plain words. */
+      detail: string;
+      /** @description `connect`, `detect`, `authorize_key`, `upload`, `enroll`, `service`, `verify` or `doctor`. */
+      name: string;
+      /** @description Whether it worked. */
+      ok: boolean;
+    };
+    /** @description An install and its steps. */
+    MachineInstallView: {
+      /** @description The failing step's code (its guidance has the fix). */
+      code?: string | null;
+      /**
+       * Format: date-time
+       * @description Started.
+       */
+      created_at: string;
+      /** @description The failing step's detail. */
+      detail?: string | null;
+      /** @description First SSH connection: the host key fingerprint to confirm, then run it again. */
+      fingerprint?: string | null;
+      /**
+       * Format: date-time
+       * @description Ended.
+       */
+      finished_at?: string | null;
+      /** @description Install id. */
+      id: string;
+      /** @description `node_…`, once enrolled. */
+      node_id?: string | null;
+      platform?: components['schemas']['Platform'] | null;
+      /** @description `pool_…`. */
+      pool_id: string;
+      /** @description RUNNING, SUCCEEDED or FAILED. */
+      state: string;
+      /** @description Steps so far, in order. */
+      steps: components['schemas']['MachineInstallStep'][];
+      /** @description `this_computer` or the SSH host. */
+      target: string;
+    };
+    /** @description `GET /machines`. */
+    MachineList: {
+      /** @description Machines in pools the caller can see, removed ones left out. */
+      items: components['schemas']['MachineSummary'][];
+    };
+    /** @description `POST /machines/connection-test`. */
+    MachinesConnectionTest: {
+      /** @description How the core reaches the machine's agent. */
+      endpoint: components['schemas']['Endpoint'];
+    };
+    /** @description `POST /machines/ssh-check`: can the app sign in, and what system is it. */
+    MachinesSshCheck: {
+      /** @description Host name, address or `~/.ssh/config` alias. */
+      host: string;
+      /** @description A password, used for this check only and never stored. Keys are tried first. */
+      password?: string | null;
+      /**
+       * Format: int32
+       * @description SSH port (default: from `~/.ssh/config`, else 22).
+       */
+      port?: number | null;
+      /** @description SSH user (default: from `~/.ssh/config`, else this account's name). */
+      user?: string | null;
+    };
+    /** @description What the SSH check found. */
+    MachinesSshCheckResult: {
+      /** @description The failing step's code (its guidance has the fix). */
+      code?: string | null;
+      /** @description First connection: the host key fingerprint to confirm. */
+      fingerprint?: string | null;
+      /** @description True when the app signed in and the system can run the agent. */
+      ok: boolean;
+      /** @description True when only the password worked (the install then adds your SSH key). */
+      password_used: boolean;
+      platform?: components['schemas']['Platform'] | null;
+      /** @description Steps in order; the first failing one is last. */
+      steps: components['schemas']['Check'][];
+    };
+    /** @description A host from `~/.ssh/config`. */
+    MachinesSshHost: {
+      /** @description The alias (`Host` line). */
+      alias: string;
+      /** @description Where it goes (`HostName`). */
+      hostname: string;
+      /**
+       * Format: int32
+       * @description Port.
+       */
+      port: number;
+      /** @description User. */
+      user: string;
+    };
+    /** @description The recommendation and every option. */
+    MachinesTransportAdvice: {
+      /** @description Every transport, the recommended one first. */
+      options: components['schemas']['MachinesTransportOption'][];
+      /** @description Why, in one sentence. */
+      reason: string;
+      /** @description The recommended transport. */
+      recommended: components['schemas']['TransportKind'];
+    };
+    /** @description What the person says about the machine. */
+    MachinesTransportAnswers: {
+      /**
+       * @description It can only make outgoing connections (no VPN allowed, nothing reaches it).
+       * @default false
+       */
+      outbound_only: boolean;
+      /**
+       * @description It is in the same home or office network as this computer.
+       * @default false
+       */
+      same_network: boolean;
+      /**
+       * @description You can already sign in to it with SSH.
+       * @default false
+       */
+      ssh: boolean;
+    };
+    /** @description One way to connect, with when to use it. */
+    MachinesTransportOption: {
+      /** @description Plain name. */
+      label: string;
+      /** @description True for the recommended one. */
+      recommended: boolean;
+      /** @description `direct`, `ssh`, `tailscale` or `cloudflare_tunnel`. */
+      transport: components['schemas']['TransportKind'];
+      /** @description When to use it. */
+      when: string;
+    };
+    /** @description `POST /machines/ssh-trust`: the person confirmed the host key. */
+    MachinesTrustHostKey: {
+      /** @description The fingerprint shown (`SHA256:…`), as the person compared it. */
+      fingerprint: string;
+      /** @description Host name, address or `~/.ssh/config` alias. */
+      host: string;
+      /**
+       * Format: int32
+       * @description SSH port.
+       */
+      port?: number | null;
+    };
+    /** @description One machine in the list. */
+    MachineSummary: {
+      /** @description Agent version. */
+      agent_version?: string | null;
+      /** @description `x86_64` or `aarch64`. */
+      arch?: string | null;
+      /**
+       * Format: date-time
+       * @description When its Environment Doctor report was taken, if there is one.
+       */
+      doctor_at?: string | null;
+      /**
+       * Format: int64
+       * @description GPUs.
+       */
+      gpu_count: number;
+      /** @description Distinct GPU models. */
+      gpu_models: string[];
+      /** @description Host name the agent reported. */
+      hostname: string;
+      /** @description `node_…`. */
+      id: string;
+      /**
+       * Format: date-time
+       * @description Last heartbeat.
+       */
+      last_heartbeat_at?: string | null;
+      /**
+       * Format: int64
+       * @description Memory (unified memory on Apple Silicon).
+       */
+      memory_bytes?: number | null;
+      /** @description `PLATFORM_LINUX`, `PLATFORM_MACOS`, `PLATFORM_WSL2`… from the inventory. */
+      platform?: string | null;
+      /** @description `pool_…`. */
+      pool_id: string;
+      /** @description The pool's name. */
+      pool_name: string;
+      /**
+       * Format: int32
+       * @description Attempts running at the last heartbeat.
+       */
+      running_attempts: number;
+      /** @description True when the core reaches it over SSH (the app can update it itself). */
+      ssh: boolean;
+      /** @description ENROLLING, ONLINE, DEGRADED, OFFLINE or DRAINING. */
+      status: string;
+      /** @description Why the status last changed. */
+      status_reason?: string | null;
+      /** @description True when the agent was installed on the computer running the core. */
+      this_computer: boolean;
+      /** @description `direct`, `ssh`, `tailscale` or `cloudflare_tunnel`. */
+      transport?: string | null;
+    };
     /** @description The caller. */
     Me: {
       /** @description `local_owner`, `user` or `service`. */
@@ -3868,6 +4496,11 @@ export interface components {
       /** @description Slug, unique on this core. */
       slug: string;
     };
+    /**
+     * @description Operating systems the agent runs on.
+     * @enum {string}
+     */
+    Os: 'linux' | 'macos';
     /** @description One page of results. */
     Page_Attempt: {
       /** @description The items on this page. */
@@ -4692,6 +5325,15 @@ export interface components {
        * @description `actual / expected`.
        */
       ratio?: number | null;
+    };
+    /** @description Where the agent goes on a machine. */
+    Platform: {
+      /** @description `x86_64` or `aarch64`. */
+      arch: string;
+      /** @description The agent's OS. */
+      os: components['schemas']['Os'];
+      /** @description True when the machine runs Windows and the agent goes inside WSL2. */
+      wsl: boolean;
     };
     /** @description A pool. */
     PoolView: {
@@ -5787,6 +6429,11 @@ export interface components {
       /** @description Login name (SSH). */
       user?: string | null;
     };
+    /**
+     * @description The transports, as stored and shown.
+     * @enum {string}
+     */
+    TransportKind: 'direct' | 'ssh' | 'tailscale' | 'cloudflare_tunnel';
     /** @description An upload and its progress. */
     Upload: {
       /** @description The finished file's key (completed uploads only). */
@@ -7722,6 +8369,426 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineList'];
+        };
+      };
+    };
+  };
+  machines_attempts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineAttemptList'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_get_doctor: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineDoctorState'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_run_doctor: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineDoctorView'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The doctor couldn't run there (MRL-ENV-332) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_update_agent: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineInstallView'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No SSH link (MRL-STATE-331), or an install is running (MRL-STATE-330) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_connection_test: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachinesConnectionTest'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ConnectionReport'];
+        };
+      };
+      /** @description The endpoint can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_install_command: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachineInstallCommandRequest'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineInstallCommand'];
+        };
+      };
+      /** @description No such pool */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A value can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_start_install: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachineInstallRequest'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineInstallView'];
+        };
+      };
+      /** @description No such pool */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description An install for this machine is running (MRL-STATE-330) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A value can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_get_install: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Install id */
+        install: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineInstallView'];
+        };
+      };
+      /** @description No such install (MRL-RES-330) */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_ssh_check: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachinesSshCheck'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachinesSshCheckResult'];
+        };
+      };
+      /** @description The host or user can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_ssh_hosts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachinesSshHost'][];
+        };
+      };
+    };
+  };
+  machines_trust_host_key: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachinesTrustHostKey'];
+      };
+    };
+    responses: {
+      /** @description Saved; the app trusts this key for this host. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The host now shows another key, or the values can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_transport_advice: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachinesTransportAnswers'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachinesTransportAdvice'];
         };
       };
     };

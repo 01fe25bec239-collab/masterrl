@@ -7,7 +7,8 @@
 //!   and fails if the file changes during the upload.
 //! - Ticket headers are sent exactly as given; the ticket's size limit and expiry are checked
 //!   on this side too. Relative ticket URLs (the server-proxied endpoint) use
-//!   `transfer.server_url`.
+//!   `transfer.server_url`, read again from the settings file before every try
+//!   ([`crate::config::live`]), as is the Solo launch secret file.
 //! - One node-wide speed limit (`transfer.bandwidth_bytes_per_sec`) is shared by every
 //!   transfer of a client.
 
@@ -62,8 +63,12 @@ impl Throttle {
 #[derive(Debug, Clone)]
 pub struct TransferClient {
     http: reqwest::Client,
-    server_url: Option<String>,
-    launch_secret: Option<Arc<LaunchSecret>>,
+    /// Sends requests that carry the launch secret: it never follows a redirect.
+    private: reqwest::Client,
+    /// `server_url` and the launch secret file, re-read from the settings file before each
+    /// request (the desktop app changes both at every launch).
+    live: Arc<crate::config::live::LiveSettings>,
+    launch_secret: Arc<LaunchSecret>,
     retries: u32,
     throttle: Option<Arc<Throttle>>,
 }
@@ -82,24 +87,51 @@ fn retryable(status: u16) -> bool {
 }
 
 /// The Solo launch secret. The desktop app writes a new one at every launch, so each request
-/// reads the file again (keeping the last good value if it can't).
-#[derive(Debug)]
+/// reads the file again (keeping the last good value of the same file if it can't).
+#[derive(Debug, Default)]
 struct LaunchSecret {
-    file: PathBuf,
-    last: std::sync::Mutex<reqwest::header::HeaderValue>,
+    last: std::sync::Mutex<Option<(PathBuf, reqwest::header::HeaderValue)>>,
 }
 
 impl LaunchSecret {
-    fn current(&self) -> reqwest::header::HeaderValue {
+    fn current(&self, file: &Path) -> Result<reqwest::header::HeaderValue> {
         let mut last = self
             .last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Ok(now) = read_launch_secret(&self.file) {
-            *last = now;
+        match read_launch_secret(file) {
+            Ok(now) => {
+                *last = Some((file.to_path_buf(), now.clone()));
+                Ok(now)
+            }
+            Err(e) => match &*last {
+                Some((f, v)) if f == file => Ok(v.clone()),
+                _ => Err(e),
+            },
         }
-        last.clone()
     }
+}
+
+/// Checks a base URL the launch secret may be sent to: plain HTTP(S), no credentials, query or
+/// fragment.
+fn solo_base(url: Option<&str>, secret_file: &Path) -> Result<()> {
+    let invalid = |reason: &str| AgentError::Config {
+        path: secret_file.to_path_buf(),
+        reason: reason.to_owned(),
+    };
+    let server = url
+        .and_then(|u| reqwest::Url::parse(u).ok())
+        .ok_or_else(|| invalid("configure transfer.server_url for the Solo launch secret"))?;
+    if !matches!(server.scheme(), "http" | "https")
+        || server.host_str().is_none()
+        || server.query().is_some()
+        || server.fragment().is_some()
+        || !server.username().is_empty()
+        || server.password().is_some()
+    {
+        return Err(invalid("configure an HTTP or HTTPS Solo transfer base URL"));
+    }
+    Ok(())
 }
 
 fn read_launch_secret(path: &Path) -> Result<reqwest::header::HeaderValue> {
@@ -119,54 +151,40 @@ fn read_launch_secret(path: &Path) -> Result<reqwest::header::HeaderValue> {
 }
 
 impl TransferClient {
-    /// A client with these settings.
+    /// A client with these settings. With `config.settings_file` set, `server_url` and
+    /// `server_launch_secret_file` are read from that file again before each request.
     pub fn new(config: &TransferConfig) -> Result<Self> {
-        let launch_secret = config
-            .server_launch_secret_file
-            .as_ref()
-            .map(|path| {
-                let invalid = |reason: &str| AgentError::Config {
-                    path: path.clone(),
-                    reason: reason.to_owned(),
-                };
-                let value = read_launch_secret(path)?;
-                let server = config
-                    .server_url
-                    .as_deref()
-                    .and_then(|url| reqwest::Url::parse(url).ok())
-                    .ok_or_else(|| {
-                        invalid("configure transfer.server_url for the Solo launch secret")
-                    })?;
-                if !matches!(server.scheme(), "http" | "https")
-                    || server.host_str().is_none()
-                    || server.query().is_some()
-                    || server.fragment().is_some()
-                    || !server.username().is_empty()
-                    || server.password().is_some()
-                {
-                    return Err(invalid("configure an HTTP or HTTPS Solo transfer base URL"));
-                }
-                Ok(Arc::new(LaunchSecret {
-                    file: path.clone(),
-                    last: std::sync::Mutex::new(value),
-                }))
-            })
-            .transpose()?;
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(config.connect_timeout_secs.max(1)))
-            .read_timeout(Duration::from_secs(60));
-        if launch_secret.is_some() {
-            // The private header must never follow redirects to another handler or host.
-            builder = builder.redirect(reqwest::redirect::Policy::none());
+        // The values at start must work, as before; later changes are checked per request.
+        if let Some(path) = &config.server_launch_secret_file {
+            read_launch_secret(path)?;
+            solo_base(config.server_url.as_deref(), path)?;
         }
-        let http = builder.build().map_err(|e| AgentError::Config {
-            path: PathBuf::from("<transfer settings>"),
-            reason: format!("the HTTP client could not start ({e})"),
-        })?;
-        Ok(Self {
-            http,
+        let initial = crate::config::live::LinkSettings {
             server_url: config.server_url.clone(),
-            launch_secret,
+            server_launch_secret_file: config.server_launch_secret_file.clone(),
+            gateway_server: None,
+            gateway_transport: crate::transports::TransportKind::default(),
+        };
+        let builder = || {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(config.connect_timeout_secs.max(1)))
+                .read_timeout(Duration::from_secs(60))
+        };
+        let built = |b: reqwest::ClientBuilder| {
+            b.build().map_err(|e| AgentError::Config {
+                path: PathBuf::from("<transfer settings>"),
+                reason: format!("the HTTP client could not start ({e})"),
+            })
+        };
+        Ok(Self {
+            http: built(builder())?,
+            // The private header must never follow redirects to another handler or host.
+            private: built(builder().redirect(reqwest::redirect::Policy::none()))?,
+            live: Arc::new(crate::config::live::LiveSettings::new(
+                config.settings_file.clone(),
+                initial,
+            )),
+            launch_secret: Arc::new(LaunchSecret::default()),
             retries: config.retries,
             throttle: config.bandwidth_bytes_per_sec.map(|rate| {
                 Arc::new(Throttle {
@@ -181,7 +199,8 @@ impl TransferClient {
         if t.url.starts_with("http://") || t.url.starts_with("https://") {
             return Ok(t.url.clone());
         }
-        let base = self
+        let now = self.live.current();
+        let base = now
             .server_url
             .as_deref()
             .ok_or_else(|| AgentError::Transfer {
@@ -189,6 +208,9 @@ impl TransferClient {
                 reason: "the ticket points at the server, but transfer.server_url is not set"
                     .into(),
             })?;
+        if let Some(file) = &now.server_launch_secret_file {
+            solo_base(Some(base), file)?;
+        }
         Ok(format!("{}{}", base.trim_end_matches('/'), t.url))
     }
 
@@ -206,24 +228,40 @@ impl TransferClient {
         Ok(())
     }
 
-    fn request(
-        &self,
-        method: reqwest::Method,
-        url: &str,
-        t: &TransferTicket,
-    ) -> reqwest::RequestBuilder {
-        let mut req = self.http.request(method, url);
-        for (k, v) in &t.headers {
-            req = req.header(k, v);
-        }
+    /// The launch secret this ticket's request carries: only a core-proxied ticket while a
+    /// Solo secret file is configured. Fails when that file can't be read (and no earlier value
+    /// of the same file is known).
+    fn secret_for(&self, t: &TransferTicket) -> Result<Option<reqwest::header::HeaderValue>> {
         let proxied = t.url.strip_prefix("/api/v1/transfer/").filter(|token| {
             !token.is_empty()
                 && token
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         });
-        if let (Some(secret), Some(_)) = (&self.launch_secret, proxied) {
-            req = req.header("x-mrl-launch-secret", secret.current());
+        match (self.live.current().server_launch_secret_file, proxied) {
+            (Some(file), Some(_)) => self.launch_secret.current(&file).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// Builds the ticket's request. Callers check [`Self::secret_for`] first, so a secret
+    /// that can't be read fails the try instead of going out without it.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        t: &TransferTicket,
+    ) -> reqwest::RequestBuilder {
+        let secret = self.secret_for(t).ok().flatten();
+        let mut req = match &secret {
+            Some(_) => self.private.request(method, url),
+            None => self.http.request(method, url),
+        };
+        for (k, v) in &t.headers {
+            req = req.header(k, v);
+        }
+        if let Some(secret) = secret {
+            req = req.header("x-mrl-launch-secret", secret);
         }
         req
     }
@@ -242,7 +280,8 @@ impl TransferClient {
         dest: &Path,
         expected_sha256: Option<&str>,
     ) -> Result<TransferReport> {
-        let url = self.url(ticket)?;
+        // Checked up front; each try builds the URL again, so a retry follows a core that moved.
+        self.url(ticket)?;
         let mut part = dest.as_os_str().to_owned();
         part.push(".part");
         let part = PathBuf::from(part);
@@ -251,6 +290,7 @@ impl TransferClient {
         loop {
             Self::check(ticket, TicketMethod::Get)?;
             attempts += 1;
+            let url = self.url(ticket)?;
             match self.download_once(ticket, &url, &part).await? {
                 Step::Done => break,
                 Step::Retry(reason) if attempts > self.retries => {
@@ -291,6 +331,7 @@ impl TransferClient {
         if offset > t.max_size {
             offset = 0;
         }
+        self.secret_for(t)?;
         let mut req = self.request(reqwest::Method::GET, url, t);
         if offset > 0 {
             req = req.header("range", format!("bytes={offset}-"));
@@ -374,7 +415,7 @@ impl TransferClient {
     /// Uploads `src` with the ticket. Fails with [`StorageError::SourceChanged`] if the file
     /// changes while it is sent.
     pub async fn upload(&self, ticket: &TransferTicket, src: &Path) -> Result<TransferReport> {
-        let url = self.url(ticket)?;
+        self.url(ticket)?;
         let stamp = |m: std::fs::Metadata| (m.len(), m.modified().ok());
         let before = stamp(
             tokio::fs::metadata(src)
@@ -387,6 +428,7 @@ impl TransferClient {
         loop {
             Self::check(ticket, TicketMethod::Put)?;
             attempts += 1;
+            let url = self.url(ticket)?;
             match self.upload_once(ticket, &url, src, bytes, &sha256).await? {
                 Step::Done => break,
                 Step::Retry(reason) if attempts > self.retries => {
@@ -435,6 +477,7 @@ impl TransferClient {
                 chunk
             }
         });
+        self.secret_for(t)?;
         let resp = self
             .request(reqwest::Method::PUT, url, t)
             .header("content-length", len)
@@ -479,3 +522,83 @@ fn check_len(t: &TransferTicket, n: u64) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// The agent following a rewritten settings file (`[transfer] server_url` and the launch
+/// secret file) without a restart.
+#[cfg(test)]
+mod reload_tests {
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+
+    use super::*;
+
+    fn ticket() -> TransferTicket {
+        TransferTicket {
+            method: TicketMethod::Get,
+            key: "orgs/o1/runs/r/obj".into(),
+            max_size: 100,
+            expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(600),
+            url: "/api/v1/transfer/v1.fixture".to_owned(),
+            presigned: true,
+            headers: Default::default(),
+        }
+    }
+
+    async fn serve(name: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/api/v1/transfer/{token}",
+            get(move |headers: HeaderMap| async move {
+                let secret = headers
+                    .get("x-mrl-launch-secret")
+                    .map(|v| v.to_str().unwrap().to_owned())
+                    .unwrap_or_default();
+                format!("{name}:{secret}")
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    }
+
+    /// The desktop app moves the core's HTTP port and launch secret at every launch and
+    /// rewrites the agent's settings file; a running agent's next request follows it.
+    #[tokio::test]
+    async fn a_rewritten_settings_file_moves_the_next_request() {
+        let (first, second) = (serve("first").await, serve("second").await);
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("agent.toml");
+        let secret = dir.path().join("launch-secret");
+        let write = |base: &str, value: &str| {
+            std::fs::write(&secret, format!("{value}\n")).unwrap();
+            let text = format!(
+                "state_dir = {:?}\n[transfer]\nserver_url = {base:?}\nserver_launch_secret_file = {:?}\n",
+                dir.path().join("state").to_string_lossy(),
+                secret.to_string_lossy()
+            );
+            let tmp = settings.with_extension("tmp");
+            std::fs::write(&tmp, text).unwrap();
+            std::fs::rename(&tmp, &settings).unwrap();
+        };
+        write(&first, "one");
+        let (cfg, _) = crate::config::AgentConfig::load(Some(&settings)).unwrap();
+        let client = TransferClient::new(&cfg.transfer).unwrap();
+        let t = ticket();
+        let dest = dir.path().join("a.txt");
+        client.download(&t, &dest, None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "first:one");
+
+        write(&second, "two");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let dest = dir.path().join("b.txt");
+        client.download(&t, &dest, None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "second:two");
+
+        // A broken rewrite keeps the last good address.
+        std::fs::write(&settings, "[transfer\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let dest = dir.path().join("c.txt");
+        client.download(&t, &dest, None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "second:two");
+    }
+}

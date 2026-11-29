@@ -2941,6 +2941,43 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-ENV-330",
+      "title": "The agent can't run on this machine's system.",
+      "why": "The agent runs on Linux and macOS with 64-bit processors, and on Windows inside WSL2. This machine has another system, or Windows without WSL2.",
+      "what_to_do": {
+        "steps": [
+          "Use a machine with Linux, macOS, or Windows with WSL2."
+        ],
+        "windows": [
+          "Open PowerShell as administrator and run `wsl --install`.",
+          "Restart the computer, then run the install again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-ENV-331",
+      "title": "This computer doesn't have the agent program for that machine.",
+      "why": "The app copies its own agent program to the machine. It has no copy built for that machine's system and processor.",
+      "what_to_do": {
+        "steps": [
+          "Get the `mrl-agent` build named in Details, for example from the release page.",
+          "Put it in the folder set as `machines.agent_builds` in the core's settings.",
+          "Run the install again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-ENV-332",
+      "title": "The app couldn't run the Environment Doctor on this machine.",
+      "why": "The app runs the doctor itself only over `ssh` or on this computer. That link failed, or the machine uses another transport.",
+      "what_to_do": {
+        "steps": [
+          "Run `mrl-agent doctor` in a terminal on that machine to see its report there.",
+          "For a machine the app reaches with `ssh`, run the connection test and fix the step it names."
+        ]
+      }
+    },
+    {
       "code": "MRL-IDEM-001",
       "title": "This request is already running.",
       "why": "A request with the same request key started earlier and has not finished.",
@@ -3312,6 +3349,40 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-LINK-330",
+      "title": "The machine refused the app's sign-in.",
+      "why": "The machine didn't accept any `ssh` key this computer offered, or the password was wrong. The app signs in with your own keys and never stores a password.",
+      "what_to_do": {
+        "steps": [
+          "Check the user name. It is the name you use with `ssh user@host`.",
+          "Add your public key to the machine with `ssh-copy-id user@host`, then try again.",
+          "Or type the password once. The app then adds your `ssh` key on the machine for later."
+        ],
+        "windows": [
+          "On a Windows machine, put your public key in `C:\\Users\\<you>\\.ssh\\authorized_keys`.",
+          "For an administrator account, use `C:\\ProgramData\\ssh\\administrators_authorized_keys` instead."
+        ]
+      }
+    },
+    {
+      "code": "MRL-LINK-331",
+      "title": "The Link Doctor couldn't measure the link between these machines.",
+      "why": "One machine could not reach the other on the test port within the time limit. Often a firewall or a sleeping machine stops it.",
+      "what_to_do": {
+        "steps": [
+          "Check that both machines are online in Machines.",
+          "Allow the port shown in Details on both machines' firewalls.",
+          "Run the Link Doctor again."
+        ],
+        "windows": [
+          "Turn on WSL2 mirrored networking, so other machines can reach the agent inside WSL2."
+        ],
+        "linux": [
+          "If you use the ufw firewall, run `sudo ufw allow PORT/tcp` with the port from Details."
+        ]
+      }
+    },
+    {
       "code": "MRL-MODEL-001",
       "title": "The app did not load this model's files, to keep your computer safe.",
       "why": "The weights use the pickle format, which can run hidden code. The app allows only safetensors files.",
@@ -3627,6 +3698,29 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-NODE-330",
+      "title": "A step of the agent install failed on the machine.",
+      "why": "A command on the machine stopped with an error. Details show the step and the machine's last message.",
+      "what_to_do": {
+        "steps": [
+          "Read the last message in Details and fix what it names, like free disk space.",
+          "Run the install again. It picks up where it stopped and skips finished steps."
+        ]
+      }
+    },
+    {
+      "code": "MRL-NODE-331",
+      "title": "The agent was installed but didn't come online.",
+      "why": "The agent runs on the machine, but this computer didn't hear from it in time. The link between them may be blocked.",
+      "what_to_do": {
+        "steps": [
+          "Run the connection test for this machine and fix the step it names.",
+          "Check that the machine is awake and connected to the network.",
+          "Run the install again."
+        ]
+      }
+    },
+    {
       "code": "MRL-PERM-001",
       "title": "Your role doesn't allow this action.",
       "why": "Each project role can do a set list of things. This action needs a different role.",
@@ -3805,6 +3899,16 @@ export const catalog = deepFreeze({
         "steps": [
           "Refresh the list of backups.",
           "Pick one of the backups shown, then try again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RES-330",
+      "title": "There is no install with this id.",
+      "why": "The id is wrong, or the install belongs to a pool you can't see.",
+      "what_to_do": {
+        "steps": [
+          "Open Machines and start the install again from there."
         ]
       }
     },
@@ -4141,6 +4245,27 @@ export const catalog = deepFreeze({
         "steps": [
           "Open the MasterRL desktop app on your computer to change these.",
           "Ask whoever runs the team server about its backups and updates."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-330",
+      "title": "An install for this machine is already running.",
+      "why": "The app installs on one machine one at a time, so two installs don't change the same files.",
+      "what_to_do": {
+        "steps": [
+          "Wait until the running install finishes, then try again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-331",
+      "title": "The app can't update the agent on this machine itself.",
+      "why": "The app reaches this machine without `ssh`, so it can't copy a new agent there.",
+      "what_to_do": {
+        "steps": [
+          "Copy the new `mrl-agent` program to the machine.",
+          "Run the install command on the machine again. It keeps the machine's identity."
         ]
       }
     },
