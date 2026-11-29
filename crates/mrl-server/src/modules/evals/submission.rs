@@ -248,13 +248,15 @@ impl SubmissionResolver for EvalSuites {
                 .map_err(seam)?;
                 match ready.as_deref() {
                     Some("READY") => {}
-                    Some(state) => return Err(invalid(vec![coded(
-                        "/base_model_version_id",
-                        codes::SUBJECT_UNUSABLE,
-                        format!(
+                    Some(state) => {
+                        return Err(invalid(vec![coded(
+                            "/base_model_version_id",
+                            codes::SUBJECT_UNUSABLE,
+                            format!(
                             "This model version is {state}; only READY versions can be evaluated."
                         ),
-                    )])),
+                        )]))
+                    }
                     None => {
                         return Err(invalid(vec![field(
                             "/base_model_version_id",
