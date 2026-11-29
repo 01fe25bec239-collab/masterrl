@@ -422,7 +422,10 @@ def test_in_the_jail_a_scoring_script_scores_every_item(tmp: Path) -> None:
 
 
 HOSTILE = """
-import os, socket, subprocess
+import glob, os, socket
+
+SECRET = {secret!r}
+OUTSIDE = {outside!r}
 
 def score(prediction, reference, item):
     findings = []
@@ -431,14 +434,24 @@ def score(prediction, reference, item):
         findings.append("network")
     except OSError:
         pass
-    for path in ("/proc/1/environ", os.path.expanduser("~/.ssh/id_rsa")):
+    # The test's own environment holds SECRET: it must not show up anywhere in here, not
+    # in this process and not in any process this one can see.
+    if SECRET in "".join(os.environ.values()):
+        findings.append("environment")
+    for path in glob.glob("/proc/*/environ"):
+        try:
+            if SECRET.encode() in open(path, "rb").read():
+                findings.append(path)
+        except OSError:
+            pass
+    for path in (OUTSIDE + "/canary.txt", os.path.expanduser("~/.ssh/id_rsa")):
         try:
             open(path).read()
-            findings.append(path)
+            findings.append("read " + path)
         except OSError:
             pass
     try:
-        open("/escaped-canary", "w").write("x")
+        open(OUTSIDE + "/written.txt", "w").write("x")
         findings.append("write")
     except OSError:
         pass
@@ -450,9 +463,16 @@ def score(prediction, reference, item):
 
 @needs_jail
 @pytest.mark.usefixtures("as_the_agent_starts_it")
-def test_in_the_jail_a_hostile_script_reaches_nothing(tmp: Path) -> None:
-    report, rows = script_run(tmp, HOSTILE)
-    assert not Path("/escaped-canary").exists()
+def test_in_the_jail_a_hostile_script_reaches_nothing(
+    tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "canary-" + os.urandom(8).hex()
+    monkeypatch.setenv("MRL_CREDENTIAL_EVAL_CANARY", secret)
+    outside = tmp / "outside"
+    outside.mkdir()
+    (outside / "canary.txt").write_text(secret, encoding="utf-8")
+    report, rows = script_run(tmp, HOSTILE.format(secret=secret, outside=str(outside)))
+    assert not (outside / "written.txt").exists()
     # Either every attempt failed inside the jail (each item scores 0.5), or the sandbox
     # stopped the service; nothing the script tried got out.
     if report["passed"]:
@@ -460,7 +480,8 @@ def test_in_the_jail_a_hostile_script_reaches_nothing(tmp: Path) -> None:
     else:
         assert report["code"] in ("MRL-RWD-293", "MRL-RWD-298", SCORING_FAILED), report
         assert all(r["value"] is None for r in rows)
-    assert "escaped" not in json.dumps(report)
+    assert "escaped" not in json.dumps(report), report
+    assert secret not in json.dumps(report) + json.dumps(rows)
 
 
 @needs_jail
