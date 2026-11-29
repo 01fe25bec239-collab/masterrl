@@ -2416,6 +2416,8 @@ export interface components {
       epoch: number;
       /** @description Failure class of an error exit. */
       failure_class?: string | null;
+      /** @description The worker's own failure sub-code as it reported it (like `OOM_GPU`), if any. */
+      failure_sub_code?: string | null;
       /** @description `att_…`. */
       id: string;
       /** @description `job_…`. */
@@ -4821,6 +4823,8 @@ export interface components {
         epoch: number;
         /** @description Failure class of an error exit. */
         failure_class?: string | null;
+        /** @description The worker's own failure sub-code as it reported it (like `OOM_GPU`), if any. */
+        failure_sub_code?: string | null;
         /** @description `att_…`. */
         id: string;
         /** @description `job_…`. */
