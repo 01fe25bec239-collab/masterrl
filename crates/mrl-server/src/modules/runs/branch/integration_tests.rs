@@ -532,23 +532,28 @@ async fn other_orgs_get_404_and_readers_without_runs_submit_get_403() {
 async fn replay_checks_current_project_access_for_both_actions() {
     let w = world().await;
     w.set_state("FAILED").await;
-    let actions = [format!("{}:branch", w.run), format!("{}:resume", w.run)];
-    for action in &actions {
-        let first = w.post(&w.owner, action, None, Some(action)).await;
-        assert_eq!(first.status, 200, "{}", first.text());
+    let paths = [
+        format!("{}:branch", w.run),
+        format!("{}:resume", w.run),
+        format!("{}%3Abranch", w.run),
+        format!("{}%3Aresume", w.run),
+    ];
+    for path in &paths {
+        let first = w.post(&w.owner, path, None, Some(path)).await;
+        assert_eq!(first.status, 200, "{path}: {}", first.text());
     }
     w.core
         .db
         .seed("UPDATE role_bindings SET role = 'viewer' WHERE role = 'owner'")
         .await;
-    for action in &actions {
-        let revoked = w.post(&w.owner, action, None, Some(action)).await;
-        assert_eq!(revoked.status, 403, "{}", revoked.text());
+    for path in &paths {
+        let revoked = w.post(&w.owner, path, None, Some(path)).await;
+        assert_eq!(revoked.status, 403, "{path}: {}", revoked.text());
     }
     w.core.db.seed("DELETE FROM role_bindings").await;
-    for action in &actions {
-        let hidden = w.post(&w.owner, action, None, Some(action)).await;
-        assert_eq!(hidden.status, 404, "{}", hidden.text());
+    for path in &paths {
+        let hidden = w.post(&w.owner, path, None, Some(path)).await;
+        assert_eq!(hidden.status, 404, "{path}: {}", hidden.text());
     }
     w.core.stop().await;
 }
