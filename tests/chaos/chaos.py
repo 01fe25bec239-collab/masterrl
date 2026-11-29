@@ -32,7 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e" / "m1"))
 from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]  (on sys.path above)
-from stack import Stack, StackError, fresh_work, log  # pyright: ignore[reportMissingImports]  (on sys.path above)
+from stack import Stack, StackError, db_id, fresh_work, log  # pyright: ignore[reportMissingImports]  (on sys.path above)
 
 STEPS = 150
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "REJECTED"}
@@ -70,9 +70,9 @@ class Chaos:
             f"run {run} to finish",
         )
 
-    def recover(self, run: str, allow_resume: bool) -> dict:
+    def recover(self, run: str, allow_resume: bool, timeout: float = 1200) -> dict:
         """The run's outcome: COMPLETED by itself, or (when allowed) after `:resume`."""
-        end = self.settle(run)
+        end = self.settle(run, timeout)
         facts = {
             "ended": end["state"],
             "failure_class": end.get("failure_class"),
@@ -154,7 +154,16 @@ class Chaos:
         self.stack.agent.wait()
         time.sleep(3)
         self.stack.start_agent()
-        return self.recover(run, allow_resume=False)
+        try:
+            return self.recover(run, allow_resume=False, timeout=300)
+        except StackError as error:
+            decisions = self.stack.sql(
+                "SELECT c.seq, c.result FROM agent_commands c "
+                "JOIN job_attempts a ON a.id = c.attempt_id JOIN jobs j ON j.id = a.job_id "
+                "WHERE j.run_id = :'run' AND c.kind = 'CheckpointDecision' AND c.state = 'FAILED'",
+                run=db_id(run),
+            )
+            raise StackError(f"{error}. Failed checkpoint decisions: {decisions}") from error
 
     def core_kill(self) -> dict:
         run = self.submit("core-kill")
