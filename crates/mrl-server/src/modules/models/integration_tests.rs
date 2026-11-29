@@ -375,10 +375,21 @@ impl Env {
         mv: Uuid,
         edit: impl FnOnce(&mut JobRow),
     ) -> Result<LaunchPlan, LaunchError> {
+        self.launch_on("trl", org, mv, edit).await
+    }
+
+    /// [`Env::launch_as`] on the engine `engine`.
+    async fn launch_on(
+        &self,
+        engine: &str,
+        org: Uuid,
+        mv: Uuid,
+        edit: impl FnOnce(&mut JobRow),
+    ) -> Result<LaunchPlan, LaunchError> {
         let (mut job, attempt) = self.run_job(org).await;
         edit(&mut job);
         let mut plan = LaunchPlan::default();
-        plan.launch.engine_name = "trl".to_owned();
+        plan.launch.engine_name = engine.to_owned();
         plan.launch.job_spec_json =
             json!({"base_model_version_id": ModelVersionId::from_uuid(mv).to_string()}).to_string();
         let placement = Placement {
@@ -1260,6 +1271,16 @@ async fn promote_merge_and_export_round_trip() {
         .inputs
         .iter()
         .any(|f| f.local_path == "model_adapter/model.safetensors"));
+    // lm-eval stages the adapter on its base too; other engines are refused.
+    let eval = env
+        .launch_on("lmeval", Uuid::nil(), adapter, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(eval.inputs.len(), plan.inputs.len());
+    assert!(env
+        .launch_on("other", Uuid::nil(), adapter, |_| {})
+        .await
+        .is_err());
     let spec: Value = serde_json::from_str(&plan.launch.job_spec_json).unwrap();
     assert_eq!(
         spec["base_model_sha256"],
