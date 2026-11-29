@@ -1,0 +1,372 @@
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""M1 chaos suite on real binaries (TRL SFT LoRA on CPU, tiny-llama), one stack with a
+private SeaweedFS. Each case breaks something mid-run, the run must recover (by itself, or
+through `:resume` where the platform hands the decision to the user), and `just invariants`
+must be clean afterwards. Failed attempts are checked for what the user is told (`ux`).
+
+    uv run --script tests/chaos/chaos.py [--case NAME ...] [--keep]
+
+Cases: worker_kill, agent_kill, core_kill, reboot, link_drop, corrupt_checkpoint,
+storage_pause, cancel_during_upload. A forced GPU OOM needs the 4 GB laptop (tests/gpu/m1).
+Writes `target/m1/chaos-<time>/summary.json`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e" / "m1"))
+from e2e1 import Run, submission
+from stack import ROOT, Stack, StackError, fresh_work, log
+
+STEPS = 150
+TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "REJECTED"}
+CATALOG = {
+    e["code"]: e
+    for e in json.loads((ROOT / "guidance" / "build" / "catalog.json").read_text())["errors"]
+}
+
+
+class Chaos:
+    def __init__(self, stack: Stack, run: Run, prj: str, mv: str, dsv: str):
+        self.stack, self.run, self.prj, self.mv, self.dsv = stack, run, prj, mv, dsv
+
+    # ---- helpers ---------------------------------------------------------------------
+    def submit(self, name: str) -> str:
+        sub = submission(self.mv, self.dsv)
+        sub["name"] = f"chaos-{name}"
+        sub["config"]["engine"]["max_steps"] = STEPS
+        # As the wizard does: the check records the estimate `/resources` compares against.
+        checked = self.stack.api("POST", f"/projects/{self.prj}/runs:validate", sub)
+        if not checked["ok"]:
+            raise StackError(f"{name}: validate found errors: {checked['issues']}")
+        run = self.stack.api("POST", f"/projects/{self.prj}/runs", sub, key=str(uuid.uuid4()))
+        if run["state"] != "QUEUED":
+            raise StackError(f"{name}: submit answered {run['state']}: {run.get('state_reason')}")
+        return run["id"]
+
+    def committed(self, run: str, at_least: int = 1) -> list[dict]:
+        def enough():
+            c = [c for c in self.run.checkpoints(run) if c["state"] == "COMMITTED"]
+            return c if len(c) >= at_least else None
+
+        return self.stack.wait(enough, 900, f"{at_least} COMMITTED checkpoint(s) of {run}")
+
+    def settle(self, run: str, seconds: float = 1200) -> dict:
+        return self.stack.wait(
+            lambda: (r := self.stack.run_state(run))["state"] in TERMINAL and r,
+            seconds,
+            f"run {run} to finish",
+        )
+
+    def recover(self, run: str, allow_resume: bool) -> dict:
+        """The run's outcome: COMPLETED by itself, or (when allowed) after `:resume`."""
+        end = self.settle(run)
+        facts = {
+            "ended": end["state"],
+            "failure_class": end.get("failure_class"),
+            "ux": self.ux(run),
+        }
+        if end["state"] != "COMPLETED":
+            if not allow_resume:
+                raise StackError(f"{run} ended {end['state']}: {end.get('state_reason')}")
+            child = self.stack.api("POST", f"/runs/{run}:resume", key=str(uuid.uuid4()))["id"]
+            end = self.settle(child)
+            if end["state"] != "COMPLETED":
+                raise StackError(f"resumed {child} ended {end['state']}: {end.get('state_reason')}")
+            facts["resumed_as"] = child
+        facts["attempts"] = [
+            (a["attempt_no"], a["state"], a.get("failure_class"))
+            for a in self.stack.api("GET", f"/runs/{run}/attempts")["items"]
+        ]
+        return facts
+
+    def ux(self, run: str) -> list[dict]:
+        """What the API tells the user about each failed attempt of `run`: the failure class
+        and sub-code, the reason (timeline) with its guidance entry (what happened, why, what
+        to do), and estimate vs actual (`/resources`). `missing` names what isn't there."""
+        s = self.stack
+        timeline = s.api("GET", f"/runs/{run}/timeline?limit=200")["items"]
+        reasons = [
+            (e["payload"].get("epoch"), e["payload"].get("reason") or {})
+            for e in timeline
+            if e["type"] in ("job.retry_scheduled", "job.failed")
+        ]
+        res = s.api("GET", f"/runs/{run}/resources")
+        out = []
+        for a in s.api("GET", f"/runs/{run}/attempts")["items"]:
+            if not a.get("failure_class"):
+                continue
+            reason = next((r for epoch, r in reasons if epoch == a["epoch"]), {})
+            code = reason.get("code") or a["failure_class"]
+            entry = CATALOG.get(code) or CATALOG.get(code.split("/")[0])
+            seen = {
+                "attempt": a["attempt_no"],
+                "failure_class": a["failure_class"],
+                "sub_code": a["failure_class"].split("/", 1)[1]
+                if "/" in a["failure_class"]
+                else None,
+                "reason": code,
+                "message": reason.get("message"),
+                "guidance": entry["title"]
+                if entry and entry.get("why") and entry.get("what_to_do")
+                else None,
+                "estimate": (res.get("estimate") or {}).get("verdict"),
+                "actual_peaks": len(res.get("actual") or []),
+            }
+            seen["missing"] = [k for k, v in seen.items() if v in (None, 0)]
+            out.append(seen)
+        return out
+
+    def worker_pids(self) -> list[int]:
+        r = subprocess.run(
+            ["pgrep", "-f", "mrl-worker"], check=False, capture_output=True, text=True
+        )
+        return [int(p) for p in r.stdout.split()]
+
+    def kill_workers(self) -> int:
+        pids = self.worker_pids()
+        for p in pids:
+            os.kill(p, signal.SIGKILL)
+        return len(pids)
+
+    # ---- cases -----------------------------------------------------------------------
+    def worker_kill(self) -> dict:
+        run = self.submit("worker-kill")
+        self.committed(run)
+        killed = self.kill_workers()
+        return {"killed_workers": killed, **self.recover(run, allow_resume=True)}
+
+    def agent_kill(self) -> dict:
+        run = self.submit("agent-kill")
+        self.committed(run)
+        os.kill(self.stack.agent.pid, signal.SIGKILL)  # the agent only; its workers keep going
+        self.stack.agent.wait()
+        time.sleep(3)
+        self.stack.start_agent()
+        return self.recover(run, allow_resume=False)
+
+    def core_kill(self) -> dict:
+        run = self.submit("core-kill")
+        self.committed(run)
+        self.stack.stop_core(kill=True)
+        time.sleep(3)
+        self.stack.start_core()
+        return self.recover(run, allow_resume=False)
+
+    def reboot(self) -> dict:
+        """The agent service stops with everything it started, then starts again."""
+        run = self.submit("reboot")
+        self.committed(run)
+        self.stack.stop_agent()
+        self.kill_workers()
+        time.sleep(5)
+        self.stack.start_agent()
+        return self.recover(run, allow_resume=True)
+
+    def link_drop(self) -> dict:
+        run = self.submit("link-drop")
+        self.committed(run)
+        self.stack.grpc_link.drop(20)
+        return self.recover(run, allow_resume=False)
+
+    def corrupt_checkpoint(self) -> dict:
+        """Bytes of the latest COMMITTED checkpoint change in storage: a full check marks it
+        CORRUPT, the run falls back to the one before, and resume starts there."""
+        run = self.submit("corrupt")
+        two = self.committed(run, 2)
+        self.stack.api("POST", f"/runs/{run}:cancel")
+        self.settle(run)
+        latest = self.stack.run_state(run)["latest_committed_checkpoint_id"]
+        key = self.object_key(latest)
+        s3_put(self.stack.storage_port, "masterrl-dev", key, b"not the checkpoint any more")
+        checked = self.stack.api("POST", f"/checkpoints/{latest}:verify")
+        if checked["state"] != "CORRUPT":
+            raise StackError(f"the changed checkpoint is {checked['state']}")
+        fallback = self.stack.run_state(run)["latest_committed_checkpoint_id"]
+        if fallback in (None, latest):
+            raise StackError(f"the run's latest checkpoint is {fallback} after the corruption")
+        child = self.stack.api("POST", f"/runs/{run}:resume", key=str(uuid.uuid4()))
+        if child["parent_checkpoint_id"] != fallback:
+            raise StackError(f"resume started from {child['parent_checkpoint_id']}, not {fallback}")
+        end = self.settle(child["id"])
+        if end["state"] != "COMPLETED":
+            raise StackError(
+                f"resumed {child['id']} ended {end['state']}: {end.get('state_reason')}"
+            )
+        return {
+            "committed_before": len(two),
+            "corrupted": latest,
+            "corrupt_reason": checked.get("corrupt_reason"),
+            "resumed_from": fallback,
+            "resumed_as": child["id"],
+        }
+
+    def storage_pause(self) -> dict:
+        run = self.submit("storage-pause")
+        self.committed(run)
+        self.stack.pause_storage(30)
+        return self.recover(run, allow_resume=False)
+
+    def cancel_during_upload(self) -> dict:
+        """Cancel while a checkpoint is still being saved: it is never COMMITTED."""
+        run = self.submit("cancel-upload")
+        writing = self.stack.wait(
+            lambda: [
+                c
+                for c in self.run.checkpoints(run)
+                if c["state"] in ("WRITING", "UPLOADED", "VERIFYING")
+            ],
+            900,
+            "a checkpoint being saved",
+            every=0.1,
+        )
+        self.stack.api("POST", f"/runs/{run}:cancel")
+        end = self.settle(run, 300)
+        if end["state"] != "CANCELLED":
+            raise StackError(f"the cancelled run is {end['state']}")
+        caught = writing[0]["id"]
+        after = self.stack.api("GET", f"/checkpoints/{caught}")
+        # Nothing of this run is committed after its cancel was asked for.
+        late = self.sql(
+            "SELECT count(*) FROM checkpoints c JOIN runs r ON r.id = c.run_id "
+            "JOIN jobs j ON j.run_id = r.id JOIN outbox_events e ON e.aggregate_id = j.id "
+            "AND e.type = 'job.cancel_requested' "
+            "WHERE r.name = :'a' AND c.committed_at > e.created_at",
+            "chaos-cancel-upload",
+        )
+        if late != "0":
+            raise StackError(f"{late} checkpoint(s) were committed after the cancel")
+        return {
+            "caught": caught,
+            "caught_state_then": writing[0]["state"],
+            "caught_state_now": after["state"],
+        }
+
+    def sql(self, query: str, *args: str) -> str:
+        """One value from this stack's database (`args` bound as psql variables a, b, …)."""
+        binds = [arg for n, v in zip("abcdefg", args, strict=False) for arg in ("-v", f"{n}={v}")]
+        # psql binds :'a' only in scripts it reads, not in -c.
+        cmd = ["psql", self.stack.db_url, "-At", "-v", "ON_ERROR_STOP=1", *binds]
+        r = subprocess.run(cmd, input=query, check=True, capture_output=True, text=True)
+        return r.stdout.strip()
+
+    def object_key(self, ckpt: str) -> str:
+        """The stored object of one data file of checkpoint `ckpt`."""
+        info = self.stack.api("GET", f"/checkpoints/{ckpt}")
+        path = next(f["path"] for f in info["files"] if f["role"] != "manifest")
+        key = self.sql(
+            "SELECT object_key FROM checkpoint_files WHERE path = :'a' "
+            "AND object_key LIKE '%/checkpoints/' || :'b' || '/%' LIMIT 1",
+            path,
+            ckpt,
+        )
+        if not key:
+            raise StackError(f"no stored object for {ckpt}/{path}")
+        return key
+
+
+def s3_put(port: int, bucket: str, key: str, body: bytes) -> None:
+    """A SigV4-signed PUT to the private SeaweedFS (dev keys), path-style."""
+    host = f"127.0.0.1:{port}"
+    path = f"/{bucket}/" + urllib.parse.quote(key, safe="/-_.~")
+    now = datetime.datetime.now(datetime.UTC)
+    amz, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    payload = hashlib.sha256(body).hexdigest()
+    signed = "host;x-amz-content-sha256;x-amz-date"
+    headers = f"host:{host}\nx-amz-content-sha256:{payload}\nx-amz-date:{amz}\n"
+    canonical = f"PUT\n{path}\n\n{headers}\n{signed}\n{payload}"
+    scope = f"{day}/us-east-1/s3/aws4_request"
+    to_sign = f"AWS4-HMAC-SHA256\n{amz}\n{scope}\n{hashlib.sha256(canonical.encode()).hexdigest()}"
+    k = b"AWS4mrl-dev-only"
+    for part in (day, "us-east-1", "s3", "aws4_request"):
+        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+    sig = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
+    auth = f"AWS4-HMAC-SHA256 Credential=mrl-dev/{scope}, SignedHeaders={signed}, Signature={sig}"
+    req = urllib.request.Request(
+        f"http://{host}{path}",
+        data=body,
+        method="PUT",
+        headers={"Authorization": auth, "x-amz-date": amz, "x-amz-content-sha256": payload},
+    )
+    with urllib.request.urlopen(req, timeout=30) as r:
+        if r.status != 200:
+            raise StackError(f"S3 PUT {key} answered {r.status}")
+
+
+CASES = [
+    "worker_kill",
+    "agent_kill",
+    "core_kill",
+    "reboot",
+    "link_drop",
+    "corrupt_checkpoint",
+    "storage_pause",
+    "cancel_during_upload",
+]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--case", action="append", choices=CASES, help="run only these cases")
+    ap.add_argument("--keep", action="store_true")
+    ap.add_argument(
+        "--strict-ux", action="store_true", help="fail a case whose failure UX misses a field"
+    )
+    args = ap.parse_args()
+    stack = Stack(
+        work=fresh_work("chaos"), db_name=f"mrl_chaos_{uuid.uuid4().hex[:8]}", own_storage=True
+    )
+    e2e = Run(stack)
+    summary: dict = {"work": str(stack.work), "cases": {}}
+    ok = True
+    try:
+        stack.up()
+        chaos = Chaos(stack, e2e, *e2e.seed())
+        for name in args.case or CASES:
+            t = time.monotonic()
+            try:
+                facts = getattr(chaos, name)()
+                broken = stack.invariants()
+                facts["invariants"] = broken or "clean"
+                gaps = sorted({m for u in facts.get("ux", []) for m in u["missing"]})
+                facts["ux_missing"] = gaps
+                passed = not broken and not (args.strict_ux and gaps)
+            except (StackError, RuntimeError, KeyError, StopIteration) as e:
+                facts, passed = (
+                    {"error": f"{type(e).__name__}: {e}", "invariants": stack.invariants()},
+                    False,
+                )
+            facts.update(passed=passed, seconds=round(time.monotonic() - t, 1))
+            summary["cases"][name] = facts
+            ok &= passed
+            log(f"{'PASS' if passed else 'FAIL'} {name} {json.dumps(facts)}")
+    except StackError as e:
+        summary["error"], ok = str(e), False
+        log(f"FAIL setup: {e}")
+    finally:
+        summary["ok"] = ok
+        (stack.work / "summary.json").write_text(json.dumps(summary, indent=2))
+        if not args.keep:
+            stack.down()
+    log(f"chaos {'PASS' if ok else 'FAIL'}; {stack.work / 'summary.json'}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

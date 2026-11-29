@@ -1,5 +1,9 @@
 """A real MasterRL stack for M1 acceptance runs: `mrl-server` (solo) on the dev PostgreSQL and
-SeaweedFS, one enrolled `mrl-agent`, and the `mrl` CLI, all from `target/debug`.
+SeaweedFS (or a private SeaweedFS container), one enrolled `mrl-agent`, and the `mrl` CLI, all
+from `target/debug`.
+
+The agent and the CLI reach the core through two local TCP forwarders on fixed ports (a solo
+core binds a new API port at every start; the gRPC forwarder can also cut the link).
 
 Used by `e2e1.py` (E2E-1) and the chaos suite (`tests/chaos`). Standard library only.
 """
@@ -53,12 +57,24 @@ class Stack:
 
     work: Path
     db_name: str
+    # A private SeaweedFS container (chaos pauses it) instead of the dev stack's.
+    own_storage: bool = False
+    # What the agent and the CLI use (the forwarders) and where the core listens.
     api_port: int = field(default_factory=free_port)
     grpc_port: int = field(default_factory=free_port)
+    core_grpc_port: int = field(default_factory=free_port)
     internal_port: int = field(default_factory=free_port)
+    storage_port: int = 8333
+    storage: str | None = None
     core: subprocess.Popen | None = None
     agent: subprocess.Popen | None = None
     node_id: str | None = None
+    api_link: Forwarder | None = None
+    grpc_link: Forwarder | None = None
+    # Extra core settings (tier G: the core's SSH known_hosts) and the forwarders' bind
+    # address (tier G: an address the laptop reaches; default loopback).
+    extra_env: dict[str, str] = field(default_factory=dict)
+    bind: str = "127.0.0.1"
 
     # ---- processes -------------------------------------------------------------------
     @property
@@ -79,17 +95,17 @@ class Stack:
                 "MRL_KEYCHAIN__BACKEND": "file",
                 "MRL_PGBUNDLE__DATA_DIR": str(self.work / "core-data"),
                 "MRL_OBJECT_STORE__URL": "s3://masterrl-dev",
-                "MRL_OBJECT_STORE__ENDPOINT": "http://127.0.0.1:8333",
+                "MRL_OBJECT_STORE__ENDPOINT": f"http://127.0.0.1:{self.storage_port}",
                 "AWS_ACCESS_KEY_ID": "mrl-dev",
                 "AWS_SECRET_ACCESS_KEY": "mrl-dev-only",
                 "AWS_REGION": "us-east-1",
-                "MRL_SERVER__LISTENERS__API": f"127.0.0.1:{self.api_port}",
-                "MRL_SERVER__LISTENERS__GRPC": f"127.0.0.1:{self.grpc_port}",
+                "MRL_SERVER__LISTENERS__GRPC": f"127.0.0.1:{self.core_grpc_port}",
                 "MRL_SERVER__LISTENERS__INTERNAL": f"127.0.0.1:{self.internal_port}",
                 # CI runners have little free disk; a node under the default 5 GiB is DEGRADED.
                 "MRL_GATEWAY__MIN_DISK_FREE_BYTES": str(1 << 30),
             }
         )
+        env.update(self.extra_env)
         return env
 
     def cli_env(self) -> dict[str, str]:
@@ -138,8 +154,11 @@ class Stack:
             ]
             if len(lines) <= seen:
                 return False
-            ev = json.loads(lines[-1])
-            self.api_port, self.grpc_port = ev["port"], ev.get("grpc_port", self.grpc_port)
+            port = json.loads(lines[-1])["port"]
+            if self.api_link is None:
+                self.api_link = Forwarder(self.api_port, port, self.bind)
+                self.grpc_link = Forwarder(self.grpc_port, self.core_grpc_port, self.bind)
+            self.api_link.target = port
             return True
 
         self.wait(listening, 90, "the core to listen")
@@ -223,6 +242,8 @@ class Stack:
         """Database, core, enrolled agent, probed engines."""
         self.work.mkdir(parents=True, exist_ok=True)
         log(f"stack in {self.work} (db {self.db_name}, api {self.url})")
+        if self.own_storage:
+            self.start_storage()
         self.create_db()
         self.start_core()
         self.enroll_agent()
@@ -239,6 +260,60 @@ class Stack:
     def down(self) -> None:
         self.stop_agent()
         self.stop_core()
+        if self.storage:
+            subprocess.run(["docker", "rm", "-f", self.storage], check=False, capture_output=True)
+            self.storage = None
+
+    def start_storage(self) -> None:
+        """A private SeaweedFS (same image and S3 keys as the dev stack) with the bucket."""
+        self.storage_port = free_port()
+        self.storage = f"mrl-m1-s3-{self.db_name}"
+        s3 = ROOT / "deploy" / "local" / "seaweedfs" / "s3.json"
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                self.storage,
+                "-p",
+                f"127.0.0.1:{self.storage_port}:8333",
+                "-v",
+                f"{s3}:/etc/seaweedfs/s3.json:ro",
+                "chrislusf/seaweedfs:4.52",
+                "server",
+                "-dir=/data",
+                "-ip.bind=0.0.0.0",
+                "-s3",
+                "-s3.config=/etc/seaweedfs/s3.json",
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        def bucket() -> bool:
+            r = subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    self.storage,
+                    "sh",
+                    "-c",
+                    "echo 's3.bucket.create -name masterrl-dev' | weed shell",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            return r.returncode == 0 and "error" not in (r.stdout + r.stderr).lower()
+
+        self.wait(bucket, 120, "the private SeaweedFS bucket", every=2)
+
+    def pause_storage(self, seconds: float) -> None:
+        """Freezes the private SeaweedFS for `seconds` (every request hangs, then resumes)."""
+        subprocess.run(["docker", "pause", self.storage], check=True, capture_output=True)
+        time.sleep(seconds)
+        subprocess.run(["docker", "unpause", self.storage], check=True, capture_output=True)
 
     # ---- HTTP and CLI ----------------------------------------------------------------
     def api(
@@ -446,3 +521,51 @@ def fresh_work(name: str) -> Path:
         shutil.rmtree(work)
     work.mkdir(parents=True)
     return work
+
+
+class Forwarder:
+    """Forwards TCP from `127.0.0.1:port` to `127.0.0.1:target`, one thread pair per
+    connection. `drop(seconds)` closes every connection and refuses new ones for a while."""
+
+    def __init__(self, port: int, target: int, host: str = "127.0.0.1"):
+        self.target = target
+        self.refuse_until = 0.0
+        self.lock = threading.Lock()
+        self.open: list[socket.socket] = []
+        self.listener = socket.create_server((host, port))
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self) -> None:
+        while True:
+            client, _ = self.listener.accept()
+            if time.monotonic() < self.refuse_until:
+                client.close()
+                continue
+            try:
+                upstream = socket.create_connection(("127.0.0.1", self.target), timeout=5)
+                upstream.settimeout(None)
+            except OSError:
+                client.close()
+                continue
+            with self.lock:
+                self.open += [client, upstream]
+            for a, b in ((client, upstream), (upstream, client)):
+                threading.Thread(target=pump, args=(a, b), daemon=True).start()
+
+    def drop(self, seconds: float) -> None:
+        with self.lock:
+            self.refuse_until = time.monotonic() + seconds
+            for sock in self.open:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+                sock.close()
+            self.open.clear()
+
+
+def pump(a: socket.socket, b: socket.socket) -> None:
+    with contextlib.suppress(OSError):
+        while data := a.recv(65536):
+            b.sendall(data)
+    for sock in (a, b):
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
