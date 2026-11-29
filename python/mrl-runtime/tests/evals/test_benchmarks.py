@@ -42,6 +42,15 @@ needs_jail = pytest.mark.skipif(
 )
 unix = pytest.mark.skipif(sys.platform == "win32", reason="the reward service uses Unix sockets")
 
+
+@pytest.fixture
+def as_the_agent_starts_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the agent sets on an `eval_score` job it starts in its code_exec sandbox; the
+    reward service still proves the jail itself (seccomp, no_new_privs, no network)."""
+    monkeypatch.setenv("MRL_SANDBOX_PROFILE", "code_exec")
+    monkeypatch.setenv("MRL_USER_CODE_ALLOWED", "1")
+
+
 ROWS = [
     {"id": f"q{i}", "question": f"What is {i} plus {i}?", "answer": str(2 * i), "level": i % 3}
     for i in range(12)
@@ -403,6 +412,7 @@ def script_run(tmp: Path, code: str, mode: str = "evaluation") -> tuple[dict[str
 
 
 @needs_jail
+@pytest.mark.usefixtures("as_the_agent_starts_it")
 def test_in_the_jail_a_scoring_script_scores_every_item(tmp: Path) -> None:
     report, rows = script_run(tmp, SCRIPT, mode="dry_run")
     assert report["passed"] is True, report
@@ -439,6 +449,7 @@ def score(prediction, reference, item):
 
 
 @needs_jail
+@pytest.mark.usefixtures("as_the_agent_starts_it")
 def test_in_the_jail_a_hostile_script_reaches_nothing(tmp: Path) -> None:
     report, rows = script_run(tmp, HOSTILE)
     assert not Path("/escaped-canary").exists()
@@ -453,6 +464,7 @@ def test_in_the_jail_a_hostile_script_reaches_nothing(tmp: Path) -> None:
 
 
 @needs_jail
+@pytest.mark.usefixtures("as_the_agent_starts_it")
 def test_in_the_jail_a_script_that_never_answers_times_out_per_item(tmp: Path) -> None:
     report, rows = script_run(tmp, "def score(p, r, i):\n    while True:\n        pass\n")
     assert report["passed"] is False
