@@ -83,6 +83,10 @@ fn a_patch_that_is_not_an_object_is_a_field_error() {
 #[test]
 fn empty_bodies_read_as_defaults_and_unknown_fields_are_refused() {
     let r: RunResumeRequest = parse(&Bytes::from_static(b"")).unwrap();
+    assert!(parse::<RunBranchRequest>(&Bytes::from_static(b"null"))
+        .unwrap()
+        .checkpoint_id
+        .is_none());
     assert!(r.checkpoint_id.is_none());
     assert!(parse::<RunBranchRequest>(&Bytes::from_static(b"{\"bogus\": 1}")).is_err());
     assert!(parse::<RunBranchRequest>(&Bytes::from_static(b"{\"name\": \"a\\u0000\"}")).is_err());

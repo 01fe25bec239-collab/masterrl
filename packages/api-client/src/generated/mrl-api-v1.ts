@@ -9536,9 +9536,9 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['RunBranchRequest'];
+        'application/json': components['schemas']['RunBranchRequest'] | null;
       };
     };
     responses: {
@@ -9549,6 +9549,15 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['Run'];
+        };
+      };
+      /** @description The request body could not be read. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
         };
       };
       /** @description You may read this run but not start runs in its project. */
@@ -9569,7 +9578,7 @@ export interface operations {
           'application/json': components['schemas']['Problem'];
         };
       };
-      /** @description The run has no committed checkpoint (MRL-STATE-311). */
+      /** @description No committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -9634,9 +9643,9 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        'application/json': components['schemas']['RunResumeRequest'];
+        'application/json': components['schemas']['RunResumeRequest'] | null;
       };
     };
     responses: {
@@ -9647,6 +9656,15 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['Run'];
+        };
+      };
+      /** @description The request body could not be read. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
         };
       };
       /** @description You may read this run but not start runs in its project. */
@@ -9667,7 +9685,7 @@ export interface operations {
           'application/json': components['schemas']['Problem'];
         };
       };
-      /** @description The run can't resume in its state (MRL-STATE-310) or has no committed checkpoint (MRL-STATE-311). */
+      /** @description The run can't resume in its state (MRL-STATE-310), no committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files. */
       409: {
         headers: {
           [name: string]: unknown;

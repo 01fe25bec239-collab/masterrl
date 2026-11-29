@@ -3370,8 +3370,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RunBranchRequest'
-        required: true
+              oneOf:
+              - $ref: '#/components/schemas/RunBranchRequest'
+              - type: 'null'
       responses:
         '200':
           description: The new run, QUEUED or REJECTED (with every problem).
@@ -3379,6 +3380,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Run'
+        '400':
+          description: The request body could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '403':
           description: You may read this run but not start runs in its project.
           content:
@@ -3392,7 +3399,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The run has no committed checkpoint (MRL-STATE-311).
+          description: No committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files.
           content:
             application/json:
               schema:
@@ -3454,8 +3461,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RunResumeRequest'
-        required: true
+              oneOf:
+              - $ref: '#/components/schemas/RunResumeRequest'
+              - type: 'null'
       responses:
         '200':
           description: 'The run that continues: this one (QUEUED) when it was paused, else a new run.'
@@ -3463,6 +3471,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Run'
+        '400':
+          description: The request body could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '403':
           description: You may read this run but not start runs in its project.
           content:
@@ -3476,7 +3490,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The run can't resume in its state (MRL-STATE-310) or has no committed checkpoint (MRL-STATE-311).
+          description: The run can't resume in its state (MRL-STATE-310), no committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files.
           content:
             application/json:
               schema:
