@@ -1,2 +1,3 @@
 **
 !python/adapters/mrl-adapter-trl/runtimes/rollout.lock
+!images/vllm/ready.py
