@@ -1,0 +1,434 @@
+"""A real MasterRL stack for M1 acceptance runs: `mrl-server` (solo) on the dev PostgreSQL and
+SeaweedFS, one enrolled `mrl-agent`, and the `mrl` CLI, all from `target/debug`.
+
+Used by `e2e1.py` (E2E-1) and the chaos suite (`tests/chaos`). Standard library only.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+BIN = ROOT / "target" / "debug"
+SECRET = "m1-acceptance"
+PG = os.environ.get("MRL_M1_PG", "postgres://mrl:mrl-dev-only@127.0.0.1:55432")
+# The TRL adapter project the agent runs in process mode (its runtime is `uv:sha256:<lock>`).
+TRL = ROOT / "python" / "adapters" / "mrl-adapter-trl"
+
+
+class StackError(RuntimeError):
+    """A step of the run did not do what it should."""
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def log(msg: str) -> None:
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+@dataclass
+class Stack:
+    """One stack in `work` (logs, agent state, CLI settings, exports)."""
+
+    work: Path
+    db_name: str
+    api_port: int = field(default_factory=free_port)
+    grpc_port: int = field(default_factory=free_port)
+    internal_port: int = field(default_factory=free_port)
+    core: subprocess.Popen | None = None
+    agent: subprocess.Popen | None = None
+    node_id: str | None = None
+
+    # ---- processes -------------------------------------------------------------------
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.api_port}"
+
+    @property
+    def db_url(self) -> str:
+        return f"{PG}/{self.db_name}"
+
+    def core_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        env.update(
+            {
+                "MRL_DATABASE__URL": self.db_url,
+                "MRL_LAUNCH_SECRET": SECRET,
+                "MRL_ENGINES__DEV_ENGINES": "true",
+                "MRL_KEYCHAIN__BACKEND": "file",
+                "MRL_PGBUNDLE__DATA_DIR": str(self.work / "core-data"),
+                "MRL_OBJECT_STORE__URL": "s3://masterrl-dev",
+                "MRL_OBJECT_STORE__ENDPOINT": "http://127.0.0.1:8333",
+                "AWS_ACCESS_KEY_ID": "mrl-dev",
+                "AWS_SECRET_ACCESS_KEY": "mrl-dev-only",
+                "AWS_REGION": "us-east-1",
+                "MRL_SERVER__LISTENERS__API": f"127.0.0.1:{self.api_port}",
+                "MRL_SERVER__LISTENERS__GRPC": f"127.0.0.1:{self.grpc_port}",
+                "MRL_SERVER__LISTENERS__INTERNAL": f"127.0.0.1:{self.internal_port}",
+                # CI runners have little free disk; a node under the default 5 GiB is DEGRADED.
+                "MRL_GATEWAY__MIN_DISK_FREE_BYTES": str(1 << 30),
+            }
+        )
+        return env
+
+    def cli_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        env.update(
+            {
+                "MRL_SERVER": self.url,
+                "MRL_LAUNCH_SECRET": SECRET,
+                "MRL_CONFIG": str(self.work / "cli.toml"),
+                "MRL_SEED_MODEL_DIR": str(
+                    ROOT / "tests" / "fixtures" / "models" / ".cache" / "tiny-llama"
+                ),
+            }
+        )
+        return env
+
+    def create_db(self) -> None:
+        for sql in (
+            f'DROP DATABASE IF EXISTS "{self.db_name}"',
+            f'CREATE DATABASE "{self.db_name}"',
+        ):
+            subprocess.run(["psql", f"{PG}/masterrl", "-qc", sql], check=True)
+        subprocess.run(
+            [str(BIN / "mrl-server"), "migrate"],
+            env=self.core_env(),
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+
+    def start_core(self) -> None:
+        logfile = self.work / "core.log"
+        seen = logfile.read_text().count('"event":"listening"') if logfile.exists() else 0
+        with logfile.open("ab") as out:  # the child keeps its own descriptor
+            self.core = subprocess.Popen(
+                [str(BIN / "mrl-server")],
+                env=self.core_env(),
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+        def listening() -> bool:
+            # A solo core picks its API port; it prints `{"event":"listening","port":…}`.
+            lines = [
+                line for line in logfile.read_text().splitlines() if '"event":"listening"' in line
+            ]
+            if len(lines) <= seen:
+                return False
+            ev = json.loads(lines[-1])
+            self.api_port, self.grpc_port = ev["port"], ev.get("grpc_port", self.grpc_port)
+            return True
+
+        self.wait(listening, 90, "the core to listen")
+        self.wait(self.ready, 90, "the core to answer")
+
+    def ready(self) -> bool:
+        try:
+            return self.call("GET", "/engines")[0] == 200
+        except (OSError, urllib.error.URLError):
+            return False
+
+    def stop_core(self, kill: bool = False) -> None:
+        stop(self.core, kill)
+        self.core = None
+
+    def write_agent_config(self) -> Path:
+        state = self.work / "agent-state"
+        runtimes = state / "runtimes"
+        runtimes.mkdir(parents=True, exist_ok=True)
+        link = runtimes / f"uv-sha256-{sha256_file(TRL / 'uv.lock')}"
+        if not link.exists():
+            link.symlink_to(TRL)
+        (self.work / "export").mkdir(exist_ok=True)
+        (self.work / "launch-secret").write_text(SECRET)
+        cfg = self.work / "agent.toml"
+        allowed = [str(ROOT / "tests" / "fixtures"), str(self.work / "export")]
+        cfg.write_text(
+            f'state_dir = "{state}"\n'
+            f"allowed_paths = {json.dumps(allowed)}\n"
+            "[cache]\nmin_free_bytes = 1073741824\n"
+            f'[transfer]\nserver_url = "{self.url}"\n'
+            f'server_launch_secret_file = "{self.work / "launch-secret"}"\n'
+        )
+        return cfg
+
+    def enroll_agent(self) -> None:
+        cfg = self.write_agent_config()
+        pool = self.api("POST", "/pools", {"name": "m1"})["id"]
+        token = self.api("POST", f"/pools/{pool}/enrollment-tokens", {})["token"]
+        subprocess.run(
+            [
+                str(BIN / "mrl-agent"),
+                "--config",
+                str(cfg),
+                "enroll",
+                "--force",
+                "--server",
+                f"127.0.0.1:{self.grpc_port}",
+                "--token",
+                token,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        self.pool = pool
+
+    def start_agent(self) -> None:
+        with (self.work / "agent.log").open("ab") as out:  # the child keeps its own descriptor
+            self.agent = subprocess.Popen(
+                [str(BIN / "mrl-agent"), "--config", str(self.work / "agent.toml"), "run"],
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+        def online() -> bool:
+            nodes = self.api("GET", f"/pools/{self.pool}/nodes")["items"]
+            for n in nodes:
+                if n["status"] == "ONLINE":
+                    self.node_id = n["id"]
+                    return True
+            return False
+
+        self.wait(online, 90, "the agent to come online")
+
+    def stop_agent(self, kill: bool = False) -> None:
+        stop(self.agent, kill)
+        self.agent = None
+
+    def up(self) -> None:
+        """Database, core, enrolled agent, probed engines."""
+        self.work.mkdir(parents=True, exist_ok=True)
+        log(f"stack in {self.work} (db {self.db_name}, api {self.url})")
+        self.create_db()
+        self.start_core()
+        self.enroll_agent()
+        self.start_agent()
+
+        def probed() -> bool:
+            versions = [
+                v for e in self.api("GET", "/engines")["items"] for v in e.get("versions", [])
+            ]
+            return bool(versions) and not any(v["status"] == "PROBING" for v in versions)
+
+        self.wait(probed, 600, "the engines to be probed")
+
+    def down(self) -> None:
+        self.stop_agent()
+        self.stop_core()
+
+    # ---- HTTP and CLI ----------------------------------------------------------------
+    def api(
+        self,
+        method: str,
+        path: str,
+        body: object | None = None,
+        key: str | None = None,
+        ok: tuple[int, ...] = (200, 201, 202, 204),
+    ) -> dict:
+        status, data = self.call(method, path, body, key)
+        if status not in ok:
+            raise StackError(f"{method} {path} answered {status}: {json.dumps(data)[:2000]}")
+        return data
+
+    def call(
+        self, method: str, path: str, body: object | None = None, key: str | None = None
+    ) -> tuple[int, dict]:
+        headers = {"x-mrl-launch-secret": SECRET}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["content-type"] = "application/json"
+        if key:
+            headers["idempotency-key"] = key
+        req = urllib.request.Request(
+            f"{self.url}/api/v1{path}", data=data, method=method, headers=headers
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, {"body": raw.decode(errors="replace")}
+
+    def cli(self, *args: str) -> str:
+        r = subprocess.run(
+            [str(BIN / "mrl"), *args],
+            check=False,
+            env=self.cli_env(),
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+        if r.returncode != 0:
+            raise StackError(f"mrl {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}")
+        return r.stdout
+
+    def invariants(self) -> list[str]:
+        """`just invariants` over this stack's database: the broken rules (empty: all hold)."""
+        env = dict(os.environ, DATABASE_URL=self.db_url, MRL_DATABASE__URL=self.db_url)
+        r = subprocess.run(
+            ["just", "invariants"],
+            check=False,
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+        lines = [line for line in r.stdout.splitlines() if line.strip()]
+        if r.returncode == 0:
+            return []
+        if r.returncode == 1:
+            return lines
+        raise StackError(f"just invariants could not run:\n{r.stdout}\n{r.stderr}")
+
+    # ---- waiting ---------------------------------------------------------------------
+    @staticmethod
+    def wait(check, seconds: float, what: str, every: float = 1.0):
+        deadline = time.monotonic() + seconds
+        last_error = None
+        while time.monotonic() < deadline:
+            try:
+                got = check()
+                if got:
+                    return got
+            except StackError as e:  # not there yet (a 404 while a row is being made)
+                last_error = e
+            time.sleep(every)
+        raise StackError(
+            f"timed out after {seconds:.0f} s waiting for {what}"
+            + (f" (last error: {last_error})" if last_error else "")
+        )
+
+    def run_state(self, run: str) -> dict:
+        return self.api("GET", f"/runs/{run}")
+
+    def wait_run(self, run: str, states: set[str], seconds: float = 900) -> dict:
+        def done():
+            r = self.run_state(run)
+            if r["state"] in states:
+                return r
+            if r["state"] in {"FAILED", "REJECTED", "CANCELLED", "COMPLETED"} - states:
+                raise RuntimeError(
+                    f"run {run} ended {r['state']}: {json.dumps(r.get('state_reason'))}"
+                )
+            return None
+
+        return self.wait(done, seconds, f"run {run} to reach {sorted(states)}")
+
+    def wait_job(self, job: str, seconds: float = 600) -> dict:
+        def done():
+            j = self.api("GET", f"/jobs/{job}")
+            if j["state"] in {"FAILED", "REJECTED", "CANCELLED"}:
+                raise RuntimeError(
+                    f"job {job} ended {j['state']}: {json.dumps(j.get('state_reason'))}"
+                )
+            return j if j["state"] == "COMPLETED" else None
+
+        return self.wait(done, seconds, f"job {job} to complete")
+
+    def wait_version(self, mv: str, seconds: float = 600) -> dict:
+        def done():
+            v = self.api("GET", f"/model-versions/{mv}")
+            if v["state"] == "INVALID":
+                raise RuntimeError(
+                    f"model version {mv} is INVALID: {json.dumps(v.get('state_reason'))}"
+                )
+            return v if v["state"] == "READY" else None
+
+        return self.wait(done, seconds, f"model version {mv} to be READY")
+
+
+def stop(proc: subprocess.Popen | None, kill: bool = False) -> None:
+    """Stops a process and its group: SIGTERM and up to 30 s (SIGKILL when `kill`)."""
+    if proc is None or proc.poll() is not None:
+        return
+    sig = signal.SIGKILL if kill else signal.SIGTERM
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+class Sse(threading.Thread):
+    """Reads `GET /streams?topics=…` in the background; `events` holds `(event, data)` pairs."""
+
+    def __init__(self, stack: Stack, topics: list[str]):
+        super().__init__(daemon=True)
+        self.url = f"{stack.url}/api/v1/streams?topics={','.join(topics)}"
+        self.events: list[tuple[str, dict]] = []
+        self.error: str | None = None
+
+    def run(self) -> None:
+        req = urllib.request.Request(self.url, headers={"x-mrl-launch-secret": SECRET})
+        try:
+            with urllib.request.urlopen(req, timeout=1800) as r:
+                event, data = "message", []
+                for raw in r:
+                    line = raw.decode().rstrip("\n")
+                    if line.startswith("event:"):
+                        event = line[6:].strip()
+                    elif line.startswith("data:"):
+                        data.append(line[5:].strip())
+                    elif not line:
+                        if data:
+                            with contextlib.suppress(ValueError):
+                                self.events.append((event, json.loads("\n".join(data))))
+                        event, data = "message", []
+        except (OSError, urllib.error.URLError) as e:
+            self.error = str(e)
+
+    def losses(self, run: str) -> list[tuple[int, float]]:
+        """`train/loss` points `(step, value)` seen for `run`, in arrival order."""
+        out = []
+        for event, data in list(self.events):
+            if event != "metrics":
+                continue
+            for r in data.get("runs", []):
+                if r.get("run_id") != run:
+                    continue
+                for s in r.get("series", []):
+                    if s.get("name") == "train/loss":
+                        out.extend((int(p[0]), float(p[1])) for p in s.get("points", []))
+        return out
+
+
+def fresh_work(name: str) -> Path:
+    work = ROOT / "target" / "m1" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    return work
