@@ -358,7 +358,8 @@ class LmEvalEngine(BaseEngine):
         )
         out: list[Scored] = []
         for it, answer, loss in zip(batch, answers, losses, strict=True):
-            if it.reference is None and names:
+            reference = it.reference
+            if reference is None and names:
                 raise _bad(
                     f"Item {it.sample_id} of task {task.id} has no reference to score against.",
                     "Give every item a reference.",
@@ -371,7 +372,7 @@ class LmEvalEngine(BaseEngine):
                 elif name == "perplexity":
                     scores[name] = math.exp(min(loss, 50.0))
                 else:
-                    scores[name] = builtin.score(name, answer, it.reference, params)
+                    scores[name] = builtin.score(name, answer, reference or "", params)
             out.append(
                 Scored(
                     task.id,
