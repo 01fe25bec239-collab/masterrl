@@ -111,6 +111,8 @@ pub struct Config {
     // <mrl:config P32> P32 settings fields go right below this line.
     /// Evaluation Lab: bootstrap resamples and size limits.
     pub evals: crate::modules::evals::EvalsConfig,
+    /// `[promotion]`: promotion approvals (P32).
+    pub promotion: crate::modules::promotion::PromotionConfig,
     // <mrl:config P33> P33 settings fields go right below this line.
     // <mrl:config P34> P34 settings fields go right below this line.
     // <mrl:config P35> P35 settings fields go right below this line.

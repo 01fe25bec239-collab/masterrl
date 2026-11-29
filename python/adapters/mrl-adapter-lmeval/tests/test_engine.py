@@ -162,3 +162,24 @@ def test_items_a_task_can_not_score_fail_the_attempt_with_a_plain_reason(
     assert run.exit_report is not None
     assert run.exit_report.kind == pb.EXIT_KIND_FAILED
     assert "reference" in run.exit_report.failure.message
+
+
+def test_answers_for_sandboxed_scoring_are_written_without_built_in_metrics(
+    tmp_path: Path, staged: dict[str, Path]
+) -> None:
+    # A benchmark task scored only by its script: the server leaves the metric out of the
+    # engine's suite and asks for answers (`generate`); items need no reference.
+    scripted = {
+        "id": "bench",
+        "provider": "custom",
+        "input": "dataset_0",
+        "generate": True,
+        "max_samples": 3,
+        "metrics": [],
+    }
+    items = stage(tmp_path / "bench", [{"input": f"Say {i}"} for i in range(3)])
+    engine = {"evaluation_id": EVR, "subject": "model", "suite": suite([scripted])}
+    got = samples(_final(attempt(tmp_path, engine, {**staged, "dataset_0": items})))
+    assert [s["position"] for s in got] == [0, 1, 2]
+    assert all(isinstance(s["prediction"], str) and s["scores"] == {} for s in got)
+    assert all(s["reference"] is None for s in got)

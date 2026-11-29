@@ -9,6 +9,13 @@
 //! transaction that completes the job. A file that can't be used fails the job
 //! (VERIFICATION_FAILED) and the evaluation (MRL-DATA-320). [`EvalEnded`] marks the
 //! evaluation FAILED when its job fails, is cancelled or rejected.
+//!
+//! Metrics that run code (`script`, `reward`: [`super::spec::SANDBOXED`]) are scored after the
+//! run: the same transaction records the built-in results, moves the evaluation to SCORING and
+//! starts an `eval_score` job (REWARD_PREVIEW kind, `code_exec` sandbox) on the run's
+//! `samples.jsonl`. [`EvalScored`] adds its scores to each item, bootstraps their means and
+//! makes the evaluation READY; items a script failed on get no score for that metric (counted
+//! in a warning), and a metric that scored nothing fails the evaluation (MRL-DATA-322).
 
 use super::spec::SuiteSpec;
 use super::stats::{bootstrap, resamples_for, seed_of};
@@ -111,7 +118,12 @@ pub fn read_samples(
                 s.task
             )
         })?;
-        let want: Vec<&str> = task.metrics.iter().map(|m| m.name.as_str()).collect();
+        let want: Vec<&str> = task
+            .metrics
+            .iter()
+            .filter(|m| !super::spec::is_sandboxed(m))
+            .map(|m| m.name.as_str())
+            .collect();
         let got: Vec<&str> = s.scores.keys().map(String::as_str).collect();
         let mut want_sorted = want.clone();
         want_sorted.sort_unstable();
@@ -164,7 +176,11 @@ pub fn read_samples(
         if rows.is_empty() {
             return Err(format!("task `{}` has no scored items", task.id));
         }
-        for m in &task.metrics {
+        for m in task
+            .metrics
+            .iter()
+            .filter(|m| !super::spec::is_sandboxed(m))
+        {
             let values: Vec<f64> = rows.iter().map(|s| s.scores[&m.name]).collect();
             let seed = seed_of(&format!("{ev}\n{}\n{}", task.id, m.name));
             let i = bootstrap(
@@ -192,13 +208,61 @@ pub fn read_samples(
     Ok((samples, aggregates))
 }
 
+/// What the run's sandboxed metrics need: the scoring job's inputs and files, or why they
+/// can't be scored.
+type ScoringPlan = Result<(Value, Vec<crate::modules::artifacts::InputFile>), String>;
+
 /// The write that records results (or the failure) with the completed job.
 #[derive(Debug)]
 struct Record {
     evaluation: Uuid,
     org: Uuid,
+    project: Uuid,
+    created_by: String,
     checkpoint: Uuid,
     outcome: Result<(Vec<Sample>, Vec<Aggregate>), String>,
+    scoring: Option<ScoringPlan>,
+}
+
+async fn fail(tx: &mut Tx, evaluation: Uuid, reason: Value) -> Result<(), SeamError> {
+    sqlx::query(
+        "UPDATE evaluations SET state = 'FAILED', finished_at = now(), state_reason = $2
+          WHERE id = $1",
+    )
+    .bind(evaluation)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await
+    .map_err(seam)?;
+    Ok(())
+}
+
+async fn insert_aggregates(
+    tx: &mut Tx,
+    evaluation: Uuid,
+    org: Uuid,
+    aggregates: &[Aggregate],
+) -> Result<(), SeamError> {
+    for a in aggregates {
+        sqlx::query(
+            "INSERT INTO evaluation_results (evaluation_id, org_id, task, metric, value, ci_lo,
+               ci_hi, n, is_primary) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(evaluation)
+        .bind(org)
+        .bind(&a.task)
+        .bind(&a.metric)
+        .bind(a.value)
+        .bind(a.lo)
+        .bind(a.hi)
+        .bind(i32::try_from(a.n).unwrap_or(i32::MAX))
+        .bind(a.primary)
+        .execute(&mut **tx)
+        .await
+        .map_err(seam)?;
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -216,19 +280,16 @@ impl CompletionWrite for Record {
         let (samples, aggregates) = match &self.outcome {
             Ok(ok) => ok,
             Err(why) => {
-                sqlx::query(
-                    "UPDATE evaluations SET state = 'FAILED', finished_at = now(),
-                       state_reason = $2 WHERE id = $1",
-                )
-                .bind(self.evaluation)
-                .bind(json!({"code": codes::RESULTS_UNREADABLE.to_string(),
-                             "message": format!("The results can't be used: {why}.")}))
-                .execute(&mut **tx)
-                .await
-                .map_err(seam)?;
-                return Ok(());
+                let reason = json!({"code": codes::RESULTS_UNREADABLE.to_string(),
+                                    "message": format!("The results can't be used: {why}.")});
+                return fail(tx, self.evaluation, reason).await;
             }
         };
+        if let Some(Err(why)) = &self.scoring {
+            let reason = json!({"code": codes::SCORING_FAILED.to_string(),
+                                "message": format!("The answers can't be scored: {why}.")});
+            return fail(tx, self.evaluation, reason).await;
+        }
         for chunk in samples.chunks(1000) {
             let col = |f: fn(&Sample) -> String| chunk.iter().map(f).collect::<Vec<_>>();
             sqlx::query(
@@ -262,24 +323,36 @@ impl CompletionWrite for Record {
             .await
             .map_err(seam)?;
         }
-        for a in aggregates {
+        insert_aggregates(tx, self.evaluation, self.org, aggregates).await?;
+        if let Some(Ok((inputs, files))) = &self.scoring {
+            let job = crate::modules::builtin::submit(
+                tx,
+                crate::modules::builtin::BuiltinJob {
+                    org_id: self.org,
+                    project_id: self.project,
+                    kind: super::benchmarks::SCORE_KIND.into(),
+                    task: super::benchmarks::SCORE_TASK.into(),
+                    inputs: inputs.clone(),
+                    files: files.clone(),
+                    subject: json!({"evaluation_id": EvaluationId::from_uuid(self.evaluation)}),
+                    created_by: self.created_by.clone(),
+                    grants: Vec::new(),
+                    node_id: None,
+                },
+            )
+            .await
+            .map_err(seam)?;
             sqlx::query(
-                "INSERT INTO evaluation_results (evaluation_id, org_id, task, metric, value, ci_lo,
-                   ci_hi, n, is_primary) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                 ON CONFLICT DO NOTHING",
+                "UPDATE evaluations SET state = 'SCORING', results_checkpoint_id = $2,
+                   scoring_job_id = $3 WHERE id = $1",
             )
             .bind(self.evaluation)
-            .bind(self.org)
-            .bind(&a.task)
-            .bind(&a.metric)
-            .bind(a.value)
-            .bind(a.lo)
-            .bind(a.hi)
-            .bind(i32::try_from(a.n).unwrap_or(i32::MAX))
-            .bind(a.primary)
+            .bind(self.checkpoint)
+            .bind(job.id)
             .execute(&mut **tx)
             .await
             .map_err(seam)?;
+            return Ok(());
         }
         sqlx::query(
             "UPDATE evaluations SET state = 'READY', finished_at = now(),
@@ -303,6 +376,70 @@ impl EvalResults {
     /// Reads results with the evals module's storage for `db`.
     pub fn new(db: Db) -> Self {
         Self { db }
+    }
+}
+
+impl EvalResults {
+    /// The scoring job for the suite's sandboxed metrics (`None` when it has none).
+    async fn scoring_plan(
+        &self,
+        eval: &store::EvaluationRow,
+        (key, sha, size): &(String, String, i64),
+    ) -> Result<Option<ScoringPlan>, SeamError> {
+        let version = store::version(&self.db, eval.suite_version_id)
+            .await
+            .map_err(seam)?
+            .ok_or_else(|| seam("the suite version is gone"))?;
+        let spec = version
+            .spec()
+            .ok_or_else(|| seam("a stored suite spec can't be read"))?;
+        let wanted = spec.sandboxed();
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let shared = storage::lookup(&self.db)
+            .ok_or_else(|| seam("evaluation storage is not available yet"))?;
+        let mut files = vec![crate::modules::artifacts::InputFile {
+            name: "samples".into(),
+            key: key.clone(),
+            sha256: sha.clone(),
+            size: u64::try_from(*size).unwrap_or_default(),
+            local_path: format!("samples/{SAMPLES_FILE}"),
+        }];
+        let mut metrics = Vec::new();
+        for (i, (task, m)) in wanted.into_iter().enumerate() {
+            let bench = match task
+                .benchmark_version_id
+                .as_deref()
+                .and_then(|b| super::ids::parse(super::ids::BENCHMARK_VERSION, b))
+            {
+                Some(b) => super::benchmarks::store::version(&self.db, b)
+                    .await
+                    .map_err(seam)?,
+                None => None,
+            };
+            match super::benchmarks::jobs::scorer(
+                &self.db,
+                &shared.store,
+                (eval.org_id, eval.project_id),
+                i,
+                &task.id,
+                m,
+                bench.as_ref(),
+            )
+            .await
+            {
+                Ok(s) => {
+                    metrics.push(s.input);
+                    files.extend(s.files);
+                }
+                Err(why) => return Ok(Some(Err(why))),
+            }
+        }
+        let inputs = json!({"mode": "evaluation", "items": "samples",
+                            "evaluation_id": EvaluationId::from_uuid(eval.id),
+                            "metrics": metrics});
+        Ok(Some(Ok((inputs, files))))
     }
 }
 
@@ -334,7 +471,7 @@ impl CompletionVerifier for EvalResults {
             return Ok((Verification::Abstain, None));
         };
         match eval.state.as_str() {
-            "READY" => return Ok((Verification::Verified, None)),
+            "READY" | "SCORING" => return Ok((Verification::Verified, None)),
             "FAILED" => return Ok((failed("they were refused earlier"), None)),
             _ => {}
         }
@@ -371,6 +508,9 @@ impl CompletionVerifier for EvalResults {
         .fetch_optional(self.db.pool())
         .await
         .map_err(seam)?;
+        let file_ref = file
+            .as_ref()
+            .map(|(key, sha, size)| (key.clone(), super::spec::hex(sha), *size));
         let outcome = match file {
             None => Err("the final checkpoint has no samples.jsonl".to_owned()),
             Some((_, _, size)) if size > MAX_SAMPLES_BYTES => {
@@ -406,11 +546,18 @@ impl CompletionVerifier for EvalResults {
             Ok(_) => Verification::Verified,
             Err(why) => failed(why),
         };
+        let scoring = match (&outcome, &file_ref) {
+            (Ok(_), Some(samples)) => self.scoring_plan(&eval, samples).await?,
+            _ => None,
+        };
         let write: Arc<dyn CompletionWrite> = Arc::new(Record {
             evaluation: eval.id,
             org: eval.org_id,
+            project: eval.project_id,
+            created_by: eval.created_by.clone(),
             checkpoint: ckpt,
             outcome,
+            scoring,
         });
         Ok((verdict, Some(write)))
     }
@@ -432,10 +579,12 @@ impl EventConsumer for EvalEnded {
     }
 
     async fn handle(&self, tx: &mut Tx, event: &Event) -> Result<(), ConsumerError> {
+        // The run's job (PENDING), or the scoring job after it (SCORING).
         let row: Option<(Uuid, Option<Value>, String)> = sqlx::query_as(
-            "SELECT e.id, j.state_reason, j.state FROM jobs j JOIN evaluations e ON e.run_id = j.run_id
-              WHERE j.id = $1 AND e.state = 'PENDING'
-                AND j.state IN ('FAILED', 'CANCELLED', 'REJECTED') FOR UPDATE OF e",
+            "SELECT e.id, j.state_reason, j.state FROM jobs j
+               JOIN evaluations e ON (e.run_id = j.run_id AND e.state = 'PENDING')
+                                  OR (e.scoring_job_id = j.id AND e.state = 'SCORING')
+              WHERE j.id = $1 AND j.state IN ('FAILED', 'CANCELLED', 'REJECTED') FOR UPDATE OF e",
         )
         .bind(event.aggregate_id)
         .fetch_optional(&mut **tx)
@@ -448,13 +597,321 @@ impl EventConsumer for EvalEnded {
         });
         sqlx::query(
             "UPDATE evaluations SET state = 'FAILED', state_reason = $2, finished_at = now()
-              WHERE id = $1 AND state = 'PENDING'",
+              WHERE id = $1 AND state IN ('PENDING', 'SCORING')",
         )
         .bind(id)
         .bind(reason)
         .execute(&mut **tx)
         .await?;
         Ok(())
+    }
+}
+
+/// The scores file of an EVAL_SCORE job the server reads at most.
+pub const MAX_SCORES_BYTES: u64 = 64 << 20;
+
+/// One line of `scores.jsonl`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Score {
+    /// Task id.
+    pub task: String,
+    /// The item's id.
+    pub sample_id: String,
+    /// `script` or `reward`.
+    pub metric: String,
+    /// The score; `null` when the scorer failed on this item.
+    #[serde(default)]
+    pub value: Option<f64>,
+    /// `OK` or why it failed (TIMEOUT, ERROR, …).
+    #[serde(default)]
+    pub status: String,
+}
+
+/// What a scoring job adds: per-item scores, aggregates and warnings for failed items.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Scored {
+    /// `(task, sample_id) → {metric: value}`.
+    pub additions: BTreeMap<(String, String), BTreeMap<String, f64>>,
+    /// Aggregates of the sandboxed metrics.
+    pub aggregates: Vec<Aggregate>,
+    /// Plain warnings (items a scorer failed on).
+    pub warnings: Vec<Value>,
+}
+
+/// Reads `scores.jsonl` of `evaluation` against `spec` (every sandboxed metric, items the run
+/// scored, finite values) and bootstraps each mean like the run's own results.
+pub fn read_scores(
+    bytes: &[u8],
+    spec: &SuiteSpec,
+    evaluation: Uuid,
+    known: &HashSet<(String, String)>,
+    config: &EvalsConfig,
+) -> Result<Scored, String> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| "scores.jsonl is not UTF-8 text".to_owned())?;
+    let wanted: Vec<(String, String, bool, bool)> = spec
+        .sandboxed()
+        .into_iter()
+        .map(|(t, m)| {
+            (
+                t.id.clone(),
+                m.name.clone(),
+                m.name == t.primary(),
+                super::spec::higher_is_better(m),
+            )
+        })
+        .collect();
+    let mut out = Scored::default();
+    let mut seen = HashSet::new();
+    let mut failed: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for (i, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let s: Score = serde_json::from_str(line)
+            .map_err(|e| format!("line {} of scores.jsonl can't be read: {e}", i + 1))?;
+        if !wanted
+            .iter()
+            .any(|(t, m, _, _)| *t == s.task && *m == s.metric)
+        {
+            return Err(format!(
+                "line {} scores `{}` of task `{}`, which the suite doesn't score in the sandbox",
+                i + 1,
+                s.metric,
+                s.task
+            ));
+        }
+        if !known.contains(&(s.task.clone(), s.sample_id.clone())) {
+            return Err(format!(
+                "line {} scores item `{}`, which the run didn't answer",
+                i + 1,
+                s.sample_id
+            ));
+        }
+        if !seen.insert((s.task.clone(), s.sample_id.clone(), s.metric.clone())) {
+            return Err(format!("item `{}` is scored twice", s.sample_id));
+        }
+        match s.value {
+            Some(v) if v.is_finite() => {
+                out.additions
+                    .entry((s.task, s.sample_id))
+                    .or_default()
+                    .insert(s.metric, v);
+            }
+            Some(_) => return Err(format!("line {} has a score that is not finite", i + 1)),
+            None => *failed.entry((s.task, s.metric)).or_default() += 1,
+        }
+    }
+    let ev = EvaluationId::from_uuid(evaluation).to_string();
+    for (task, metric, primary, _) in &wanted {
+        let values: Vec<f64> = out
+            .additions
+            .iter()
+            .filter(|((t, _), _)| t == task)
+            .filter_map(|(_, m)| m.get(metric).copied())
+            .collect();
+        let seed = seed_of(&format!("{ev}\n{task}\n{metric}"));
+        let Some(i) = bootstrap(
+            &values,
+            resamples_for(values.len(), config.bootstrap_resamples),
+            seed,
+        ) else {
+            return Err(format!(
+                "`{metric}` of task `{task}` scored none of the items"
+            ));
+        };
+        out.aggregates.push(Aggregate {
+            task: task.clone(),
+            metric: metric.clone(),
+            value: i.mean,
+            lo: i.lo,
+            hi: i.hi,
+            n: values.len(),
+            primary: *primary,
+        });
+    }
+    for ((task, metric), n) in failed {
+        out.warnings.push(json!({
+            "code": "scoring_failures",
+            "task": task,
+            "metric": metric,
+            "failed": n,
+            "message": format!(
+                "`{metric}` failed on {n} items of task `{task}`; its mean leaves them out."
+            ),
+        }));
+    }
+    Ok(out)
+}
+
+#[derive(Debug)]
+struct Finish {
+    evaluation: Uuid,
+    outcome: Result<Scored, Value>,
+}
+
+#[async_trait]
+impl CompletionWrite for Finish {
+    async fn commit(&self, tx: &mut Tx) -> Result<(), SeamError> {
+        let row: Option<(String, Uuid)> =
+            sqlx::query_as("SELECT state, org_id FROM evaluations WHERE id = $1 FOR UPDATE")
+                .bind(self.evaluation)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(seam)?;
+        let Some((state, org)) = row else {
+            return Ok(());
+        };
+        if state != "SCORING" {
+            return Ok(());
+        }
+        let scored = match &self.outcome {
+            Ok(s) => s,
+            Err(reason) => return fail(tx, self.evaluation, reason.clone()).await,
+        };
+        let rows: Vec<(&(String, String), &BTreeMap<String, f64>)> =
+            scored.additions.iter().collect();
+        for chunk in rows.chunks(1000) {
+            sqlx::query(
+                "UPDATE evaluation_samples s SET scores = s.scores || u.add::jsonb
+                   FROM UNNEST($2::text[], $3::text[], $4::text[]) AS u(t, i, add)
+                  WHERE s.evaluation_id = $1 AND s.task = u.t AND s.sample_id = u.i",
+            )
+            .bind(self.evaluation)
+            .bind(
+                chunk
+                    .iter()
+                    .map(|((t, _), _)| t.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(
+                chunk
+                    .iter()
+                    .map(|((_, i), _)| i.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(
+                chunk
+                    .iter()
+                    .map(|(_, m)| json!(m).to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(seam)?;
+        }
+        insert_aggregates(tx, self.evaluation, org, &scored.aggregates).await?;
+        sqlx::query(
+            "UPDATE evaluations SET state = 'READY', finished_at = now(),
+               warnings = warnings || $2::jsonb WHERE id = $1",
+        )
+        .bind(self.evaluation)
+        .bind(Value::Array(scored.warnings.clone()))
+        .execute(&mut **tx)
+        .await
+        .map_err(seam)?;
+        Ok(())
+    }
+}
+
+/// Completion of an evaluation's scoring job (see the module docs).
+pub struct EvalScored {
+    db: Db,
+}
+
+impl EvalScored {
+    /// Reads scores with the evals module's storage for `db`.
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl CompletionVerifier for EvalScored {
+    fn name(&self) -> &'static str {
+        "eval_scored"
+    }
+
+    async fn verify(&self, job: &JobRow) -> Result<Verification, SeamError> {
+        Ok(self.prepare(job).await?.0)
+    }
+
+    async fn prepare(&self, job: &JobRow) -> Result<PreparedVerification, SeamError> {
+        if job.kind != super::benchmarks::SCORE_KIND || job.run_id.is_some() {
+            return Ok((Verification::Abstain, None));
+        }
+        let row: Option<(Uuid, String, Uuid)> = sqlx::query_as(
+            "SELECT id, state, suite_version_id FROM evaluations WHERE scoring_job_id = $1",
+        )
+        .bind(job.id)
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(seam)?;
+        let Some((evaluation, state, suite_version)) = row else {
+            return Ok((Verification::Abstain, None));
+        };
+        if state != "SCORING" {
+            return Ok((Verification::Verified, None));
+        }
+        let shared = storage::lookup(&self.db)
+            .ok_or_else(|| seam("evaluation storage is not available yet"))?;
+        let read = |name: &'static str, max: u64| {
+            super::benchmarks::verifier::output_file(
+                &self.db,
+                &shared.store,
+                (job.org_id, job.id),
+                name,
+                max,
+            )
+        };
+        let unreadable = |why: String| {
+            json!({"code": codes::SCORING_FAILED.to_string(),
+                   "message": format!("The scores can't be used: {why}.")})
+        };
+        let report = match read(super::benchmarks::SCORE_REPORT, 8 << 20).await? {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string()),
+            Err(why) => Err(why),
+        };
+        let outcome = match report {
+            Err(why) => Err(unreadable(why)),
+            Ok(r) if r["passed"] != json!(true) => Err(json!({
+                "code": r["code"].as_str().filter(|c| c.starts_with("MRL-"))
+                    .map_or_else(|| codes::SCORING_FAILED.to_string(), str::to_owned),
+                "message": r["message"].as_str().unwrap_or("The answers couldn't be scored."),
+            })),
+            Ok(_) => match read(super::benchmarks::SCORES, MAX_SCORES_BYTES).await? {
+                Err(why) => Err(unreadable(why)),
+                Ok(bytes) => {
+                    let spec = store::version(&self.db, suite_version)
+                        .await
+                        .map_err(seam)?
+                        .and_then(|v| v.spec())
+                        .ok_or_else(|| seam("the suite version is gone"))?;
+                    let known: HashSet<(String, String)> = sqlx::query_as(
+                        "SELECT task, sample_id FROM evaluation_samples WHERE evaluation_id = $1",
+                    )
+                    .bind(evaluation)
+                    .fetch_all(self.db.pool())
+                    .await
+                    .map_err(seam)?
+                    .into_iter()
+                    .collect();
+                    let config = shared.config.clone();
+                    tokio::task::spawn_blocking(move || {
+                        read_scores(&bytes, &spec, evaluation, &known, &config)
+                    })
+                    .await
+                    .map_err(seam)?
+                    .map_err(unreadable)
+                }
+            },
+        };
+        let write: Arc<dyn CompletionWrite> = Arc::new(Finish {
+            evaluation,
+            outcome,
+        });
+        Ok((Verification::Verified, Some(write)))
     }
 }
 

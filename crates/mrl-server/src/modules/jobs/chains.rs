@@ -317,6 +317,10 @@ impl Chains {
                 Arc::new(crate::modules::evals::verifier::EvalResults::new(
                     db.clone(),
                 )),
+                Arc::new(crate::modules::evals::verifier::EvalScored::new(db.clone())),
+                Arc::new(
+                    crate::modules::evals::benchmarks::verifier::BenchmarkSteps::new(db.clone()),
+                ),
                 // <mrl:completion-verifiers P33> P33 verifiers go right below this line.
                 // <mrl:completion-verifiers P34> P34 verifiers go right below this line.
                 // <mrl:completion-verifiers P35> P35 verifiers go right below this line.

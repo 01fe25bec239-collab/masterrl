@@ -77,6 +77,9 @@ class TaskPlan:
     input: str
     metrics: tuple[tuple[str, Mapping[str, Any]], ...]
     limit: int
+    # Write answers even when no built-in metric needs them: a scoring script or a reward
+    # version scores them afterwards, in its own sandbox (the server's EVAL_SCORE step).
+    generate: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,7 @@ def _plan(cfg: ResolvedConfig) -> Plan:
                 input=str(t.get("input", "")),
                 metrics=mets,
                 limit=int(t.get("max_samples") or limits.get("max_samples") or 500),
+                generate=bool(t.get("generate", False)),
             )
         )
     if not tasks:
@@ -345,7 +349,7 @@ class LmEvalEngine(BaseEngine):
             return self._lm_eval(task, batch, plan)
         prompts = [self._prompt(it, plan) for it in batch]
         names = [n for n, _ in task.metrics]
-        needs_answer = any(n in builtin.METRICS for n in names)
+        needs_answer = task.generate or any(n in builtin.METRICS for n in names)
         answers = self._generate(prompts, plan) if needs_answer else [""] * len(batch)
         losses = (
             self._losses(prompts, [it.reference or "" for it in batch])
@@ -354,7 +358,7 @@ class LmEvalEngine(BaseEngine):
         )
         out: list[Scored] = []
         for it, answer, loss in zip(batch, answers, losses, strict=True):
-            if it.reference is None:
+            if it.reference is None and names:
                 raise _bad(
                     f"Item {it.sample_id} of task {task.id} has no reference to score against.",
                     "Give every item a reference.",
@@ -375,7 +379,7 @@ class LmEvalEngine(BaseEngine):
                     it.position,
                     it.text,
                     it.reference,
-                    answer if needs_answer else it.reference,
+                    answer if needs_answer else (it.reference or ""),
                     scores,
                 )
             )

@@ -1851,6 +1851,52 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/model-versions/{mv}:request-promotion:
+    post:
+      tags:
+      - promotions
+      summary: |-
+        `POST /model-versions/{mv}:request-promotion`, called by the models router's action arm
+        (`db` is the models module's database).
+      operationId: request_model_version_promotion
+      parameters:
+      - name: mv
+        in: path
+        description: Model version id, `mv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionRequest'
+        required: true
+      responses:
+        '200':
+          description: An open request for this version exists; that request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '201':
+          description: 'The request: REQUESTED (gates met; the version is now CANDIDATE) or BLOCKED (see each gate).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '404':
+          description: No such model version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: No policy, or the version can't be promoted (MRL-STATE-324).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/models/{mdl}:
     get:
       tags:
@@ -2678,6 +2724,116 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/promotion-policy:
+    get:
+      tags:
+      - promotions
+      operationId: get_promotion_policy
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's policy (null when none is set).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionPolicy'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    put:
+      tags:
+      - promotions
+      operationId: put_promotion_policy
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionPolicySpec'
+        required: true
+      responses:
+        '200':
+          description: The saved policy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionPolicy'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The policy needs a change (MRL-VAL-323).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/promotions:
+    get:
+      tags:
+      - promotions
+      operationId: list_promotions
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: model_version
+        in: query
+        description: Only this model version's, `mv_…`.
+        required: false
+        schema:
+          type: string
+      - name: state
+        in: query
+        description: Only this state.
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's promotion requests, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_Promotion'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/projects/{prj}/rewards:
     get:
       tags:
@@ -2887,6 +3043,113 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '422':
           description: The body breaks submit's own rules (like the priority range); as submit answers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/promotions/{prm}:
+    get:
+      tags:
+      - promotions
+      operationId: get_promotion
+      parameters:
+      - name: prm
+        in: path
+        description: Promotion id, `prm_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The request, its gates and decisions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '404':
+          description: No such promotion.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/promotions/{prm}:approve:
+    post:
+      tags:
+      - promotions
+      summary: Approves a requested promotion.
+      operationId: approve_promotion
+      parameters:
+      - name: prm
+        in: path
+        description: Promotion id, `prm_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionDecisionRequest'
+        required: true
+      responses:
+        '200':
+          description: The request after this approval (APPROVED once enough people approved).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '403':
+          description: In Team mode you can't approve your own request (MRL-PERM-321).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such promotion.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: A gate is no longer met (MRL-STATE-323), or it was decided already (MRL-STATE-324).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/promotions/{prm}:reject:
+    post:
+      tags:
+      - promotions
+      summary: Rejects a requested promotion.
+      operationId: reject_promotion
+      parameters:
+      - name: prm
+        in: path
+        description: Promotion id, `prm_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionDecisionRequest'
+        required: true
+      responses:
+        '200':
+          description: The request, REJECTED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+        '404':
+          description: No such promotion.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: It was decided already (MRL-STATE-324).
           content:
             application/json:
               schema:
@@ -6784,12 +7047,18 @@ components:
       required:
       - id
       - provider
-      - dataset_version_id
       - metrics
       properties:
+        benchmark_version_id:
+          type:
+          - string
+          - 'null'
+          description: A READY benchmark version of the project, `bmv_…` (or `dataset_version_id`).
         dataset_version_id:
-          type: string
-          description: The `eval.v1` dataset version, `dsv_…`.
+          type:
+          - string
+          - 'null'
+          description: The `eval.v1` dataset version, `dsv_…` (or `benchmark_version_id`).
         id:
           type: string
           description: 'Unique in the suite: lowercase letters, digits, `.`, `_`, `-` (1–64).'
@@ -9812,6 +10081,90 @@ components:
           - string
           - 'null'
           description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_Promotion:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A promotion request.
+            required:
+            - id
+            - project_id
+            - model_version_id
+            - state
+            - gates
+            - approvals_needed
+            - approvals
+            - note
+            - requested_by
+            - requested_at
+            properties:
+              approvals:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PromotionApproval'
+                description: Decisions so far.
+              approvals_needed:
+                type: integer
+                format: int32
+                description: Approvals needed.
+                minimum: 0
+              decided_at:
+                type:
+                - string
+                - 'null'
+                format: date-time
+                description: When.
+              decided_by:
+                type:
+                - string
+                - 'null'
+                description: Who decided (the last approver, or the rejecter).
+              gates:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PromotionGateResult'
+                description: Each gate's result when last checked.
+              id:
+                type: string
+                description: '`prm_…`.'
+              model_version_id:
+                type: string
+                description: '`mv_…`.'
+              note:
+                type: string
+                description: The requester's note.
+              project_id:
+                type: string
+                description: '`prj_…`.'
+              reason:
+                type:
+                - string
+                - 'null'
+                description: Why it's blocked, in plain words.
+              requested_at:
+                type: string
+                format: date-time
+                description: When.
+              requested_by:
+                type: string
+                description: Who asked.
+              state:
+                type: string
+                description: |-
+                  REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or
+                  REJECTED.
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
     Page_RewardDefinition:
       type: object
       description: One page of results.
@@ -10412,6 +10765,254 @@ components:
         workspace_id:
           type: string
           description: '`ws_…`.'
+    Promotion:
+      type: object
+      description: A promotion request.
+      required:
+      - id
+      - project_id
+      - model_version_id
+      - state
+      - gates
+      - approvals_needed
+      - approvals
+      - note
+      - requested_by
+      - requested_at
+      properties:
+        approvals:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromotionApproval'
+          description: Decisions so far.
+        approvals_needed:
+          type: integer
+          format: int32
+          description: Approvals needed.
+          minimum: 0
+        decided_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When.
+        decided_by:
+          type:
+          - string
+          - 'null'
+          description: Who decided (the last approver, or the rejecter).
+        gates:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromotionGateResult'
+          description: Each gate's result when last checked.
+        id:
+          type: string
+          description: '`prm_…`.'
+        model_version_id:
+          type: string
+          description: '`mv_…`.'
+        note:
+          type: string
+          description: The requester's note.
+        project_id:
+          type: string
+          description: '`prj_…`.'
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why it's blocked, in plain words.
+        requested_at:
+          type: string
+          format: date-time
+          description: When.
+        requested_by:
+          type: string
+          description: Who asked.
+        state:
+          type: string
+          description: |-
+            REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or
+            REJECTED.
+    PromotionApproval:
+      type: object
+      description: One approval or rejection.
+      required:
+      - approver
+      - decision
+      - comment
+      - created_at
+      properties:
+        approver:
+          type: string
+          description: Who.
+        comment:
+          type: string
+          description: Their comment.
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        decision:
+          type: string
+          description: APPROVE or REJECT.
+    PromotionBaselineRule:
+      type: object
+      description: How a candidate compares with its baseline.
+      properties:
+        max_drop:
+          type: number
+          format: double
+          description: 'The largest drop the interval may reach (0: no significant drop at all).'
+      additionalProperties: false
+    PromotionDecisionRequest:
+      type: object
+      description: '`POST /promotions/{prm}:approve` and `:reject`.'
+      properties:
+        comment:
+          type: string
+          description: A comment kept with the decision.
+      additionalProperties: false
+    PromotionGate:
+      type: object
+      description: One gate.
+      required:
+      - suite_id
+      - task
+      properties:
+        metric:
+          type:
+          - string
+          - 'null'
+          description: The metric (the task's primary metric when absent).
+        min_value:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: The mean must be at least this (at most, for lower-is-better metrics).
+        suite_id:
+          type: string
+          description: The suite, `evs_…`.
+        task:
+          type: string
+          description: A task of the suite.
+        vs_baseline:
+          oneOf:
+          - $ref: '#/components/schemas/PromotionBaselineRule'
+            description: Compare with the evaluation's baseline.
+          - type: 'null'
+      additionalProperties: false
+    PromotionGateResult:
+      type: object
+      description: One gate's result.
+      required:
+      - suite_id
+      - task
+      - metric
+      - independent
+      - passed
+      - reason
+      properties:
+        baseline_evaluation_id:
+          type:
+          - string
+          - 'null'
+          description: The baseline evaluation compared with, `evr_…`.
+        ci:
+          type:
+          - array
+          - 'null'
+          items:
+            type: number
+            format: double
+          description: 95% interval of the mean.
+        delta:
+          type:
+          - array
+          - 'null'
+          items:
+            type: number
+            format: double
+          description: Paired change (candidate − baseline) and its 95% interval.
+        evaluation_id:
+          type:
+          - string
+          - 'null'
+          description: The evaluation read, `evr_…`.
+        independent:
+          type: boolean
+          description: The gate doesn't score with a reward the model was trained on.
+        metric:
+          type: string
+          description: Metric.
+        passed:
+          type: boolean
+          description: The gate is met.
+        reason:
+          type: string
+          description: Why, in plain words.
+        suite_id:
+          type: string
+          description: The suite, `evs_…`.
+        task:
+          type: string
+          description: Task.
+        value:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Its mean.
+    PromotionPolicy:
+      type: object
+      description: The project's policy.
+      properties:
+        policy:
+          oneOf:
+          - $ref: '#/components/schemas/PromotionPolicySpec'
+            description: 'The policy (`null`: none yet, so nothing can be promoted).'
+          - type: 'null'
+        updated_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When.
+        updated_by:
+          type:
+          - string
+          - 'null'
+          description: Who set it.
+    PromotionPolicySpec:
+      type: object
+      description: A project's promotion policy.
+      required:
+      - gates
+      properties:
+        approvals:
+          type: integer
+          format: int32
+          description: Approvals needed (1–5).
+          minimum: 0
+        gates:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromotionGate'
+          description: 1–20 gates.
+        schema_version:
+          type: string
+          description: '`promotion-policy/v1`.'
+      additionalProperties: false
+    PromotionRequest:
+      type: object
+      description: '`POST /model-versions/{mv}:request-promotion`.'
+      properties:
+        note:
+          type: string
+          description: Why this version should be promoted.
+      additionalProperties: false
     PushRequest:
       type: object
       description: '`POST /sync/push` body (optional).'
@@ -12394,3 +12995,5 @@ tags:
   description: 'The desktop app: first run, this computer, backups and updates (Solo only).'
 - name: evaluations
   description: 'Evaluation Lab: suites, evaluations and results.'
+- name: promotions
+  description: Promotion gates and approvals.

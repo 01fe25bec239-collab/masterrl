@@ -40,6 +40,7 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
         // <mrl:consumers P31> P31 consumers go right below this line.
         // <mrl:consumers P32> P32 consumers go right below this line.
         Arc::new(crate::modules::evals::verifier::EvalEnded),
+        Arc::new(crate::modules::evals::benchmarks::verifier::BenchmarkEnded),
         // <mrl:consumers P33> P33 consumers go right below this line.
         // <mrl:consumers P34> P34 consumers go right below this line.
         // <mrl:consumers P35> P35 consumers go right below this line.
@@ -134,6 +135,10 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
         // <mrl:register P31> P31 modules go right below this line.
         // <mrl:register P32> P32 modules go right below this line.
         Box::new(crate::modules::evals::EvalsModule::new(db.clone(), config)),
+        Box::new(crate::modules::promotion::PromotionModule::new(
+            db.clone(),
+            config,
+        )),
         // <mrl:register P33> P33 modules go right below this line.
         // <mrl:register P34> P34 modules go right below this line.
         // <mrl:register P35> P35 modules go right below this line.

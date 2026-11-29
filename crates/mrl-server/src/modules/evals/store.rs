@@ -52,6 +52,8 @@ pub struct VersionRow {
     pub created_by: String,
     /// Created.
     pub created_at: OffsetDateTime,
+    /// Benchmark versions, in staging order (`benchmark_<n>`).
+    pub benchmark_version_ids: Vec<Uuid>,
 }
 
 impl VersionRow {
@@ -220,8 +222,9 @@ pub async fn add_version(
     let datasets: Vec<Uuid> = spec.datasets().iter().map(|d| d.as_uuid()).collect();
     let row = sqlx::query_as(
         "INSERT INTO eval_suite_versions
-           (id, suite_id, org_id, project_id, seq, spec, spec_sha256, dataset_version_ids, created_by)
-         SELECT $1, $2, $3, $4, COALESCE(MAX(seq), 0) + 1, $5, $6, $7, $8
+           (id, suite_id, org_id, project_id, seq, spec, spec_sha256, dataset_version_ids,
+            created_by, benchmark_version_ids)
+         SELECT $1, $2, $3, $4, COALESCE(MAX(seq), 0) + 1, $5, $6, $7, $8, $9
            FROM eval_suite_versions WHERE suite_id = $2
          RETURNING *",
     )
@@ -233,6 +236,7 @@ pub async fn add_version(
     .bind(&sha)
     .bind(&datasets)
     .bind(created_by)
+    .bind(spec.benchmarks())
     .fetch_one(&mut **tx)
     .await?;
     Ok((row, true))

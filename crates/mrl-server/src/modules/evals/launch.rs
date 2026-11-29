@@ -2,9 +2,10 @@
 //! `require_full_verification`: every byte re-hashed on the server unless that was already
 //! done and the objects are unchanged), staged as the `subject` folder input. Model version
 //! subjects are staged as `model` by P26's contributor; the suite's datasets as
-//! `dataset_<n>` by P27's.
+//! `dataset_<n>` by P27's. The suite's benchmark versions are staged here, each as the folder
+//! `benchmark_<n>` (its `dataset.json` and shards).
 
-use super::{storage, store, submission::SUBJECT_INPUT};
+use super::{benchmarks, storage, store, submission::SUBJECT_INPUT};
 use crate::db::Db;
 use crate::modules::artifacts::InputFile;
 use crate::modules::jobs::{AttemptRow, JobRow, JobsError};
@@ -25,6 +26,62 @@ impl EvalInputs {
 
 fn hex(bytes: &[u8]) -> String {
     super::spec::hex(bytes)
+}
+
+impl EvalInputs {
+    async fn benchmarks(
+        &self,
+        eval: &store::EvaluationRow,
+        plan: &mut LaunchPlan,
+    ) -> Result<(), LaunchError> {
+        let transient = |e: &dyn std::fmt::Display| {
+            LaunchError::Transient(format!("the database did not answer: {e}"))
+        };
+        let Some(version) = store::version(&self.db, eval.suite_version_id)
+            .await
+            .map_err(|e| transient(&e))?
+        else {
+            return Ok(());
+        };
+        if version.benchmark_version_ids.is_empty() {
+            return Ok(());
+        }
+        let shared = storage::lookup(&self.db).ok_or_else(|| {
+            LaunchError::Transient("evaluation storage is not available yet".into())
+        })?;
+        let org = crate::modules::checkpoints::service::storage_org(eval.org_id);
+        for (n, id) in version.benchmark_version_ids.iter().enumerate() {
+            let v = benchmarks::store::version(&self.db, *id)
+                .await
+                .map_err(|e| transient(&e))?
+                .filter(|v| v.org_id == eval.org_id && v.state == "READY")
+                .ok_or_else(|| {
+                    LaunchError::Fail(
+                        FailureClass::UserConfig,
+                        "A benchmark version this evaluation reads is no longer ready.".into(),
+                    )
+                })?;
+            let files = benchmarks::jobs::folder(
+                &shared.store,
+                &org,
+                &v,
+                &benchmarks::jobs::staged_name(n),
+            )
+            .await
+            .map_err(|why| {
+                if why.starts_with("storage did not answer") {
+                    LaunchError::Transient(why)
+                } else {
+                    LaunchError::Fail(
+                        FailureClass::UserConfig,
+                        format!("A benchmark this evaluation reads can't be staged: {why}."),
+                    )
+                }
+            })?;
+            plan.inputs.extend(files);
+        }
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
@@ -52,6 +109,7 @@ impl LaunchContributor for EvalInputs {
         else {
             return Ok(());
         };
+        self.benchmarks(&eval, plan).await?;
         let Some(ckpt) = eval.checkpoint_id else {
             return Ok(());
         };

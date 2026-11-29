@@ -19,6 +19,7 @@
 //!   and bootstraps the mean difference.
 
 pub mod api;
+pub mod benchmarks;
 pub mod ids;
 pub mod launch;
 pub mod spec;
@@ -114,6 +115,28 @@ pub mod codes {
     pub const RESULTS_UNREADABLE: ErrorCode = code(ErrorFamily::Data, 320);
     /// Per-sample results of a sealed suite need the right to approve promotions.
     pub const SEALED: ErrorCode = code(ErrorFamily::Perm, 320);
+    /// Judge metrics need BYO model providers (P39).
+    pub const JUDGE_UNAVAILABLE: ErrorCode = code(ErrorFamily::Val, 321);
+    /// The benchmark request (source, mapping, scoring) has a problem.
+    pub const BENCHMARK_INVALID: ErrorCode = code(ErrorFamily::Val, 322);
+    /// The promotion policy has a problem.
+    pub const POLICY_INVALID: ErrorCode = code(ErrorFamily::Val, 323);
+    /// A benchmark with this name exists in the project.
+    pub const BENCHMARK_NAME_TAKEN: ErrorCode = code(ErrorFamily::Conflict, 321);
+    /// The benchmark version is not READY (still importing or checking, or invalid).
+    pub const BENCHMARK_NOT_READY: ErrorCode = code(ErrorFamily::State, 322);
+    /// A promotion gate is not met.
+    pub const GATES_NOT_MET: ErrorCode = code(ErrorFamily::State, 323);
+    /// The project has no promotion policy, or the promotion is no longer open.
+    pub const PROMOTION_CLOSED: ErrorCode = code(ErrorFamily::State, 324);
+    /// In Team mode, the person who asked for a promotion can't approve it.
+    pub const SELF_APPROVAL: ErrorCode = code(ErrorFamily::Perm, 321);
+    /// The benchmark's source can't be read or mapped (`mrl_runtime.evals.benchmark`).
+    pub const SOURCE_UNREADABLE: ErrorCode = code(ErrorFamily::Data, 321);
+    /// A sandboxed metric scored none of the items (`mrl_runtime.evals.scoring`).
+    pub const SCORING_FAILED: ErrorCode = code(ErrorFamily::Data, 322);
+    /// Custom scoring scripts need Linux with bubblewrap (`mrl_runtime.evals.scoring`).
+    pub const SCRIPT_NEEDS_JAIL: ErrorCode = code(ErrorFamily::Cap, 320);
 }
 
 /// A problem with a domain code and, optionally, field problems.
@@ -370,6 +393,17 @@ mod tests {
             codes::NOT_COMPARABLE,
             codes::RESULTS_UNREADABLE,
             codes::SEALED,
+            codes::JUDGE_UNAVAILABLE,
+            codes::BENCHMARK_INVALID,
+            codes::POLICY_INVALID,
+            codes::BENCHMARK_NAME_TAKEN,
+            codes::BENCHMARK_NOT_READY,
+            codes::GATES_NOT_MET,
+            codes::PROMOTION_CLOSED,
+            codes::SELF_APPROVAL,
+            codes::SOURCE_UNREADABLE,
+            codes::SCORING_FAILED,
+            codes::SCRIPT_NEEDS_JAIL,
         ] {
             assert!(c.title().is_some(), "{c} missing from mrl-domain");
             assert!(

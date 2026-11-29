@@ -976,6 +976,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/model-versions/{mv}:request-promotion': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /model-versions/{mv}:request-promotion`, called by the models router's action arm
+     *     (`db` is the models module's database).
+     */
+    post: operations['request_model_version_promotion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/models/{mdl}': {
     parameters: {
       query?: never;
@@ -1251,6 +1271,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/promotion-policy': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_promotion_policy'];
+    put: operations['put_promotion_policy'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/promotions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_promotions'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/rewards': {
     parameters: {
       query?: never;
@@ -1300,6 +1352,56 @@ export interface paths {
     put?: never;
     /** `POST /projects/{prj}/runs:validate`. */
     post: operations['validate_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/promotions/{prm}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_promotion'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/promotions/{prm}:approve': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Approves a requested promotion. */
+    post: operations['approve_promotion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/promotions/{prm}:reject': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Rejects a requested promotion. */
+    post: operations['reject_promotion'];
     delete?: never;
     options?: never;
     head?: never;
@@ -3385,8 +3487,10 @@ export interface components {
     EvalTaskProvider: 'custom' | 'lmeval';
     /** @description One task. */
     EvalTaskSpec: {
-      /** @description The `eval.v1` dataset version, `dsv_…`. */
-      dataset_version_id: string;
+      /** @description A READY benchmark version of the project, `bmv_…` (or `dataset_version_id`). */
+      benchmark_version_id?: string | null;
+      /** @description The `eval.v1` dataset version, `dsv_…` (or `benchmark_version_id`). */
+      dataset_version_id?: string | null;
       /** @description Unique in the suite: lowercase letters, digits, `.`, `_`, `-` (1–64). */
       id: string;
       /**
@@ -5104,6 +5208,52 @@ export interface components {
       next_cursor?: string | null;
     };
     /** @description One page of results. */
+    Page_Promotion: {
+      /** @description The items on this page. */
+      items: {
+        /** @description Decisions so far. */
+        approvals: components['schemas']['PromotionApproval'][];
+        /**
+         * Format: int32
+         * @description Approvals needed.
+         */
+        approvals_needed: number;
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        decided_at?: string | null;
+        /** @description Who decided (the last approver, or the rejecter). */
+        decided_by?: string | null;
+        /** @description Each gate's result when last checked. */
+        gates: components['schemas']['PromotionGateResult'][];
+        /** @description `prm_…`. */
+        id: string;
+        /** @description `mv_…`. */
+        model_version_id: string;
+        /** @description The requester's note. */
+        note: string;
+        /** @description `prj_…`. */
+        project_id: string;
+        /** @description Why it's blocked, in plain words. */
+        reason?: string | null;
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        requested_at: string;
+        /** @description Who asked. */
+        requested_by: string;
+        /**
+         * @description REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or
+         *     REJECTED.
+         */
+        state: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
     Page_RewardDefinition: {
       /** @description The items on this page. */
       items: {
@@ -5428,6 +5578,145 @@ export interface components {
       slug: string;
       /** @description `ws_…`. */
       workspace_id: string;
+    };
+    /** @description A promotion request. */
+    Promotion: {
+      /** @description Decisions so far. */
+      approvals: components['schemas']['PromotionApproval'][];
+      /**
+       * Format: int32
+       * @description Approvals needed.
+       */
+      approvals_needed: number;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      decided_at?: string | null;
+      /** @description Who decided (the last approver, or the rejecter). */
+      decided_by?: string | null;
+      /** @description Each gate's result when last checked. */
+      gates: components['schemas']['PromotionGateResult'][];
+      /** @description `prm_…`. */
+      id: string;
+      /** @description `mv_…`. */
+      model_version_id: string;
+      /** @description The requester's note. */
+      note: string;
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description Why it's blocked, in plain words. */
+      reason?: string | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      requested_at: string;
+      /** @description Who asked. */
+      requested_by: string;
+      /**
+       * @description REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or
+       *     REJECTED.
+       */
+      state: string;
+    };
+    /** @description One approval or rejection. */
+    PromotionApproval: {
+      /** @description Who. */
+      approver: string;
+      /** @description Their comment. */
+      comment: string;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description APPROVE or REJECT. */
+      decision: string;
+    };
+    /** @description How a candidate compares with its baseline. */
+    PromotionBaselineRule: {
+      /**
+       * Format: double
+       * @description The largest drop the interval may reach (0: no significant drop at all).
+       */
+      max_drop?: number;
+    };
+    /** @description `POST /promotions/{prm}:approve` and `:reject`. */
+    PromotionDecisionRequest: {
+      /** @description A comment kept with the decision. */
+      comment?: string;
+    };
+    /** @description One gate. */
+    PromotionGate: {
+      /** @description The metric (the task's primary metric when absent). */
+      metric?: string | null;
+      /**
+       * Format: double
+       * @description The mean must be at least this (at most, for lower-is-better metrics).
+       */
+      min_value?: number | null;
+      /** @description The suite, `evs_…`. */
+      suite_id: string;
+      /** @description A task of the suite. */
+      task: string;
+      vs_baseline?: components['schemas']['PromotionBaselineRule'] | null;
+    };
+    /** @description One gate's result. */
+    PromotionGateResult: {
+      /** @description The baseline evaluation compared with, `evr_…`. */
+      baseline_evaluation_id?: string | null;
+      /** @description 95% interval of the mean. */
+      ci?: number[] | null;
+      /** @description Paired change (candidate − baseline) and its 95% interval. */
+      delta?: number[] | null;
+      /** @description The evaluation read, `evr_…`. */
+      evaluation_id?: string | null;
+      /** @description The gate doesn't score with a reward the model was trained on. */
+      independent: boolean;
+      /** @description Metric. */
+      metric: string;
+      /** @description The gate is met. */
+      passed: boolean;
+      /** @description Why, in plain words. */
+      reason: string;
+      /** @description The suite, `evs_…`. */
+      suite_id: string;
+      /** @description Task. */
+      task: string;
+      /**
+       * Format: double
+       * @description Its mean.
+       */
+      value?: number | null;
+    };
+    /** @description The project's policy. */
+    PromotionPolicy: {
+      policy?: components['schemas']['PromotionPolicySpec'] | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      updated_at?: string | null;
+      /** @description Who set it. */
+      updated_by?: string | null;
+    };
+    /** @description A project's promotion policy. */
+    PromotionPolicySpec: {
+      /**
+       * Format: int32
+       * @description Approvals needed (1–5).
+       */
+      approvals?: number;
+      /** @description 1–20 gates. */
+      gates: components['schemas']['PromotionGate'][];
+      /** @description `promotion-policy/v1`. */
+      schema_version?: string;
+    };
+    /** @description `POST /model-versions/{mv}:request-promotion`. */
+    PromotionRequest: {
+      /** @description Why this version should be promoted. */
+      note?: string;
     };
     /** @description A copy was saved. */
     Pushed: {
@@ -8779,6 +9068,60 @@ export interface operations {
       };
     };
   };
+  request_model_version_promotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PromotionRequest'];
+      };
+    };
+    responses: {
+      /** @description An open request for this version exists; that request. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description The request: REQUESTED (gates met; the version is now CANDIDATE) or BLOCKED (see each gate). */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description No such model version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No policy, or the version can't be promoted (MRL-STATE-324). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   get_model: {
     parameters: {
       query?: never;
@@ -9697,6 +10040,124 @@ export interface operations {
       };
     };
   };
+  get_promotion_policy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's policy (null when none is set). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PromotionPolicy'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  put_promotion_policy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PromotionPolicySpec'];
+      };
+    };
+    responses: {
+      /** @description The saved policy. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PromotionPolicy'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The policy needs a change (MRL-VAL-323). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_promotions: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+        /** @description Only this model version's, `mv_…`. */
+        model_version?: string;
+        /** @description Only this state. */
+        state?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's promotion requests, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_Promotion'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_rewards: {
     parameters: {
       query?: {
@@ -9913,6 +10374,137 @@ export interface operations {
       };
       /** @description The body breaks submit's own rules (like the priority range); as submit answers. */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_promotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Promotion id, `prm_…`. */
+        prm: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The request, its gates and decisions. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description No such promotion. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  approve_promotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Promotion id, `prm_…`. */
+        prm: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PromotionDecisionRequest'];
+      };
+    };
+    responses: {
+      /** @description The request after this approval (APPROVED once enough people approved). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description In Team mode you can't approve your own request (MRL-PERM-321). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such promotion. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A gate is no longer met (MRL-STATE-323), or it was decided already (MRL-STATE-324). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  reject_promotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Promotion id, `prm_…`. */
+        prm: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PromotionDecisionRequest'];
+      };
+    };
+    responses: {
+      /** @description The request, REJECTED. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description No such promotion. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description It was decided already (MRL-STATE-324). */
+      409: {
         headers: {
           [name: string]: unknown;
         };

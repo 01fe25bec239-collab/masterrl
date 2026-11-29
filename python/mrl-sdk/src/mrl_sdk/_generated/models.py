@@ -1495,8 +1495,11 @@ EvalTaskProvider = Literal["custom", "lmeval"]
 class EvalTaskSpec(TypedDict):
     """One task."""
 
-    dataset_version_id: str
-    """The `eval.v1` dataset version, `dsv_…`."""
+    benchmark_version_id: NotRequired[str | None]
+    """A READY benchmark version of the project, `bmv_…` (or `dataset_version_id`)."""
+
+    dataset_version_id: NotRequired[str | None]
+    """The `eval.v1` dataset version, `dsv_…` (or `benchmark_version_id`)."""
 
     id: str
     """Unique in the suite: lowercase letters, digits, `.`, `_`, `-` (1-64)."""
@@ -2895,6 +2898,176 @@ class ProjectPage(TypedDict):
 
     next_cursor: NotRequired[str | None]
     """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class Promotion(TypedDict):
+    """A promotion request."""
+
+    approvals: list[PromotionApproval]
+    """Decisions so far."""
+
+    approvals_needed: int
+    """Approvals needed."""
+
+    decided_at: NotRequired[str | None]
+    """When."""
+
+    decided_by: NotRequired[str | None]
+    """Who decided (the last approver, or the rejecter)."""
+
+    gates: list[PromotionGateResult]
+    """Each gate's result when last checked."""
+
+    id: str
+    """`prm_…`."""
+
+    model_version_id: str
+    """`mv_…`."""
+
+    note: str
+    """The requester's note."""
+
+    project_id: str
+    """`prj_…`."""
+
+    reason: NotRequired[str | None]
+    """Why it's blocked, in plain words."""
+
+    requested_at: str
+    """When."""
+
+    requested_by: str
+    """Who asked."""
+
+    state: str
+    """REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or"""
+
+
+class PromotionApproval(TypedDict):
+    """One approval or rejection."""
+
+    approver: str
+    """Who."""
+
+    comment: str
+    """Their comment."""
+
+    created_at: str
+    """When."""
+
+    decision: str
+    """APPROVE or REJECT."""
+
+
+class PromotionBaselineRule(TypedDict):
+    """How a candidate compares with its baseline."""
+
+    max_drop: NotRequired[float]
+    """The largest drop the interval may reach (0: no significant drop at all)."""
+
+
+class PromotionDecisionRequest(TypedDict):
+    """`POST /promotions/{prm}:approve` and `:reject`."""
+
+    comment: NotRequired[str]
+    """A comment kept with the decision."""
+
+
+class PromotionGate(TypedDict):
+    """One gate."""
+
+    metric: NotRequired[str | None]
+    """The metric (the task's primary metric when absent)."""
+
+    min_value: NotRequired[float | None]
+    """The mean must be at least this (at most, for lower-is-better metrics)."""
+
+    suite_id: str
+    """The suite, `evs_…`."""
+
+    task: str
+    """A task of the suite."""
+
+    vs_baseline: NotRequired[dict[str, Any]]
+
+
+class PromotionGateResult(TypedDict):
+    """One gate's result."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """The baseline evaluation compared with, `evr_…`."""
+
+    ci: NotRequired[list[float] | None]
+    """95% interval of the mean."""
+
+    delta: NotRequired[list[float] | None]
+    """Paired change (candidate - baseline) and its 95% interval."""
+
+    evaluation_id: NotRequired[str | None]
+    """The evaluation read, `evr_…`."""
+
+    independent: bool
+    """The gate doesn't score with a reward the model was trained on."""
+
+    metric: str
+    """Metric."""
+
+    passed: bool
+    """The gate is met."""
+
+    reason: str
+    """Why, in plain words."""
+
+    suite_id: str
+    """The suite, `evs_…`."""
+
+    task: str
+    """Task."""
+
+    value: NotRequired[float | None]
+    """Its mean."""
+
+
+class PromotionPage(TypedDict):
+    """One page of results."""
+
+    items: list[Promotion]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class PromotionPolicy(TypedDict):
+    """The project's policy."""
+
+    policy: NotRequired[dict[str, Any]]
+
+    updated_at: NotRequired[str | None]
+    """When."""
+
+    updated_by: NotRequired[str | None]
+    """Who set it."""
+
+
+class PromotionPolicySpec(TypedDict):
+    """A project's promotion policy."""
+
+    approvals: NotRequired[int]
+    """Approvals needed (1-5)."""
+
+    gates: list[PromotionGate]
+    """1-20 gates."""
+
+    schema_version: NotRequired[str]
+    """`promotion-policy/v1`."""
+
+
+class PromotionRequest(TypedDict):
+    """`POST /model-versions/{mv}:request-promotion`."""
+
+    note: NotRequired[str]
+    """Why this version should be promoted."""
 
 
 class PushRequest(TypedDict):
@@ -4422,6 +4595,16 @@ __all__ = [
     "Problem",
     "Project",
     "ProjectPage",
+    "Promotion",
+    "PromotionApproval",
+    "PromotionBaselineRule",
+    "PromotionDecisionRequest",
+    "PromotionGate",
+    "PromotionGateResult",
+    "PromotionPage",
+    "PromotionPolicy",
+    "PromotionPolicySpec",
+    "PromotionRequest",
     "PushRequest",
     "Pushed",
     "Readiness",

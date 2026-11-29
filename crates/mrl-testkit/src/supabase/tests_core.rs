@@ -976,6 +976,57 @@ async fn every_route_answers_by_role_in_team_mode() {
         .await;
     assert_eq!(p32_eval.status, 201, "{}", p32_eval.text());
     let p32_evr = p32_eval.json()["id"].as_str().unwrap().to_owned();
+    // A benchmark with one version read from a pinned Hub commit and one mapping preview
+    // (both jobs stay queued); the project's promotion policy, an open request for the P26
+    // model version (so requesting again answers it, 200) and a rejected one (deciding it is
+    // 409 MRL-STATE-324).
+    let p32_hf = json!({"source": {"kind": "hf", "repo": "org/bench", "revision": "ab".repeat(20)},
+        "mapping": {"input": "question", "reference": "answer"}});
+    let p32_post = |path: String, body: Value| {
+        let (core, jwt) = (&core, seed_jwt.clone());
+        async move {
+            let r = core
+                .call(Method::POST, &path, &Auth::Bearer(jwt), Some(body))
+                .await;
+            assert!(matches!(r.status, 200..=202), "{path}: {}", r.text());
+            r.json()["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let p32_bm = p32_post(
+        format!("/api/v1/projects/{prj}/benchmarks"),
+        json!({"name": "rbac-bench"}),
+    )
+    .await;
+    let p32_bmv = p32_post(
+        format!("/api/v1/benchmarks/{p32_bm}/versions"),
+        p32_hf.clone(),
+    )
+    .await;
+    let p32_preview = p32_post(
+        format!("/api/v1/projects/{prj}/benchmark-previews"),
+        json!({"source": p32_hf["source"]}),
+    )
+    .await;
+    let p32_policy = json!({"gates": [{"suite_id": p32_evs, "task": "t", "min_value": 0.5}]});
+    let (p32_open, p32_closed) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    core.db
+        .seed(&format!(
+            "INSERT INTO promotion_policies (org_id, project_id, policy, updated_by)
+             VALUES ('{o}', '{p}', '{pol}', 'seed');
+             INSERT INTO promotions (id, org_id, project_id, model_version_id, state, policy,
+               gates, requested_by, decided_by, decided_at)
+             VALUES ('{a}', '{o}', '{p}', '{v}', 'REQUESTED', '{pol}', '{{}}', 'seed', NULL, NULL),
+                    ('{b}', '{o}', '{p}', '{v}', 'REJECTED', '{pol}', '{{}}', 'seed', 'seed', now());",
+            o = org.as_uuid(),
+            p = prj.as_uuid(),
+            v = p26_mv.as_uuid(),
+            a = p32_open,
+            b = p32_closed,
+            pol = p32_policy,
+        ))
+        .await;
+    let p32_prm = mrl_server::modules::evals::ids::text("prm", p32_open);
+    let p32_done = mrl_server::modules::evals::ids::text("prm", p32_closed);
     // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
@@ -1712,6 +1763,94 @@ async fn every_route_answers_by_role_in_team_mode() {
             Action::EvaluationsRead,
             Some(json!({"candidate_evaluation_id": p32_evr, "baseline_evaluation_id": p32_evr})),
         ),
+        // Benchmarks: the first allowed role makes one, later ones meet its name (409); the
+        // same request answers the existing version (200); each preview starts a job (202).
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/benchmarks"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/benchmarks"),
+            Action::EvaluationsRun,
+            Some(json!({"name": "rbac-bench-new"})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/benchmarks/{p32_bm}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/benchmarks/{p32_bm}/versions"),
+            Action::EvaluationsRun,
+            Some(p32_hf.clone()),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/benchmark-versions/{p32_bmv}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/benchmark-previews"),
+            Action::EvaluationsRun,
+            Some(json!({"source": p32_hf["source"]})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/benchmark-previews/{p32_preview}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        // Promotion: saving the same policy answers it (200); requesting answers the open
+        // request (200); the rejected request can't be decided again (409).
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/promotion-policy"),
+            Action::PromotionsRead,
+            None,
+        ),
+        row(
+            Method::PUT,
+            format!("/api/v1/projects/{prj}/promotion-policy"),
+            Action::PromotionsApprove,
+            Some(p32_policy.clone()),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/promotions"),
+            Action::PromotionsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/promotions/{p32_prm}"),
+            Action::PromotionsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/promotions/{p32_done}:approve"),
+            Action::PromotionsApprove,
+            Some(json!({})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/promotions/{p32_done}:reject"),
+            Action::PromotionsApprove,
+            Some(json!({})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/model-versions/{p26_mv}:request-promotion"),
+            Action::PromotionsRequest,
+            Some(json!({})),
+        ),
         // <mrl:roles-routes P33> P33 role-table rows go right below this line.
         // <mrl:roles-routes P34> P34 role-table rows go right below this line.
         // <mrl:roles-routes P35> P35 role-table rows go right below this line.
@@ -1813,6 +1952,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("POST", p) if p.starts_with("/api/v1/eval-suites/") => &[200, 201],
             ("POST", p) if p.ends_with("/evaluations") => &[201],
             ("POST", "/api/v1/evaluations:compare") => &[422],
+            ("POST", p) if p.ends_with("/benchmarks") => &[201, 409],
+            ("POST", p) if p.starts_with("/api/v1/benchmarks/") => &[201, 200],
+            ("POST", p) if p.ends_with("/benchmark-previews") => &[202],
+            ("PUT", p) if p.ends_with("/promotion-policy") => &[200],
+            ("POST", p) if p.starts_with("/api/v1/promotions/") => &[409],
             // <mrl:roles-expected P33> P33 expected-status arms go right below this line.
             // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
             // <mrl:roles-expected P35> P35 expected-status arms go right below this line.

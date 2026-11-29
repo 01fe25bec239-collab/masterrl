@@ -144,6 +144,39 @@ async fn overlap_warnings(
     ))
 }
 
+/// Plain warnings for training datasets of `trained_on` that share prompts with the suite's
+/// benchmark versions (found when each benchmark version was imported).
+async fn benchmark_warnings(
+    db: &Db,
+    org: Uuid,
+    benchmarks: &[Uuid],
+    trained_on: &[Uuid],
+) -> Result<Vec<Value>, sqlx::Error> {
+    if trained_on.is_empty() || benchmarks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = super::benchmarks::store::contamination(db, org, benchmarks).await?;
+    Ok(rows
+        .into_iter()
+        .filter(|(train, _, _, _)| trained_on.contains(train))
+        .map(|(train, bench, ratio, rows)| {
+            json!({
+                "code": "contaminated_eval",
+                "training_dataset_version_id": DatasetVersionId::from_uuid(train),
+                "benchmark_version_id": ids::text(ids::BENCHMARK_VERSION, bench),
+                "overlap_ratio": ratio,
+                "message": format!(
+                    "{rows} items ({:.1}%) of benchmark {} also appear in the training data \
+                     {}, so its results may look better than they are.",
+                    ratio * 100.0,
+                    ids::text(ids::BENCHMARK_VERSION, bench),
+                    DatasetVersionId::from_uuid(train)
+                ),
+            })
+        })
+        .collect())
+}
+
 #[async_trait]
 impl SubmissionResolver for EvalSuites {
     fn name(&self) -> &'static str {
@@ -231,6 +264,23 @@ impl SubmissionResolver for EvalSuites {
                 "/config/eval/suite_version_id",
                 codes::SUBJECT_UNUSABLE,
                 format!("Dataset {}: {why}", DatasetVersionId::from_uuid(*id)),
+            )]));
+        }
+        let unready = super::benchmarks::store::unusable(
+            &self.db,
+            (scope.org_id, scope.project_id),
+            &version.benchmark_version_ids,
+        )
+        .await
+        .map_err(seam)?;
+        if let Some((id, why)) = unready.first() {
+            return Err(invalid(vec![coded(
+                "/config/eval/suite_version_id",
+                codes::BENCHMARK_NOT_READY,
+                format!(
+                    "Benchmark version {}: {why}.",
+                    ids::text(ids::BENCHMARK_VERSION, *id)
+                ),
             )]));
         }
         // The subject.
@@ -358,9 +408,21 @@ impl SubmissionResolver for EvalSuites {
                 Some(found.id)
             }
         };
-        let warnings = overlap_warnings(&self.db, scope, &version.dataset_version_ids, &trained_on)
-            .await
-            .map_err(seam)?;
+        let mut warnings =
+            overlap_warnings(&self.db, scope, &version.dataset_version_ids, &trained_on)
+                .await
+                .map_err(seam)?;
+        let bench = benchmark_warnings(
+            &self.db,
+            scope.org_id,
+            &version.benchmark_version_ids,
+            &trained_on,
+        )
+        .await
+        .map_err(seam)?;
+        if let Some(list) = warnings.as_array_mut() {
+            list.extend(bench);
+        }
         let decided = Decided {
             evaluation: Uuid::now_v7(),
             suite_version: version.id,

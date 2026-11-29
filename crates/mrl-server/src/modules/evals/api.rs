@@ -40,10 +40,10 @@ use uuid::Uuid;
 /// What every handler shares.
 #[derive(Clone)]
 pub(crate) struct Ctx {
-    db: Db,
-    config: EvalsConfig,
-    projects: Projects,
-    chains: Option<Chains>,
+    pub(crate) db: Db,
+    pub(crate) config: EvalsConfig,
+    pub(crate) projects: Projects,
+    pub(crate) chains: Option<Chains>,
 }
 
 /// `POST /projects/{prj}/eval-suites`.
@@ -389,6 +389,7 @@ pub fn routes(db: Db, config: EvalsConfig, chains: Option<Chains>) -> Router<App
         .route("/evaluations/{evr}", get(get_evaluation))
         .route("/evaluations/{evr}/samples", get(list_samples))
         .route("/evaluations:compare", post(compare))
+        .merge(super::benchmarks::api::routes())
         .layer(axum::middleware::from_fn(super::render))
         .layer(axum::middleware::from_fn(
             crate::modules::jobs::error::render,
@@ -401,7 +402,7 @@ pub fn routes(db: Db, config: EvalsConfig, chains: Option<Chains>) -> Router<App
         }))
 }
 
-fn body<T: for<'de> Deserialize<'de>>(bytes: &Bytes) -> Result<T, EvalsError> {
+pub(crate) fn body<T: for<'de> Deserialize<'de>>(bytes: &Bytes) -> Result<T, EvalsError> {
     let bad = |m: String| EvalsError::from(ApiError::new(ErrorCode::FieldValue, m));
     let raw: Value =
         serde_json::from_slice(bytes).map_err(|e| bad(format!("The body is not JSON: {e}.")))?;
@@ -409,7 +410,7 @@ fn body<T: for<'de> Deserialize<'de>>(bytes: &Bytes) -> Result<T, EvalsError> {
     serde_json::from_value(raw).map_err(|e| bad(format!("The body could not be read: {e}.")))
 }
 
-fn field(path: &str, message: impl Into<String>, hint: impl Into<String>) -> FieldError {
+pub(crate) fn field(path: &str, message: impl Into<String>, hint: impl Into<String>) -> FieldError {
     FieldError::new(path, ErrorCode::FieldValue, message, hint)
 }
 
@@ -422,7 +423,7 @@ fn suite_resource(org: Uuid, project: Uuid, suite: Option<Uuid>) -> crate::seams
     )
 }
 
-async fn project_scope(
+pub(crate) async fn project_scope(
     state: &AppState,
     ctx: &RequestContext,
     c: &Ctx,
@@ -539,20 +540,78 @@ async fn check_spec(
     if problems.is_empty() {
         let datasets: Vec<Uuid> = spec.datasets().iter().map(|d| d.as_uuid()).collect();
         let bad = store::unusable_datasets(&c.db, (org, project), &datasets).await?;
+        let benches = spec.benchmarks();
+        let bad_benches =
+            super::benchmarks::store::unusable(&c.db, (org, project), &benches).await?;
         for (i, t) in spec.tasks.iter().enumerate() {
+            let suite_invalid = |path: String, why: String, hint: &str| {
+                let mut e = field(&path, why, hint);
+                e.code = codes::SUITE_INVALID.to_string();
+                e
+            };
             let id = t
                 .dataset_version_id
-                .parse::<DatasetVersionId>()
-                .ok()
+                .as_deref()
+                .and_then(|d| d.parse::<DatasetVersionId>().ok())
                 .map(|d| d.as_uuid());
             if let Some((_, why)) = bad.iter().find(|(d, _)| Some(*d) == id) {
-                let mut e = field(
-                    &format!("/spec/tasks/{i}/dataset_version_id"),
+                problems.push(suite_invalid(
+                    format!("/spec/tasks/{i}/dataset_version_id"),
                     why.clone(),
                     "Pick a READY eval.v1 dataset version of this project.",
-                );
-                e.code = codes::SUITE_INVALID.to_string();
-                problems.push(e);
+                ));
+            }
+            let bench = t
+                .benchmark_version_id
+                .as_deref()
+                .and_then(|b| ids::parse(ids::BENCHMARK_VERSION, b));
+            if let Some(b) = bench {
+                if let Some((_, why)) = bad_benches.iter().find(|(x, _)| *x == b) {
+                    let mut e = suite_invalid(
+                        format!("/spec/tasks/{i}/benchmark_version_id"),
+                        format!("{}{}.", why[..1].to_uppercase(), &why[1..]),
+                        "Pick a READY benchmark version of this project.",
+                    );
+                    e.code = codes::BENCHMARK_NOT_READY.to_string();
+                    problems.push(e);
+                } else if let Some(v) = super::benchmarks::store::version(&c.db, b).await? {
+                    let resolved = v.resolved();
+                    let output = resolved.as_ref().map(|r| r.output.provider());
+                    if output.is_some_and(|(p, o)| (p, o) != (t.provider, t.output)) {
+                        problems.push(suite_invalid(
+                            format!("/spec/tasks/{i}/provider"),
+                            "This benchmark asks for answers another way.".into(),
+                            "Use provider `custom` for written answers, `lmeval` with `multiple_choice` for choices.",
+                        ));
+                    }
+                    if t.metrics.iter().any(|m| m.name == "script") && !v.has_script {
+                        problems.push(suite_invalid(
+                            format!("/spec/tasks/{i}/metrics"),
+                            "This benchmark version has no scoring script.".into(),
+                            "Remove the `script` metric, or add a version with a script.",
+                        ));
+                    }
+                }
+            }
+            for (j, m) in t.metrics.iter().enumerate() {
+                let Some(rwdv) = (m.name == "reward")
+                    .then(|| m.params.get("reward_version_id").and_then(Value::as_str))
+                    .flatten()
+                    .and_then(|r| r.parse::<mrl_domain::ids::RewardVersionId>().ok())
+                else {
+                    continue;
+                };
+                let found = crate::modules::rewards::store::version(&c.db, rwdv.as_uuid())
+                    .await
+                    .map_err(|e| JobsError::from(sqlx::Error::Protocol(e.to_string())))?
+                    .filter(|v| v.org_id == org && v.project_id == project);
+                if !found.is_some_and(|v| v.state == "PUBLISHED") {
+                    problems.push(suite_invalid(
+                        format!("/spec/tasks/{i}/metrics/{j}/params/reward_version_id"),
+                        "Pick a published reward version of this project.".into(),
+                        "Publish the reward version first.",
+                    ));
+                }
             }
         }
     }
@@ -742,8 +801,8 @@ async fn evaluation_view(c: &Ctx, e: &EvaluationRow) -> Result<EvaluationView, E
     let better = |task: &str, metric: &str| {
         spec.as_ref()
             .and_then(|s| s.tasks.iter().find(|t| t.id == task))
-            .and_then(|_| spec::metric(metric))
-            .is_none_or(|m| m.higher_is_better)
+            .and_then(|t| t.metrics.iter().find(|m| m.name == metric))
+            .is_none_or(spec::higher_is_better)
     };
     let results = store::results(&c.db, e.id).await?;
     Ok(EvaluationView {
@@ -1067,7 +1126,7 @@ async fn values(db: &Db, evaluation: Uuid) -> Result<Values, EvalsError> {
 }
 
 /// The paired comparison of two READY evaluations of one suite version.
-pub(crate) async fn paired_rows(
+pub async fn paired_rows(
     db: &Db,
     config: &EvalsConfig,
     candidate: &EvaluationRow,
@@ -1105,7 +1164,7 @@ pub(crate) async fn paired_rows(
         for m in &task.metrics {
             let key = (task.id.clone(), m.name.clone());
             let empty = Vec::new();
-            let higher = spec::metric(&m.name).is_none_or(|i| i.higher_is_better);
+            let higher = spec::higher_is_better(m);
             let seed = stats::seed_of(&format!(
                 "{}\n{}\n{}\n{}",
                 EvaluationId::from_uuid(candidate.id),
