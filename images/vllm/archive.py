@@ -35,7 +35,7 @@ def sampled(rows, *, batch_no, restricted_pii, run_id):
 
 @dataclass(frozen=True)
 class RolloutArchive:
-    """One run’s staging area and dataset privacy policy."""
+    """The staging area and dataset privacy policy for one run."""
 
     staging: Path
     run_id: str
