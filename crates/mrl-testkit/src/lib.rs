@@ -96,3 +96,5 @@ mod tests {
 // <mrl:testkit P33> P33 `pub mod` lines go right below this line.
 // <mrl:testkit P34> P34 `pub mod` lines go right below this line.
 // <mrl:testkit P35> P35 `pub mod` lines go right below this line.
+#[path = "../../mrl-agent/src/roles/testkit.rs"]
+pub mod rollout_roles;
