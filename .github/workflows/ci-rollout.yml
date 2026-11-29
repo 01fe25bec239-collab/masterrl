@@ -1,0 +1,11 @@
+name: rollout
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  peer-filter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y nftables
+      - run: sudo bash crates/mrl-agent/src/roles/test-peer.sh
