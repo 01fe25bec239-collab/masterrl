@@ -13,9 +13,9 @@ class Sampling(unittest.TestCase):
         def choose(batch, restricted=False):
             return sampled(rows, batch_no=batch, restricted_pii=restricted, run_id="run_1")
 
-        self.assertEqual(choose(0, True), [])
-        self.assertEqual(choose(49), rows)
+        assert choose(0, True) == []
+        assert choose(49) == rows
         chosen = choose(50)
-        self.assertEqual(chosen, choose(50))
-        self.assertTrue(all(r in chosen for r in rows[:10] + rows[-10:] + rows[500:501]))
-        self.assertTrue(21 < len(chosen) < 100)
+        assert chosen == choose(50)
+        assert all(r in chosen for r in rows[:10] + rows[-10:] + rows[500:501])
+        assert 21 < len(chosen) < 100

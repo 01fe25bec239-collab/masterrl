@@ -3,7 +3,11 @@
 import hashlib
 import math
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 
 def sampled(rows, *, batch_no, restricted_pii, run_id):
@@ -29,24 +33,35 @@ def sampled(rows, *, batch_no, restricted_pii, run_id):
     return selected
 
 
-def archive_batch(staging, rows, *, run_id, policy_version, batch_no, restricted_pii):
-    """Atomically stage sampled Parquet and return its relative object key for the summary."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
+@dataclass(frozen=True)
+class RolloutArchive:
+    """One run’s staging area and dataset privacy policy."""
 
-    if type(policy_version) is not int or type(batch_no) is not int or min(policy_version, batch_no) < 0:
-        raise ValueError("Policy version and batch number must be non-negative integers")
-    chosen = sampled(rows, batch_no=batch_no, run_id=run_id, restricted_pii=restricted_pii)
-    if not chosen:
-        return None
-    key = Path("rollouts", str(policy_version), f"{batch_no}.parquet")
-    dest = Path(staging) / key
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
-        name = tmp.name
-    try:
-        pq.write_table(pa.Table.from_pylist(chosen), name)
-        Path(name).replace(dest)
-    finally:
-        Path(name).unlink(missing_ok=True)
-    return key.as_posix()
+    staging: Path
+    run_id: str
+    restricted_pii: bool
+
+    def stage(self, rows, *, policy_version, batch_no):
+        """Stage an archive atomically and return its relative object key."""
+        if (
+            type(policy_version) is not int
+            or type(batch_no) is not int
+            or min(policy_version, batch_no) < 0
+        ):
+            raise ValueError("Policy version and batch number must be non-negative integers")
+        chosen = sampled(
+            rows, batch_no=batch_no, run_id=self.run_id, restricted_pii=self.restricted_pii
+        )
+        if not chosen:
+            return None
+        key = Path("rollouts", str(policy_version), f"{batch_no}.parquet")
+        dest = self.staging / key
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+            name = tmp.name
+        try:
+            pq.write_table(pa.Table.from_pylist(chosen), name)
+            Path(name).replace(dest)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        return key.as_posix()
