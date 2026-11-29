@@ -5,7 +5,10 @@
 
 seed → import tiny-llama → upload a dataset → preflight → SFT LoRA → SSE loss → checkpoint →
 cancel → resume (a branch from the latest checkpoint) → COMPLETED → promote → merge → export →
-re-import → generate, with `just invariants` after the cancel and at the end.
+re-import → generate, with `just invariants` after the cancel and at the end. An uninterrupted
+run with the same seed runs alongside; the resumed run's mean loss over the WINDOW steps after
+the resume point must be within 5 % of the reference's (Doc 15a S08-T02), and the step k+1
+difference is recorded.
 
 Run from the repository root after `just dev`, `uv run python tools/fixtures/make_fixtures.py`
 and `cargo build -p mrl-server -p mrl-agent -p mrl-cli --bins`:
@@ -32,6 +35,9 @@ from stack import Sse, Stack, StackError, fresh_work, log
 
 MAX_STEPS = 300  # long enough that the cancel lands mid-run
 SAVE_STEPS = 10
+SEED = 1234
+WINDOW = 20  # steps after the resume point compared with the reference
+TOLERANCE = 0.05
 
 GENERATE = """
 import sys, torch
@@ -67,6 +73,13 @@ class Run:
     def checkpoints(self, run: str) -> list[dict]:
         return self.stack.api("GET", f"/runs/{run}/checkpoints?limit=100")["items"]
 
+    def losses(self, run: str) -> dict[int, float]:
+        """`train/loss` of `run` by step, from the metrics query."""
+        q = self.stack.api(
+            "GET", f"/runs/{run}/metrics/query?series=train/loss&axis=step&max_points=10000"
+        )
+        return {int(p["x"]): p["value"] for series in q["series"] for p in series["points"]}
+
     # ---- stages ----------------------------------------------------------------------
     def seed(self) -> tuple[str, str, str]:
         """Org, workspace, project; tiny-llama imported from its folder; datasets uploaded."""
@@ -98,8 +111,9 @@ class Run:
             s.api("POST", f"/model-versions/{mv['id']}:acknowledge-license", body)
         return prj, mv["id"], dsv
 
-    def train_and_cancel(self, prj: str, sub: dict) -> tuple[str, str, int, dict[int, float]]:
-        """Preflight, submit, loss over SSE, a COMMITTED checkpoint, then cancel."""
+    def train_and_cancel(self, prj: str, sub: dict) -> tuple[str, str, int, str]:
+        """Preflight, submit (and the uninterrupted reference), loss over SSE, a COMMITTED
+        checkpoint, then cancel."""
         s = self.stack
         checked = s.api("POST", f"/projects/{prj}/runs:validate", sub)
         if not checked["ok"]:
@@ -117,7 +131,9 @@ class Run:
             raise StackError(f"submit answered {run['state']}: {reason}")
         sse = Sse(s, [f"run:{rid}:state", f"run:{rid}:metrics"])
         sse.start()
-        self.step("submit", run=rid)
+        reference = {**sub, "name": "e2e1-reference"}
+        ref = s.api("POST", f"/projects/{prj}/runs", reference, key=f"e2e1-ref-{uuid.uuid4()}")
+        self.step("submit", run=rid, reference=ref["id"])
         s.wait_run(rid, {"RUNNING"}, 900)
         first = s.wait(
             lambda: [c for c in self.checkpoints(rid) if c["state"] == "COMMITTED"],
@@ -138,43 +154,50 @@ class Run:
             latest_step=latest_step,
         )
         self.clean("the cancel")
-        return rid, latest, latest_step, dict(sse.losses(rid))
+        return rid, latest, latest_step, ref["id"]
 
-    def resume(self, rid: str, latest: str, latest_step: int, before: dict[int, float]) -> dict:
+    def resume(self, rid: str, latest: str, latest_step: int, ref: str) -> dict:
         """`:resume` of the CANCELLED run: a branch from its latest checkpoint that runs to
-        COMPLETED, its loss continuing from that step."""
+        COMPLETED, its loss over the next WINDOW steps matching the reference run's."""
         s = self.stack
         resumed = s.api("POST", f"/runs/{rid}:resume", key=f"e2e1-resume-{uuid.uuid4()}")
         child = resumed["id"]
         if resumed["parent_checkpoint_id"] != latest:
             raise StackError(f"resume started from {resumed['parent_checkpoint_id']}, not {latest}")
+        window = range(latest_step + 1, latest_step + 1 + WINDOW)
+        reference = s.wait(
+            lambda: (got := self.losses(ref)) and all(k in got for k in window) and got,
+            1800,
+            f"reference loss through step {window[-1]}",
+        )
+        s.api("POST", f"/runs/{ref}:cancel")  # the window is all it is for
         done = s.wait_run(child, {"COMPLETED"}, 1800)
-        q = s.api(
-            "GET", f"/runs/{child}/metrics/query?series=train/loss&axis=step&max_points=10000"
-        )
-        points = sorted(
-            (int(p["x"]), p["value"]) for series in q["series"] for p in series["points"]
-        )
-        if not points:
+        resumed = self.losses(child)
+        if not resumed:
             raise StackError("the resumed run has no train/loss")
-        first_step, first_loss = points[0]
+        first_step = min(resumed)
         if first_step <= latest_step:
             raise StackError(f"the resumed run logged step {first_step}, not after {latest_step}")
-        near = [v for step, v in before.items() if latest_step - 3 <= step <= latest_step]
-        ref = sum(near) / len(near) if near else None
-        if not math.isfinite(first_loss) or (
-            ref is not None and abs(first_loss - ref) > max(0.5, ref / 2)
-        ):
+        missing = [k for k in window if k not in resumed]
+        if missing:
+            raise StackError(f"the resumed run has no loss at steps {missing}")
+        mean_resumed = sum(resumed[k] for k in window) / WINDOW
+        mean_ref = sum(reference[k] for k in window) / WINDOW
+        drift = abs(mean_resumed - mean_ref) / mean_ref
+        if not math.isfinite(mean_resumed) or drift > TOLERANCE:
             raise StackError(
-                f"loss jumped: {ref} by step {latest_step}, {first_loss} at {first_step}"
+                f"steps {window[0]}-{window[-1]}: resumed mean loss {mean_resumed:.4f}, "
+                f"reference {mean_ref:.4f} ({drift:.1%} apart, over {TOLERANCE:.0%})"
             )
         self.step(
             "resume → COMPLETED",
             run=child,
             first_step=first_step,
-            first_loss=round(first_loss, 4),
-            loss_before=None if ref is None else round(ref, 4),
-            last_step=points[-1][0],
+            window_mean_loss=round(mean_resumed, 4),
+            reference_mean_loss=round(mean_ref, 4),
+            window_drift=round(drift, 5),
+            step_k1_delta=abs(resumed[window[0]] - reference[window[0]]),
+            last_step=max(resumed),
             final_checkpoint=done["final_checkpoint_id"],
         )
         self.clean("completion")
@@ -232,6 +255,7 @@ def submission(model: str, dataset: str) -> dict:
         "dataset_version_ids": [dataset],
         "config": {
             "preset": "sft-lora-beginner",
+            "common": {"seed": SEED},
             "engine": {"max_steps": MAX_STEPS, "save_steps": SAVE_STEPS, "logging_steps": 1},
         },
         "resources": {"roles": [trainer]},  # CPU only: one trainer, no GPU
@@ -273,13 +297,14 @@ def main() -> int:
         stack.up()
         e2e.step("stack", node=stack.node_id)
         prj, mv, dsv = e2e.seed()
-        rid, latest, latest_step, before = e2e.train_and_cancel(prj, submission(mv, dsv))
-        done = e2e.resume(rid, latest, latest_step, before)
+        rid, latest, latest_step, ref = e2e.train_and_cancel(prj, submission(mv, dsv))
+        done = e2e.resume(rid, latest, latest_step, ref)
         e2e.ship(prj, done)
         e2e.summary["ok"] = True
     except (StackError, RuntimeError, StopIteration, KeyError) as e:
         e2e.summary.update(ok=False, error=f"{type(e).__name__}: {e}")
         log(f"FAIL {e2e.summary['error']}")
+        e2e.summary["failed_jobs"] = stack.failures()
     finally:
         e2e.summary["seconds"] = round(time.monotonic() - e2e.t0, 1)
         (stack.work / "summary.json").write_text(json.dumps(e2e.summary, indent=2))

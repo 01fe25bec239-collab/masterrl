@@ -77,6 +77,15 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
 
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor; bubblewrap needs them.
+      - name: install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: start PostgreSQL and SeaweedFS
         run: docker compose -f deploy/local/compose.yaml up -d --wait postgres seaweedfs
 
@@ -100,4 +109,6 @@ jobs:
           path: |
             target/m1/*/summary.json
             target/m1/*/*.log
+            target/m1/*/agent-state/jobs/*/logs/**
+            target/m1/*/agent-state/jobs/*/staging/failure/**
           if-no-files-found: ignore

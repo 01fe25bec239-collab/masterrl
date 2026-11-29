@@ -310,6 +310,20 @@ class Stack:
             return lines
         raise StackError(f"just invariants could not run:\n{r.stdout}\n{r.stderr}")
 
+    def failures(self) -> list[dict]:
+        """Every failed job or attempt in this stack's database, with its reason and the
+        attempt's exit report failure, for the summary when a step does not hold."""
+        query = (
+            "SELECT coalesce(json_agg(f), '[]') FROM (SELECT j.kind, j.state, j.state_reason, "
+            "a.attempt_no, a.failure_class, a.exit_report -> 'failure' AS failure FROM jobs j "
+            "LEFT JOIN job_attempts a ON a.job_id = j.id "
+            "WHERE j.state = 'FAILED' OR a.failure_class IS NOT NULL) f"
+        )
+        r = subprocess.run(
+            ["psql", self.db_url, "-At", "-c", query], check=False, capture_output=True, text=True
+        )
+        return json.loads(r.stdout) if r.returncode == 0 else [{"psql": r.stderr.strip()}]
+
     # ---- waiting ---------------------------------------------------------------------
     @staticmethod
     def wait(check, seconds: float, what: str, every: float = 1.0):
