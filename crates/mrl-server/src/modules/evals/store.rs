@@ -312,6 +312,9 @@ pub struct Filter {
     pub model_version: Option<Uuid>,
     /// Only this checkpoint.
     pub checkpoint: Option<Uuid>,
+    /// Only evaluations of this run: the EVAL run itself, its checkpoints, or model versions
+    /// promoted from them.
+    pub run: Option<Uuid>,
 }
 
 /// The project's evaluations, newest first, after the id `after`.
@@ -332,6 +335,10 @@ pub async fn evaluations(
            AND ($4::uuid IS NULL OR e.model_version_id = $4)
            AND ($5::uuid IS NULL OR e.checkpoint_id = $5)
            AND ($6::uuid IS NULL OR e.id < $6)
+           AND ($8::uuid IS NULL OR e.run_id = $8
+                OR e.checkpoint_id IN (SELECT id FROM checkpoints WHERE run_id = $8)
+                OR e.model_version_id IN (SELECT id FROM model_versions
+                     WHERE source_kind = 'checkpoint' AND source_ref->>'run_id' = $9))
          ORDER BY e.id DESC LIMIT $7"
     ))
     .bind(org)
@@ -341,6 +348,12 @@ pub async fn evaluations(
     .bind(filter.checkpoint)
     .bind(after)
     .bind(limit)
+    .bind(filter.run)
+    .bind(
+        filter
+            .run
+            .map(|r| mrl_domain::ids::RunId::from_uuid(r).to_string()),
+    )
     .fetch_all(db.pool())
     .await
 }

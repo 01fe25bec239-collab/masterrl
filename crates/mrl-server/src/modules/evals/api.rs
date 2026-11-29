@@ -262,6 +262,9 @@ pub struct EvaluationFilter {
     pub model_version: Option<String>,
     /// Only this checkpoint (`ckpt_…`).
     pub checkpoint: Option<String>,
+    /// Only evaluations of this run (`run_…`): the EVAL run itself, or of its checkpoints and
+    /// of model versions promoted from them.
+    pub run: Option<String>,
 }
 
 /// Filter of `GET /evaluations/{evr}/samples`.
@@ -432,6 +435,8 @@ pub(crate) async fn project_scope(
     prj: &str,
     action: &str,
 ) -> Result<(Uuid, Uuid), EvalsError> {
+    // The mirror's background task resolves tokens with the server's secret store.
+    crate::modules::mirror::remember(&c.db, state.seams.secrets.as_ref());
     let project: ProjectId = scope::parse_id(prj, "project")?;
     let org = c.projects.org_for(ctx, project).await?;
     scope::authorize(
@@ -472,6 +477,7 @@ async fn read_evaluation(
     c: &Ctx,
     evr: &str,
 ) -> Result<EvaluationRow, EvalsError> {
+    crate::modules::mirror::remember(&c.db, state.seams.secrets.as_ref());
     let e = match evr.parse::<EvaluationId>() {
         Ok(id) => store::evaluation(&c.db, id.as_uuid()).await?,
         Err(_) => None,
@@ -893,6 +899,15 @@ async fn list_evaluations(
                 s.parse::<CheckpointId>()
                     .map(|k| k.as_uuid())
                     .map_err(|_| bad("checkpoint"))
+            })
+            .transpose()?,
+        run: f
+            .run
+            .as_deref()
+            .map(|s| {
+                s.parse::<mrl_domain::ids::RunId>()
+                    .map(|r| r.as_uuid())
+                    .map_err(|_| bad("run"))
             })
             .transpose()?,
     };

@@ -1902,3 +1902,159 @@ async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else
         "{list}"
     );
 }
+
+// ---- M3: run filter, mirroring ----
+
+/// A fake MLflow tracking server: records every call (`METHOD path` and body) and answers
+/// like MLflow (no experiment at first, then the one made; a run found again by its tag).
+async fn fake_mlflow() -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+    use axum::extract::{OriginalUri, State};
+    let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
+    async fn answer(
+        State(calls): State<Arc<std::sync::Mutex<Vec<(String, Value)>>>>,
+        method: Method,
+        OriginalUri(uri): OriginalUri,
+        body: axum::body::Bytes,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let path = uri.path().trim_start_matches("/api/2.0/mlflow/").to_owned();
+        let mut seen = calls.lock().unwrap();
+        let made_experiment = seen.iter().any(|(c, _)| c == "POST experiments/create");
+        let made_run = seen.iter().any(|(c, _)| c == "POST runs/create");
+        seen.push((format!("{method} {path}"), body));
+        match path.as_str() {
+            "experiments/get-by-name" if !made_experiment => (
+                axum::http::StatusCode::NOT_FOUND,
+                axum::Json(json!({"error_code": "RESOURCE_DOES_NOT_EXIST", "message": "no"})),
+            )
+                .into_response(),
+            "experiments/get-by-name" => {
+                axum::Json(json!({"experiment": {"experiment_id": "7"}})).into_response()
+            }
+            "experiments/create" => axum::Json(json!({"experiment_id": "7"})).into_response(),
+            "runs/search" if made_run => {
+                axum::Json(json!({"runs": [{"info": {"run_id": "r1"}}]})).into_response()
+            }
+            "runs/search" => axum::Json(json!({})).into_response(),
+            "runs/create" => axum::Json(json!({"run": {"info": {"run_id": "r1"}}})).into_response(),
+            _ => axum::Json(json!({})).into_response(),
+        }
+    }
+    let app = axum::Router::new()
+        .fallback(answer)
+        .with_state(calls.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), calls)
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_ready_evaluations_are_mirrored_once_and_failures_retry_later() {
+    use mrl_server::modules::mirror::{deliver::Sender, Kind, Target};
+    let env = env().await;
+    let suite = env.suite("mirrored", false).await;
+    let evsv = suite["versions"][0]["id"].as_str().unwrap().to_owned();
+    let (evr, id) = env
+        .ready_eval(&evsv, env.model, "mirror-a", &lines(&[(2.0, 1.0), (1.0, 0.0), (3.0, 1.0)]))
+        .await;
+    // The run filter finds the evaluation by its EVAL run.
+    let run: Uuid = sqlx::query_scalar("SELECT run_id FROM evaluations WHERE id = $1")
+        .bind(id)
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+    let (s, list) = env
+        .call(
+            Method::GET,
+            &format!("/api/v1/projects/{}/evaluations?run={}", env.prj, RunId::from_uuid(run)),
+            &env.owner,
+            None,
+        )
+        .await;
+    assert_eq!((s, list["items"].as_array().map(Vec::len)), (200, Some(1)), "{list}");
+    let (s, none) = env
+        .call(
+            Method::GET,
+            &format!("/api/v1/projects/{}/evaluations?run={}", env.prj, RunId::new()),
+            &env.owner,
+            None,
+        )
+        .await;
+    assert_eq!((s, none["items"].as_array().map(Vec::len)), (200, Some(0)));
+
+    let (url, calls) = fake_mlflow().await;
+    let target = |name: &str, url: &str, private: bool| Target {
+        name: name.into(),
+        kind: Kind::Mlflow,
+        url: url.into(),
+        org_id: env.org.to_string(),
+        secret_id: None,
+        project: Some("lab".into()),
+        entity: None,
+        allow_private_network: private,
+    };
+    let sender = Sender::new(env.core.db.db().clone(), Mode::Team);
+    let mlflow = target("team-mlflow", &url, true);
+    assert_eq!(sender.pass(&mlflow).await.unwrap(), 1);
+    let (state, remote): (String, Option<String>) = sqlx::query_as(
+        "SELECT state, remote_ref FROM mirror_deliveries WHERE target = 'team-mlflow' AND evaluation_id = $1",
+    )
+    .bind(id)
+    .fetch_one(env.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!((state.as_str(), remote.as_deref()), ("SENT", Some("r1")));
+    let seen = calls.lock().unwrap().clone();
+    let names: Vec<&str> = seen.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "GET experiments/get-by-name",
+            "POST experiments/create",
+            "POST runs/search",
+            "POST runs/create",
+            "POST runs/log-batch",
+            "POST runs/log-batch",
+            "POST runs/update"
+        ]
+    );
+    assert_eq!(seen[1].1["name"], "lab/mirrored");
+    assert_eq!(seen[3].1["tags"][0], json!({"key": "masterrl.evaluation_id", "value": evr}));
+    let keys: Vec<&str> = seen[4].1["metrics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["key"].as_str().unwrap())
+        .collect();
+    assert!(keys.contains(&"repeat.loss") && keys.contains(&"repeat.loss.ci_lo"), "{keys:?}");
+    // Sent once: a second pass sends nothing.
+    assert_eq!(sender.pass(&mlflow).await.unwrap(), 0);
+    assert_eq!(calls.lock().unwrap().len(), seen.len());
+
+    // A private address without the target's say-so is never called; a server that is down
+    // fails. Both are retried later, with the reason kept.
+    let https = url.replace("http://", "https://");
+    for (name, url, private, why) in [
+        ("guarded", https.as_str(), false, "private or local address"),
+        ("down", "http://127.0.0.1:9", true, "MLflow"),
+    ] {
+        let t = target(name, url, private);
+        assert_eq!(sender.pass(&t).await.unwrap(), 0);
+        let (state, attempts, error, due): (String, i32, Option<String>, bool) = sqlx::query_as(
+            "SELECT state, attempts, last_error, next_at > now() FROM mirror_deliveries
+              WHERE target = $1 AND evaluation_id = $2",
+        )
+        .bind(name)
+        .bind(id)
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+        assert_eq!((state.as_str(), attempts, due), ("FAILED", 1, true), "{name}");
+        assert!(error.as_deref().unwrap_or_default().contains(why), "{name}: {error:?}");
+        assert_eq!(sender.pass(&t).await.unwrap(), 0, "not due again yet");
+    }
+    assert_eq!(calls.lock().unwrap().len(), seen.len(), "the guarded target was never called");
+}

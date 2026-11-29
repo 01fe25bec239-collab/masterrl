@@ -10403,6 +10403,11 @@ export interface operations {
         limit?: string;
         /** @description Only this model version (`mv_…`). */
         model_version?: string;
+        /**
+         * @description Only evaluations of this run (`run_…`): the EVAL run itself, or of its checkpoints and
+         *     of model versions promoted from them.
+         */
+        run?: string;
         /** @description Only this suite (`evs_…`). */
         suite?: string;
       };

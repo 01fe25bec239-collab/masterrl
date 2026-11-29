@@ -889,6 +889,7 @@ OPERATIONS: dict[str, Operation] = {
             "suite",
             "model_version",
             "checkpoint",
+            "run",
             "limit",
             "cursor",
         ),
