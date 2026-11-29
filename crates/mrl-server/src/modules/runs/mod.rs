@@ -81,7 +81,12 @@ impl ServerModule for RunsModule {
     }
 
     fn handler_idempotency_paths(&self) -> &'static [&'static str] {
-        &["/projects/{prj}/runs"]
+        // P31's run actions dedupe through `api::submit_keyed` or their own records.
+        &[
+            "/projects/{prj}/runs",
+            "/runs/{run}:branch",
+            "/runs/{run}:resume",
+        ]
     }
 
     fn routes(&self) -> Router<AppState> {
