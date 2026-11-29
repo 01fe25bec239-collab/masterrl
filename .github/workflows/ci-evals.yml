@@ -137,7 +137,8 @@ jobs:
           filter="$(ls /tmp/rwe*/run/job/sandbox/esc-0/seccomp.bpf | head -1)"
           MRL_JAIL_SECCOMP="$filter" uv run --locked pytest -q -rs \
             python/mrl-runtime/tests/evals/test_benchmarks.py 2>&1 | tee "$RUNNER_TEMP/jail.log"
-          if grep -q "SKIPPED" "$RUNNER_TEMP/jail.log"; then
+          # Only the no-jail refusal test may skip here (this machine has a jail).
+          if grep "SKIPPED" "$RUNNER_TEMP/jail.log" | grep -qv "this machine has a jail"; then
             echo "::error::a jail test was skipped on Linux with a filter"
             exit 1
           fi
