@@ -2,7 +2,7 @@
 
 import argparse
 import ipaddress
-import os
+import pathlib
 import subprocess
 
 
@@ -12,7 +12,7 @@ def install(peer, port):
         raise ValueError("Use the peer machine's unicast address")
     if not 1 <= port <= 65535:
         raise ValueError("Use a port between 1 and 65535")
-    if os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"):
+    if pathlib.Path("/proc/self/ns/net").samefile("/proc/1/ns/net"):
         raise RuntimeError("The role needs its own network namespace")
     family = "ip" if peer.version == 4 else "ip6"
     # One atomic transaction before the listener starts. Namespace deletion removes it.
