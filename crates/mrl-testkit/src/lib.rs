@@ -100,3 +100,5 @@ mod tests {
 #[cfg(test)]
 #[path = "../../mrl-server/src/modules/rl/integration_tests.rs"]
 mod p35_rollout;
+#[path = "../../mrl-agent/src/roles/testkit.rs"]
+pub mod rollout_roles;

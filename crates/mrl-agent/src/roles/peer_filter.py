@@ -8,6 +8,8 @@ import subprocess
 
 def install(peer, port):
     peer = ipaddress.ip_address(peer)
+    if isinstance(peer, ipaddress.IPv6Address) and peer.scope_id is not None:
+        raise ValueError("Use an IPv6 address without an interface suffix")
     if peer.is_loopback or peer.is_unspecified or peer.is_multicast:
         raise ValueError("Use the peer machine's unicast address")
     if not 1 <= port <= 65535:
@@ -21,6 +23,7 @@ def install(peer, port):
         input=f"""create table inet mrl_role
 add chain inet mrl_role input {{ type filter hook input priority -10; policy drop; }}
 add rule inet mrl_role input iifname "lo" accept
+add rule inet mrl_role input icmpv6 type {{nd-neighbor-solicit, nd-neighbor-advert}} ip6 hoplimit 255 accept
 add rule inet mrl_role input {family} saddr {peer} tcp dport {port} accept
 """,
         text=True,
