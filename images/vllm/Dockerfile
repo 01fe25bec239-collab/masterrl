@@ -15,3 +15,4 @@ COPY images/vllm/ready.py /opt/ready.py
 HEALTHCHECK --interval=5s --timeout=5s CMD ["python", "/opt/ready.py", "127.0.0.1", "8000", "/model"]
 COPY images/vllm/archive.py /opt/rollout/archive.py
 ENV PYTHONPATH=/opt/rollout
+COPY images/vllm/spike.py /opt/spike.py

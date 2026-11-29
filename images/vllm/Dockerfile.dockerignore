@@ -2,3 +2,4 @@
 !python/adapters/mrl-adapter-trl/runtimes/rollout.lock
 !images/vllm/ready.py
 !images/vllm/archive.py
+!images/vllm/spike.py
