@@ -1356,14 +1356,20 @@ impl CheckpointService {
     /// INT-1: each decided checkpoint (COMMITTED or CORRUPT) of a live attempt gets one
     /// `CheckpointDecision` to its agent; only then does the agent tell the worker. The command
     /// and `decision_sent_at` are written in one transaction (the agent applies a decision once).
+    /// P31 #3: a decision whose command never ran (the agent restarted mid-command and reported
+    /// it `interrupted`, or it expired or was superseded) is sent again; a replay is harmless.
     async fn send_decisions(&self) -> Result<(), JobsError> {
         // (checkpoint, node, attempt, epoch, job, state, corrupt reason)
         type Decided = (Uuid, Uuid, Uuid, i64, Uuid, String, Option<String>);
         let rows: Vec<Decided> = sqlx::query_as(
             "SELECT c.id, c.node_id, c.attempt_id, c.attempt_epoch, c.job_id, c.state, c.corrupt_reason
              FROM checkpoints c JOIN job_attempts a ON a.id = c.attempt_id AND a.epoch = c.attempt_epoch
-             WHERE c.decision_sent_at IS NULL AND c.state IN ('COMMITTED','CORRUPT')
+             WHERE c.state IN ('COMMITTED','CORRUPT')
                AND c.node_id IS NOT NULL AND a.state IN ('LAUNCHING','RUNNING')
+               AND (c.decision_sent_at IS NULL OR EXISTS (
+                   SELECT 1 FROM agent_commands d WHERE d.id = c.decision_command_id
+                     AND (d.state IN ('EXPIRED','SUPERSEDED')
+                          OR (d.state = 'FAILED' AND d.result #>> '{failure,sub_code}' = 'interrupted'))))
              ORDER BY c.created_at LIMIT 200",
         )
         .fetch_all(self.db.pool())
@@ -1388,7 +1394,11 @@ impl CheckpointService {
             };
             let mut tx = self.db.begin().await?;
             let unsent: bool = sqlx::query_scalar(
-                "SELECT decision_sent_at IS NULL FROM checkpoints WHERE id = $1 FOR UPDATE",
+                "SELECT c.decision_sent_at IS NULL OR EXISTS (
+                     SELECT 1 FROM agent_commands d WHERE d.id = c.decision_command_id
+                       AND (d.state IN ('EXPIRED','SUPERSEDED')
+                            OR (d.state = 'FAILED' AND d.result #>> '{failure,sub_code}' = 'interrupted')))
+                 FROM checkpoints c WHERE c.id = $1 FOR UPDATE OF c",
             )
             .bind(id)
             .fetch_one(&mut *tx)
@@ -1396,7 +1406,7 @@ impl CheckpointService {
             if !unsent {
                 continue;
             }
-            match self
+            let sent = match self
                 .commands
                 .send_in(
                     &mut tx,
@@ -1405,17 +1415,21 @@ impl CheckpointService {
                 )
                 .await
             {
-                Ok(_) => {}
+                Ok(c) => Some(c.id),
                 // A removed machine has nobody to tell.
                 Err(crate::modules::nodes::NodesError::CommandRefused(why)) => {
                     tracing::info!(checkpoint = %id, why, "checkpoint decision not sent");
+                    None
                 }
                 Err(e) => return Err(seam("commands", e)),
-            }
-            sqlx::query("UPDATE checkpoints SET decision_sent_at = now() WHERE id = $1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            };
+            sqlx::query(
+                "UPDATE checkpoints SET decision_sent_at = now(), decision_command_id = $2 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(sent)
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await.map_err(DbError::from)?;
         }
         Ok(())

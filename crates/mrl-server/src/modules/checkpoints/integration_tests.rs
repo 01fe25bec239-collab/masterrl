@@ -1092,6 +1092,57 @@ async fn missing_short_and_changed_files_make_checkpoints_corrupt_and_resume_fal
     env.stop().await;
 }
 
+/// P31 review #3: the agent restarted while it ran a `CheckpointDecision` and reported the
+/// command FAILED `interrupted` (never run again). The core sends the decision again, so the
+/// worker hears COMMITTED; another failure is not retried.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn an_interrupted_decision_is_sent_again() {
+    let env = Env::start().await;
+    env.running_run(json!({})).await;
+    let ckpt = env.engine.checkpoint(150, false, &[]);
+    env.wait_state(ckpt, "COMMITTED").await;
+    env.wait_decision(ckpt, CommitState::Committed).await;
+    let first: Uuid =
+        sqlx::query_scalar("SELECT decision_command_id FROM checkpoints WHERE id = $1")
+            .bind(ckpt)
+            .fetch_one(env.db.pool())
+            .await
+            .unwrap();
+    let fail = |id: Uuid, sub: &'static str| {
+        sqlx::query(
+            "UPDATE agent_commands SET state = 'FAILED',
+               result = jsonb_build_object('accepted', false, 'failure', jsonb_build_object('sub_code', $2::text))
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(sub)
+        .execute(env.db.pool())
+    };
+    // The crash window: journaled, never applied, reported interrupted after the restart.
+    fail(first, "interrupted").await.unwrap();
+    env.engine.decisions.lock().unwrap().clear();
+    env.wait_decision(ckpt, CommitState::Committed).await;
+    let again: Uuid =
+        sqlx::query_scalar("SELECT decision_command_id FROM checkpoints WHERE id = $1")
+            .bind(ckpt)
+            .fetch_one(env.db.pool())
+            .await
+            .unwrap();
+    assert_ne!(again, first, "a new command carried it");
+    // A decision the agent ran and refused is not sent again.
+    fail(again, "attempt_unknown").await.unwrap();
+    env.service.tick(&env.chains).await;
+    let still: Uuid =
+        sqlx::query_scalar("SELECT decision_command_id FROM checkpoints WHERE id = $1")
+            .bind(ckpt)
+            .fetch_one(env.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(still, again);
+    env.stop().await;
+}
+
 /// P31 review #4: a checkpoint an attempt failed to stage (MRL-STORE-010) is re-hashed by
 /// the core: intact, it is verified again; changed, it is CORRUPT and the run falls back.
 #[tokio::test(flavor = "multi_thread")]
