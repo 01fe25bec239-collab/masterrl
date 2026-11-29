@@ -17,13 +17,14 @@ def install(peer, port):
     if pathlib.Path("/proc/self/ns/net").samefile("/proc/1/ns/net"):
         raise RuntimeError("The role needs its own network namespace")
     family = "ip" if peer.version == 4 else "ip6"
+    neighbors = "{ nd-neighbor-solicit, nd-neighbor-advert }"
     # One atomic transaction before the listener starts. Namespace deletion removes it.
     subprocess.run(
         ["nft", "-f", "-"],
         input=f"""create table inet mrl_role
 add chain inet mrl_role input {{ type filter hook input priority -10; policy drop; }}
 add rule inet mrl_role input iifname "lo" accept
-add rule inet mrl_role input icmpv6 type {{nd-neighbor-solicit, nd-neighbor-advert}} ip6 hoplimit 255 accept
+add rule inet mrl_role input icmpv6 type {neighbors} ip6 hoplimit 255 accept
 add rule inet mrl_role input {family} saddr {peer} tcp dport {port} accept
 """,
         text=True,
