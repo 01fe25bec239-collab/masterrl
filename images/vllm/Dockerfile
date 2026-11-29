@@ -13,3 +13,5 @@ ENTRYPOINT ["trl", "vllm-serve"]
 CMD ["--model", "/model", "--host", "127.0.0.1", "--port", "8000", "--enforce-eager", "--max-model-len", "512", "--gpu-memory-utilization", "0.45"]
 COPY images/vllm/ready.py /opt/ready.py
 HEALTHCHECK --interval=5s --timeout=5s CMD ["python", "/opt/ready.py", "127.0.0.1", "8000", "/model"]
+COPY images/vllm/archive.py /opt/rollout/archive.py
+ENV PYTHONPATH=/opt/rollout

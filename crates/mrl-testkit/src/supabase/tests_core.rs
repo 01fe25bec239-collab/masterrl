@@ -1605,6 +1605,18 @@ async fn every_route_answers_by_role_in_team_mode() {
         // <mrl:roles-routes P33> P33 role-table rows go right below this line.
         // <mrl:roles-routes P34> P34 role-table rows go right below this line.
         // <mrl:roles-routes P35> P35 role-table rows go right below this line.
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/policy-versions"),
+            Action::MetricsLogsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/rollout-batches"),
+            Action::MetricsLogsRead,
+            None,
+        ),
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
     let key_for = |method: &Method, path: &str| -> &'static [(&'static str, &'static str)] {

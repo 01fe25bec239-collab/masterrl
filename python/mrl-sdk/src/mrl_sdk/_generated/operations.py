@@ -882,6 +882,22 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "list_run_policy_versions": Operation(
+        "GET",
+        "/api/v1/runs/{run}/policy-versions",
+        ("run",),
+        ("after",),
+        (),
+        False,
+    ),
+    "list_run_rollout_batches": Operation(
+        "GET",
+        "/api/v1/runs/{run}/rollout-batches",
+        ("run",),
+        ("after",),
+        (),
+        False,
+    ),
     "list_run_samples": Operation(
         "GET",
         "/api/v1/runs/{run}/samples",
