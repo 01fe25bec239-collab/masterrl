@@ -368,7 +368,9 @@ struct Doc;
 
 /// The module's OpenAPI document.
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    Doc::openapi()
+    let mut doc = Doc::openapi();
+    doc.merge(super::benchmarks::api::openapi());
+    doc
 }
 
 /// The routes. `chains` is the run submit chain (`None`: starting evaluations answers 503).

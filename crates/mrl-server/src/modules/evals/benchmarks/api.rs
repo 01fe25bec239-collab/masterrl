@@ -157,6 +157,21 @@ pub struct PreviewView {
     pub report: Option<Value>,
 }
 
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    paths(list_benchmarks, create_benchmark, get_benchmark, create_version, get_version,
+          create_preview, get_preview),
+    components(schemas(CreateBenchmark, PreviewRequest, ContaminationView, VersionView,
+                       BenchmarkView, PreviewView, super::Source, super::Mapping, super::Output,
+                       super::Scoring, super::Spec, super::Resolved))
+)]
+struct Doc;
+
+/// The benchmark routes' OpenAPI document (merged into the evals module's).
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    <Doc as utoipa::OpenApi>::openapi()
+}
+
 /// The routes, merged into the evals router.
 pub fn routes() -> Router<AppState> {
     Router::new()
