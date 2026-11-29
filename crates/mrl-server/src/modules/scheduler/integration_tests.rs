@@ -998,6 +998,72 @@ async fn a_retry_pins_a_committed_checkpoint_never_a_corrupt_one() {
     w.invariants().await;
 }
 
+/// P31 review #4: a checkpoint an attempt couldn't stage (MRL-STORE-010) is skipped by the
+/// retry until it is verified again; then it is the resume point again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn a_retry_skips_a_checkpoint_that_failed_to_stage_until_it_is_verified() {
+    let w = World::start(false).await;
+    let m = w.agent(1).await;
+    let run = w.run().await;
+    let job = w
+        .queue_with(
+            json!({"roles": [{"role": "trainer", "replicas": 1, "gpu_count": 1,
+            "cpu_millis": 100, "mem_bytes": 1 << 20}]}),
+            Some(run),
+        )
+        .await;
+    let first = w.running(job).await;
+    let older = checkpoint(&w, run, job, first, 1, "COMMITTED", false).await;
+    let latest = checkpoint(&w, run, job, first, 2, "COMMITTED", false).await;
+    sqlx::query("UPDATE runs SET latest_committed_checkpoint_id = $2 WHERE id = $1")
+        .bind(run)
+        .bind(latest)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    let staged_badly = |attempt: Uuid| {
+        sqlx::query(
+            "UPDATE job_attempts SET resume_from_checkpoint_id = $2, ended_at = now(),
+               exit_report = '{\"failure\": {\"sub_code\": \"MRL-STORE-010\"}}' WHERE id = $1",
+        )
+        .bind(attempt)
+        .bind(latest)
+        .execute(w.db.pool())
+    };
+    let pinned = |attempt: Uuid| {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT resume_from_checkpoint_id FROM job_attempts WHERE id = $1",
+        )
+        .bind(attempt)
+        .fetch_one(w.db.pool())
+    };
+    m.script
+        .exit(first, ExitKind::Failed, Some(FailureClass::InfraTransient));
+    w.wait_attempt(first, "EXITED_ERROR").await;
+    staged_badly(first).await.unwrap();
+    w.retry_now(job).await;
+    let second = w.running(job).await;
+    assert_eq!(
+        pinned(second).await.unwrap(),
+        Some(older),
+        "the suspect is skipped"
+    );
+    // Verified again since (the checkpoints pass found its bytes intact): usable again.
+    sqlx::query("UPDATE checkpoints SET verified_at = now() WHERE id = $1")
+        .bind(latest)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    m.script
+        .exit(second, ExitKind::Failed, Some(FailureClass::InfraTransient));
+    w.wait_attempt(second, "EXITED_ERROR").await;
+    w.retry_now(job).await;
+    let third = w.running(job).await;
+    assert_eq!(pinned(third).await.unwrap(), Some(latest));
+    w.invariants().await;
+}
+
 /// A run branched from another run's checkpoint starts its first attempt from it; once it has
 /// a checkpoint of its own, a retry resumes from that instead.
 #[tokio::test(flavor = "multi_thread")]
@@ -1271,7 +1337,26 @@ async fn a_partitioned_agent_is_fenced_and_its_job_rescheduled() {
     w.wait_attempt(first, "LOST").await;
     let row = w.job(job).await;
     assert_eq!(row.epoch, 2, "a lost lease moves the epoch on");
-    assert_eq!(row.failure_class.as_deref(), Some("NODE_LOST"));
+    assert_eq!(
+        row.failure_class.as_deref(),
+        Some("NODE_LOST/LEASE_EXPIRED")
+    );
+    // P31 review #8: the attempt shows the scheduler's sub-code (no worker report).
+    let lost = sqlx::query_as::<_, mrl_server::modules::jobs::AttemptRow>(
+        "SELECT id, org_id, job_id, attempt_no, epoch, state, state_version, \
+           resume_from_checkpoint_id, lease_expires_at, exit_report, failure_class, last_step, \
+           started_at, ended_at, created_at FROM job_attempts WHERE id = $1",
+    )
+    .bind(first)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap()
+    .view();
+    assert_eq!(
+        lost.failure_class.as_deref(),
+        Some("NODE_LOST/LEASE_EXPIRED")
+    );
+    assert_eq!(lost.failure_sub_code.as_deref(), Some("LEASE_EXPIRED"));
     assert_eq!(w.reservations(job).await[0].0, "QUARANTINED");
     w.invariants().await;
 

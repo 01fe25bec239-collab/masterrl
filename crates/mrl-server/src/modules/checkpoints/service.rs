@@ -1436,6 +1436,32 @@ impl CheckpointService {
         log("tickets", self.refresh_tickets().await);
         log("finalize", super::verifier::finalize(self, chains).await);
         log("cadence", self.time_based_cadence().await);
+        log("suspects", self.recheck_suspects().await);
+    }
+
+    /// Re-hashes COMMITTED checkpoints an attempt failed to stage with a checksum mismatch
+    /// (MRL-STORE-010) since they were last verified: the core reads the bytes itself, so an
+    /// agent's report alone never marks a checkpoint CORRUPT. The scheduler skips them meanwhile.
+    async fn recheck_suspects(&self) -> Result<(), JobsError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT c.id FROM checkpoints c WHERE c.state = 'COMMITTED' AND EXISTS (
+                 SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
+                   AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
+                   AND s.ended_at > COALESCE(c.verified_at, '-infinity'))
+             ORDER BY c.id LIMIT 10",
+        )
+        .fetch_all(self.db.pool())
+        .await?;
+        for id in ids {
+            match self.rehash(id).await {
+                Ok(_) => {}
+                Err(e) if e.code() == super::codes::FILES_MISMATCH.to_string() => {
+                    tracing::warn!(checkpoint = %id, "a checkpoint failed to stage and its stored bytes changed; marked CORRUPT");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     async fn pending_commits(&self) -> Result<(), JobsError> {
