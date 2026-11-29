@@ -26,10 +26,20 @@ const RULES: [(&str, &str); 3] = [
     ),
     (
         "checkpoints committed from a fenced epoch",
+        // Older checkpoints lack a saved fence. The outbox ids provide ordering while retained.
         "SELECT c.id::text FROM checkpoints c JOIN job_attempts a ON a.id = c.attempt_id
          WHERE c.committed_at IS NOT NULL
            AND (c.attempt_epoch <> a.epoch
-             OR (a.state IN ('LOST', 'KILLED') AND c.committed_at > a.ended_at))",
+             OR c.attempt_epoch <> c.p31_commit_epoch
+             OR (a.state IN ('LOST', 'KILLED') AND c.committed_at > a.ended_at)
+             OR (c.p31_commit_epoch IS NULL AND EXISTS (SELECT 1 FROM job_attempts newer
+                         LEFT JOIN outbox_events launched ON launched.aggregate_kind = 'attempt'
+                              AND launched.aggregate_id = newer.id AND launched.aggregate_seq = 0
+                              AND launched.type = 'attempt.created'
+                         LEFT JOIN outbox_events committed ON committed.aggregate_kind = 'checkpoint'
+                              AND committed.aggregate_id = c.id AND committed.type = 'checkpoint.committed'
+                         WHERE newer.job_id = a.job_id AND newer.epoch > a.epoch
+                           AND coalesce(launched.id < committed.id, newer.started_at <= c.committed_at))))",
     ),
 ];
 

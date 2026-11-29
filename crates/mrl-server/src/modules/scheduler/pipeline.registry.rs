@@ -57,6 +57,9 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
                 db.clone(),
             )),
             // <mrl:launch-contributors P31> P31 launch contributors go right below this line.
+            Arc::new(crate::modules::runs::branch::RequireResumeCheckpoint(
+                db.clone(),
+            )),
             // <mrl:launch-contributors P32> P32 launch contributors go right below this line.
             // <mrl:launch-contributors P33> P33 launch contributors go right below this line.
             // <mrl:launch-contributors P34> P34 launch contributors go right below this line.
