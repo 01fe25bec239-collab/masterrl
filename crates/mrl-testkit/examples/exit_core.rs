@@ -9,8 +9,8 @@
 //!   MRL_KEYCHAIN__BACKEND=file MRL_PGBUNDLE__DATA_DIR=<scratch dir> \
 //!   cargo run -p mrl-testkit --example exit_core
 //! ```
-//! Then use the `mrl` CLI and a real `mrl-agent` against the printed ports. With the argument
-//! `invariants`, it prints P21's invariant check of the database instead and exits. A TRL run uses
+//! Then use the `mrl` CLI and a real `mrl-agent` against the printed ports. Invariants: `just invariants`
+//! (one checker for every rule). A TRL run uses
 //! `trl-conformance` (see [`FixtureLaunch`]), so the agent's state folder must sit inside
 //! this checkout, with `tests/fixtures/models/.cache` made (`tools/fixtures/make_fixtures.py`).
 
@@ -129,21 +129,6 @@ async fn main() -> Result<(), String> {
         &config.database,
         url.parse().map_err(|_| "bad database url")?,
     );
-    if std::env::args().nth(1).as_deref() == Some("invariants") {
-        // P21's invariant checker over this database (P31 adds the operator command).
-        let found = mrl_server::modules::scheduler::invariants::check(&db)
-            .await
-            .map_err(|e| format!("the database did not answer: {e}"))?;
-        println!("{} invariant violations", found.len());
-        for v in &found {
-            println!("  {v}");
-        }
-        return if found.is_empty() {
-            Ok(())
-        } else {
-            Err("invariants violated".into())
-        };
-    }
     let secret = std::env::var("MRL_LAUNCH_SECRET").map_err(|_| "set MRL_LAUNCH_SECRET")?;
 
     let fixture = TinyFixture {

@@ -4683,6 +4683,20 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("NODE_LOST/LEASE_EXPIRED")),
+            ("title", Value::Str("The app lost contact with the machine running this run.")),
+            ("why", Value::Str("The machine stopped answering until the run's time to check in ran out. The network may have dropped, or the machine went to sleep or shut down.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check that the machine is on, awake and connected to the network."),
+                    Value::Str("The run tries again on its own when it has retries left. Otherwise, resume it from the last checkpoint."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("Turn off sleep while long runs train (Settings > System > Power)."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("NODE_LOST/NODE_REBOOTED")),
             ("title", Value::Str("A machine in this run restarted.")),
             ("why", Value::Str("The machine rebooted, maybe after an update or a power cut.")),
