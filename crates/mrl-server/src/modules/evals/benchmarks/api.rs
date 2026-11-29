@@ -159,11 +159,29 @@ pub struct PreviewView {
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(list_benchmarks, create_benchmark, get_benchmark, create_version, get_version,
-          create_preview, get_preview),
-    components(schemas(CreateBenchmark, PreviewRequest, ContaminationView, VersionView,
-                       BenchmarkView, PreviewView, super::Source, super::Mapping, super::Output,
-                       super::Scoring, super::Spec, super::Resolved))
+    paths(
+        list_benchmarks,
+        create_benchmark,
+        get_benchmark,
+        create_version,
+        get_version,
+        create_preview,
+        get_preview
+    ),
+    components(schemas(
+        CreateBenchmark,
+        PreviewRequest,
+        ContaminationView,
+        VersionView,
+        BenchmarkView,
+        PreviewView,
+        super::Source,
+        super::Mapping,
+        super::Output,
+        super::Scoring,
+        super::Spec,
+        super::Resolved
+    ))
 )]
 struct Doc;
 

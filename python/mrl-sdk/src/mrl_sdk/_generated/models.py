@@ -238,6 +238,222 @@ class AuditRecordPage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class Benchmark(TypedDict):
+    """A benchmark."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    description: str
+    """Description."""
+
+    id: str
+    """`bm_…`."""
+
+    name: str
+    """Name."""
+
+    project_id: str
+    """`prj_…`."""
+
+    reuse_count: int
+    """Promotion decisions that used its results; past a few, consider a fresh test set."""
+
+    versions: list[BenchmarkVersion]
+    """Versions, newest first."""
+
+
+class BenchmarkContamination(TypedDict):
+    """Training data that shares prompts with a benchmark version."""
+
+    overlap_ratio: float
+    """Their share of the benchmark (0-1)."""
+
+    overlapping_rows: int
+    """Benchmark items whose prompt is also in the training data."""
+
+    training_dataset_version_id: str
+    """The training dataset version, `dsv_…`."""
+
+
+class BenchmarkCreateRequest(TypedDict):
+    """`POST /projects/{prj}/benchmarks`."""
+
+    description: NotRequired[str]
+    """What it measures."""
+
+    name: str
+    """Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1-100)."""
+
+
+class BenchmarkMapping(TypedDict):
+    """How source columns become `eval.v1` items. Each field is a column name or a template with"""
+
+    choices: NotRequired[dict[str, Any] | None]
+    """Multiple-choice options: a list column, a template, or a list of texts."""
+
+    id: NotRequired[str | None]
+    """A unique item id (default: the row's position)."""
+
+    input: str
+    """The prompt."""
+
+    meta: NotRequired[list[str]]
+    """Columns kept as item metadata."""
+
+    reference: NotRequired[str | None]
+    """The expected answer (a whole number with `choices` picks that choice)."""
+
+
+BenchmarkOutput = Literal["generate", "multiple_choice"]
+"""How answers are asked for."""
+
+
+class BenchmarkPage(TypedDict):
+    """One page of results."""
+
+    items: list[Benchmark]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class BenchmarkPreview(TypedDict):
+    """A mapping preview."""
+
+    failure: NotRequired[str | None]
+    """Why it failed."""
+
+    id: str
+    """The preview job, `job_…`."""
+
+    report: NotRequired[dict[str, Any] | None]
+    """When done: `{passed, columns, rows, suggested, mapped, resolved}` or `{passed: false,"""
+
+    state: str
+    """The job's state (QUEUED … COMPLETED, FAILED)."""
+
+
+class BenchmarkPreviewRequest(TypedDict):
+    """`POST /projects/{prj}/benchmark-previews`."""
+
+    mapping: NotRequired[dict[str, Any]]
+
+    source: BenchmarkSource
+    """The source to read."""
+
+
+class BenchmarkResolved(TypedDict):
+    """What a version settled to after its import: the mapping, scoring and output in effect."""
+
+    mapping: NotRequired[dict[str, Any]]
+    """The mapping used."""
+
+    output: BenchmarkOutput
+    """How answers are asked for."""
+
+    scoring: BenchmarkScoring
+    """The scoring in effect."""
+
+
+class BenchmarkScoring(TypedDict):
+    """How answers are scored."""
+
+    higher_is_better: NotRequired[bool | None]
+    """Whether higher script scores are better (default true)."""
+
+    metrics: list[EvalMetricSpec]
+    """1-8 metrics: built-ins, `script` (the scoring script) or `reward`"""
+
+    primary_metric: NotRequired[str | None]
+    """The metric that decides comparisons (the first one when absent)."""
+
+    range: NotRequired[list[float] | None]
+    """The scores a script may return, `[low, high]` (default `[0, 1]`)."""
+
+    script: NotRequired[str | None]
+    """The script's file name in a folder source (set by `benchmark.yaml`)."""
+
+    script_upload_id: NotRequired[str | None]
+    """The scoring script: a completed `.py` upload with `def score(prediction, reference, item)`."""
+
+
+BenchmarkSource = dict[str, Any]
+"""Where the rows come from."""
+
+
+class BenchmarkSpec(TypedDict):
+    """`benchmark/v1`: what a version is built from."""
+
+    mapping: NotRequired[dict[str, Any]]
+
+    max_rows: NotRequired[int | None]
+    """Most rows to import (default and most: 100000)."""
+
+    output: NotRequired[dict[str, Any]]
+
+    scoring: NotRequired[dict[str, Any]]
+
+    source: BenchmarkSource
+    """The source."""
+
+
+class BenchmarkVersion(TypedDict):
+    """A benchmark version."""
+
+    benchmark_id: str
+    """`bm_…`."""
+
+    contamination: list[BenchmarkContamination]
+    """Training data that shares prompts with it."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    dry_run: NotRequired[dict[str, Any] | None]
+    """The trial run's summary per metric."""
+
+    has_script: bool
+    """It brings a scoring script."""
+
+    id: str
+    """`bmv_…`."""
+
+    preview: NotRequired[dict[str, Any] | None]
+    """The first mapped items."""
+
+    ready_at: NotRequired[str | None]
+    """When it became READY."""
+
+    resolved: NotRequired[dict[str, Any] | None]
+    """The mapping, scoring and output in effect."""
+
+    row_count: NotRequired[int | None]
+    """Items."""
+
+    seq: int
+    """1, 2, …"""
+
+    spec: dict[str, Any]
+    """What it was built from (`benchmark/v1`)."""
+
+    spec_sha256: str
+    """Content hash of the request and its uploads."""
+
+    state: str
+    """IMPORTING, CHECKING (the 5-item trial run), READY or INVALID."""
+
+    state_reason: NotRequired[dict[str, Any] | None]
+    """Why INVALID: `{code, message, problems?}`."""
+
+
 class CalibrationView(TypedDict):
     """How the estimate was corrected."""
 
@@ -4446,6 +4662,19 @@ __all__ = [
     "AttemptPage",
     "AuditRecord",
     "AuditRecordPage",
+    "Benchmark",
+    "BenchmarkContamination",
+    "BenchmarkCreateRequest",
+    "BenchmarkMapping",
+    "BenchmarkOutput",
+    "BenchmarkPage",
+    "BenchmarkPreview",
+    "BenchmarkPreviewRequest",
+    "BenchmarkResolved",
+    "BenchmarkScoring",
+    "BenchmarkSource",
+    "BenchmarkSpec",
+    "BenchmarkVersion",
     "CalibrationView",
     "CallbackRequest",
     "CapabilityItem",
