@@ -932,6 +932,29 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
+    let hidden = crate::p22_telemetry::seed_run_in(
+        &core.db,
+        crate::p22_telemetry::Seeded {
+            org: foreign_org.as_uuid(),
+            project: foreign_project.as_uuid(),
+            run: Uuid::now_v7(),
+            job: Uuid::now_v7(),
+            attempt: Uuid::now_v7(),
+            attempt_no: 1,
+            node: Uuid::now_v7(),
+        },
+        json!({}),
+    )
+    .await
+    .run_id();
+    for route in ["policy-versions", "rollout-batches"] {
+        let path = format!("/api/v1/runs/{hidden}/{route}");
+        let response = core
+            .call(Method::GET, &path, &Auth::Bearer(seed_jwt.clone()), None)
+            .await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
+
     let mut routes: Vec<(Method, String, Action, Option<Value>)> = base
         .iter()
         .map(|(m, p, a, b)| (m.clone(), (*p).to_owned(), *a, b.clone()))

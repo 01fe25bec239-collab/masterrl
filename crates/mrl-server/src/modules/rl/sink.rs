@@ -6,6 +6,7 @@ use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
 use mrl_domain::ids::{AttemptId, JobId, ProjectId};
 use mrl_proto::agent::v1::agent_message::Body;
 use mrl_proto::worker::v1::worker_message::Body as WorkerBody;
+use prost::Message;
 use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
@@ -19,7 +20,11 @@ enum Record {
 
 fn record(body: &WorkerBody) -> Option<Record> {
     match body {
-        WorkerBody::PolicyVersion(v) if (1..=7).contains(&v.state) && v.probe_delta.is_finite() => {
+        WorkerBody::PolicyVersion(v)
+            if v.encoded_len() <= 65536
+                && (1..=7).contains(&v.state)
+                && v.probe_delta.is_finite() =>
+        {
             Some(Record::Version(
                 v.policy_version.try_into().ok()?,
                 v.state as i16,
@@ -34,7 +39,8 @@ fn record(body: &WorkerBody) -> Option<Record> {
             ))
         }
         WorkerBody::RolloutBatch(b)
-            if (0.0..=1.0).contains(&b.truncated_frac)
+            if b.encoded_len() <= 65536
+                && (0.0..=1.0).contains(&b.truncated_frac)
                 && b.policy_version_min <= b.policy_version_max =>
         {
             let archive = (!b.archive_ref.is_empty()).then_some(&b.archive_ref);
@@ -93,13 +99,39 @@ impl RolloutSink {
         .await?;
         let Some(row) = owner else { return Ok(()) };
         let run: Uuid = row.try_get("id")?;
-        let (written,action) = match record {
-            Record::Version(version,state,summary) => (sqlx::query("INSERT INTO policy_versions(run_id,attempt_id,version,state,summary) VALUES ($1,$2,$3,$4,$5)
-              ON CONFLICT(run_id,version) DO UPDATE SET state=EXCLUDED.state,summary=EXCLUDED.summary
-              WHERE policy_versions.attempt_id=EXCLUDED.attempt_id AND policy_versions.state<EXCLUDED.state")
-              .bind(run).bind(attempt.as_uuid()).bind(version).bind(state).bind(summary).execute(&mut *tx).await?, "worker.policy_version"),
-            Record::Batch(batch,summary) => (sqlx::query("INSERT INTO rollout_batches(run_id,attempt_id,batch_no,summary) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-              .bind(run).bind(attempt.as_uuid()).bind(batch).bind(summary).execute(&mut *tx).await?, "worker.rollout_batch")
+        let (written, action) = match record {
+            Record::Version(version, state, summary) => {
+                let result = sqlx::query(
+                    "INSERT INTO policy_versions(run_id, attempt_id, version, state, summary)
+                     VALUES ($1, $2, $3, $4, $5)
+                     ON CONFLICT(run_id, version) DO UPDATE
+                     SET state = EXCLUDED.state, summary = EXCLUDED.summary
+                     WHERE policy_versions.attempt_id = EXCLUDED.attempt_id
+                       AND policy_versions.state < EXCLUDED.state
+                       AND (EXCLUDED.state != 6 OR policy_versions.state < 4)",
+                )
+                .bind(run)
+                .bind(attempt.as_uuid())
+                .bind(version)
+                .bind(state)
+                .bind(summary)
+                .execute(&mut *tx)
+                .await?;
+                (result, "worker.policy_version")
+            }
+            Record::Batch(batch, summary) => {
+                let result = sqlx::query(
+                    "INSERT INTO rollout_batches(run_id, attempt_id, batch_no, summary)
+                     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                )
+                .bind(run)
+                .bind(attempt.as_uuid())
+                .bind(batch)
+                .bind(summary)
+                .execute(&mut *tx)
+                .await?;
+                (result, "worker.rollout_batch")
+            }
         };
         if written.rows_affected() != 0 {
             PgAuditSink::new(self.0.clone())
