@@ -9578,7 +9578,7 @@ export interface operations {
           'application/json': components['schemas']['Problem'];
         };
       };
-      /** @description The run has no committed checkpoint (MRL-STATE-311). */
+      /** @description No committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -9685,7 +9685,7 @@ export interface operations {
           'application/json': components['schemas']['Problem'];
         };
       };
-      /** @description The run can't resume in its state (MRL-STATE-310) or has no committed checkpoint (MRL-STATE-311). */
+      /** @description The run can't resume in its state (MRL-STATE-310), no committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files. */
       409: {
         headers: {
           [name: string]: unknown;

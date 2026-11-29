@@ -11,6 +11,7 @@ Cases (`--case`, default all that fit `--vram`):
   qlora    L2 Qwen2.5-0.5B-Instruct SFT QLoRA (4-bit), 100 steps → COMPLETED
   full     L1 SmolLM2-135M-Instruct SFT full fine-tune, 100 steps → COMPLETED
   oom      forced OOM on the 4 GB laptop by reserving test GPU memory after preflight
+  link_drop  cut the core's SSH connection past lease expiry and check recovery and failure UX
 Every completed run records its peak memory and step time (calibration samples, P28
 `estimator_calibration_samples`). `just invariants` must be clean after each case.
 
@@ -399,6 +400,9 @@ sys.stdin.read(1)
     def link_drop(self) -> dict:
         sub = self.sub("L2", "link-drop", 120)
         s = self.stack
+        checked = s.api("POST", f"/projects/{self.prj}/runs:validate", sub)
+        if not checked["ok"] or not (checked.get("estimate") or {}).get("estimate_id"):
+            raise StackError(f"SSH outage setup needs a measured run: {checked.get('issues')}")
         run = s.api("POST", f"/projects/{self.prj}/runs", sub, key=str(uuid.uuid4()))["id"]
         s.wait(
             lambda: any(c["state"] == "COMMITTED" for c in self.run.checkpoints(run)),
@@ -414,7 +418,10 @@ sys.stdin.read(1)
             or attempts[-1]["epoch"] <= attempts[0]["epoch"]
         ):
             raise StackError(f"SSH outage did not fence and replace the attempt: {attempts}")
-        return {"run": run, "attempts": [a["id"] for a in attempts]}
+        ux = s.failure_ux(run)
+        if not ux or any(entry["missing"] for entry in ux):
+            raise StackError(f"incomplete SSH outage failure details: {ux}")
+        return {"run": run, "attempts": [a["id"] for a in attempts], "ux": ux}
 
     def close(self) -> None:
         if self.remote_agent is not None:
@@ -434,7 +441,8 @@ def ssh_proxy(args: argparse.Namespace, work: Path) -> Path:
     ssh_config = subprocess.run(
         ["ssh", "-G", args.ssh_host], check=True, capture_output=True, text=True
     )
-    settings = dict(line.split(" ", 1) for line in ssh_config.stdout.splitlines() if " " in line)
+    options = [line.split(" ", 1) for line in ssh_config.stdout.splitlines() if " " in line]
+    settings = dict(options)
     args.ssh_user = settings["user"]
     target = settings["hostname"]
     target_port = int(settings["port"])
@@ -456,6 +464,11 @@ def ssh_proxy(args: argparse.Namespace, work: Path) -> Path:
             break
     else:
         raise StackError("laptop SSH host key does not match the verified fingerprint")
+    # The core resolves the proxy address, so carry over the laptop alias's identities.
+    identities = [value for name, value in options if name == "identityfile" and value != "none"]
+    (work / "ssh_config").write_text(
+        "Host 127.0.0.1\n" + "".join(f'    IdentityFile "{path}"\n' for path in identities)
+    )
     args.proxy = Forwarder(args.proxy_port, target_port, target)
     return known
 
@@ -485,7 +498,10 @@ def main() -> int:
     stack = Stack(
         work=work,
         db_name=f"mrl_tierg_{uuid.uuid4().hex[:8]}",
-        extra_env={"MRL_GATEWAY__KNOWN_HOSTS": str(known)},
+        extra_env={
+            "MRL_GATEWAY__KNOWN_HOSTS": str(known),
+            "MRL_GATEWAY__SSH_CONFIG": str(work / "ssh_config"),
+        },
     )
     run = Run(stack)
     summary = {"work": str(work), "vram": args.vram, "cases": {}}

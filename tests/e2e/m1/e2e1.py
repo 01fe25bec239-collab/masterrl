@@ -165,6 +165,37 @@ class Run:
         self.clean("the cancel")
         return rid, latest, latest_step, ref["id"]
 
+    def prepare_paused_resume(self, rid: str, max_steps: int) -> None:
+        s = self.stack
+        # The API has no pause action. Set up the PAUSED state after the original worker
+        # exited and released its reservation. Resume and the next attempt are real.
+        s.sql(
+            "UPDATE jobs SET state = 'PAUSED', state_version = state_version + 1, "
+            "finished_at = NULL, state_reason = NULL, failure_class = NULL "
+            "WHERE run_id = :'run' AND state = 'CANCELLED'",
+            run=db_id(rid),
+        )
+        # Model a resolver producing different settings from the saved run config.
+        submitted = s.sql("SELECT submitted FROM run_configs WHERE run_id = :'run'", run=db_id(rid))
+        set_submitted = """
+            BEGIN;
+            ALTER TABLE run_configs DISABLE TRIGGER run_configs_immutable;
+            UPDATE run_configs SET submitted = :'submitted' WHERE run_id = :'run';
+            ALTER TABLE run_configs ENABLE TRIGGER run_configs_immutable;
+            COMMIT;
+        """
+        changed = json.loads(submitted)
+        changed["config"]["engine"]["max_steps"] = max_steps + 1
+        s.sql(set_submitted, submitted=json.dumps(changed), run=db_id(rid))
+        try:
+            status, problem = s.call("POST", f"/runs/{rid}:resume")
+            if status != 422 or "needs different settings" not in json.dumps(problem):
+                raise StackError(f"resume accepted different resolved settings: {status} {problem}")
+            if s.run_state(rid)["state"] != "PAUSED":
+                raise StackError("resume changed the state after refusing the new settings")
+        finally:
+            s.sql(set_submitted, submitted=submitted, run=db_id(rid))
+
     def resume(
         self,
         cancelled: tuple[str, str, int, str],
@@ -188,14 +219,7 @@ class Run:
             }
         )
         if paused:
-            # The API has no pause action. Set up the PAUSED state after the original worker
-            # exited and released its reservation. Resume and the next attempt are real.
-            s.sql(
-                "UPDATE jobs SET state = 'PAUSED', state_version = state_version + 1, "
-                "finished_at = NULL, state_reason = NULL, failure_class = NULL "
-                "WHERE run_id = :'run' AND state = 'CANCELLED'",
-                run=db_id(rid),
-            )
+            self.prepare_paused_resume(rid, max_steps)
         key = f"e2e1-resume-{uuid.uuid4()}"
         resumed = s.api("POST", f"/runs/{rid}:{action}", body, key=key)
         child = resumed["id"]

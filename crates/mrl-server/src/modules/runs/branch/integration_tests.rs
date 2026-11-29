@@ -117,7 +117,8 @@ async fn world() -> World {
     let r = RunId::from_str(&run).unwrap().as_uuid();
     core.db
         .seed(&format!(
-            "INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, ended_at)
+            "UPDATE jobs SET epoch = 1 WHERE id = '{job}';
+             INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, ended_at)
              VALUES ('{a}', '{o}', '{job}', 1, 1, 'EXITED_ERROR', now());
              INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,
                attempt_epoch, global_step, kind, layout, state, committed_at)
@@ -594,6 +595,111 @@ async fn branch_refuses_a_weights_only_checkpoint() {
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
+async fn explicit_branch_and_resume_refuse_missing_checkpoint_files() {
+    let w = world().await;
+    w.set_state("FAILED").await;
+    for action in ["branch", "resume"] {
+        let checkpoint = if action == "branch" {
+            w.latest
+        } else {
+            w.early
+        };
+        sqlx::query(
+            "UPDATE checkpoint_files SET object_key = object_key || '.missing' WHERE checkpoint_id = $1",
+        )
+        .bind(checkpoint.as_uuid())
+        .execute(w.core.db.pool())
+        .await
+        .unwrap();
+        let response = w
+            .post(
+                &w.owner,
+                &format!("{}:{action}", w.run),
+                Some(json!({"checkpoint_id": checkpoint.to_string()})),
+                None,
+            )
+            .await;
+        assert_eq!(response.status, 409, "{}", response.text());
+        assert_eq!(response.json()["code"], "MRL-STORE-011");
+        let state: String = sqlx::query_scalar("SELECT state FROM checkpoints WHERE id = $1")
+            .bind(checkpoint.as_uuid())
+            .fetch_one(w.core.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(state, "CORRUPT");
+    }
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs")
+        .fetch_one(w.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(runs, 1);
+    w.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn paused_resume_child_waits_for_an_in_place_claim() {
+    let w = world().await;
+    w.set_state("PAUSED").await;
+    let mut tx = w.core.db.db().begin().await.unwrap();
+    let claimant: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO run_action_results (org_id, principal_id, key, fingerprint, result_run_id)
+         SELECT org_id, created_by, 'p31:resume:race', decode('00', 'hex'), id
+           FROM runs WHERE id = $1",
+    )
+    .bind(RunId::from_str(&w.run).unwrap().as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    let response = {
+        let action = format!("{}:resume", w.run);
+        let child = w.post(
+            &w.owner,
+            &action,
+            Some(json!({"checkpoint_id": w.early.to_string()})),
+            Some("race"),
+        );
+        tokio::pin!(child);
+        tokio::select! {
+            response = &mut child => panic!("child finished before the claim committed: {}", response.text()),
+            () = async {
+                tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                    loop {
+                        let waiting: bool = sqlx::query_scalar(
+                            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                          WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
+                            AND query LIKE 'INSERT INTO run_action_results%')",
+                        )
+                    .bind(claimant)
+                        .fetch_one(w.core.db.pool()).await.unwrap();
+                        if waiting {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                }).await.unwrap();
+            } => {}
+        }
+        tx.commit().await.unwrap();
+        child.await
+    };
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert_eq!(response.json()["code"], "MRL-IDEM-002");
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs")
+        .fetch_one(w.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(runs, 1);
+    w.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
 async fn the_invariant_checker_names_each_broken_rule() {
     let w = world().await;
     let db = w.core.db.db().clone();
@@ -607,6 +713,7 @@ async fn the_invariant_checker_names_each_broken_rule() {
         .db
         .seed(&format!(
             "UPDATE jobs SET state = 'COMPLETED' WHERE id = '{job}';
+             UPDATE checkpoints SET p31_commit_epoch = NULL WHERE id = '{latest}';
              INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, created_at)
              VALUES ('{attempt}', '{org}', '{job}', 2, 2, 'EXITED_ERROR', now());
              INSERT INTO outbox_events (event_id, aggregate_kind, aggregate_id, aggregate_seq, type, payload)
@@ -626,6 +733,17 @@ async fn the_invariant_checker_names_each_broken_rule() {
         broken[1].starts_with("checkpoints committed from a fenced epoch: "),
         "{broken:?}"
     );
+    w.core
+        .db
+        .seed(&format!(
+            "UPDATE jobs SET epoch = 2 WHERE id = '{job}';
+             UPDATE checkpoints SET committed_at = clock_timestamp() WHERE id = '{latest}';
+             DELETE FROM outbox_events WHERE aggregate_id = '{latest}';",
+            job = w.job,
+            latest = w.latest.as_uuid(),
+        ))
+        .await;
+    assert_eq!(crate::invariants::check(&db).await.unwrap(), broken);
     // The latest checkpoint goes CORRUPT behind the run's back.
     w.core
         .db

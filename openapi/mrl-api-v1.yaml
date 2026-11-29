@@ -3399,7 +3399,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The run has no committed checkpoint (MRL-STATE-311).
+          description: No committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files.
           content:
             application/json:
               schema:
@@ -3490,7 +3490,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The run can't resume in its state (MRL-STATE-310) or has no committed checkpoint (MRL-STATE-311).
+          description: The run can't resume in its state (MRL-STATE-310), no committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files.
           content:
             application/json:
               schema:

@@ -115,7 +115,15 @@ struct ActionKey {
     fingerprint: Vec<u8>,
 }
 
+// Public submit keys contain only visible characters. The child stores an internal key
+// while both outcomes claim the same action key in their committing transaction.
+const CHILD_KEY_PREFIX: &str = "\u{1f}";
+
 impl ActionKey {
+    fn child_key(&self) -> String {
+        format!("{CHILD_KEY_PREFIX}{}", self.key)
+    }
+
     async fn lookup<'e>(&self, db: impl sqlx::PgExecutor<'e>) -> Result<Option<Uuid>, JobsError> {
         let found: Option<(Vec<u8>, Uuid)> = sqlx::query_as(
             "SELECT fingerprint, result_run_id FROM run_action_results
@@ -213,17 +221,20 @@ async fn replay(db: &Db, key: &ActionKey) -> Result<Option<Uuid>, JobsError> {
     if let Some(id) = key.lookup(db.pool()).await? {
         return Ok(Some(id));
     }
-    if let Some(row) =
-        api::find_by_key(db, key.org, &key.principal, &key.key, &key.fingerprint).await?
-    {
-        if row.submit_fingerprint != key.fingerprint {
-            return Err(ApiError::new(
-                ErrorCode::IdempotencyMismatch,
-                "This key was already used for a different run action.",
-            )
-            .into());
+    // The run row also preserves child replays after a tenant rehome and on older data.
+    for submit_key in [&key.child_key(), &key.key] {
+        if let Some(row) =
+            api::find_by_key(db, key.org, &key.principal, submit_key, &key.fingerprint).await?
+        {
+            if row.submit_fingerprint != key.fingerprint {
+                return Err(ApiError::new(
+                    ErrorCode::IdempotencyMismatch,
+                    "This key was already used for a different run action.",
+                )
+                .into());
+            }
+            return Ok(Some(row.id));
         }
-        return Ok(Some(row.id));
     }
     Ok(None)
 }
@@ -277,17 +288,32 @@ fn run_resource(row: &RunRow) -> crate::seams::Resource {
     )
 }
 
-/// The COMMITTED checkpoint of `row` to start from: `chosen`, else the run's latest.
+/// The readable checkpoint to start from, with fallback only for an implicit choice.
 async fn start_point(
+    state: &AppState,
     db: &Db,
+    ctx: &RequestContext,
     row: &RunRow,
     chosen: Option<CheckpointId>,
 ) -> Result<Uuid, JobsError> {
-    let Some(ckpt) = chosen
-        .map(|c| c.as_uuid())
-        .or(row.latest_committed_checkpoint_id)
-    else {
-        return Err(no_checkpoint());
+    if !scope::allowed(state, ctx, "checkpoints.read", &run_resource(row)).await? {
+        return Err(JobsError::not_found("committed checkpoint of this run"));
+    }
+    let config = &state.config;
+    let storage = ArtifactsModule::new(db.clone(), config).store();
+    let gateway = NodesModule::from_config(db.clone(), config).gateway();
+    let checkpoints = CheckpointService::new(
+        db.clone(),
+        storage,
+        Secrets::keychain(config),
+        &gateway,
+        config.checkpoints.clone(),
+    );
+    let Some(ckpt) = chosen.map(|c| c.as_uuid()) else {
+        return checkpoints
+            .resume_point(row.id)
+            .await?
+            .ok_or_else(no_checkpoint);
     };
     let found: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM checkpoints WHERE id = $1 AND run_id = $2 AND org_id = $3 \
@@ -298,7 +324,9 @@ async fn start_point(
     .bind(row.org_id)
     .fetch_optional(db.pool())
     .await?;
-    found.ok_or_else(|| JobsError::not_found("committed checkpoint of this run"))
+    let found = found.ok_or_else(|| JobsError::not_found("committed checkpoint of this run"))?;
+    checkpoints.require_full_verification(found).await?;
+    Ok(found)
 }
 
 fn no_checkpoint() -> JobsError {
@@ -388,7 +416,7 @@ async fn submit_child(
             fingerprint: Sha256::digest(&body).to_vec(),
         },
         |key| Keyed {
-            key: key.key.clone(),
+            key: key.child_key(),
             fingerprint: key.fingerprint.clone(),
         },
     );
@@ -425,7 +453,7 @@ async fn submitted(db: &Db, row: &RunRow) -> Result<Value, JobsError> {
               (status = 400, description = "The request body could not be read.", body = crate::error::Problem),
               (status = 403, description = "You may read this run but not start runs in its project.", body = crate::error::Problem),
               (status = 404, description = "No such run, or no such committed checkpoint of it.", body = crate::error::Problem),
-              (status = 409, description = "The run has no committed checkpoint (MRL-STATE-311).", body = crate::error::Problem),
+              (status = 409, description = "No committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files.", body = crate::error::Problem),
               (status = 422, description = "The body or the patched config needs a change.", body = crate::error::Problem)))]
 async fn branch(
     state: &AppState,
@@ -436,7 +464,7 @@ async fn branch(
     key: Option<&ActionKey>,
 ) -> Result<Response, JobsError> {
     let req: RunBranchRequest = parse(body)?;
-    let ckpt = start_point(db, row, req.checkpoint_id).await?;
+    let ckpt = start_point(state, db, ctx, row, req.checkpoint_id).await?;
     let name = child_name(req.name.as_deref(), &row.name, "(branch)");
     let sub = child_submission(
         &submitted(db, row).await?,
@@ -457,7 +485,7 @@ async fn branch(
               (status = 400, description = "The request body could not be read.", body = crate::error::Problem),
               (status = 403, description = "You may read this run but not start runs in its project.", body = crate::error::Problem),
               (status = 404, description = "No such run, or no such committed checkpoint of it.", body = crate::error::Problem),
-              (status = 409, description = "The run can't resume in its state (MRL-STATE-310) or has no committed checkpoint (MRL-STATE-311).", body = crate::error::Problem),
+              (status = 409, description = "The run can't resume in its state (MRL-STATE-310), no committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files.", body = crate::error::Problem),
               (status = 422, description = "The run's settings no longer pass the checks.", body = crate::error::Problem)))]
 async fn resume(
     state: &AppState,
@@ -484,28 +512,7 @@ async fn resume(
             ),
         ));
     }
-    // Verify storage only after checking checkpoint visibility. The idle or failed job
-    // may still point at bytes that changed after commit.
-    if !scope::allowed(state, ctx, "checkpoints.read", &run_resource(row)).await? {
-        return Err(JobsError::not_found("committed checkpoint of this run"));
-    }
-    let ckpt = if req.checkpoint_id.is_some() {
-        start_point(db, row, req.checkpoint_id).await?
-    } else {
-        let config = &state.config;
-        let storage = ArtifactsModule::new(db.clone(), config).store();
-        let gateway = NodesModule::from_config(db.clone(), config).gateway();
-        CheckpointService::new(
-            db.clone(),
-            storage,
-            Secrets::keychain(config),
-            &gateway,
-            config.checkpoints.clone(),
-        )
-        .resume_point(row.id)
-        .await?
-        .ok_or_else(no_checkpoint)?
-    };
+    let ckpt = start_point(state, db, ctx, row, req.checkpoint_id).await?;
     let in_place = job_state == JobState::Paused
         && (req.checkpoint_id.is_none() || Some(ckpt) == row.latest_committed_checkpoint_id);
     if in_place {
@@ -546,8 +553,7 @@ async fn resume_in_place(
         notes: Default::default(),
     };
     let chains = Chains::registered(db, &state.config);
-    // Keep the immutable config and resource policy used by the existing run.
-    chains
+    let resolved = chains
         .resolve(&mut scope, &sub.config)
         .await
         .map_err(resolve_error)?;
@@ -568,13 +574,19 @@ async fn resume_in_place(
             format!("The run can't resume: {detail}"),
         ));
     }
-    let mut tx = db.begin().await?;
-    if let Some(key) = key {
-        if let Some(id) = key.claim(&mut tx, row.id).await? {
-            tx.rollback().await?;
-            return answer(db, id, true).await;
-        }
+    if resolved != spec.resolved
+        || scope.resources != spec.resources
+        || scope.reward_version_id != spec.reward_version_id
+    {
+        return Err(ApiError::validation(vec![FieldError::new(
+            "/checkpoint_id",
+            ErrorCode::FieldValue,
+            "The run needs different settings to continue safely.",
+            "Branch from this checkpoint to submit the updated settings as a new run.",
+        )])
+        .into());
     }
+    let mut tx = db.begin().await?;
     let job = JobTransitions::lock(&mut tx, row.org_id, row.job_id)
         .await?
         .ok_or_else(|| JobsError::not_found("run"))?;
@@ -592,6 +604,13 @@ async fn resume_in_place(
     .bind(row.id)
     .fetch_one(&mut *tx)
     .await?;
+    // A child locks the parent through its foreign key before it can claim the action.
+    if let Some(key) = key {
+        if let Some(id) = key.claim(&mut tx, row.id).await? {
+            tx.rollback().await?;
+            return answer(db, id, true).await;
+        }
+    }
     if latest != Some(checkpoint) {
         return Err(JobsError::changed("resume checkpoint"));
     }
@@ -763,6 +782,16 @@ impl SubmissionResolver for BranchLineage {
         if parent == run_id {
             return Ok(());
         }
+        sqlx::query(
+            "INSERT INTO run_action_results (org_id, principal_id, key, fingerprint, result_run_id)
+             SELECT org_id, created_by, substr(submit_key, 2), submit_fingerprint, id
+               FROM runs WHERE id = $1 AND starts_with(submit_key, $2)",
+        )
+        .bind(run_id)
+        .bind(CHILD_KEY_PREFIX)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_seam)?;
         let org = scope::org_text(scope.org_id)
             .unwrap_or_else(|| crate::modules::artifacts::LOCAL_ORG.to_owned());
         let child = NodeRef::new("run", run_id);
