@@ -300,7 +300,11 @@ impl App {
             )?;
         }
         for m in &self.modules {
-            for task in m.background_tasks().into_iter().chain(m.event_consumers()) {
+            for task in m
+                .background_tasks_with_seams(&state.seams)
+                .into_iter()
+                .chain(m.event_consumers())
+            {
                 if !state.config.has_role(task.role) {
                     continue;
                 }

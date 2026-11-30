@@ -882,6 +882,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/me/scopes': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['my_scopes'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/model-versions/{mv}': {
     parameters: {
       query?: never;
@@ -970,6 +986,23 @@ export interface paths {
      *     full-precision base, as a new full-weights version.
      */
     post: operations['merge_model_adapter'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}/source-docs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read text from the immutable import, rather than the current Hub branch. */
+    get: operations['source_docs'];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -1245,6 +1278,23 @@ export interface paths {
      *     has fetched and inspected the files.
      */
     post: operations['import_model'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/models:resolve-hub': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Resolve a Hub reference without scheduling an import or downloading weights. */
+    get: operations['resolve_hub'];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -2735,8 +2785,10 @@ export interface components {
        * @description Maximum records to inspect, capped at 2000.
        */
       max_records?: number | null;
+      /** @description Alternatively, use the tokenizer of a READY model version in this project. */
+      model_version_id?: string | null;
       /** @description Committed tokenizer artifact in this project. */
-      tokenizer_artifact_id: string;
+      tokenizer_artifact_id?: string | null;
     };
     /** @description Request to preview a transform against a READY version. */
     DatasetTransformPreviewRequest: {
@@ -3746,6 +3798,15 @@ export interface components {
       /** @description `ok`. */
       status: string;
     };
+    /** @description Links to the source files at the resolved commit, when present. */
+    HubRevision: {
+      /** @description Pinned model card link. */
+      card_url?: string | null;
+      /** @description Full immutable Git commit SHA. Pass this as the import revision. */
+      commit: string;
+      /** @description Pinned license file link, in the same priority order as import. */
+      license_url?: string | null;
+    };
     /** @description `POST /projects/{prj}/models:import` body. */
     ImportModel: {
       /** @description For LoRA adapters: the READY base version (`mv_…`) they were trained on. */
@@ -4101,6 +4162,13 @@ export interface components {
       /** @description SPDX id, like `apache-2.0`. */
       spdx?: string | null;
     };
+    /** @description Pinned source documentation kept with a model version. */
+    ModelSourceDocs: {
+      /** @description Stored README text, if present and readable. */
+      card?: string | null;
+      /** @description Exact stored license text whose hash the approval names, if present and readable. */
+      license?: string | null;
+    };
     /** @description Body of the `/model-versions/{mv}:…` actions. */
     ModelVersionAction: {
       /** @description `:acknowledge-license`: the license text hash being accepted (`license.sha256`). */
@@ -4172,6 +4240,7 @@ export interface components {
       requires_remote_code: boolean;
       /** @description The revision approvals name. */
       revision?: string | null;
+      scope?: components['schemas']['ModelVersionScope'] | null;
       /**
        * Format: int32
        * @description 1, 2, … within the model.
@@ -4187,6 +4256,17 @@ export interface components {
       state: string;
       /** @description The hash runs record as `base_model_sha256`. */
       weights_sha256?: string | null;
+    };
+    /** @description Scope and capability for the actual owning model, independent of shell selection. */
+    ModelVersionScope: {
+      /** @description The caller has both permissions required by the remote-code approval action. */
+      can_approve_remote_code: boolean;
+      /** @description Owning organization, when it has an explicit id. */
+      org_id?: string | null;
+      /** @description Owning project. */
+      project_id: string;
+      /** @description Owning workspace, when the project is registered. */
+      workspace_id?: string | null;
     };
     /** @description `POST /artifacts` body. */
     NewArtifact: {
@@ -4960,6 +5040,7 @@ export interface components {
         requires_remote_code: boolean;
         /** @description The revision approvals name. */
         revision?: string | null;
+        scope?: components['schemas']['ModelVersionScope'] | null;
         /**
          * Format: int32
          * @description 1, 2, … within the model.
@@ -6233,6 +6314,23 @@ export interface components {
       reason_code?: string | null;
       /** @description `run_…`, for training and evaluation jobs. */
       run_id?: string | null;
+    };
+    ScopeOrg: {
+      id: string;
+      name: string;
+      workspaces: components['schemas']['ScopeWorkspace'][];
+    };
+    ScopeProject: {
+      id: string;
+      name: string;
+    };
+    ScopeTree: {
+      orgs: components['schemas']['ScopeOrg'][];
+    };
+    ScopeWorkspace: {
+      id: string;
+      name: string;
+      projects: components['schemas']['ScopeProject'][];
     };
     /** @description A secret reference. Never has the value. */
     SecretMeta: {
@@ -8598,6 +8696,33 @@ export interface operations {
       };
     };
   };
+  my_scopes: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ScopeTree'];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   get_model_version: {
     parameters: {
       query?: never;
@@ -8774,6 +8899,36 @@ export interface operations {
       };
       /** @description Not a READY adapter with a full-precision base (MRL-MODEL-264, MRL-MODEL-263). */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  source_docs: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelSourceDocs'];
+        };
+      };
+      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -9701,6 +9856,59 @@ export interface operations {
       };
     };
   };
+  resolve_hub: {
+    parameters: {
+      query: {
+        /** @description Hub repository, such as `org/name`. */
+        repo: string;
+        /** @description Branch, tag or commit. Defaults to `main`. */
+        revision?: string;
+        /** @description A project-authorized Hub token for a private or gated model. */
+        secret_id?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HubRevision'];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_rewards: {
     parameters: {
       query?: {
@@ -9928,14 +10136,14 @@ export interface operations {
   };
   get_scheduler_queue: {
     parameters: {
-      query?: never;
-      header?: never;
-      path: {
+      query?: {
         /** @description Most jobs to list, 1–500 (default 100). */
-        limit: number | null;
+        limit?: number;
         /** @description `pool_…` (required). */
-        pool: string | null;
+        pool?: string;
       };
+      header?: never;
+      path?: never;
       cookie?: never;
     };
     requestBody?: never;

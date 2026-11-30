@@ -1080,9 +1080,30 @@ mod tests {
             .unwrap();
         let grant = leases();
         tokio::pin!(grant);
-        assert!(tokio::time::timeout(Duration::from_millis(200), &mut grant)
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *sweep)
             .await
-            .is_err());
+            .unwrap();
+        let blocked = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                        WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(blocker)
+                .fetch_one(gw.db.pool())
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            done = &mut grant => panic!("grant finished before waiting for the lock: {done:?}"),
+            seen = tokio::time::timeout(Duration::from_secs(10), blocked) => seen.unwrap(),
+        }
         sweep.commit().await.unwrap();
         assert!(grant.await.unwrap().is_empty());
     }

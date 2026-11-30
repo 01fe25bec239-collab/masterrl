@@ -13,7 +13,7 @@ export interface FileUploaderProps {
   multiple?: boolean;
   /** Plain hint under the drop area, e.g. "JSONL or Parquet, up to 50 GB". */
   hint?: string;
-  onUploaded?: (file: File) => void;
+  onUploaded?: (file: File, uploadId: string) => void;
   label?: string;
 }
 
@@ -106,7 +106,7 @@ export function FileUploader({
     const next = [...files].map((file) => {
       const upload = new FileUpload(file, transport);
       upload.subscribe(() => {
-        if (upload.state.status === 'done') onUploaded?.(file);
+        if (upload.state.status === 'done' && upload.uploadId) onUploaded?.(file, upload.uploadId);
       });
       void upload.start();
       return upload;

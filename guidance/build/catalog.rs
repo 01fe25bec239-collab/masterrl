@@ -1639,6 +1639,13 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("A part of system memory that programs use to pass data to each other quickly.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("SSH")),
+            ("plain", Value::Str("A secure way to connect to another computer and run commands there.")),
+            ("aliases", Value::List(&[
+                Value::Str("Secure Shell"),
+            ])),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("Step")),
             ("aliases", Value::List(&[
                 Value::Str("training step"),
@@ -1702,6 +1709,13 @@ pub static CATALOG: Value = Value::Map(&[
             ("term", Value::Str("vLLM")),
             ("plain", Value::Str("A fast engine that writes model answers, used for reinforcement learning and the Playground.")),
             ("learn_more", Value::Str("https://docs.vllm.ai/")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("VPN")),
+            ("plain", Value::Str("A private network connection between computers over another network.")),
+            ("aliases", Value::List(&[
+                Value::Str("Virtual Private Network"),
+            ])),
         ]),
         Value::Map(&[
             ("term", Value::Str("VRAM")),
