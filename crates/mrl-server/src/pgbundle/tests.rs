@@ -338,7 +338,9 @@ async fn a_crashed_server_is_restarted() {
 async fn a_stop_while_restarting_is_a_clean_stop() {
     let Some(bins) = binaries().await else { return };
     let dir = tempfile::tempdir().unwrap();
-    let b = PgBundle::start(options(dir.path(), bins.clone(), 7)).await.unwrap();
+    let b = PgBundle::start(options(dir.path(), bins.clone(), 7))
+        .await
+        .unwrap();
     let pid = b.server_pid().unwrap();
     let killed = std::process::Command::new("kill")
         .args(["-9", &pid.to_string()])
