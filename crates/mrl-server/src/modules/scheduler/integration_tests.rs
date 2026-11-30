@@ -1789,6 +1789,71 @@ async fn control_reaches_each_placed_machine(kind: &str) {
     assert_eq!(actual, expected, "{kind}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn a_machine_exit_keeps_its_peers_hold_until_that_peer_stops() {
+    let w = World::start(false).await;
+    let trainer = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let rollout = w.agent(1).await;
+    let reference = trainer.script.launches()[0].attempt.clone().unwrap();
+    sqlx::query(
+        "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
+         VALUES ($1, $2, $3, 1, 1, 1, 'rollout')",
+    )
+    .bind(attempt)
+    .bind(rollout.node)
+    .bind(w.org)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO resource_reservations
+           (id, org_id, owner_kind, job_id, pool_id, node_id, attempt_id, state, epoch, lease_expires_at)
+         SELECT $1, org_id, 'job', job_id, pool_id, $2, attempt_id, 'ACTIVE', epoch, lease_expires_at
+           FROM resource_reservations WHERE attempt_id = $3",
+    )
+    .bind(Uuid::now_v7())
+    .bind(rollout.node)
+    .bind(attempt)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+
+    trainer.script.exit(
+        attempt,
+        ExitKind::Failed,
+        Some(FailureClass::InfraTransient),
+    );
+    w.wait_attempt(attempt, "EXITED_ERROR").await;
+    assert_eq!(
+        w.reservations(job).await,
+        [
+            ("RELEASED".into(), trainer.node),
+            ("QUARANTINED".into(), rollout.node)
+        ]
+    );
+    rollout.script.send(status(
+        &reference,
+        AttemptPhase::Exited,
+        ExitKind::Cancelled,
+        None,
+    ));
+    w.until("the second machine's reservation is released", || async {
+        w.reservations(job).await[1].0 == "RELEASED"
+    })
+    .await;
+    let reports: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM scheduler_attempt_reports WHERE attempt_id = $1")
+            .bind(attempt)
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(reports, 2, "each machine sequences its own reports");
+    w.invariants().await;
+}
+
 /// P35 (A1): two roles share one GPU only when the request opts in (held once, each role
 /// gets its own device list); roles pinned to different machines wait for the Link Doctor.
 #[tokio::test(flavor = "multi_thread")]

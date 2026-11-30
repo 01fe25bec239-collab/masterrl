@@ -291,7 +291,7 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
                 .await?;
                 if still == Some(true) {
                     tracing::warn!(attempt = %AttemptId::from_uuid(id), "attempt lease ran out; it counts as lost");
-                    control::lease_ran_out(&mut tx, &a, "Contact with the machine was lost and the attempt's lease ran out.").await?;
+                    control::lease_ran_out(core, &mut tx, &a, "Contact with the machine was lost and the attempt's lease ran out.").await?;
                     let job = lock_job(&mut tx, org, a.job_id).await?;
                     core.audit_job(&mut tx, &job, "scheduler.lease_lost").await?;
                 }
@@ -414,7 +414,7 @@ async fn controls(core: &Core) -> Result<(), SchedError> {
     let quarantined: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT r.node_id, a.id, a.org_id FROM resource_reservations r
          JOIN job_attempts a ON a.id = r.attempt_id WHERE r.state = 'QUARANTINED'
-            OR (r.state = 'RELEASING' AND a.state = 'LOST')",
+            OR (r.state = 'RELEASING' AND a.state IN ('LOST','KILLED','EXITED_OK','EXITED_ERROR'))",
     )
     .fetch_all(core.db.pool())
     .await?;

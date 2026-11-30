@@ -51,7 +51,7 @@ pub async fn check(db: &Db) -> Result<Vec<String>, sqlx::Error> {
              WHERE r.state IN ('HELD','ACTIVE','RELEASING')
                AND j.state IN ('COMPLETED','FAILED','CANCELLED','REJECTED','RETRY_WAIT','QUEUED','PAUSED')
                AND NOT (r.state = 'RELEASING' AND EXISTS (
-                 SELECT 1 FROM job_attempts a WHERE a.id = r.attempt_id AND a.state = 'LOST'))",
+                 SELECT 1 FROM job_attempts a WHERE a.id = r.attempt_id AND a.state IN ('LOST','KILLED','EXITED_OK','EXITED_ERROR')))",
         ),
         (
             "devices held by a reservation that ended",
