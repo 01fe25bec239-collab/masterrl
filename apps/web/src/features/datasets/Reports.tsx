@@ -88,7 +88,9 @@ const tokenReport = z.object({
 });
 export function PreviewReport({ value }: { value: unknown }) {
   const tokens = tokenReport.safeParse(value);
-  if (tokens.success)
+  if (tokens.success) {
+    const histogram = tokens.data.histogram;
+    const overflow = histogram.find((bin) => bin.high === null);
     return (
       <>
         <p>
@@ -96,14 +98,17 @@ export function PreviewReport({ value }: { value: unknown }) {
           training.
         </p>
         <Histogram
-          title="Token lengths"
+          title={overflow ? 'Token lengths within the context window' : 'Token lengths'}
           valueLabel="Tokens per sequence"
-          bins={tokens.data.histogram.map((b) => ({
-            start: b.low,
-            end: b.high ?? b.low,
-            count: b.count,
-          }))}
+          bins={histogram.flatMap((b) =>
+            b.high === null ? [] : [{ start: b.low, end: b.high, count: b.count }],
+          )}
         />
+        {overflow && (
+          <p>
+            Over {overflow.low} tokens: {overflow.count} sequences
+          </p>
+        )}
         {tokens.data.samples.map((s) => (
           <div key={s.record}>
             <h3>
@@ -118,6 +123,7 @@ export function PreviewReport({ value }: { value: unknown }) {
         ))}
       </>
     );
+  }
   const rows = z
     .object({
       rows: z.array(
@@ -125,14 +131,18 @@ export function PreviewReport({ value }: { value: unknown }) {
           index: z.number(),
           before: z.unknown(),
           after: z.unknown(),
+          split: z.string().nullish(),
+          truncated: z.boolean().optional(),
           dropped: z.object({ reason: z.string() }).nullish(),
         }),
       ),
+      truncated: z.boolean().optional(),
     })
     .safeParse(value);
   if (rows.success)
     return (
       <div className="overflow-auto">
+        {rows.data.truncated && <p>Some preview records were too large to show in full.</p>}
         <table>
           <caption>Transform preview</caption>
           <thead>
@@ -140,14 +150,22 @@ export function PreviewReport({ value }: { value: unknown }) {
               <th>Record</th>
               <th>Before</th>
               <th>After</th>
+              <th>Split</th>
             </tr>
           </thead>
           <tbody>
             {rows.data.rows.map((r) => (
               <tr key={r.index}>
                 <th>{r.index}</th>
-                <td>{JSON.stringify(r.before)}</td>
-                <td>{r.dropped?.reason ?? JSON.stringify(r.after)}</td>
+                {r.truncated ? (
+                  <td colSpan={3}>Record is too large to display in this preview.</td>
+                ) : (
+                  <>
+                    <td>{JSON.stringify(r.before)}</td>
+                    <td>{r.dropped?.reason ?? JSON.stringify(r.after)}</td>
+                    <td>{r.split ?? '—'}</td>
+                  </>
+                )}
               </tr>
             ))}
           </tbody>

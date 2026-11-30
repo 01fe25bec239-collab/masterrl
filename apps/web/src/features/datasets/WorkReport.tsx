@@ -1,7 +1,7 @@
 import { PreviewReport } from './Reports';
 import { useQuery } from '@tanstack/react-query';
 import { mrl } from '../../app/session';
-import { Failure } from '../models/registry-ui';
+import { Failure, retryableRequest } from '../models/registry-ui';
 export function useWorkReport(dsv: string, job?: string) {
   return useQuery({
     queryKey: ['dataset work', dsv, job],
@@ -9,10 +9,10 @@ export function useWorkReport(dsv: string, job?: string) {
     queryFn: () =>
       mrl().GET('/api/v1/dataset-versions/{dsv}/work/{job}', { path: { dsv, job: job ?? '' } }),
     refetchInterval: (q) =>
-      q.state.error ||
+      (q.state.error && !retryableRequest(q.state.error)) ||
       q.state.data?.report ||
       q.state.data?.failure ||
-      ['FAILED', 'CANCELLED'].includes(q.state.data?.state ?? '')
+      ['COMPLETED', 'FAILED', 'CANCELLED', 'REJECTED'].includes(q.state.data?.state ?? '')
         ? false
         : 1500,
   });

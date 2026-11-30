@@ -15,3 +15,14 @@ it('maps before splitting and permits split-only transforms', () => {
   ]);
   expect(transformSpec('schema', {}, 100).steps).toHaveLength(1);
 });
+
+it('keeps fields alongside and inside chat messages', () => {
+  render(
+    <RecordViewer
+      record={{ messages: [{ role: 'assistant', content: 'Hello', weight: 0 }], language: 'en' }}
+    />,
+  );
+  expect(screen.getByText('Hello')).toBeTruthy();
+  expect(screen.getByText('weight')).toBeTruthy();
+  expect(screen.getByText('language')).toBeTruthy();
+});

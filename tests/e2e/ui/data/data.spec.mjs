@@ -5,7 +5,7 @@ const webRequire = createRequire(new URL('../../../../apps/web/package.json', im
 async function accessible(page) {
   await page.addScriptTag({ path: webRequire.resolve('axe-core/axe.min.js') });
   const violations = await page.evaluate(async () =>
-    (await window.axe.run(document.querySelector('main'))).violations.map((v) => ({
+    (await window.axe.run()).violations.map((v) => ({
       id: v.id,
       nodes: v.nodes.map((n) => n.target),
     })),
@@ -24,10 +24,12 @@ test('import, resume across a reload, preview a transform and trace its parent',
     created = false,
     derived = false,
     previewed = false,
-    interrupted = true;
-  const parts = new Map(),
-    writes = [];
-  let upload;
+    interrupted = true,
+    acknowledged = false,
+    approved = false,
+    importKey,
+    reportErrors = 0;
+  const uploads = new Map();
   const model = { id: 'mdl_one', name: 'tiny-model', project_id: 'prj_a' };
   const mv = {
     id: 'mv_a',
@@ -35,7 +37,10 @@ test('import, resume across a reload, preview a transform and trace its parent',
     seq: 1,
     state: 'READY',
     stage: 'EXPERIMENTAL',
-    license: { acknowledged: true },
+    license: { acknowledged: false, spdx: 'apache-2.0', sha256: 'ba'.repeat(32) },
+    revision: 'test-revision',
+    requires_remote_code: true,
+    remote_code_approved: false,
     compatibility: {},
     files: [],
   };
@@ -76,15 +81,35 @@ test('import, resume across a reload, preview a transform and trace its parent',
     if (path === '/projects/prj_a/models') return json(items(imported ? [model] : []));
     if (path === '/projects/prj_a/models:import') {
       expect(req.postDataJSON().source).toEqual({
-        kind: 'hub',
-        repo: 'sample/tiny',
-        revision: 'main',
+        kind: 'upload',
+        files: { 'config.json': 'up_config.json', 'model.safetensors': 'up_model.safetensors' },
       });
-      imported = true;
+      if (!imported) {
+        imported = true;
+        importKey = req.headers()['idempotency-key'];
+        expect(importKey).toBeTruthy();
+        return route.abort('connectionreset');
+      }
+      expect(req.headers()['idempotency-key']).toBe(importKey);
       return json({ ...mv, state: 'IMPORTING' }, 202);
     }
     if (path === '/model-versions/mv_a')
-      return json({ ...mv, state: modelPoll++ ? 'READY' : 'IMPORTING' });
+      return json({
+        ...mv,
+        license: { ...mv.license, acknowledged },
+        remote_code_approved: approved,
+        state: modelPoll++ ? 'READY' : 'IMPORTING',
+      });
+    if (path === '/model-versions/mv_a:acknowledge-license') {
+      expect(req.postDataJSON()).toEqual({ license_sha256: mv.license.sha256 });
+      acknowledged = true;
+      return json(mv);
+    }
+    if (path === '/model-versions/mv_a:approve-remote-code') {
+      expect(req.postDataJSON()).toEqual({ revision: mv.revision });
+      approved = true;
+      return json(mv);
+    }
     if (path === '/models/mdl_one') return json(model);
     if (path === '/models/mdl_one/versions') return json(items([mv]));
     if (path === '/projects/prj_a/datasets' && method === 'POST') {
@@ -94,30 +119,42 @@ test('import, resume across a reload, preview a transform and trace its parent',
     if (path === '/projects/prj_a/datasets') return json(items(created ? [ds] : []));
     if (path === '/datasets/ds_one') return json(ds);
     if (path === '/uploads' && method === 'POST') {
-      expect(upload).toBeUndefined();
-      upload = {
-        ...req.postDataJSON(),
-        id: 'up_a',
+      const body = req.postDataJSON();
+      const id = 'up_' + body.filename;
+      expect(uploads.has(id)).toBe(false);
+      const upload = {
+        ...body,
+        id,
         state: 'OPEN',
-        part_count: 4,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        part_count: Math.ceil(body.size / 12),
         part_size: 12,
         parts_received: [],
       };
+      uploads.set(id, { upload, parts: new Map(), writes: [] });
       return json(upload, 201);
     }
-    if (path === '/uploads/up_a') return json({ ...upload, parts_received: [...parts.keys()] });
-    if (path.startsWith('/uploads/up_a/parts/')) {
-      const n = Number(path.split('/').pop());
-      if (n === 3 && interrupted) return route.abort('connectionreset');
-      writes.push(n);
-      parts.set(n, req.postDataBuffer());
-      return json({ part: n });
-    }
-    if (path === '/uploads/up_a:complete') {
-      const bytes = Buffer.concat([...parts.keys()].sort().map((n) => parts.get(n)));
-      expect(createHash('sha256').update(bytes).digest('hex')).toBe(upload.sha256);
-      upload.state = 'COMPLETED';
-      return json(upload);
+    const uploadPath = /^\/uploads\/([^/:]+)(?:(:complete)|\/parts\/(\d+))?$/.exec(path);
+    if (uploadPath) {
+      const { upload, parts, writes } = uploads.get(uploadPath[1]);
+      const part = uploadPath[3];
+      if (part !== undefined) {
+        expect(path).not.toContain('up_expired');
+        const n = Number(part);
+        if (upload.filename === 'second.jsonl' && n === 3 && interrupted)
+          return route.abort('connectionreset');
+        writes.push(n);
+        parts.set(n, req.postDataBuffer());
+        // The core kept these bytes even though the client missed the response.
+        if (upload.filename === 'second.jsonl' && n === 1) return route.abort('connectionreset');
+        return json({ part: n });
+      }
+      if (uploadPath[2]) {
+        const bytes = Buffer.concat([...parts.keys()].sort().map((n) => parts.get(n)));
+        expect(createHash('sha256').update(bytes).digest('hex')).toBe(upload.sha256);
+        upload.state = 'COMPLETED';
+      }
+      return json({ ...upload, parts_received: [...parts.keys()] });
     }
     if (path === '/datasets/ds_one/versions' && method === 'POST') {
       const body = req.postDataJSON();
@@ -127,7 +164,7 @@ test('import, resume across a reload, preview a transform and trace its parent',
         derived = true;
         return json({ ...version, id: 'dsv_two', seq: 2 }, 202);
       }
-      expect(body.uploads).toEqual(['up_a']);
+      expect(body.uploads).toEqual(['up_records.jsonl', 'up_second.jsonl']);
       prepared = true;
       return json(version, 202);
     }
@@ -136,10 +173,49 @@ test('import, resume across a reload, preview a transform and trace its parent',
       return json({ ...version, state: datasetPoll++ ? 'READY' : 'VALIDATING' });
     if (path === '/dataset-versions/dsv_two') return json({ ...version, id: 'dsv_two', seq: 2 });
     if (path.endsWith('/records')) return json(items([{ index: 0, record: { text: 'hello' } }]));
-    if (path.endsWith(':transform-preview')) return json({ job_id: 'job_preview' }, 202);
+    if (path.endsWith('/validation'))
+      return json({
+        report: {
+          passed: true,
+          valid: 4,
+          invalid: 0,
+          duplicates: 0,
+          examples: [],
+          checks: { schema: 'full' },
+        },
+      });
+    if (path.endsWith('/stats'))
+      return json({ field_lengths: { text: { min: 5, mean: 7, max: 15 } } });
+    if (path.endsWith(':tokenize-preview')) return json({ job_id: 'job_tokens' }, 202);
+    if (path.endsWith('/work/job_tokens'))
+      return json({
+        state: 'COMPLETED',
+        report: {
+          over_context_pct: 50,
+          histogram: [
+            { low: 0, high: 512, count: 1 },
+            { low: 512, high: null, count: 1 },
+          ],
+          samples: [],
+        },
+      });
+    if (path.endsWith(':transform-preview')) {
+      expect(req.headers()['idempotency-key']).toBeTruthy();
+      return json({ job_id: 'job_preview' }, 202);
+    }
     if (path.endsWith('/work/job_preview')) {
+      if (reportErrors++ < 3) return json({ title: 'Temporarily unavailable', status: 503 }, 503);
       previewed = true;
-      return json({ state: 'SUCCEEDED', report: { rows: [{ text: 'hello' }] } });
+      return json({
+        state: 'COMPLETED',
+        report: {
+          truncated: true,
+          rows: [
+            { index: 0, before: { text: 'hello' }, after: { text: 'hello' }, split: 'train' },
+            { index: 1, before: null, after: null, truncated: true },
+          ],
+        },
+      });
     }
     if (path === '/lineage/dsv_two' && derived)
       return json({
@@ -153,11 +229,35 @@ test('import, resume across a reload, preview a transform and trace its parent',
   await page.goto('/#/models');
   await page.getByText('Import model', { exact: true }).click();
   await page.getByLabel('Model name').fill(model.name);
-  await page.getByLabel('Repository (owner/name)').fill('sample/tiny');
+  await page.getByLabel('Import from').selectOption('upload');
+  const modelFiles = [
+    { name: 'config.json', mimeType: 'application/json', buffer: Buffer.from('{}') },
+    {
+      name: 'model.safetensors',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('tiny model test upload'),
+    },
+  ];
+  await page.getByLabel('Choose files').setInputFiles(modelFiles);
+  await expect(page.getByRole('button', { name: 'Start import' })).toBeDisabled();
+  await accessible(page);
+  await page.getByRole('button', { name: 'Upload or resume' }).click();
+  await expect(page.getByText('Files uploaded.')).toBeVisible();
   await accessible(page);
   await page.getByRole('button', { name: 'Start import' }).click();
+  await expect(
+    page.getByText('The app could not reach its core service on this computer.'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Start import' }).click();
   await expect(page.getByText('READY · EXPERIMENTAL')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Acknowledge license' })).toBeDisabled();
+  await expect(page.getByText(/files can run hidden code/)).toBeVisible();
   await accessible(page);
+  await page.getByLabel('I accept this license for the project').check();
+  await page.getByRole('button', { name: 'Acknowledge license' }).click();
+  await expect(page.getByText('License accepted')).toBeVisible();
+  await page.getByRole('button', { name: 'Approve code for this revision' }).click();
+  await expect(page.getByRole('button', { name: 'Approve code for this revision' })).toHaveCount(0);
   await page.getByRole('link', { name: 'All versions' }).click();
   await expect(page.getByRole('link', { name: 'Version 1' })).toBeVisible();
   await accessible(page);
@@ -171,21 +271,58 @@ test('import, resume across a reload, preview a transform and trace its parent',
     mimeType: 'application/json',
     buffer: Buffer.from('{"text":"hello"}\n{"text":"welcome to training"}\n'),
   };
-  await page.getByLabel('Choose files').setInputFiles(file);
+  const sha = createHash('sha256').update(file.buffer).digest('hex');
+  const expired = {
+    id: 'up_expired',
+    state: 'OPEN',
+    expires_at: '2000-01-01T00:00:00Z',
+    project_id: 'prj_a',
+    filename: file.name,
+    sha256: sha,
+  };
+  uploads.set(expired.id, { upload: expired, parts: new Map(), writes: [] });
+  await page.evaluate(
+    ({ filename, sha256, id }) =>
+      localStorage.setItem(
+        JSON.stringify(['mrl.upload.v1', 'prj_a', filename, sha256]),
+        JSON.stringify({ id }),
+      ),
+    expired,
+  );
+  await page.getByLabel('Choose files').setInputFiles([file, { ...file, name: 'second.jsonl' }]);
   await page.getByRole('button', { name: 'Upload or resume' }).click();
-  await expect(page.getByText('records.jsonl · 3 of 4 parts saved')).toBeVisible();
+  await expect(page.getByText('second.jsonl · 3 of 4 parts saved')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Prepare version' })).toBeDisabled();
+  await expect(
+    page.getByText('The app could not reach its core service on this computer.'),
+  ).toBeVisible();
   await accessible(page);
   await page.reload();
   interrupted = false;
-  await page.getByLabel('Choose files').setInputFiles(file);
+  await page.getByLabel('Choose files').setInputFiles([file, { ...file, name: 'second.jsonl' }]);
   await page.getByRole('button', { name: 'Upload or resume' }).click();
   await expect(page.getByText('Files uploaded.')).toBeVisible();
-  expect(writes.sort()).toEqual([0, 1, 2, 3]);
+  for (const { upload, writes } of uploads.values())
+    expect(writes.sort()).toEqual(Array.from({ length: upload.part_count ?? 0 }, (_, n) => n));
   await page.getByRole('button', { name: 'Prepare version' }).click();
   await expect(page.getByText('READY · 2 records')).toBeVisible();
   await accessible(page);
+  await page.getByRole('button', { name: 'Validation', exact: true }).click();
+  await expect(page.getByText(/Validation passed/)).toBeVisible();
+  await accessible(page);
+  await page.getByRole('button', { name: 'Statistics', exact: true }).click();
+  await expect(page.getByText('Field lengths (characters)')).toBeVisible();
+  await accessible(page);
+  await page.getByRole('button', { name: 'Tokenization', exact: true }).click();
+  await page.getByLabel('Tokenizer artifact ID').fill('art_test');
+  await page.getByRole('button', { name: 'Preview tokens' }).click();
+  await expect(page.getByText('Over 512 tokens: 1 sequences')).toBeVisible();
+  await accessible(page);
   await page.getByRole('button', { name: 'Transform', exact: true }).click();
   await page.getByRole('button', { name: 'Preview transform' }).click();
+  await expect(page.getByRole('cell', { name: 'train', exact: true })).toBeVisible();
+  await expect(page.getByText(/Record is too large/)).toBeVisible();
+  await accessible(page);
   await page.getByRole('button', { name: 'Create transformed version' }).click();
   await expect(page.getByRole('heading', { name: 'Dataset version 2' })).toBeVisible();
   await page.getByRole('link', { name: 'View lineage' }).click();

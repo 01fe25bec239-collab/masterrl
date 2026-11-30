@@ -1,7 +1,8 @@
+import { submitOnce, useRegistrySubmission } from '../models/submission';
 import { ValidationReport, Statistics } from './Reports';
 import { WorkReport, useWorkReport } from './WorkReport';
 import { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { PageHeader, Button } from '@mrl/ui';
 import { mrl } from '../../app/session';
 import {
@@ -39,12 +40,15 @@ function Version({ dsv }: { dsv: string }) {
     enabled: tab === 'Statistics',
     queryFn: () => mrl().GET('/api/v1/dataset-versions/{dsv}/stats', { path: { dsv } }),
   });
-  const tokenize = useMutation({
-    mutationFn: (artifact: string) =>
+  const tokenize = useRegistrySubmission((artifact: string) => {
+    const body = { tokenizer_artifact_id: artifact };
+    return submitOnce('tokenize:' + dsv, body, (headers) =>
       mrl().POST('/api/v1/dataset-versions/{dsv}:tokenize-preview', {
         path: { dsv },
-        body: { tokenizer_artifact_id: artifact },
+        body,
+        headers,
       }),
+    );
   });
   const report = useWorkReport(dsv, tokenize.data?.job_id);
   return (

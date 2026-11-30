@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, expect } from '../../../../apps/desktop/node_modules/@playwright/test/index.mjs';
 
 test('import and transform with a running Solo core and CPU worker', async ({ page }) => {
@@ -9,7 +10,8 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
   expect(core.hostname).toBe('127.0.0.1');
   test.setTimeout(420000);
   const name = 'browser-' + Date.now();
-  let drop = true,
+  let drop = false,
+    countWrites = false,
     firstWrites = 0;
   // The desktop main process normally exchanges the renderer token for the launch secret.
   await page.route('http://127.0.0.1:7801/api/v1/**', async (route) => {
@@ -17,11 +19,14 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
       path = new URL(req.url());
     if (req.method() === 'PUT' && path.pathname.includes('/parts/')) {
       if (path.pathname.endsWith('/1') && drop) return route.abort('connectionreset');
-      if (path.pathname.endsWith('/0')) firstWrites++;
+      if (countWrites && path.pathname.endsWith('/0')) firstWrites++;
     }
     const response = await route.fetch({
       url: core.origin + path.pathname + path.search,
       headers: {
+        ...(req.headers()['idempotency-key']
+          ? { 'idempotency-key': req.headers()['idempotency-key'] }
+          : {}),
         'x-mrl-launch-secret': secret,
         'content-type': req.headers()['content-type'] ?? 'application/json',
       },
@@ -37,6 +42,14 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
   await project();
   await page.getByText('Import model', { exact: true }).click();
   await page.getByLabel('Model name').fill(name);
+  await page.getByLabel('Import from').selectOption('upload');
+  const files = readdirSync(fixture, { withFileTypes: true })
+    .filter((file) => file.isFile())
+    .map((file) => join(fixture, file.name));
+  await page.getByLabel('Choose files').setInputFiles(files);
+  await page.getByRole('button', { name: 'Upload or resume' }).click();
+  await expect(page.getByText('Files uploaded.')).toBeVisible({ timeout: 30_000 });
+  // P26's Solo import cannot resolve P19's local upload namespace yet.
   await page.getByLabel('Import from').selectOption('node_path');
   await page.getByLabel('Folder on the machine').fill(fixture);
   await page.getByRole('button', { name: 'Start import' }).click();
@@ -55,6 +68,8 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
       ).join('\n'),
     ),
   };
+  drop = true;
+  countWrites = true;
   await page.getByLabel('Choose files').setInputFiles(file);
   await page.getByRole('button', { name: 'Upload or resume' }).click();
   await expect(page.getByText(/1 of 2 parts saved/)).toBeVisible({ timeout: 20000 });
@@ -64,9 +79,11 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
   await page.getByRole('button', { name: 'Upload or resume' }).click();
   await expect(page.getByText('Files uploaded.')).toBeVisible();
   expect(firstWrites).toBe(1);
+  countWrites = false;
   await page.getByRole('button', { name: 'Prepare version' }).click();
   await expect(page.getByText(/READY · .* records/)).toBeVisible({ timeout: 120000 });
-  const parent = page.url().split('/').pop();
+  const parentUrl = page.url();
+  const parent = parentUrl.split('/').pop();
   await page.getByRole('button', { name: 'Transform', exact: true }).click();
   await page.getByRole('button', { name: 'Preview transform' }).click();
   const commit = page.getByRole('button', { name: 'Create transformed version' });
@@ -77,4 +94,18 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
   await page.getByRole('link', { name: 'View lineage' }).click();
   await page.getByRole('button', { name: 'Show as table' }).click();
   await expect(page.getByRole('cell', { name: parent, exact: true }).first()).toBeVisible();
+
+  await page.goto(parentUrl);
+  await page.getByRole('link', { name: 'All dataset versions' }).click();
+  await page.getByLabel('Choose files').setInputFiles({
+    name: 'invalid.jsonl',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{"wrong":"This record has no text field."}'),
+  });
+  await page.getByRole('button', { name: 'Upload or resume' }).click();
+  await expect(page.getByText('Files uploaded.')).toBeVisible();
+  await page.getByRole('button', { name: 'Prepare version' }).click();
+  await expect(page.getByText(/INVALID · .* records/)).toBeVisible({ timeout: 120000 });
+  await page.getByRole('button', { name: 'Validation', exact: true }).click();
+  await expect(page.getByText(/Validation failed/)).toBeVisible();
 });

@@ -1,6 +1,7 @@
+import { submitOnce, useRegistrySubmission } from './submission';
 import { Compatibility } from './VersionSummary';
 import { lazy, Suspense, useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { PageHeader, Button, HashLabel } from '@mrl/ui';
 import { usePrefs } from '../../app/prefs';
 import { mrl, type Schemas } from '../../app/session';
@@ -30,8 +31,8 @@ function Version({ mv }: { mv: string }) {
   const me = useMe();
   const { current } = useCurrentScope();
   const v = q.data;
-  const action = useMutation({
-    mutationFn: async (kind: string) => {
+  const action = useRegistrySubmission<{ message: string; next?: string }, string>(
+    async (kind: string) => {
       if (!v) throw new Error('Choose a version first.');
       if (kind === 'license')
         await mrl().POST('/api/v1/model-versions/{mv}:acknowledge-license', {
@@ -44,23 +45,27 @@ function Version({ mv }: { mv: string }) {
           body: { revision: v.revision },
         });
       if (kind === 'merge') {
-        const next = await mrl().POST('/api/v1/model-versions/{mv}:merge-adapter', {
-          path: { mv },
-          body: {},
-        });
-        window.location.hash = recordHref('model-versions', next.id);
+        const receipt = await submitOnce('merge:' + mv, {}, (headers) =>
+          mrl().POST('/api/v1/model-versions/{mv}:merge-adapter', {
+            path: { mv },
+            body: {},
+            headers,
+          }),
+        );
+        return { ...receipt, value: { message: 'Merge started.', next: receipt.value.id } };
       }
       if (kind === 'export') {
-        const job = await mrl().POST('/api/v1/model-versions/{mv}:export', {
-          path: { mv },
-          body: { target: { kind: 'artifact' } },
-        });
-        return 'Export started · ' + job.job_id;
+        const body = { target: { kind: 'artifact' } };
+        const receipt = await submitOnce('export:' + mv, body, (headers) =>
+          mrl().POST('/api/v1/model-versions/{mv}:export', { path: { mv }, body, headers }),
+        );
+        return { ...receipt, value: { message: 'Export started · ' + receipt.value.job_id } };
       }
       await q.refetch();
-      return 'Change saved.';
+      return { value: { message: 'Change saved.' } };
     },
-  });
+    (result) => (result.next ? recordHref('model-versions', result.next) : undefined),
+  );
   return (
     <>
       <PageHeader
@@ -141,7 +146,8 @@ function Version({ mv }: { mv: string }) {
             <summary>Files ({v.files?.length ?? 0})</summary>
             {v.files?.map((f) => (
               <p key={f.path}>
-                {f.path} · {f.format} · <HashLabel hash={f.sha256} />
+                {f.path} · {f.format} · {f.size.toLocaleString()} bytes ·{' '}
+                <HashLabel hash={f.sha256} />
               </p>
             ))}
           </details>
@@ -172,7 +178,7 @@ function Version({ mv }: { mv: string }) {
             </div>
           )}
           <Failure error={action.error} />
-          <p role="status">{action.data}</p>
+          <p role="status">{action.data?.message}</p>
           {slots.map(({ id, Component }) => (
             <Suspense key={id} fallback="Loading actions…">
               <Component modelVersionId={mv} />
