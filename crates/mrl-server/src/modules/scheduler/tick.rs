@@ -16,7 +16,7 @@
 //! Placement rechecks the job and capacity under lock. The `one_holder_per_gpu` index
 //! protects allocations even if leadership changes mid-tick (D-04-08).
 
-use super::control::{self, cancel, end_unstarted, lock_job, lose, refuse_pause};
+use super::control::{self, cancel, end_unstarted, lock_job, refuse_pause};
 use super::launch::{self, attempt_ref, latest_command};
 use super::pipeline::{Admission, Demand, Fit, Placement, PlacementHints, PoolInfo, QueuedJob};
 use super::reservations::{self, NewReservation};
@@ -291,7 +291,7 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
                 .await?;
                 if still == Some(true) {
                     tracing::warn!(attempt = %AttemptId::from_uuid(id), "attempt lease ran out; it counts as lost");
-                    lose(&mut tx, &a, "Contact with the machine was lost and the attempt's lease ran out.", false).await?;
+                    control::lease_ran_out(&mut tx, &a, "Contact with the machine was lost and the attempt's lease ran out.").await?;
                     let job = lock_job(&mut tx, org, a.job_id).await?;
                     core.audit_job(&mut tx, &job, "scheduler.lease_lost").await?;
                 }
@@ -854,6 +854,8 @@ async fn hold_and_launch(
         Err(e) if e.is_unique_violation("one_holder_per_gpu") => return Ok(None),
         Err(e) => return Err(e),
     };
+    // A checkpoint an attempt couldn't stage (checksum mismatch, MRL-STORE-010) is skipped
+    // until the checkpoints pass re-hashes it: CORRUPT, or verified again and usable.
     // INT-5: the attempt pins a verified COMMITTED checkpoint (verified at commit), the run's
     // latest first, else its newest, else the parent checkpoint it was branched from (checked
     // readable at submit; the first attempt starts from it). The share lock holds it COMMITTED until this transaction
@@ -865,6 +867,9 @@ async fn hold_and_launch(
                 "SELECT c.id FROM checkpoints c
                JOIN runs r ON c.run_id = r.id OR c.id = r.parent_checkpoint_id
              WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id AND c.state = 'COMMITTED'
+               AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
+                     AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
+                     AND s.ended_at > COALESCE(c.verified_at, '-infinity'))
              ORDER BY (c.run_id = r.id) DESC, (c.id = r.latest_committed_checkpoint_id) DESC,
                       c.global_step DESC, c.id DESC
              LIMIT 1 FOR SHARE OF c",

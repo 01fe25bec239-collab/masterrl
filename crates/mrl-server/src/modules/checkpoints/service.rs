@@ -1356,14 +1356,20 @@ impl CheckpointService {
     /// INT-1: each decided checkpoint (COMMITTED or CORRUPT) of a live attempt gets one
     /// `CheckpointDecision` to its agent; only then does the agent tell the worker. The command
     /// and `decision_sent_at` are written in one transaction (the agent applies a decision once).
+    /// P31 #3: a decision whose command never ran (the agent restarted mid-command and reported
+    /// it `interrupted`, or it expired or was superseded) is sent again; a replay is harmless.
     async fn send_decisions(&self) -> Result<(), JobsError> {
         // (checkpoint, node, attempt, epoch, job, state, corrupt reason)
         type Decided = (Uuid, Uuid, Uuid, i64, Uuid, String, Option<String>);
         let rows: Vec<Decided> = sqlx::query_as(
             "SELECT c.id, c.node_id, c.attempt_id, c.attempt_epoch, c.job_id, c.state, c.corrupt_reason
              FROM checkpoints c JOIN job_attempts a ON a.id = c.attempt_id AND a.epoch = c.attempt_epoch
-             WHERE c.decision_sent_at IS NULL AND c.state IN ('COMMITTED','CORRUPT')
+             WHERE c.state IN ('COMMITTED','CORRUPT')
                AND c.node_id IS NOT NULL AND a.state IN ('LAUNCHING','RUNNING')
+               AND (c.decision_sent_at IS NULL OR EXISTS (
+                   SELECT 1 FROM agent_commands d WHERE d.id = c.decision_command_id
+                     AND (d.state IN ('EXPIRED','SUPERSEDED')
+                          OR (d.state = 'FAILED' AND d.result #>> '{failure,sub_code}' = 'interrupted'))))
              ORDER BY c.created_at LIMIT 200",
         )
         .fetch_all(self.db.pool())
@@ -1388,7 +1394,11 @@ impl CheckpointService {
             };
             let mut tx = self.db.begin().await?;
             let unsent: bool = sqlx::query_scalar(
-                "SELECT decision_sent_at IS NULL FROM checkpoints WHERE id = $1 FOR UPDATE",
+                "SELECT c.decision_sent_at IS NULL OR EXISTS (
+                     SELECT 1 FROM agent_commands d WHERE d.id = c.decision_command_id
+                       AND (d.state IN ('EXPIRED','SUPERSEDED')
+                            OR (d.state = 'FAILED' AND d.result #>> '{failure,sub_code}' = 'interrupted')))
+                 FROM checkpoints c WHERE c.id = $1 FOR UPDATE OF c",
             )
             .bind(id)
             .fetch_one(&mut *tx)
@@ -1396,7 +1406,7 @@ impl CheckpointService {
             if !unsent {
                 continue;
             }
-            match self
+            let sent = match self
                 .commands
                 .send_in(
                     &mut tx,
@@ -1405,17 +1415,21 @@ impl CheckpointService {
                 )
                 .await
             {
-                Ok(_) => {}
+                Ok(c) => Some(c.id),
                 // A removed machine has nobody to tell.
                 Err(crate::modules::nodes::NodesError::CommandRefused(why)) => {
                     tracing::info!(checkpoint = %id, why, "checkpoint decision not sent");
+                    None
                 }
                 Err(e) => return Err(seam("commands", e)),
-            }
-            sqlx::query("UPDATE checkpoints SET decision_sent_at = now() WHERE id = $1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            };
+            sqlx::query(
+                "UPDATE checkpoints SET decision_sent_at = now(), decision_command_id = $2 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(sent)
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await.map_err(DbError::from)?;
         }
         Ok(())
@@ -1436,6 +1450,32 @@ impl CheckpointService {
         log("tickets", self.refresh_tickets().await);
         log("finalize", super::verifier::finalize(self, chains).await);
         log("cadence", self.time_based_cadence().await);
+        log("suspects", self.recheck_suspects().await);
+    }
+
+    /// Re-hashes COMMITTED checkpoints an attempt failed to stage with a checksum mismatch
+    /// (MRL-STORE-010) since they were last verified: the core reads the bytes itself, so an
+    /// agent's report alone never marks a checkpoint CORRUPT. The scheduler skips them meanwhile.
+    async fn recheck_suspects(&self) -> Result<(), JobsError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT c.id FROM checkpoints c WHERE c.state = 'COMMITTED' AND EXISTS (
+                 SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
+                   AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
+                   AND s.ended_at > COALESCE(c.verified_at, '-infinity'))
+             ORDER BY c.id LIMIT 10",
+        )
+        .fetch_all(self.db.pool())
+        .await?;
+        for id in ids {
+            match self.rehash(id).await {
+                Ok(_) => {}
+                Err(e) if e.code() == super::codes::FILES_MISMATCH.to_string() => {
+                    tracing::warn!(checkpoint = %id, "a checkpoint failed to stage and its stored bytes changed; marked CORRUPT");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     async fn pending_commits(&self) -> Result<(), JobsError> {

@@ -1,15 +1,28 @@
 //! Dispatcher integration tests (`just test-integration`; needs `DATABASE_URL`).
+//!
+//! Their own test binary, one test at a time: the dispatcher only passes rows below the
+//! snapshot's `xmin`, which is server-wide, so an open transaction in any other test (other
+//! databases included) holds delivery back. Cargo runs test binaries one after another.
 
-use super::*;
 use async_trait::async_trait;
 use mrl_server::db::Tx;
+use mrl_server::modules::events::OutboxWriter;
 use mrl_server::modules::events::{
     sweep, ConsumerError, Dispatcher, DispatcherOptions, Event, EventConsumer, Quarantined,
 };
+use mrl_testkit::pg::{event, TestDb};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// One dispatcher test at a time (see the module docs).
+async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    ONE.lock().await
+}
 
 const EFFECTS: &str = "CREATE TABLE effects (
     n bigserial PRIMARY KEY, consumer text NOT NULL, event_id uuid NOT NULL,
@@ -122,6 +135,7 @@ fn assert_in_order(rows: &[(Uuid, i64)]) {
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
 async fn killed_mid_batch_every_event_is_delivered_once_in_order() {
+    let _one = one_at_a_time().await;
     let t = TestDb::new().await;
     t.seed(EFFECTS).await;
     let aggs: Vec<Uuid> = (0..5).map(|_| Uuid::now_v7()).collect();
@@ -178,6 +192,7 @@ async fn killed_mid_batch_every_event_is_delivered_once_in_order() {
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
 async fn a_lower_id_committed_later_is_never_skipped() {
+    let _one = one_at_a_time().await;
     let t = TestDb::new().await;
     t.seed(EFFECTS).await;
     let (x, y) = (Uuid::now_v7(), Uuid::now_v7());
@@ -237,6 +252,7 @@ async fn a_lower_id_committed_later_is_never_skipped() {
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
 async fn aggregate_order_holds_when_transaction_ids_run_backwards() {
+    let _one = one_at_a_time().await;
     let t = TestDb::new().await;
     t.seed(EFFECTS).await;
     let agg = Uuid::now_v7();
@@ -302,6 +318,7 @@ async fn aggregate_order_holds_when_transaction_ids_run_backwards() {
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
 async fn a_poison_event_is_quarantined_and_the_rest_flow() {
+    let _one = one_at_a_time().await;
     let t = TestDb::new().await;
     t.seed(EFFECTS).await;
     let agg = Uuid::now_v7();
@@ -364,6 +381,7 @@ async fn a_poison_event_is_quarantined_and_the_rest_flow() {
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
 async fn with_no_consumers_the_dispatcher_idles_at_zero_lag() {
+    let _one = one_at_a_time().await;
     let t = TestDb::new().await;
     t.write_events(&[event("job", Uuid::now_v7(), 1)]).await;
     let (d, cancel, task) = start(Dispatcher::new(t.replica(), Vec::new()).with_options(fast()));
@@ -376,6 +394,7 @@ async fn with_no_consumers_the_dispatcher_idles_at_zero_lag() {
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
 async fn consumers_skip_types_they_do_not_accept() {
+    let _one = one_at_a_time().await;
     struct OnlyJobs(Recorder);
     #[async_trait]
     impl EventConsumer for OnlyJobs {
