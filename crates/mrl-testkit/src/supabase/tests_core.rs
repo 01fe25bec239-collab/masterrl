@@ -1600,6 +1600,24 @@ async fn every_route_answers_by_role_in_team_mode() {
             Action::AdminManage,
             Some(json!({"theme": "dark"})),
         ),
+        row(
+            Method::GET,
+            "/api/v1/me/scopes".into(),
+            Action::AuthSession,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/model-versions/{p26_mv}/source-docs"),
+            Action::ModelsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/models:resolve-hub?repo=.."),
+            Action::ModelsImport,
+            None,
+        ),
         // <mrl:roles-routes P31> P31 role-table rows go right below this line.
         // <mrl:roles-routes P32> P32 role-table rows go right below this line.
         // <mrl:roles-routes P33> P33 role-table rows go right below this line.
@@ -1728,6 +1746,7 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("POST", "/api/v1/secrets") => &[201, 409],
             ("PUT", p) if p.ends_with("/value") => &[204],
             ("DELETE", p) if p.starts_with("/api/v1/secrets/") => &[204],
+            ("GET", path) if path.contains("/models:resolve-hub?") => &[422],
             ("GET", _) => &[200],
             _ => &[],
         }
@@ -2799,6 +2818,17 @@ async fn tenancy_endpoints_create_list_refuse_duplicates_in_solo_mode() {
     );
     assert!(prj["id"].as_str().unwrap().starts_with("prj_"));
     assert_eq!(post(prj_path.clone(), "grpo-math").await.status, 409);
+    let scopes = get("/api/v1/me/scopes".into()).await;
+    assert_eq!(scopes.status, 200, "{}", scopes.text());
+    let tree = scopes.json();
+    let org = tree["orgs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|org| org["id"] == org_id)
+        .unwrap();
+    assert_eq!(org["workspaces"][0]["id"], ws_id);
+    assert_eq!(org["workspaces"][0]["projects"][0]["id"], prj["id"]);
     let listed = get(prj_path).await.json();
     assert_eq!(listed["items"][0]["slug"], "grpo-math");
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
@@ -2960,6 +2990,14 @@ async fn tenancy_endpoints_follow_roles_and_hide_other_orgs_in_team_mode() {
             .status,
         201
     );
+    let scopes = call(&dave, Method::GET, "/api/v1/me/scopes".into(), None).await;
+    assert_eq!(scopes.status, 200, "{}", scopes.text());
+    let tree = scopes.json();
+    let orgs = tree["orgs"].as_array().unwrap();
+    assert_eq!(orgs.len(), 1);
+    assert_eq!(orgs[0]["id"], lab.to_string());
+    assert_eq!(orgs[0]["workspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(orgs[0]["workspaces"][0]["id"], ws.to_string());
     assert_eq!(
         call(&dave, Method::GET, projects.clone(), None)
             .await

@@ -33,6 +33,7 @@ pub const SLUG_TAKEN: &str = "MRL-CONFLICT-160";
 
 pub(super) fn router(db: Db) -> Router<AppState> {
     Router::new()
+        .route("/me/scopes", get(my_scopes))
         .route("/orgs", get(list_orgs).post(create_org))
         .route(
             "/orgs/{org}/workspaces",
@@ -54,8 +55,8 @@ pub(super) fn doc() -> utoipa::openapi::OpenApi {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(list_orgs, create_org, list_workspaces, create_workspace, list_projects, create_project),
-    components(schemas(NewItem, Org, Workspace, Project)),
+    paths(my_scopes, list_orgs, create_org, list_workspaces, create_workspace, list_projects, create_project),
+    components(schemas(NewItem, Org, Workspace, Project, ScopeTree, ScopeOrg, ScopeWorkspace, ScopeProject)),
     tags((name = "tenancy", description = "Orgs, workspaces and projects."))
 )]
 struct TenancyDoc;
@@ -221,6 +222,113 @@ fn org_of(r: OrgRow) -> Org {
         kind: r.3,
         created_at: r.4,
     }
+}
+
+#[derive(Serialize, ToSchema)]
+struct ScopeTree {
+    orgs: Vec<ScopeOrg>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ScopeOrg {
+    id: String,
+    name: String,
+    workspaces: Vec<ScopeWorkspace>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ScopeWorkspace {
+    id: String,
+    name: String,
+    projects: Vec<ScopeProject>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ScopeProject {
+    id: String,
+    name: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct ScopeRow {
+    org: Uuid,
+    org_name: String,
+    workspace: Option<Uuid>,
+    workspace_name: Option<String>,
+    project: Option<Uuid>,
+    project_name: Option<String>,
+}
+
+#[utoipa::path(get, path = "/me/scopes", tag = "tenancy",
+    responses((status = 200, body = ScopeTree), (status = 403, body = crate::error::Problem)))]
+async fn my_scopes(
+    State(state): State<AppState>,
+    Extension(db): Extension<Db>,
+    ctx: RequestContext,
+) -> Result<Json<ScopeTree>, Fail> {
+    if ctx.principal.kind == crate::seams::PrincipalKind::Service {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Sign in as a person to list your work.",
+        )
+        .into());
+    }
+    state
+        .authorize(&ctx, "auth.session", &Resource::kind("account"))
+        .await?;
+    let user = acting_user(&db, &ctx.principal).await.map_err(db_error)?;
+    let rows: Vec<ScopeRow> = sqlx::query_as(
+        "SELECT o.id AS org, o.name AS org_name, w.id AS workspace, w.name AS workspace_name,
+                p.id AS project, p.name AS project_name
+         FROM organizations o
+         LEFT JOIN workspaces w ON w.org_id = o.id AND w.deleted_at IS NULL
+         LEFT JOIN projects p ON p.workspace_id = w.id AND p.org_id = o.id AND p.deleted_at IS NULL
+         WHERE EXISTS (
+           SELECT 1 FROM role_bindings rb
+           WHERE rb.org_id = o.id AND rb.principal_kind = 'user' AND rb.principal_id = $1
+             AND rb.role = ANY($2) AND (rb.scope_kind = 'org'
+               OR (rb.scope_kind = 'workspace' AND rb.scope_id = w.id)
+               OR (rb.scope_kind = 'project' AND rb.scope_id = p.id))
+         ) ORDER BY o.id, w.id, p.id",
+    )
+    .bind(user.map(|id| id.as_uuid()))
+    .bind(super::roles_allowing(mrl_domain::rbac::Action::TenancyRead))
+    .fetch_all(db.pool())
+    .await
+    .map_err(|e| db_error(e.into()))?;
+    let mut tree = ScopeTree { orgs: Vec::new() };
+    for row in rows {
+        let org = OrgId::from_uuid(row.org).to_string();
+        if tree.orgs.last().is_none_or(|last| last.id != org) {
+            tree.orgs.push(ScopeOrg {
+                id: org,
+                name: row.org_name,
+                workspaces: Vec::new(),
+            });
+        }
+        let (Some(org), Some(ws), Some(name)) =
+            (tree.orgs.last_mut(), row.workspace, row.workspace_name)
+        else {
+            continue;
+        };
+        let ws = WorkspaceId::from_uuid(ws).to_string();
+        if org.workspaces.last().is_none_or(|last| last.id != ws) {
+            org.workspaces.push(ScopeWorkspace {
+                id: ws,
+                name,
+                projects: Vec::new(),
+            });
+        }
+        if let (Some(ws), Some(project), Some(name)) =
+            (org.workspaces.last_mut(), row.project, row.project_name)
+        {
+            ws.projects.push(ScopeProject {
+                id: ProjectId::from_uuid(project).to_string(),
+                name,
+            });
+        }
+    }
+    Ok(Json(tree))
 }
 
 #[utoipa::path(get, path = "/orgs", tag = "tenancy", params(PageQuery),

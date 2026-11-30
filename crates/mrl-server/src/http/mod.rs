@@ -387,6 +387,13 @@ pub(crate) mod tests {
                     ),
                 )
                 .route("/boom", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+                .route(
+                    "/things/{id}",
+                    post(|body: String| async move { (StatusCode::CREATED, body) }),
+                )
+        }
+        fn handler_idempotency_paths(&self) -> &'static [&'static str] {
+            &["/things/{id}:own"]
         }
         fn public_routes(&self) -> Router<AppState> {
             Router::new().route("/hello", get(|| async { "hello" }))
