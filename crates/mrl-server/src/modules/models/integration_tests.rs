@@ -531,6 +531,41 @@ async fn an_imported_tiny_llama_becomes_ready_with_its_golden_inspection() {
         .any(|(a, _)| a == "models.create"));
 }
 
+#[tokio::test]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn source_docs_returns_the_exact_text_named_by_the_license_hash() {
+    let env = Env::start().await;
+    let (mv, _) = env
+        .ready("docs", |report| {
+            for path in ["README.md", "LICENSE"] {
+                report["files"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"path": path, "role": "other"}));
+            }
+            report["license"] = json!({
+                "kind": "custom",
+                "sha256": sha256_hex(b"bytes of LICENSE"),
+            });
+        })
+        .await;
+    let response = env
+        .call(
+            Method::GET,
+            &format!(
+                "/model-versions/{}/source-docs",
+                ModelVersionId::from_uuid(mv)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        response.json(),
+        json!({"card": "bytes of README.md", "license": "bytes of LICENSE"})
+    );
+}
+
 /// The gates: a run on a version needs its license accepted in the project and, for
 /// versions shipping code, a maintainer's approval of that exact revision (both audited).
 /// The launch stages the version's files as the `model` folder with the weights hash.

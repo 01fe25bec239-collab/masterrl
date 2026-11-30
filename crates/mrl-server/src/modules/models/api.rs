@@ -528,10 +528,18 @@ pub async fn source_docs(
         let store = &objects;
         async move {
             let Some(file) = file else { return Ok(None) };
-            let bytes = store
-                .get(&file.object_key)
-                .await
-                .map_err(|_| unavailable())?;
+            let size = u64::try_from(file.size_bytes).map_err(|_| unavailable())?;
+            let bytes = if size == 0 {
+                axum::body::Bytes::new()
+            } else {
+                store
+                    .get_range(&file.object_key, 0..size)
+                    .await
+                    .map_err(|_| unavailable())?
+            };
+            if mrl_storage::sha256_hex(&bytes) != hex(&file.sha256) {
+                return Err(unavailable().into());
+            }
             Ok::<_, JobsError>(std::str::from_utf8(&bytes).ok().map(str::to_owned))
         }
     };

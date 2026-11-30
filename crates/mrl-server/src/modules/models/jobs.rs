@@ -211,7 +211,7 @@ fn repo_ok(repo: &str) -> bool {
         })
 }
 
-/// Query for resolving a public Hub revision before an import.
+/// Query for resolving a Hub revision before an import.
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct HubRevisionQuery {
@@ -219,6 +219,8 @@ pub struct HubRevisionQuery {
     pub repo: String,
     /// Branch, tag or commit. Defaults to `main`.
     pub revision: Option<String>,
+    /// A project-authorized Hub token for a private or gated model.
+    pub secret_id: Option<String>,
 }
 
 /// Links to the source files at the resolved commit, when present.
@@ -243,7 +245,7 @@ struct HubFile {
     rfilename: String,
 }
 
-/// Resolve a public Hub reference without scheduling an import or downloading weights.
+/// Resolve a Hub reference without scheduling an import or downloading weights.
 #[utoipa::path(get, path = "/projects/{prj}/models:resolve-hub", tag = "models",
     params(("prj" = String, Path, description = "Project id."), HubRevisionQuery),
     responses((status = 200, body = HubRevision), (status = 404, body = crate::error::Problem),
@@ -255,7 +257,8 @@ pub async fn resolve_hub(
     Path(prj): Path<String>,
     axum::extract::Query(q): axum::extract::Query<HubRevisionQuery>,
 ) -> Result<Json<HubRevision>, JobsError> {
-    project_scope(&state, &ctx, &models.projects, &prj, "models.import").await?;
+    let (org, project) =
+        project_scope(&state, &ctx, &models.projects, &prj, "models.import").await?;
     let revision = q.revision.as_deref().unwrap_or("main");
     if !repo_ok(&q.repo) {
         return Err(invalid("/repo", "Name a Hub repository like `org/name`."));
@@ -282,11 +285,38 @@ pub async fn resolve_hub(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| unavailable())?;
-    let mut response = client.get(url).send().await.map_err(|_| unavailable())?;
+    let mut request = client.get(url);
+    if let Some(id) = q.secret_id.as_deref() {
+        let grant = secret(
+            &state,
+            &models,
+            &ctx,
+            (org, project),
+            id,
+            "/secret_id",
+            ("model_download", "hf"),
+        )
+        .await?;
+        let resolver = crate::modules::secrets::SecretResolver::new(
+            models.db.clone(),
+            state.config.server.mode,
+        );
+        let token = resolver
+            .resolve(
+                state.seams.secrets.as_ref(),
+                &super::outputs::storage_org(org),
+                grant.secret,
+                "model_download",
+            )
+            .await
+            .map_err(p19)?;
+        request = request.bearer_auth(token.expose());
+    }
+    let mut response = request.send().await.map_err(|_| unavailable())?;
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            return Err(JobsError::not_found("public Hub model revision"));
+            return Err(JobsError::not_found("Hub model revision"));
         }
         _ => return Err(unavailable().into()),
     }

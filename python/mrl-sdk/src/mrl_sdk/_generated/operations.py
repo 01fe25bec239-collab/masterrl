@@ -1131,6 +1131,7 @@ OPERATIONS: dict[str, Operation] = {
         (
             "repo",
             "revision",
+            "secret_id",
         ),
         (),
         False,

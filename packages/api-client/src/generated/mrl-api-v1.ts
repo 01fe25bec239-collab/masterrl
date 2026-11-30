@@ -1159,7 +1159,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Resolve a public Hub reference without scheduling an import or downloading weights. */
+    /** Resolve a Hub reference without scheduling an import or downloading weights. */
     get: operations['resolve_hub'];
     put?: never;
     post?: never;
@@ -8813,6 +8813,8 @@ export interface operations {
         repo: string;
         /** @description Branch, tag or commit. Defaults to `main`. */
         revision?: string;
+        /** @description A project-authorized Hub token for a private or gated model. */
+        secret_id?: string;
       };
       header?: never;
       path: {

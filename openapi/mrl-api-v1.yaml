@@ -2344,7 +2344,7 @@ paths:
     get:
       tags:
       - models
-      summary: Resolve a public Hub reference without scheduling an import or downloading weights.
+      summary: Resolve a Hub reference without scheduling an import or downloading weights.
       operationId: resolve_hub
       parameters:
       - name: prj
@@ -2362,6 +2362,12 @@ paths:
       - name: revision
         in: query
         description: Branch, tag or commit. Defaults to `main`.
+        required: false
+        schema:
+          type: string
+      - name: secret_id
+        in: query
+        description: A project-authorized Hub token for a private or gated model.
         required: false
         schema:
           type: string
