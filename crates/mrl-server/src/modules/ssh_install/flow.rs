@@ -135,8 +135,24 @@ fn state_dir(p: &Platform) -> &'static str {
     }
 }
 
+/// Prints `file`'s SHA-256. Grouped with braces, not a subshell: `$(` + `(` would read as
+/// arithmetic `$((` where the caller captures it.
 fn sha256_cmd(file: &str) -> String {
-    format!("(sha256sum {file} 2>/dev/null || shasum -a 256 {file}) | cut -d' ' -f1")
+    format!("{{ sha256sum {file} 2>/dev/null || shasum -a 256 {file}; }} | cut -d' ' -f1")
+}
+
+/// Prints the installed agent's SHA-256, if there is one.
+fn have_script() -> String {
+    format!("f={BIN}; if [ -f $f ]; then {}; fi", sha256_cmd("$f"))
+}
+
+/// Reads the agent from standard input, checks it is `sha`, and puts it in place.
+fn upload_script(sha: &str) -> String {
+    let part = "$HOME/.local/bin/.mrl-agent.part";
+    format!(
+        "set -e; umask 022; mkdir -p $HOME/.local/bin; cat > {part}; s=$({}); if [ x$s != x{sha} ]; then rm -f {part}; echo the uploaded file was damaged on the way >&2; exit 4; fi; chmod 755 {part}; mv -f {part} {BIN}",
+        sha256_cmd(part)
+    )
 }
 
 /// The `node_…` id in an identity file or the enroll command's output.
@@ -403,30 +419,25 @@ async fn finish_install(
                 )
             })?;
             let sha = mrl_storage::sha256_hex(&bytes);
-            let have = shell
-                .run(
-                    &format!("f={BIN}; if [ -f $f ]; then {}; fi", sha256_cmd("$f")),
-                    None,
-                    limit,
-                )
-                .await?;
+            let have = shell.run(&have_script(), None, limit).await?;
             if have.ok() && have.stdout.trim() == sha {
                 return Ok((false, "the agent there is already this version".to_owned()));
             }
-            let part = "$HOME/.local/bin/.mrl-agent.part";
-            let script = format!(
-                "set -e; umask 022; mkdir -p $HOME/.local/bin; cat > {part}; s=$({}); if [ x$s != x{sha} ]; then rm -f {part}; echo the uploaded file was damaged on the way >&2; exit 4; fi; chmod 755 {part}; mv -f {part} {BIN}",
-                sha256_cmd(part)
-            );
+            let script = upload_script(&sha);
             ok(
-                shell.run(&script, Some(&bytes), limit.max(Duration::from_secs(300))).await?,
+                shell
+                    .run(&script, Some(&bytes), limit.max(Duration::from_secs(300)))
+                    .await?,
                 "copying the agent",
             )?;
             Ok((
                 true,
                 format!(
                     "copied {} ({} MB, SHA-256 checked)",
-                    build.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    build
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                     bytes.len() / 1_000_000
                 ),
             ))
@@ -695,6 +706,55 @@ mod tests {
         assert_eq!((secret.len(), pin), (64, "ab".repeat(32).as_str()));
     }
 
+    /// The upload and the version check run in a real `sh`: the file lands, a damaged copy
+    /// is refused, and a second check sees the same hash.
+    #[cfg(unix)]
+    #[test]
+    fn the_upload_scripts_run_in_a_real_shell() {
+        use std::io::Write as _;
+        let home = tempfile::tempdir().unwrap();
+        // dash (Debian and Ubuntu's sh, and on macOS) is the strict one: bash forgives a
+        // script dash refuses.
+        let program = ["/bin/dash", "/usr/bin/dash"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+            .unwrap_or("sh");
+        let sh = |script: &str, input: &[u8]| {
+            let mut child = std::process::Command::new(program)
+                .arg("-c")
+                .arg(script)
+                .env("HOME", home.path())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let agent = b"#!/bin/sh\necho agent\n".to_vec();
+        let sha = mrl_storage::sha256_hex(&agent);
+        assert_eq!(String::from_utf8_lossy(&sh(&have_script(), b"").stdout), "");
+        let damaged = sh(&upload_script(&"00".repeat(32)), &agent);
+        assert_eq!(
+            damaged.status.code(),
+            Some(4),
+            "{}",
+            String::from_utf8_lossy(&damaged.stderr)
+        );
+        let put = sh(&upload_script(&sha), &agent);
+        assert!(
+            put.status.success(),
+            "{}",
+            String::from_utf8_lossy(&put.stderr)
+        );
+        let bin = home.path().join(".local/bin/mrl-agent");
+        assert_eq!(std::fs::read(&bin).unwrap(), agent);
+        assert!(!home.path().join(".local/bin/.mrl-agent.part").exists());
+        let have = sh(&have_script(), b"");
+        assert_eq!(String::from_utf8_lossy(&have.stdout).trim(), sha);
+    }
+
     #[test]
     fn every_script_survives_both_wrappers() {
         for p in [
@@ -711,7 +771,8 @@ mod tests {
         ] {
             let s = state_dir(&p);
             for script in [
-                format!("f={BIN}; if [ -f $f ]; then {}; fi", sha256_cmd("$f")),
+                have_script(),
+                upload_script(&"ab".repeat(32)),
                 format!("cat {s}/identity/identity.json 2>/dev/null || true"),
             ] {
                 assert!(Wrap::Posix.command(&script).is_ok(), "{script}");

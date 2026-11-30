@@ -243,26 +243,44 @@ impl Session {
             )
         };
         let run = async {
-            let mut channel = self.handle.channel_open_session().await.map_err(lost)?;
+            let channel = self.handle.channel_open_session().await.map_err(lost)?;
             channel.exec(true, command).await.map_err(lost)?;
-            if let Some(bytes) = stdin {
-                for chunk in bytes.chunks(256 << 10) {
-                    channel.data_bytes(chunk.to_vec()).await.map_err(lost)?;
+            // Read while sending: a command that stops early (a failed step) closes the
+            // channel, and its output and exit status still come back instead of the input
+            // waiting forever for room the other side will never give.
+            let (mut read, write) = channel.split();
+            let send = async {
+                if let Some(bytes) = stdin {
+                    for chunk in bytes.chunks(256 << 10) {
+                        write.data_bytes(chunk.to_vec()).await?;
+                    }
+                }
+                write.eof().await
+            };
+            tokio::pin!(send);
+            let (mut out, mut err, mut status) = (Vec::new(), Vec::new(), None);
+            let (mut sent, mut send_error) = (false, None);
+            loop {
+                tokio::select! {
+                    r = &mut send, if !sent => {
+                        sent = true;
+                        send_error = r.err();
+                    }
+                    msg = read.wait() => match msg {
+                        None => break,
+                        Some(ChannelMsg::Data { data }) if out.len() < MAX_OUTPUT => {
+                            out.extend_from_slice(&data);
+                        }
+                        Some(ChannelMsg::ExtendedData { data, .. }) if err.len() < MAX_OUTPUT => {
+                            err.extend_from_slice(&data);
+                        }
+                        Some(ChannelMsg::ExitStatus { exit_status }) => status = Some(exit_status),
+                        Some(_) => {}
+                    },
                 }
             }
-            channel.eof().await.map_err(lost)?;
-            let (mut out, mut err, mut status) = (Vec::new(), Vec::new(), None);
-            while let Some(msg) = channel.wait().await {
-                match msg {
-                    ChannelMsg::Data { data } if out.len() < MAX_OUTPUT => {
-                        out.extend_from_slice(&data);
-                    }
-                    ChannelMsg::ExtendedData { data, .. } if err.len() < MAX_OUTPUT => {
-                        err.extend_from_slice(&data);
-                    }
-                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-                    _ => {}
-                }
+            if let (None, Some(e)) = (status, send_error) {
+                return Err(lost(e));
             }
             Ok(Output {
                 status,
