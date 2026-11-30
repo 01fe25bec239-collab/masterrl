@@ -1,3 +1,4 @@
+import { submitOnce } from '../models/submission';
 import { useMutation } from '@tanstack/react-query';
 import { PageHeader, Button } from '@mrl/ui';
 import { mrl } from '../../app/session';
@@ -17,7 +18,9 @@ function Datasets({ prj }: { prj: string }) {
   );
   const add = useMutation({
     mutationFn: (name: string) =>
-      mrl().POST('/api/v1/projects/{prj}/datasets', { path: { prj }, body: { name } }),
+      submitOnce('dataset:' + prj, { name }, (headers) =>
+        mrl().POST('/api/v1/projects/{prj}/datasets', { path: { prj }, body: { name }, headers }),
+      ),
     onSuccess: (ds) => {
       window.location.hash = recordHref('datasets', ds.id);
     },

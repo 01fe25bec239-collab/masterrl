@@ -1,3 +1,4 @@
+import { submitOnce } from '../models/submission';
 import { useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { PageHeader, Button } from '@mrl/ui';
@@ -25,7 +26,9 @@ function Dataset({ ds }: { ds: string }) {
   const [files, setFiles] = useState<Record<string, string>>({});
   const add = useMutation({
     mutationFn: (body: Schemas['DatasetVersionSource']) =>
-      mrl().POST('/api/v1/datasets/{ds}/versions', { path: { ds }, body }),
+      submitOnce('dataset version:' + ds, body, (headers) =>
+        mrl().POST('/api/v1/datasets/{ds}/versions', { path: { ds }, body, headers }),
+      ),
     onSuccess: (v) => {
       window.location.hash = recordHref('dataset-versions', v.id);
     },

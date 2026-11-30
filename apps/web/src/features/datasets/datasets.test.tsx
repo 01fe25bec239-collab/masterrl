@@ -9,9 +9,9 @@ it('keeps markup inside untrusted messages as text', () => {
   expect(document.querySelector('img')).toBeNull();
 });
 it('maps before splitting and permits split-only transforms', () => {
-  expect(transformSpec('schema', ' prompt ', 'text', 80).steps).toEqual([
-    { op: 'rename', from: 'prompt', to: 'text' },
+  expect(transformSpec('schema', { text: ' prompt ' }, 80).steps).toEqual([
+    { op: 'map_columns', columns: { prompt: 'text' } },
     { op: 'split', train: 0.8, validation: 0.2, seed: 1 },
   ]);
-  expect(transformSpec('schema', '', '', 100).steps).toHaveLength(1);
+  expect(transformSpec('schema', {}, 100).steps).toHaveLength(1);
 });

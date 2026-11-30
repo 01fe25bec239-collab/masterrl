@@ -1,12 +1,18 @@
+import { ColumnMapper, schemaFields } from './ColumnMapper';
+import { submitOnce } from '../models/submission';
 import { WorkReport, useWorkReport } from './WorkReport';
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Button } from '@mrl/ui';
 import { mrl } from '../../app/session';
 import { Failure, recordHref } from '../models/registry-ui';
-export function transformSpec(target: string, source: string, field: string, percent: number) {
-  const rename =
-    source.trim() && field.trim() ? [{ op: 'rename', from: source.trim(), to: field.trim() }] : [];
+export function transformSpec(target: string, columns: Record<string, string>, percent: number) {
+  const mapping = Object.fromEntries(
+    Object.entries(columns)
+      .filter(([dest, source]) => source.trim() !== dest)
+      .map(([dest, source]) => [source.trim(), dest]),
+  );
+  const rename = Object.keys(mapping).length ? [{ op: 'map_columns', columns: mapping }] : [];
   return {
     schema_version: 'transform/v1',
     name: 'Prepare training split',
@@ -19,10 +25,9 @@ export function transformSpec(target: string, source: string, field: string, per
 }
 export function Transform({ id, ds, schema }: { id: string; ds: string; schema: string }) {
   const [target, setTarget] = useState(schema),
-    [source, setSource] = useState(''),
-    [field, setField] = useState(''),
+    [columns, setColumns] = useState<Record<string, string>>({}),
     [share, setShare] = useState(90);
-  const spec = transformSpec(target, source, field, share);
+  const spec = transformSpec(target, columns, share);
   // OpenAPI describes this free-form JSON object as Record<string, never>.
   const body = { transform_spec: spec as unknown as Record<string, never> };
   const preview = useMutation({
@@ -36,10 +41,13 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
   });
   const commit = useMutation({
     mutationFn: () =>
-      mrl().POST('/api/v1/datasets/{ds}/versions', {
-        path: { ds },
-        body: { ...body, source: 'transform', parent_version_id: id },
-      }),
+      submitOnce('transform:' + id, body, (headers) =>
+        mrl().POST('/api/v1/datasets/{ds}/versions', {
+          path: { ds },
+          body: { ...body, source: 'transform', parent_version_id: id },
+          headers,
+        }),
+      ),
     onSuccess: (v) => {
       window.location.assign(recordHref('dataset-versions', v.id));
     },
@@ -50,31 +58,19 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
     <div className="grid gap-3">
       <label>
         Output schema{' '}
-        <input
+        <select
           value={target}
           onChange={(e) => {
             setTarget(e.target.value);
+            setColumns({});
           }}
-        />
+        >
+          {[...schemaFields.keys()].map((name) => (
+            <option key={name}>{name}</option>
+          ))}
+        </select>
       </label>
-      <label>
-        Source column (optional){' '}
-        <input
-          value={source}
-          onChange={(e) => {
-            setSource(e.target.value);
-          }}
-        />
-      </label>
-      <label>
-        Rename column to{' '}
-        <input
-          value={field}
-          onChange={(e) => {
-            setField(e.target.value);
-          }}
-        />
-      </label>
+      <ColumnMapper key={target} fields={schemaFields.get(target) ?? []} onChange={setColumns} />
       <label>
         Training share (%){' '}
         <input
@@ -92,7 +88,9 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
           preview.isPending ||
           !target ||
           !(share >= 0 && share <= 100) ||
-          Boolean(source.trim()) !== Boolean(field.trim())
+          (schemaFields.get(target) ?? []).some((field) => !(columns[field] ?? field).trim()) ||
+          new Set((schemaFields.get(target) ?? []).map((field) => (columns[field] ?? field).trim()))
+            .size !== (schemaFields.get(target) ?? []).length
         }
         onClick={() => {
           preview.mutate();

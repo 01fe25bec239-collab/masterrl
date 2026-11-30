@@ -1,3 +1,4 @@
+import { ValidationReport, Statistics } from './Reports';
 import { WorkReport, useWorkReport } from './WorkReport';
 import { useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
@@ -90,9 +91,11 @@ function Version({ dsv }: { dsv: string }) {
             {tab === 'Validation' || tab === 'Statistics' ? (
               <>
                 <Failure error={tab === 'Validation' ? validation.error : stats.error} />
-                <pre className="overflow-auto">
-                  {JSON.stringify(tab === 'Validation' ? validation.data : stats.data, null, 2)}
-                </pre>
+                {tab === 'Validation' ? (
+                  <ValidationReport value={validation.data?.report} />
+                ) : (
+                  <Statistics value={stats.data} splits={v.splits} />
+                )}
               </>
             ) : v.state !== 'READY' ? (
               <p>This version must be ready first.</p>
