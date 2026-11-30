@@ -12,6 +12,80 @@ async function accessible(page) {
   );
   expect(violations).toEqual([]);
 }
+
+test('imports only a resolved Hub commit and honors the opened version’s approval scope', async ({
+  page,
+}) => {
+  const repo = 'owner/model';
+  const first = 'ab'.repeat(20);
+  const commit = 'cd'.repeat(20);
+  const card = `https://huggingface.co/${repo}/blob/${commit}/README.md`;
+  const license = `https://huggingface.co/${repo}/blob/${commit}/LICENSE`;
+  const version = {
+    id: 'mv_hub',
+    model_id: 'mdl_hub',
+    seq: 1,
+    state: 'READY',
+    stage: 'EXPERIMENTAL',
+    license: {},
+    requires_remote_code: true,
+    revision: commit,
+    scope: { project_id: 'prj_other', can_approve_remote_code: false },
+  };
+  await page.route('http://127.0.0.1:7801/api/v1/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const json = (value, status = 200) => route.fulfill({ status, json: value });
+    switch (url.pathname) {
+      case '/api/v1/auth/me':
+        return json({ principal_kind: 'local_owner', roles: [], sign_in: 'not_configured' });
+      case '/api/v1/me/scopes':
+        return json({ orgs: [] });
+      case '/api/v1/projects/prj_a/models':
+        return json({ items: [] });
+      case '/api/v1/projects/prj_a/models:resolve-hub':
+        expect(url.searchParams.get('repo')).toBe(repo);
+        if (url.searchParams.get('revision') === 'main') return json({ commit: first });
+        expect(url.searchParams.get('revision')).toBe('release');
+        return json({ commit, card_url: card, license_url: license });
+      case '/api/v1/projects/prj_a/models:import':
+        expect(request.postDataJSON().source).toEqual({ kind: 'hub', repo, revision: commit });
+        return json(version, 202);
+      case '/api/v1/model-versions/mv_hub':
+        return json(version);
+      case '/api/v1/model-versions/mv_hub/source-docs':
+        return json({ card: null, license: null });
+      default:
+        return json({ title: 'Missing test route', status: 404 }, 404);
+    }
+  });
+  await page.goto('/#/models');
+  await page.getByLabel('Project ID', { exact: true }).fill('prj_a');
+  await page.getByRole('button', { name: 'Open project' }).click();
+  await page.getByText('Import model', { exact: true }).click();
+  await page.getByLabel('Repository (owner/name)').fill(repo);
+  const start = page.getByRole('button', { name: 'Start import' });
+  const resolve = page.getByRole('button', { name: 'Resolve revision' });
+  await expect(start).toBeDisabled();
+  await resolve.click();
+  await expect(page.getByText(`Pinned commit · ${first}`)).toBeVisible();
+  await page.getByLabel('Revision', { exact: true }).fill('release');
+  await expect(start).toBeDisabled();
+  await resolve.click();
+  await expect(page.getByRole('link', { name: 'Model card on the Hub' })).toHaveAttribute(
+    'href',
+    card,
+  );
+  await expect(page.getByRole('link', { name: 'License on the Hub' })).toHaveAttribute(
+    'href',
+    license,
+  );
+  await page.getByLabel('Model name').fill('Hub model');
+  await start.click();
+  await expect(page.getByText(/files can run hidden code/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Approve code for this revision' })).toHaveCount(0);
+});
+
 test('import, resume across a reload, preview a transform and trace its parent', async ({
   page,
 }) => {
@@ -43,6 +117,7 @@ test('import, resume across a reload, preview a transform and trace its parent',
     remote_code_approved: false,
     compatibility: {},
     files: [],
+    scope: { project_id: 'prj_other', can_approve_remote_code: true },
   };
   const ds = {
     id: 'ds_one',
@@ -100,6 +175,8 @@ test('import, resume across a reload, preview a transform and trace its parent',
         remote_code_approved: approved,
         state: modelPoll++ ? 'READY' : 'IMPORTING',
       });
+    if (path === '/model-versions/mv_a/source-docs')
+      return json({ card: '# The stored model card', license: 'The exact stored license.' });
     if (path === '/model-versions/mv_a:acknowledge-license') {
       expect(req.postDataJSON()).toEqual({ license_sha256: mv.license.sha256 });
       acknowledged = true;
@@ -181,12 +258,19 @@ test('import, resume across a reload, preview a transform and trace its parent',
           invalid: 0,
           duplicates: 0,
           examples: [],
-          checks: { schema: 'full' },
+          checks: { schema: 'full', duplicates: 'sampled', leakage: 'skipped' },
+          check_passed: { schema: true, duplicates: false, leakage: null },
         },
       });
     if (path.endsWith('/stats'))
-      return json({ field_lengths: { text: { min: 5, mean: 7, max: 15 } } });
-    if (path.endsWith(':tokenize-preview')) return json({ job_id: 'job_tokens' }, 202);
+      return json({
+        field_lengths: { text: { min: 5, mean: 7, max: 15 } },
+        field_length_histograms: { text: [{ low: 5, high: 15, count: 4 }] },
+      });
+    if (path.endsWith(':tokenize-preview')) {
+      expect(req.postDataJSON()).toEqual({ model_version_id: mv.id });
+      return json({ job_id: 'job_tokens' }, 202);
+    }
     if (path.endsWith('/work/job_tokens'))
       return json({
         state: 'COMPLETED',
@@ -196,7 +280,15 @@ test('import, resume across a reload, preview a transform and trace its parent',
             { low: 0, high: 512, count: 1 },
             { low: 512, high: null, count: 1 },
           ],
-          samples: [],
+          samples: [
+            {
+              record: 1,
+              text: '🐢x',
+              tokens: 3,
+              segments: [],
+              token_offsets: [[0, 1], [1, 2], null],
+            },
+          ],
         },
       });
     if (path.endsWith(':transform-preview')) {
@@ -252,6 +344,10 @@ test('import, resume across a reload, preview a transform and trace its parent',
   await expect(page.getByText('READY · EXPERIMENTAL')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Acknowledge license' })).toBeDisabled();
   await expect(page.getByText(/files can run hidden code/)).toBeVisible();
+  await page.getByText('Stored license text', { exact: true }).click();
+  await expect(page.getByText('The exact stored license.')).toBeVisible();
+  await page.getByText('Stored model card', { exact: true }).click();
+  await expect(page.getByText('# The stored model card')).toBeVisible();
   await accessible(page);
   await page.getByLabel('I accept this license for the project').check();
   await page.getByRole('button', { name: 'Acknowledge license' }).click();
@@ -309,14 +405,22 @@ test('import, resume across a reload, preview a transform and trace its parent',
   await accessible(page);
   await page.getByRole('button', { name: 'Validation', exact: true }).click();
   await expect(page.getByText(/Validation passed/)).toBeVisible();
+  await expect(page.getByText('schema · full · Passed')).toBeVisible();
+  await expect(page.getByText('duplicates · sampled · Failed')).toBeVisible();
+  await expect(page.getByText('leakage · skipped · Not run')).toBeVisible();
   await accessible(page);
   await page.getByRole('button', { name: 'Statistics', exact: true }).click();
   await expect(page.getByText('Field lengths (characters)')).toBeVisible();
+  await expect(page.getByText('text length distribution')).toBeVisible();
   await accessible(page);
   await page.getByRole('button', { name: 'Tokenization', exact: true }).click();
-  await page.getByLabel('Tokenizer artifact ID').fill('art_test');
+  await page.getByLabel('Ready model version ID').fill(mv.id);
   await page.getByRole('button', { name: 'Preview tokens' }).click();
   await expect(page.getByText('Over 512 tokens: 1 sequences')).toBeVisible();
+  await page.getByText('Token offsets', { exact: true }).click();
+  await expect(page.getByText('"🐢"', { exact: true })).toBeVisible();
+  await expect(page.getByText('"x"', { exact: true })).toBeVisible();
+  await expect(page.getByText('Special token')).toBeVisible();
   await accessible(page);
   await page.getByRole('button', { name: 'Transform', exact: true }).click();
   await page.getByRole('button', { name: 'Preview transform' }).click();

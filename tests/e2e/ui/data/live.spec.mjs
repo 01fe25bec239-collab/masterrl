@@ -5,7 +5,7 @@ import { test, expect } from '../../../../apps/desktop/node_modules/@playwright/
 test('import and transform with a running Solo core and CPU worker', async ({ page }) => {
   const config = process.env.MRL_UI_LIVE_CONFIG;
   test.skip(!config, 'Requires an isolated Solo project and an enrolled CPU worker.');
-  const { url, secret, prj, fixture } = JSON.parse(readFileSync(config, 'utf8'));
+  const { url, secret, fixture } = JSON.parse(readFileSync(config, 'utf8'));
   const core = new URL(url);
   expect(core.hostname).toBe('127.0.0.1');
   test.setTimeout(420000);
@@ -34,12 +34,8 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
     });
     await route.fulfill({ response });
   });
-  async function project() {
-    await page.getByLabel('Project ID', { exact: true }).fill(prj);
-    await page.getByRole('button', { name: 'Open project' }).click();
-  }
   await page.goto('/#/models');
-  await project();
+  await page.getByLabel('Workspace', { exact: true }).selectOption({ label: 'Browser tests' });
   await page.getByText('Import model', { exact: true }).click();
   await page.getByLabel('Model name').fill(name);
   await page.getByLabel('Import from').selectOption('upload');
@@ -54,8 +50,8 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
   await page.getByLabel('Folder on the machine').fill(fixture);
   await page.getByRole('button', { name: 'Start import' }).click();
   await expect(page.getByText('READY · EXPERIMENTAL')).toBeVisible({ timeout: 180000 });
+  const mv = page.url().split('/').pop();
   await page.goto('/#/datasets');
-  await project();
   await page.getByText('Create dataset', { exact: true }).first().click();
   await page.getByLabel('Dataset name').fill(name);
   await page.getByRole('button', { name: 'Create dataset' }).click();
@@ -84,6 +80,16 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
   await expect(page.getByText(/READY · .* records/)).toBeVisible({ timeout: 120000 });
   const parentUrl = page.url();
   const parent = parentUrl.split('/').pop();
+  await page.getByRole('button', { name: 'Validation', exact: true }).click();
+  await expect(page.getByText('schema · full · Passed')).toBeVisible();
+  await page.getByRole('button', { name: 'Statistics', exact: true }).click();
+  await expect(page.getByText('text length distribution')).toBeVisible();
+  await page.getByRole('button', { name: 'Tokenization', exact: true }).click();
+  await page.getByLabel('Ready model version ID').fill(mv);
+  await page.getByRole('button', { name: 'Preview tokens' }).click();
+  await expect(page.getByText('Token offsets', { exact: true }).first()).toBeVisible({
+    timeout: 120000,
+  });
   await page.getByRole('button', { name: 'Transform', exact: true }).click();
   await page.getByRole('button', { name: 'Preview transform' }).click();
   const commit = page.getByRole('button', { name: 'Create transformed version' });

@@ -4,22 +4,10 @@ import { lazy, Suspense, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { PageHeader, Button, HashLabel } from '@mrl/ui';
 import { usePrefs } from '../../app/prefs';
-import { mrl, type Schemas } from '../../app/session';
-import { useMe } from '../account/sign-in';
-import { useCurrentScope } from '../../app/scopes';
+import { mrl } from '../../app/session';
 import { modelVersionSlots } from './model-version-slots.registry';
 import { Failure, useRegistryId, recordHref, linkClass, panel } from './registry-ui';
 const slots = modelVersionSlots.map((s) => ({ ...s, Component: lazy(s.load) }));
-export function mayApprove(me: Schemas['Me'] | undefined, scopeIds: string[]) {
-  return (
-    me?.principal_kind === 'local_owner' ||
-    Boolean(
-      me?.roles.some(
-        (r) => scopeIds.includes(r.scope_id) && ['owner', 'maintainer'].includes(r.role),
-      ),
-    )
-  );
-}
 function Version({ mv }: { mv: string }) {
   const q = useQuery({
     queryKey: ['model version', mv],
@@ -28,9 +16,12 @@ function Version({ mv }: { mv: string }) {
   });
   const [accepted, setAccepted] = useState(false);
   const { mode } = usePrefs();
-  const me = useMe();
-  const { current } = useCurrentScope();
   const v = q.data;
+  const docs = useQuery({
+    queryKey: ['model source docs', mv, v?.state],
+    enabled: !!v && v.state !== 'IMPORTING',
+    queryFn: () => mrl().GET('/api/v1/model-versions/{mv}/source-docs', { path: { mv } }),
+  });
   const action = useRegistrySubmission<{ message: string; next?: string }, string>(
     async (kind: string) => {
       if (!v) throw new Error('Choose a version first.');
@@ -97,6 +88,15 @@ function Version({ mv }: { mv: string }) {
             <h2>Training requirements</h2>
             {v.files?.some((f) => f.format === 'safetensors') && <p>Safetensors weights found</p>}
             <p>License · {v.license.spdx ?? v.license.kind ?? 'Unknown'}</p>
+            <Failure error={docs.error} />
+            {docs.data?.license != null && (
+              <details>
+                <summary>Stored license text</summary>
+                <pre className="max-h-96 overflow-auto whitespace-pre-wrap">
+                  {docs.data.license}
+                </pre>
+              </details>
+            )}
             {v.license.acknowledged
               ? 'License accepted'
               : v.license.sha256 && (
@@ -125,11 +125,7 @@ function Version({ mv }: { mv: string }) {
             {v.requires_remote_code && !v.remote_code_approved && (
               <>
                 <p>This model’s files can run hidden code. Approve only if you trust the source.</p>
-                {mayApprove(me.data, [
-                  current.project?.id ?? '',
-                  current.workspace?.id ?? '',
-                  current.org?.id ?? '',
-                ]) && (
+                {v.scope?.can_approve_remote_code && (
                   <Button
                     disabled={!v.revision || action.isPending}
                     onClick={() => {
@@ -142,6 +138,12 @@ function Version({ mv }: { mv: string }) {
               </>
             )}
           </section>
+          {docs.data?.card != null && (
+            <details className={panel}>
+              <summary>Stored model card</summary>
+              <pre className="max-h-96 overflow-auto whitespace-pre-wrap">{docs.data.card}</pre>
+            </details>
+          )}
           <details className={panel}>
             <summary>Files ({v.files?.length ?? 0})</summary>
             {v.files?.map((f) => (

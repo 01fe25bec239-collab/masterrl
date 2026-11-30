@@ -4,7 +4,7 @@ import { WorkReport, useWorkReport } from './WorkReport';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { PageHeader, Button } from '@mrl/ui';
-import { mrl } from '../../app/session';
+import { mrl, type Schemas } from '../../app/session';
 import {
   Failure,
   Field,
@@ -18,6 +18,7 @@ import { Records } from './Records';
 import { Transform } from './Transform';
 function Version({ dsv }: { dsv: string }) {
   const [tab, setTab] = useState('Browse');
+  const [tokenizerSource, setTokenizerSource] = useState('model');
   const q = useQuery({
     queryKey: ['dataset version', dsv],
     queryFn: () => mrl().GET('/api/v1/dataset-versions/{dsv}', { path: { dsv } }),
@@ -40,8 +41,7 @@ function Version({ dsv }: { dsv: string }) {
     enabled: tab === 'Statistics',
     queryFn: () => mrl().GET('/api/v1/dataset-versions/{dsv}/stats', { path: { dsv } }),
   });
-  const tokenize = useRegistrySubmission((artifact: string) => {
-    const body = { tokenizer_artifact_id: artifact };
+  const tokenize = useRegistrySubmission((body: Schemas['DatasetTokenizeRequest']) => {
     return submitOnce('tokenize:' + dsv, body, (headers) =>
       mrl().POST('/api/v1/dataset-versions/{dsv}:tokenize-preview', {
         path: { dsv },
@@ -111,10 +111,34 @@ function Version({ dsv }: { dsv: string }) {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  tokenize.mutate(formValue(new FormData(e.currentTarget), 'artifact'));
+                  const id = formValue(new FormData(e.currentTarget), 'tokenizer');
+                  if (!id) return;
+                  tokenize.mutate(
+                    tokenizerSource === 'model'
+                      ? { model_version_id: id }
+                      : { tokenizer_artifact_id: id },
+                  );
                 }}
               >
-                <Field name="artifact" label="Tokenizer artifact ID" />
+                <label>
+                  Tokenizer source{' '}
+                  <select
+                    value={tokenizerSource}
+                    onChange={(e) => {
+                      setTokenizerSource(e.target.value);
+                    }}
+                  >
+                    <option value="model">Model version</option>
+                    <option value="artifact">Tokenizer artifact</option>
+                  </select>
+                </label>
+                <Field
+                  key={tokenizerSource}
+                  name="tokenizer"
+                  label={
+                    tokenizerSource === 'model' ? 'Ready model version ID' : 'Tokenizer artifact ID'
+                  }
+                />
                 <Button type="submit" disabled={tokenize.isPending}>
                   Preview tokens
                 </Button>

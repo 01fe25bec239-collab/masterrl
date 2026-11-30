@@ -1,5 +1,5 @@
 import { submitOnce, useRegistrySubmission } from './submission';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button, PageHeader } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
@@ -21,6 +21,10 @@ function Models({ prj }: { prj: string }) {
   );
   const [source, setSource] = useState('hub');
   const [files, setFiles] = useState<Record<string, string> | null>(null);
+  const hub = useMutation({
+    mutationFn: (query: { repo: string; revision?: string }) =>
+      mrl().GET('/api/v1/projects/{prj}/models:resolve-hub', { path: { prj }, query }),
+  });
   const add = useRegistrySubmission(
     (body: Schemas['ImportModel']) =>
       submitOnce('import:' + prj, body, (headers) =>
@@ -28,6 +32,8 @@ function Models({ prj }: { prj: string }) {
       ),
     (v) => recordHref('model-versions', v.id),
   );
+  const canImport =
+    !add.isPending && (source !== 'upload' || !!files) && (source !== 'hub' || !!hub.data);
   return (
     <div className="grid gap-5">
       <details className={panel}>
@@ -36,12 +42,12 @@ function Models({ prj }: { prj: string }) {
           className="mt-4 grid max-w-xl gap-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (source === 'upload' && !files) return;
+            if (!canImport) return;
             const data = new FormData(e.currentTarget);
             const val = (k: string) => formValue(data, k);
             const input: Schemas['ImportSource'] =
-              source === 'hub'
-                ? { kind: 'hub', repo: val('repo'), revision: val('revision') || null }
+              source === 'hub' && hub.data
+                ? { kind: 'hub', repo: hub.variables.repo, revision: hub.data.commit }
                 : source === 'upload'
                   ? { kind: 'upload', files: files ?? {} }
                   : { kind: 'node_path', path: val('path'), node_id: val('node') || null };
@@ -60,6 +66,7 @@ function Models({ prj }: { prj: string }) {
               onChange={(e) => {
                 setSource(e.target.value);
                 setFiles(null);
+                hub.reset();
               }}
             >
               <option value="hub">Hugging Face Hub</option>
@@ -68,10 +75,54 @@ function Models({ prj }: { prj: string }) {
             </select>
           </label>
           {source === 'hub' ? (
-            <>
+            <div className="grid gap-4" onChange={hub.reset}>
               <Field label="Repository (owner/name)" name="repo" />
-              <Field label="Revision" name="revision" initial="main" />
-            </>
+              <Field label="Revision" name="revision" initial="main" required={false} />
+              <Button
+                type="button"
+                disabled={hub.isPending || add.isPending || !!hub.data}
+                onClick={(e) => {
+                  const form = e.currentTarget.form;
+                  const repo = form?.elements.namedItem('repo');
+                  if (!form || !(repo instanceof HTMLInputElement) || !repo.reportValidity())
+                    return;
+                  hub.mutate({
+                    repo: repo.value.trim(),
+                    revision: formValue(new FormData(form), 'revision') || undefined,
+                  });
+                }}
+              >
+                {hub.isPending ? 'Resolving revision…' : 'Resolve revision'}
+              </Button>
+              <Failure error={hub.error} />
+              {hub.data && (
+                <div className="flex flex-wrap gap-3">
+                  <p className="basis-full break-all" role="status">
+                    Pinned commit · {hub.data.commit}
+                  </p>
+                  {hub.data.card_url && (
+                    <a
+                      className={linkClass}
+                      href={hub.data.card_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Model card on the Hub
+                    </a>
+                  )}
+                  {hub.data.license_url && (
+                    <a
+                      className={linkClass}
+                      href={hub.data.license_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      License on the Hub
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
           ) : source === 'upload' ? (
             <UploadPanel project={prj} onFiles={setFiles} />
           ) : (
@@ -81,11 +132,7 @@ function Models({ prj }: { prj: string }) {
             </>
           )}
           <Field label="Base version ID (for adapters)" name="base" required={false} />
-          <Button
-            variant="primary"
-            type="submit"
-            disabled={add.isPending || (source === 'upload' && !files)}
-          >
+          <Button variant="primary" type="submit" disabled={!canImport}>
             Start import
           </Button>
           <Failure error={add.error} />
