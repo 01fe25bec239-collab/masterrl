@@ -1,6 +1,7 @@
 import { defineConfig } from '../../../../apps/desktop/node_modules/@playwright/test/index.mjs';
 export default defineConfig({
   testDir: '.',
+  outputDir: '../../../../apps/desktop/release/p34-results',
   testMatch: '*.spec.mjs',
   use: { baseURL: 'http://127.0.0.1:5194', serviceWorkers: 'block' },
   webServer: {

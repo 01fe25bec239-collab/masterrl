@@ -28,7 +28,7 @@ test('import, resume across a reload, preview a transform and trace its parent',
   const parts = new Map(),
     writes = [];
   let upload;
-  const model = { id: 'mdl_one', name: 'Tiny model', project_id: 'prj_a' };
+  const model = { id: 'mdl_one', name: 'tiny-model', project_id: 'prj_a' };
   const mv = {
     id: 'mv_a',
     model_id: model.id,
@@ -71,7 +71,7 @@ test('import, resume across a reload, preview a transform and trace its parent',
           },
         ],
       });
-    if (path === '/me')
+    if (path === '/auth/me')
       return json({ principal_kind: 'local_owner', roles: [], sign_in: 'not_configured' });
     if (path === '/projects/prj_a/models') return json(items(imported ? [model] : []));
     if (path === '/projects/prj_a/models:import') {
