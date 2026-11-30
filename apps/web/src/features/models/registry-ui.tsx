@@ -84,6 +84,7 @@ export function Field({
     <label className="grid gap-1 text-sm font-medium">
       {label}
       <input
+        key={name}
         className="rounded-md border border-border bg-bg px-3 py-2 text-fg"
         name={name}
         required={required}
