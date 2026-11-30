@@ -337,11 +337,12 @@ impl BenchmarkSteps {
         let store = self.store()?;
         let dry_run = match jobs::dry_run(&self.db, &store, &settled, &resolved).await {
             Ok(d) => d,
-            Err(why) => {
+            Err(crate::modules::rewards::launch::StageError::Gone(why)) => {
                 return Ok(Step::Invalid {
                     reason: reason(codes::BENCHMARK_INVALID, clip(&format!("{why}."))),
                 })
             }
+            Err(e) => return Err(seam(e)),
         };
         let preview: Value = report["preview"]
             .as_array()
@@ -358,7 +359,7 @@ impl BenchmarkSteps {
         })
     }
 
-    async fn dry_run(&self, job: &JobRow, report: &Value) -> Result<Step, SeamError> {
+    async fn dry_run(&self, job: &JobRow, rows: i64, report: &Value) -> Result<Step, SeamError> {
         let asked: Option<Value> =
             sqlx::query_scalar("SELECT inputs FROM builtin_jobs WHERE job_id = $1")
                 .bind(job.id)
@@ -366,13 +367,21 @@ impl BenchmarkSteps {
                 .await
                 .map_err(seam)?;
         let wanted = asked
-            .and_then(|i| i["metrics"].as_array().map(Vec::len))
-            .unwrap_or(0);
+            .as_ref()
+            .and_then(|i| i["metrics"].as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let metrics = report["metrics"].as_array().cloned().unwrap_or_default();
-        let scored_all = metrics.len() == wanted
-            && metrics
-                .iter()
-                .all(|m| m["scored"].as_u64().is_some_and(|n| n > 0));
+        let expected_rows = rows.clamp(0, 5);
+        let scored_all = expected_rows > 0
+            && !wanted.is_empty()
+            && metrics.len() == wanted.len()
+            && metrics.iter().zip(wanted).all(|(actual, expected)| {
+                actual["metric"] == expected["metric"]
+                    && actual["task"] == expected["task"]
+                    && actual["scored"].as_i64() == Some(expected_rows)
+                    && actual["failed"].as_i64() == Some(0)
+            });
         if report["passed"] == json!(true) && scored_all {
             return Ok(Step::Ready {
                 summary: json!({"metrics": metrics}),
@@ -479,7 +488,10 @@ impl CompletionVerifier for BenchmarkSteps {
                     ),
                 },
                 Ok(report) if importing => self.import(job, &v, &report).await?,
-                Ok(report) => self.dry_run(job, &report).await?,
+                Ok(report) => {
+                    self.dry_run(job, v.row_count.unwrap_or_default(), &report)
+                        .await?
+                }
             },
         };
         let write: Arc<dyn CompletionWrite> = Arc::new(Settle {

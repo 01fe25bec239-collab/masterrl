@@ -3,9 +3,9 @@
 //! model was trained on).
 
 use super::policy::{Gate, Policy};
-use crate::db::Db;
+use crate::db::{Db, Tx};
 use crate::modules::evals::{api as evals_api, ids, spec, store as evals, EvalsConfig, EvalsError};
-use mrl_domain::ids::{EvaluationId, ModelVersionId, RewardVersionId, RunId};
+use mrl_domain::ids::{EvaluationId, RewardVersionId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -52,71 +52,56 @@ pub struct Outcome {
     pub suites: Vec<Uuid>,
     /// Benchmark versions whose results were used.
     pub benchmarks: Vec<Uuid>,
+    evidence: std::collections::BTreeMap<Uuid, Option<Uuid>>,
 }
 
-/// Reward definitions (`reward_id`) of the runs that trained `mv`: the run of its source
-/// checkpoint, and of an adapter's source when it was merged (a few hops at most).
-pub async fn training_rewards(db: &Db, mv: Uuid) -> Result<BTreeSet<Uuid>, sqlx::Error> {
-    let mut runs = Vec::new();
-    let mut next = Some(mv);
-    for _ in 0..5 {
-        let Some(id) = next.take() else { break };
-        let row: Option<(String, Value)> =
-            sqlx::query_as("SELECT source_kind, source_ref FROM model_versions WHERE id = $1")
-                .bind(id)
-                .fetch_optional(db.pool())
-                .await?;
-        let Some((kind, source)) = row else { break };
-        match kind.as_str() {
-            "checkpoint" => {
-                if let Some(run) = source["run_id"]
-                    .as_str()
-                    .and_then(|r| r.parse::<RunId>().ok())
-                {
-                    runs.push(run.as_uuid());
-                }
-            }
-            "merge" => {
-                next = source["adapter"]
-                    .as_str()
-                    .and_then(|a| a.parse::<ModelVersionId>().ok())
-                    .map(|a| a.as_uuid());
-            }
-            _ => {}
-        }
-    }
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT v.reward_id FROM runs r JOIN reward_versions v ON v.id = r.reward_version_id
-          WHERE r.id = ANY($1)",
+/// Digests of the reward versions used anywhere in the model's training lineage.
+async fn training_rewards(db: &Db, org: Uuid, mv: Uuid) -> Result<BTreeSet<String>, sqlx::Error> {
+    let runs = evals::training_runs(db, org, mv, None).await?;
+    let hashes: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT v.content_sha256 FROM runs r JOIN reward_versions v ON v.id = r.reward_version_id
+          WHERE r.org_id = $1 AND r.id = ANY($2)",
     )
+    .bind(org)
     .bind(&runs)
     .fetch_all(db.pool())
     .await?;
-    Ok(ids.into_iter().collect())
+    Ok(hashes.into_iter().collect())
 }
 
-async fn latest(
-    db: &Db,
+async fn latest<'a>(
+    conn: impl sqlx::PgExecutor<'a>,
     (org, project): (Uuid, Uuid),
     mv: Uuid,
-    suite: Uuid,
-) -> Result<Option<evals::EvaluationRow>, sqlx::Error> {
-    let id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT e.id FROM evaluations e JOIN eval_suite_versions v ON v.id = e.suite_version_id
+    version: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT e.id FROM evaluations e
           WHERE e.org_id = $1 AND e.project_id = $2 AND e.model_version_id = $3
-            AND e.subject_kind = 'model_version' AND v.suite_id = $4 AND e.state = 'READY'
+            AND e.subject_kind = 'model_version' AND e.suite_version_id = $4 AND e.state = 'READY'
           ORDER BY e.created_at DESC, e.id DESC LIMIT 1",
     )
     .bind(org)
     .bind(project)
     .bind(mv)
-    .bind(suite)
-    .fetch_optional(db.pool())
-    .await?;
-    match id {
-        Some(id) => evals::evaluation(db, id).await,
-        None => Ok(None),
+    .bind(version)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Confirm the evaluated results still match while holding the model version's row lock.
+pub(super) async fn unchanged(
+    tx: &mut Tx,
+    owner: (Uuid, Uuid),
+    mv: Uuid,
+    outcome: &Outcome,
+) -> Result<bool, sqlx::Error> {
+    for (&version, &id) in &outcome.evidence {
+        if latest(&mut **tx, owner, mv, version).await? != id {
+            return Ok(false);
+        }
     }
+    Ok(true)
 }
 
 fn result(g: &Gate, metric: &str, reason: impl Into<String>) -> GateResult {
@@ -135,11 +120,11 @@ fn result(g: &Gate, metric: &str, reason: impl Into<String>) -> GateResult {
     }
 }
 
-/// Whether metric `m` scores with one of the `trained` reward definitions.
+/// Whether metric `m` scores with one of the training reward digests.
 async fn dependent(
     db: &Db,
     m: &spec::Metric,
-    trained: &BTreeSet<Uuid>,
+    trained: &BTreeSet<String>,
 ) -> Result<bool, sqlx::Error> {
     if m.name != "reward" || trained.is_empty() {
         return Ok(false);
@@ -152,8 +137,8 @@ async fn dependent(
     else {
         return Ok(false);
     };
-    let reward: Option<Uuid> =
-        sqlx::query_scalar("SELECT reward_id FROM reward_versions WHERE id = $1")
+    let reward: Option<String> =
+        sqlx::query_scalar("SELECT content_sha256 FROM reward_versions WHERE id = $1")
             .bind(rwdv.as_uuid())
             .fetch_optional(db.pool())
             .await?;
@@ -166,14 +151,37 @@ async fn one(
     owner: (Uuid, Uuid),
     mv: Uuid,
     g: &Gate,
-    trained: &BTreeSet<Uuid>,
+    trained: &BTreeSet<String>,
     out: &mut Outcome,
 ) -> Result<GateResult, EvalsError> {
     let asked = g.metric.clone().unwrap_or_default();
     let Some(suite) = ids::parse(ids::SUITE, &g.suite_id) else {
         return Ok(result(g, &asked, "The gate names no suite."));
     };
-    let Some(e) = latest(db, owner, mv, suite).await? else {
+    let Some(pinned_version) = g
+        .suite_version_id
+        .as_deref()
+        .and_then(|id| ids::parse(ids::SUITE_VERSION, id))
+    else {
+        return Ok(result(
+            g,
+            &asked,
+            "Save the policy again to select a suite version.",
+        ));
+    };
+    let selected = match out.evidence.get(&pinned_version) {
+        Some(&id) => id,
+        None => {
+            let id = latest(db.pool(), owner, mv, pinned_version).await?;
+            out.evidence.insert(pinned_version, id);
+            id
+        }
+    };
+    let evaluation = match selected {
+        Some(id) => evals::evaluation(db, id).await?,
+        None => None,
+    };
+    let Some(e) = evaluation else {
         return Ok(result(
             g,
             &asked,
@@ -193,11 +201,14 @@ async fn one(
             out.benchmarks.push(b);
         }
     }
-    let Some(task) = version
-        .as_ref()
-        .and_then(|v| v.spec())
-        .and_then(|s| s.tasks.into_iter().find(|t| t.id == g.task))
-    else {
+    let Some(suite_spec) = version.as_ref().and_then(|v| v.spec()) else {
+        return Ok(result(
+            g,
+            &asked,
+            "The evaluated suite version could not be read.",
+        ));
+    };
+    let Some(task) = suite_spec.tasks.iter().find(|t| t.id == g.task) else {
         return Ok(result(
             g,
             &asked,
@@ -241,13 +252,25 @@ async fn one(
         }
     }
     if let Some(rule) = &g.vs_baseline {
-        match e.baseline_evaluation_id {
-            None => why.push("the evaluation ran without a baseline to compare with".into()),
+        match rule
+            .baseline_evaluation_id
+            .as_deref()
+            .and_then(|id| id.parse::<EvaluationId>().ok())
+            .map(|id| id.as_uuid())
+        {
+            None => why.push("the policy needs a pinned baseline evaluation".into()),
             Some(b) => {
                 r.baseline_evaluation_id = Some(EvaluationId::from_uuid(b).to_string());
                 let base = evals::evaluation(db, b).await?;
                 let rows = match &base {
-                    Some(base) => evals_api::paired_rows(db, config, &e, base).await.ok(),
+                    Some(base) if (base.org_id, base.project_id) == owner && base.id != e.id => {
+                        if base.state == "READY" && base.suite_version_id == e.suite_version_id {
+                            Some(evals_api::paired_rows(db, config, &e, base).await?)
+                        } else {
+                            None
+                        }
+                    }
+                    Some(_) => None,
                     None => None,
                 };
                 match rows.and_then(|rows| {
@@ -255,6 +278,12 @@ async fn one(
                         .find(|x| x.task == g.task && x.metric == name)
                 }) {
                     None => why.push("its baseline has no comparable results".into()),
+                    Some(c) if c.n_paired < suite_spec.min_paired as usize => {
+                        why.push(format!(
+                            "the comparison needs {} paired items and has {}",
+                            suite_spec.min_paired, c.n_paired
+                        ));
+                    }
                     Some(c) => {
                         r.delta = Some([c.delta, c.delta_ci_lo, c.delta_ci_hi]);
                         let ok = if higher {
@@ -292,7 +321,7 @@ pub async fn evaluate(
     mv: Uuid,
     policy: &Policy,
 ) -> Result<Outcome, EvalsError> {
-    let trained = training_rewards(db, mv).await?;
+    let trained = training_rewards(db, owner.0, mv).await?;
     let mut out = Outcome::default();
     for g in &policy.gates {
         let r = one(db, config, owner, mv, g, &trained, &mut out).await?;

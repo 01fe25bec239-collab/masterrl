@@ -23,6 +23,7 @@ attempt continues from the last one. The final checkpoint holds `samples.jsonl` 
 # pyright: reportMissingImports=false
 # (the root type check runs without this adapter's environment)
 
+import hashlib
 import importlib
 import json
 import math
@@ -80,6 +81,7 @@ class TaskPlan:
     # Write answers even when no built-in metric needs them: a scoring script or a reward
     # version scores them afterwards, in its own sandbox (the server's EVAL_SCORE step).
     generate: bool = False
+    num_predictions: int = 1
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,7 @@ def _plan(cfg: ResolvedConfig) -> Plan:
                 metrics=mets,
                 limit=int(t.get("max_samples") or limits.get("max_samples") or 500),
                 generate=bool(t.get("generate", False)),
+                num_predictions=int(t.get("num_predictions", 1)),
             )
         )
     if not tasks:
@@ -261,6 +264,8 @@ class LmEvalEngine(BaseEngine):
             if self._device == "cuda" and torch.cuda.is_bf16_supported()
             else torch.float32
         )
+        if plan.subject == "model":
+            subject = ctx.staged_paths.get("model_adapter", subject)
         adapter = (subject / "adapter_config.json").is_file()
         weights = base if adapter else subject
         if weights is None:
@@ -298,6 +303,9 @@ class LmEvalEngine(BaseEngine):
                 if self.cancel_requested.is_set():
                     return
                 batch = todo[start : start + plan.batch_size]
+                if plan.temperature > 0 and task.provider == "custom":
+                    key = f"{plan.seed}\n{task.id}\n{batch[0].position}".encode()
+                    torch.manual_seed(int.from_bytes(hashlib.sha256(key).digest()[:8], "big"))
                 self._done.extend(self._score(task, batch, plan))
                 since += len(batch)
                 yield Progress(step=len(self._done), total_steps=total, phase="eval")
@@ -351,13 +359,14 @@ class LmEvalEngine(BaseEngine):
         names = [n for n, _ in task.metrics]
         needs_answer = task.generate or any(n in builtin.METRICS for n in names)
         answers = self._generate(prompts, plan) if needs_answer else [""] * len(batch)
+        extra = [self._generate(prompts, plan) for _ in range(task.num_predictions - 1)]
         losses = (
             self._losses(prompts, [it.reference or "" for it in batch])
             if any(n in builtin.MODEL_METRICS for n in names)
             else [0.0] * len(batch)
         )
         out: list[Scored] = []
-        for it, answer, loss in zip(batch, answers, losses, strict=True):
+        for index, (it, answer, loss) in enumerate(zip(batch, answers, losses, strict=True)):
             reference = it.reference
             if reference is None and names:
                 raise _bad(
@@ -382,6 +391,8 @@ class LmEvalEngine(BaseEngine):
                     it.reference,
                     answer if needs_answer else (it.reference or ""),
                     scores,
+                    it.meta,
+                    (answer, *(predictions[index] for predictions in extra)),
                 )
             )
         return out
@@ -538,7 +549,14 @@ class LmEvalEngine(BaseEngine):
             scores = {n: float(s[n]) for n in names}
             result.append(
                 Scored(
-                    task.id, it.sample_id, it.position, it.text, it.reference, prediction, scores
+                    task.id,
+                    it.sample_id,
+                    it.position,
+                    it.text,
+                    it.reference,
+                    prediction,
+                    scores,
+                    it.meta,
                 )
             )
         return result

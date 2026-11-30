@@ -4,9 +4,25 @@ import { AsyncView, Button, PlainError } from '@mrl/ui';
 import { useSuites } from '../evals/api';
 import { usePolicy, useSavePolicy, type PolicySpec } from './api';
 
-type GateDraft = { suite_id: string; task: string; metric: string; min: string; noDrop: boolean };
+type GateDraft = {
+  suite_id: string;
+  task: string;
+  metric: string;
+  min: string;
+  maxDrop: string;
+  version: string;
+  baseline: string;
+};
 
-const blank: GateDraft = { suite_id: '', task: '', metric: '', min: '', noDrop: false };
+const blank: GateDraft = {
+  suite_id: '',
+  task: '',
+  metric: '',
+  min: '',
+  maxDrop: '',
+  version: '',
+  baseline: '',
+};
 
 function toDraft(p: PolicySpec | null | undefined): { gates: GateDraft[]; approvals: string } {
   if (!p) return { gates: [{ ...blank }], approvals: '1' };
@@ -17,7 +33,9 @@ function toDraft(p: PolicySpec | null | undefined): { gates: GateDraft[]; approv
       task: g.task,
       metric: g.metric ?? '',
       min: g.min_value === null || g.min_value === undefined ? '' : String(g.min_value),
-      noDrop: Boolean(g.vs_baseline),
+      version: g.suite_version_id ?? '',
+      baseline: g.vs_baseline?.baseline_evaluation_id ?? '',
+      maxDrop: g.vs_baseline ? String(g.vs_baseline.max_drop ?? 0) : '',
     })),
   };
 }
@@ -39,10 +57,15 @@ function Editor({ prj, initial }: { prj: string; initial: PolicySpec | null | un
     approvals: Number(approvals),
     gates: gates.map((g) => ({
       suite_id: g.suite_id,
+      ...(g.version ? { suite_version_id: g.version } : {}),
       task: g.task.trim(),
       ...(g.metric.trim() ? { metric: g.metric.trim() } : {}),
       ...(g.min.trim() ? { min_value: Number(g.min) } : {}),
-      ...(g.noDrop ? { vs_baseline: { max_drop: 0 } } : {}),
+      ...(g.maxDrop.trim()
+        ? {
+            vs_baseline: { max_drop: Number(g.maxDrop), baseline_evaluation_id: g.baseline.trim() },
+          }
+        : {}),
     })),
   });
   return (
@@ -75,7 +98,7 @@ function Editor({ prj, initial }: { prj: string; initial: PolicySpec | null | un
                 value={g.suite_id}
                 aria-invalid={fields[`${at}/suite_id`] ? true : undefined}
                 onChange={(e) => {
-                  set(i, { suite_id: e.target.value });
+                  set(i, { suite_id: e.target.value, version: '', baseline: '' });
                 }}
               >
                 <option value="">Pick a suite</option>
@@ -107,15 +130,47 @@ function Editor({ prj, initial }: { prj: string; initial: PolicySpec | null | un
                 />
               </div>
             ))}
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={g.noDrop}
+            <label className="flex flex-col gap-1">
+              Suite version
+              <select
+                value={g.version}
                 onChange={(e) => {
-                  set(i, { noDrop: e.target.checked });
+                  set(i, { version: e.target.value, baseline: '' });
+                }}
+              >
+                <option value="">Latest version at save</option>
+                {options
+                  .find((s) => s.id === g.suite_id)
+                  ?.versions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      Version {v.seq}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {g.maxDrop.trim() && (
+              <label className="flex flex-col gap-1">
+                Baseline evaluation ID
+                <input
+                  required
+                  value={g.baseline}
+                  onChange={(e) => {
+                    set(i, { baseline: e.target.value });
+                  }}
+                />
+              </label>
+            )}
+            <label className="flex flex-col gap-1">
+              Maximum drop from baseline (optional)
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={g.maxDrop}
+                onChange={(e) => {
+                  set(i, { maxDrop: e.target.value });
                 }}
               />
-              No significant drop from its baseline
             </label>
             {gates.length > 1 && (
               <Button

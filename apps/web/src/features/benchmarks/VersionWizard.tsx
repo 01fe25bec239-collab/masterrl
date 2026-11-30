@@ -21,7 +21,15 @@ const kindWords: Record<Kind, string> = {
   folder: 'A folder with benchmark.yaml',
 };
 
-const BUILT_IN = ['exact_match', 'contains', 'normalized_match', 'token_f1', 'rouge_l', 'bleu'];
+const BUILT_IN = [
+  'exact_match',
+  'contains',
+  'normalized_match',
+  'token_f1',
+  'rouge_l',
+  'bleu',
+  'pass_at_k',
+];
 
 function cell(v: unknown): string {
   if (v === null || v === undefined) return '';
@@ -89,6 +97,7 @@ export function VersionWizard({
   const [input, setInput] = useState('');
   const [reference, setReference] = useState('');
   const [choices, setChoices] = useState('');
+  const [meta, setMeta] = useState('');
   const [metrics, setMetrics] = useState<string[]>(['exact_match']);
   const [script, setScript] = useState('');
   const [reward, setReward] = useState('');
@@ -102,6 +111,7 @@ export function VersionWizard({
     input: useId(),
     reference: useId(),
     choices: useId(),
+    meta: useId(),
     script: useId(),
     reward: useId(),
   };
@@ -148,9 +158,14 @@ export function VersionWizard({
       ? {
           input: input.trim(),
           ...(reference.trim() ? { reference: reference.trim() } : {}),
-          // A column name or template is accepted as well as a list (the schema says object).
-          ...(choices.trim()
-            ? { choices: choices.trim() as unknown as Record<string, never> }
+          ...(choices.trim() ? { choices: choices.trim() } : {}),
+          ...(meta.trim()
+            ? {
+                meta: meta
+                  .split(',')
+                  .map((name) => name.trim())
+                  .filter(Boolean),
+              }
             : {}),
         }
       : null;
@@ -220,6 +235,7 @@ export function VersionWizard({
                         checked={kind === k}
                         onChange={() => {
                           setKind(k);
+                          setMetrics(k === 'folder' || k === 'lmeval_yaml' ? [] : ['exact_match']);
                         }}
                       />
                       {kindWords[k]}
@@ -327,6 +343,13 @@ export function VersionWizard({
                   placeholder="options"
                 />
               )}
+              <Field
+                id={ids.meta}
+                label="Metadata columns (optional)"
+                value={meta}
+                onChange={setMeta}
+                placeholder="level, topic"
+              />
               <div>
                 <Button
                   disabled={start.isPending}

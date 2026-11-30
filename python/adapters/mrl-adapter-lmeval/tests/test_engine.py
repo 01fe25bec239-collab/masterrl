@@ -99,7 +99,11 @@ def test_a_stopped_evaluation_continues_from_its_last_progress(
     tmp_path: Path, staged: dict[str, Path]
 ) -> None:
     limits = {"max_samples": 500, "batch_size": 4, "checkpoint_every": 4}
-    engine = {"evaluation_id": EVR, "subject": "model", "suite": suite([CUSTOM], limits=limits)}
+    engine = {
+        "evaluation_id": EVR,
+        "subject": "model",
+        "suite": suite([CUSTOM], limits=limits, generation={"temperature": 1, "seed": 11}),
+    }
     whole = attempt(tmp_path, engine, staged)
     reference = samples(_final(whole))
     progress = sorted(whole.committed(), key=lambda c: c[1])
@@ -126,14 +130,22 @@ def test_a_lora_checkpoint_is_scored_on_its_base_model(
     lora = peft.get_peft_model(
         model, peft.LoraConfig(r=4, lora_alpha=8, target_modules=["q_proj", "v_proj"])
     )
+    torch = pytest.importorskip("torch")
+    with torch.no_grad():
+        for name, param in lora.named_parameters():
+            if "lora_B" in name:
+                param.normal_(0, 0.3, generator=torch.Generator().manual_seed(17))
     lora.save_pretrained(str(adapter))
     engine = {"evaluation_id": EVR, "subject": "subject", "suite": suite([CUSTOM])}
     with_adapter = samples(_final(attempt(tmp_path, engine, {**staged, "subject": adapter})))
     base = samples(_final(attempt(tmp_path, {**engine, "subject": "model"}, staged)))
-    # A fresh LoRA adapter starts as a no-op, so the scores equal the base model's.
-    assert [s["scores"]["loss"] for s in with_adapter] == pytest.approx(
-        [s["scores"]["loss"] for s in base], rel=1e-5
+    via_version = samples(
+        _final(
+            attempt(tmp_path, {**engine, "subject": "model"}, {**staged, "model_adapter": adapter})
+        )
     )
+    assert with_adapter == via_version
+    assert with_adapter != base
     full = tmp_path / "full"
     shutil.copytree(TINY, full)
     engine_full = {**engine, "subject": "subject"}

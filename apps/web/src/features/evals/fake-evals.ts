@@ -80,6 +80,7 @@ export function fakeEvals(initial: Partial<FakeEvalsState> = {}) {
         name: 'domain-qa',
         description: '',
         sealed: false,
+        archived: false,
         reuse_count: 2,
         contamination: [],
         created_by: 'usr_sam',

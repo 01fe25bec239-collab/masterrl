@@ -1,9 +1,10 @@
 import { Link } from '@tanstack/react-router';
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { describeError, ProblemError } from '@mrl/api-client';
 import { AsyncView, Button, PageHeader, PlainError } from '@mrl/ui';
 import { usePrefs } from '../../app/prefs';
 import type { Schemas } from '../../app/session';
+import { useBenchmarkVersion } from '../benchmarks/api';
 import { BenchmarksPanel } from '../benchmarks/BenchmarksPanel';
 import { PolicyPanel } from '../promotion/PolicyPanel';
 import {
@@ -26,6 +27,9 @@ function NewSuite({ prj }: { prj: string }) {
   const [name, setName] = useState('');
   const [data, setData] = useState('');
   const [metric, setMetric] = useState<string>('exact_match');
+  const isBenchmark = data.trim().startsWith('bmv_');
+  const benchmark = useBenchmarkVersion(isBenchmark ? data.trim() : undefined);
+  const readyBenchmark = benchmark.data?.state === 'READY' ? benchmark.data.resolved : null;
   const [spec, setSpec] = useState('');
   const ids = { name: useId(), data: useId(), metric: useId(), spec: useId() };
   const fields = create.error instanceof ProblemError ? create.error.fieldErrors() : {};
@@ -41,18 +45,21 @@ function NewSuite({ prj }: { prj: string }) {
       create.mutate({ name: name.trim(), spec: parsed as Schemas['EvalSuiteSpec'] });
       return;
     }
-    const isBenchmark = data.trim().startsWith('bmv_');
+    if (isBenchmark && !readyBenchmark) return;
+    const choice = readyBenchmark?.output === 'multiple_choice';
     create.mutate({
       name: name.trim(),
       spec: {
         tasks: [
           {
             id: 'main',
-            provider: 'custom',
+            provider: choice ? 'lmeval' : 'custom',
+            ...(choice ? { output: 'multiple_choice' } : {}),
             ...(isBenchmark
               ? { benchmark_version_id: data.trim() }
               : { dataset_version_id: data.trim() }),
-            metrics: [{ name: metric }],
+            metrics: readyBenchmark?.scoring.metrics ?? [{ name: metric }],
+            primary_metric: readyBenchmark?.scoring.primary_metric,
           },
         ],
       },
@@ -88,25 +95,33 @@ function NewSuite({ prj }: { prj: string }) {
           fields['/spec/tasks/0/dataset_version_id'] ?? fields['/spec/tasks/0/benchmark_version_id']
         }
       />
-      <div className="flex flex-col gap-1">
-        <label htmlFor={ids.metric} className="font-medium">
-          How answers are scored
-        </label>
-        <select
-          id={ids.metric}
-          className="w-56 rounded-md border border-border bg-bg px-3 py-2"
-          value={metric}
-          onChange={(e) => {
-            setMetric(e.target.value);
-          }}
-        >
-          {METRICS.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
-      </div>
+      {isBenchmark ? (
+        <p role="status">
+          {readyBenchmark
+            ? `Uses the saved metrics: ${readyBenchmark.scoring.metrics.map((m) => m.name).join(', ')}.`
+            : 'Choose a ready benchmark version.'}
+        </p>
+      ) : (
+        <div className="flex flex-col gap-1">
+          <label htmlFor={ids.metric} className="font-medium">
+            How answers are scored
+          </label>
+          <select
+            id={ids.metric}
+            className="w-56 rounded-md border border-border bg-bg px-3 py-2"
+            value={metric}
+            onChange={(e) => {
+              setMetric(e.target.value);
+            }}
+          >
+            {METRICS.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       {mode === 'advanced' && (
         <div className="flex flex-col gap-1">
           <label htmlFor={ids.spec} className="font-medium">
@@ -164,7 +179,10 @@ function isJson(s: string): boolean {
 function StartEvaluation({ prj, suite }: { prj: string; suite: Suite }) {
   const start = useStartEvaluation(prj);
   const [model, setModel] = useState('');
-  const [key] = useState(() => crypto.randomUUID());
+  const [baseline, setBaseline] = useState('');
+  const [useGpu, setUseGpu] = useState(false);
+  const baselineId = useId();
+  const submitted = useRef<{ fingerprint: string; key: string } | undefined>(undefined);
   const id = useId();
   const version = suite.versions[0];
   const error = start.isError ? describeError(start.error) : null;
@@ -177,12 +195,26 @@ function StartEvaluation({ prj, suite }: { prj: string; suite: Suite }) {
       onSubmit={(e) => {
         e.preventDefault();
         const subject = model.trim();
-        start.mutate({
-          key,
-          body: subject.startsWith('ckpt_')
-            ? { suite_version_id: version.id, checkpoint_id: subject }
-            : { suite_version_id: version.id, model_version_id: subject },
-        });
+        const body = {
+          suite_version_id: version.id,
+          baseline_evaluation_id: baseline.trim() || null,
+          use_gpu: useGpu,
+          ...(subject.startsWith('ckpt_')
+            ? { checkpoint_id: subject }
+            : { model_version_id: subject }),
+        };
+        const fingerprint = JSON.stringify(body);
+        if (submitted.current?.fingerprint !== fingerprint) {
+          submitted.current = { fingerprint, key: crypto.randomUUID() };
+        }
+        start.mutate(
+          { key: submitted.current.key, body },
+          {
+            onSuccess: () => {
+              submitted.current = undefined;
+            },
+          },
+        );
       }}
     >
       <Field
@@ -192,6 +224,23 @@ function StartEvaluation({ prj, suite }: { prj: string; suite: Suite }) {
         onChange={setModel}
         placeholder="mv_… or ckpt_…"
       />
+      <Field
+        id={baselineId}
+        label="Baseline evaluation (optional)"
+        value={baseline}
+        onChange={setBaseline}
+        placeholder="evr_…"
+      />
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={useGpu}
+          onChange={(e) => {
+            setUseGpu(e.target.checked);
+          }}
+        />
+        Use a GPU
+      </label>
       <Button type="submit" disabled={model.trim() === '' || start.isPending}>
         {start.isPending ? 'Starting…' : 'Evaluate'}
       </Button>

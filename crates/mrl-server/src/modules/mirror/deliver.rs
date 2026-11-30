@@ -48,6 +48,7 @@ pub fn payload(
                    "ci_lo": r.ci_lo, "ci_hi": r.ci_hi, "n": r.n, "primary": r.is_primary})
         })
         .collect();
+    let finished = e.finished_at.unwrap_or(e.created_at);
     json!({
         "evaluation_id": EvaluationId::from_uuid(e.id).to_string(),
         "suite": suite,
@@ -57,6 +58,7 @@ pub fn payload(
         "model_version_id": ModelVersionId::from_uuid(e.model_version_id).to_string(),
         "checkpoint_id": e.checkpoint_id.map(|c| CheckpointId::from_uuid(c).to_string()),
         "metrics": metrics,
+        "finished_ms": finished.unix_timestamp() * 1000 + i64::from(finished.millisecond()),
     })
 }
 
@@ -314,7 +316,9 @@ async fn mlflow(
                 .to_owned()
         }
     };
-    let ts = now_ms();
+    let ts = doc["finished_ms"]
+        .as_i64()
+        .ok_or_else(|| DeliverError::Remote("The evaluation has no valid finish time.".into()))?;
     let mut metrics = Vec::new();
     for m in doc["metrics"].as_array().into_iter().flatten() {
         let key = m["key"].as_str().unwrap_or_default();
@@ -418,8 +422,11 @@ async fn wandb(
             err.chars().take(300).collect::<String>()
         )));
     }
-    Ok(got["data"]["upsertBucket"]["bucket"]["name"]
-        .as_str()
-        .unwrap_or(&name)
-        .to_owned())
+    let confirmed = got["data"]["upsertBucket"]["bucket"]["name"].as_str();
+    if confirmed != Some(name.as_str()) {
+        return Err(DeliverError::Remote(
+            "Weights & Biases did not confirm the run.".into(),
+        ));
+    }
+    Ok(name)
 }

@@ -964,6 +964,16 @@ async fn every_route_answers_by_role_in_team_mode() {
     let p32_suite = p32_suite.json();
     let p32_evs = p32_suite["id"].as_str().unwrap().to_owned();
     let p32_evsv = p32_suite["versions"][0]["id"].as_str().unwrap().to_owned();
+    let p32_archive = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{prj}/eval-suites"),
+            &Auth::Bearer(seed_jwt.clone()),
+            Some(json!({"name": "rbac-archive", "spec": p32_spec})),
+        )
+        .await;
+    assert_eq!(p32_archive.status, 201, "{}", p32_archive.text());
+    let p32_archive = p32_archive.json()["id"].as_str().unwrap().to_owned();
     let p32_start = json!({"suite_version_id": p32_evsv, "model_version_id": p26_mv.to_string(),
         "use_gpu": false});
     let p32_eval = core
@@ -1740,6 +1750,24 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         row(
+            Method::PATCH,
+            format!("/api/v1/eval-suites/{p32_evs}"),
+            Action::EvaluationsRun,
+            Some(json!({"description": "Updated"})),
+        ),
+        row(
+            Method::DELETE,
+            format!("/api/v1/eval-suites/{p32_archive}"),
+            Action::EvaluationsRun,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/evaluations/{p32_evr}/results"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
             Method::POST,
             format!("/api/v1/eval-suites/{p32_evs}/versions"),
             Action::EvaluationsRun,
@@ -1966,6 +1994,8 @@ async fn every_route_answers_by_role_in_team_mode() {
             (_, p) if p.starts_with("/api/v1/sync/") => &[409],
             // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
             // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
+            ("PATCH", p) if p.starts_with("/api/v1/eval-suites/") => &[200],
+            ("DELETE", p) if p.starts_with("/api/v1/eval-suites/") => &[204],
             ("POST", p) if p.ends_with("/eval-suites") => &[201, 409],
             ("POST", p) if p.starts_with("/api/v1/eval-suites/") => &[200, 201],
             ("POST", p) if p.ends_with("/evaluations") => &[201],

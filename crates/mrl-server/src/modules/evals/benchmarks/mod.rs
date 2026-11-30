@@ -113,7 +113,7 @@ pub struct Mapping {
     pub reference: Option<String>,
     /// Multiple-choice options: a list column, a template, or a list of texts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
+    #[schema(schema_with = benchmark_choices)]
     pub choices: Option<Value>,
     /// A unique item id (default: the row's position).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +121,16 @@ pub struct Mapping {
     /// Columns kept as item metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meta: Vec<String>,
+}
+
+fn benchmark_choices() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, OneOfBuilder, Type};
+    let text = || ObjectBuilder::new().schema_type(Type::String);
+    OneOfBuilder::new()
+        .item(text())
+        .item(ArrayBuilder::new().items(text()))
+        .item(ObjectBuilder::new().schema_type(Type::Null))
+        .into()
 }
 
 /// How answers are asked for.

@@ -236,7 +236,7 @@ pub fn metric(name: &str) -> Option<&'static MetricInfo> {
 }
 
 /// Metrics scored after the run by code in the reward sandbox (an EVAL_SCORE step).
-pub const SANDBOXED: &[&str] = &["script", "reward"];
+pub const SANDBOXED: &[&str] = &["script", "reward", "pass_at_k"];
 
 /// The metric name AI-judge rubrics will use (refused until P39).
 pub const JUDGE: &str = "judge";
@@ -271,7 +271,7 @@ fn is_slug(s: &str, max: usize) -> bool {
 
 /// True for a suite or task name: lowercase letters, digits, `.`, `_`, `-`.
 pub fn valid_name(s: &str, max: usize) -> bool {
-    is_slug(s, max)
+    is_slug(s, max) && s.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
 }
 
 fn bad(path: String, message: impl Into<String>, hint: impl Into<String>) -> FieldError {
@@ -287,6 +287,7 @@ fn check_params(m: &Metric, at: &str, out: &mut Vec<FieldError>) {
         "regex" => &["pattern", "ignore_case"],
         "numeric_tolerance" => &["abs", "rel"],
         "script" => &["higher_is_better"],
+        "pass_at_k" => &["k"],
         "reward" => &["reward_version_id"],
         _ => &[],
     };
@@ -336,6 +337,17 @@ fn check_params(m: &Metric, at: &str, out: &mut Vec<FieldError>) {
                 }
             }
         }
+    }
+    if m.name == "pass_at_k"
+        && m.params
+            .get("k")
+            .is_some_and(|k| !k.as_u64().is_some_and(|n| (1..=10).contains(&n)))
+    {
+        out.push(bad(
+            format!("{at}/params/k"),
+            "Use an integer from 1 to 10.",
+            "Like 5.",
+        ));
     }
     if m.name == "reward"
         && m.params
@@ -670,6 +682,13 @@ impl SuiteSpec {
                 let kept: Vec<&Metric> = spec.metrics.iter().filter(|m| !is_sandboxed(m)).collect();
                 task["metrics"] = serde_json::to_value(&kept).unwrap_or(Value::Null);
                 task["generate"] = Value::Bool(kept.len() < spec.metrics.len());
+                if let Some(pass) = spec.metrics.iter().find(|m| m.name == "pass_at_k") {
+                    task["num_predictions"] = serde_json::json!(pass
+                        .params
+                        .get("k")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1));
+                }
                 let primary = spec.primary();
                 let engine_primary = if kept.iter().any(|m| m.name == primary) {
                     primary

@@ -13,6 +13,8 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from typing import Any
 
+import re2  # pyright: ignore[reportMissingTypeStubs]
+
 Params = Mapping[str, Any]
 Scorer = Callable[[str, str, Params], float]
 
@@ -58,10 +60,13 @@ def contains(answer: str, reference: str, params: Params) -> float:
 
 
 def regex(answer: str, reference: str, params: Params) -> float:
-    flags = re.IGNORECASE if params.get("ignore_case", False) else 0
-    # Answers are at most max_new_tokens long, and the server only accepts patterns without
-    # look-around or back-references, which keeps matching quick.
-    return float(re.search(str(params.get("pattern", "")), answer, flags) is not None)
+    options = re2.Options()
+    options.case_sensitive = not params.get("ignore_case", False)
+    options.log_errors = False
+    try:
+        return float(re2.search(str(params.get("pattern", "")), answer, options) is not None)
+    except re2.error as exc:
+        raise ValueError("The regex pattern is not supported.") from exc
 
 
 def _number(text: str) -> float | None:

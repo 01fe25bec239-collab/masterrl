@@ -425,6 +425,44 @@ async fn p32_suites_are_versioned_immutable_and_checked() {
         )
         .await;
     assert_eq!((s, list["items"].as_array().unwrap().len()), (200, 1));
+
+    let path = format!("/api/v1/eval-suites/{evs}");
+    let (s, renamed) = env
+        .call(
+            Method::PATCH,
+            &path,
+            &env.owner,
+            Some(json!({"name": "domain-qa-new"})),
+        )
+        .await;
+    assert_eq!((s, renamed["name"].as_str()), (200, Some("domain-qa-new")));
+    for _ in 0..2 {
+        assert_eq!(
+            env.call(Method::DELETE, &path, &env.owner, None).await.0,
+            204
+        );
+    }
+    let (s, archived) = env.call(Method::GET, &path, &env.owner, None).await;
+    assert_eq!((s, archived["archived"].as_bool()), (200, Some(true)));
+    assert_eq!(archived["versions"].as_array().unwrap().len(), 2);
+    let (s, _) = env
+        .call(
+            Method::POST,
+            &format!("{path}/versions"),
+            &env.owner,
+            Some(json!({"spec": spec(env.data)})),
+        )
+        .await;
+    assert_eq!(s, 409, "archived suites cannot gain versions");
+    let (s, list) = env
+        .call(
+            Method::GET,
+            &format!("/api/v1/projects/{}/eval-suites", env.prj),
+            &env.owner,
+            None,
+        )
+        .await;
+    assert_eq!((s, list["items"].as_array().unwrap().len()), (200, 0));
 }
 
 #[tokio::test]
@@ -914,8 +952,8 @@ fn import_outputs(contaminated: Option<u64>) -> Vec<(&'static str, Vec<u8>)> {
 
 fn scored_all() -> Value {
     json!({"format": "mrl-eval-scores/1", "passed": true,
-           "metrics": [{"task": "benchmark", "metric": "script", "scored": 5},
-                       {"task": "benchmark", "metric": "exact_match", "scored": 5}]})
+           "metrics": [{"task": "benchmark", "metric": "script", "scored": 3, "failed": 0},
+                       {"task": "benchmark", "metric": "exact_match", "scored": 3, "failed": 0}]})
 }
 
 async fn deliver(
@@ -1096,7 +1134,7 @@ async fn p32_benchmark_versions_are_imported_checked_and_flagged() {
         )
         .await;
     assert_eq!((s, got["state"].as_str()), (200, Some("READY")), "{got}");
-    assert_eq!(got["dry_run"]["metrics"][0]["scored"], 5);
+    assert_eq!(got["dry_run"]["metrics"][0]["scored"], 3);
     let id = mrl_server::modules::evals::ids::parse("bmv", &bmv).unwrap();
     for sql in [
         "UPDATE benchmark_versions SET state = 'INVALID' WHERE id = $1",

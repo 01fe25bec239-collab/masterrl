@@ -21,6 +21,8 @@ pub struct SuiteRow {
     pub description: String,
     /// Aggregates only.
     pub sealed: bool,
+    /// Unavailable for new versions and evaluations.
+    pub archived: bool,
     /// Promotion decisions that used it.
     pub reuse_count: i64,
     /// Creator.
@@ -170,7 +172,7 @@ pub async fn suites(
 ) -> Result<Vec<SuiteRow>, sqlx::Error> {
     sqlx::query_as(
         "SELECT * FROM eval_suites WHERE org_id = $1 AND project_id = $2
-           AND ($3::text IS NULL OR name > $3) ORDER BY name LIMIT $4",
+           AND NOT archived AND ($3::text IS NULL OR name > $3) ORDER BY name LIMIT $4",
     )
     .bind(org)
     .bind(project)
@@ -240,6 +242,76 @@ pub async fn add_version(
     .fetch_one(&mut **tx)
     .await?;
     Ok((row, true))
+}
+
+/// Training runs that contributed to a model or checkpoint, including continued runs and merges.
+pub(crate) async fn training_runs(
+    db: &Db,
+    org: Uuid,
+    model: Uuid,
+    run: Option<Uuid>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    use mrl_domain::ids::{ModelVersionId, RunId};
+    let mut models = vec![model];
+    let mut runs: Vec<_> = run.into_iter().collect();
+    let mut visited_models = std::collections::HashSet::new();
+    let mut visited_runs = std::collections::HashSet::new();
+    let mut training = Vec::new();
+    while !models.is_empty() || !runs.is_empty() {
+        if let Some(id) = models.pop() {
+            if !visited_models.insert(id) {
+                continue;
+            }
+            let row: Option<(Option<Uuid>, String, Value)> = sqlx::query_as(
+                "SELECT base_model_version_id, source_kind, source_ref FROM model_versions
+                  WHERE id = $1 AND org_id = $2",
+            )
+            .bind(id)
+            .bind(org)
+            .fetch_optional(db.pool())
+            .await?;
+            if let Some((base, kind, source)) = row {
+                models.extend(base);
+                match kind.as_str() {
+                    "checkpoint" => runs.extend(
+                        source["run_id"]
+                            .as_str()
+                            .and_then(|id| id.parse::<RunId>().ok())
+                            .map(|id| id.as_uuid()),
+                    ),
+                    "merge" => models.extend(
+                        source["adapter"]
+                            .as_str()
+                            .and_then(|id| id.parse::<ModelVersionId>().ok())
+                            .map(|id| id.as_uuid()),
+                    ),
+                    _ => {}
+                }
+            }
+        } else if let Some(id) = runs.pop() {
+            if !visited_runs.insert(id) {
+                continue;
+            }
+            let row: Option<(String, Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+                "SELECT r.kind, r.base_model_version_id, r.parent_run_id, c.run_id
+                   FROM runs r LEFT JOIN checkpoints c ON c.id = r.parent_checkpoint_id
+                    AND c.org_id = r.org_id WHERE r.id = $1 AND r.org_id = $2",
+            )
+            .bind(id)
+            .bind(org)
+            .fetch_optional(db.pool())
+            .await?;
+            if let Some((kind, base, parent, checkpoint_run)) = row {
+                if kind == "TRAIN" {
+                    training.push(id);
+                }
+                models.push(base);
+                runs.extend(parent);
+                runs.extend(checkpoint_run);
+            }
+        }
+    }
+    Ok(training)
 }
 
 /// The dataset versions in `ids` that the project can't evaluate on, with the reason:

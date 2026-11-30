@@ -789,10 +789,10 @@ export interface paths {
     get: operations['get_eval_suite'];
     put?: never;
     post?: never;
-    delete?: never;
+    delete: operations['archive_eval_suite'];
     options?: never;
     head?: never;
-    patch?: never;
+    patch: operations['update_eval_suite'];
     trace?: never;
   };
   '/api/v1/eval-suites/{evs}/versions': {
@@ -835,6 +835,22 @@ export interface paths {
       cookie?: never;
     };
     get: operations['get_evaluation'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/evaluations/{evr}/results': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_evaluation_results'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2563,8 +2579,7 @@ export interface components {
      *     `{{column}}`, `{{a.b}}` or `{{list[index]}}` placeholders.
      */
     BenchmarkMapping: {
-      /** @description Multiple-choice options: a list column, a template, or a list of texts. */
-      choices?: Record<string, never> | null;
+      choices?: string | string[] | null;
       /** @description A unique item id (default: the row's position). */
       id?: string | null;
       /** @description The prompt. */
@@ -2703,8 +2718,7 @@ export interface components {
        * @description When it became READY.
        */
       ready_at?: string | null;
-      /** @description The mapping, scoring and output in effect. */
-      resolved?: Record<string, never> | null;
+      resolved?: components['schemas']['BenchmarkResolved'] | null;
       /**
        * Format: int64
        * @description Items.
@@ -3754,6 +3768,8 @@ export interface components {
     };
     /** @description A suite. */
     EvalSuite: {
+      /** @description This suite is unavailable for new runs and versions. */
+      archived: boolean;
       /** @description This project's training data that overlaps the latest version's datasets. */
       contamination: components['schemas']['EvalContamination'][];
       /**
@@ -3807,6 +3823,13 @@ export interface components {
       schema_version?: string;
       /** @description 1 or more tasks. */
       tasks: components['schemas']['EvalTaskSpec'][];
+    };
+    /** @description Changes to a suite's display metadata. Existing versions and results keep their identity. */
+    EvalSuiteUpdateRequest: {
+      /** @description What it measures. */
+      description?: string | null;
+      /** @description A unique name within the project. */
+      name?: string | null;
     };
     /** @description A suite version. */
     EvalSuiteVersion: {
@@ -3987,8 +4010,12 @@ export interface components {
     };
     /** @description `POST /projects/{prj}/evaluations` (send `Idempotency-Key` to make retries safe). */
     EvaluationCreateRequest: {
+      /** @description Checkpoint to evaluate as the baseline if none is available yet. */
+      baseline_checkpoint_id?: string | null;
       /** @description An earlier evaluation of the same suite version to compare with (`evr_…`). */
       baseline_evaluation_id?: string | null;
+      /** @description Model version to evaluate as the baseline if none is available yet. */
+      baseline_model_version_id?: string | null;
       /** @description A COMMITTED checkpoint of a run in this project (`ckpt_…`). */
       checkpoint_id?: string | null;
       /** @description The model version to evaluate (`mv_…`); give this or `checkpoint_id`. */
@@ -5160,6 +5187,8 @@ export interface components {
     Page_EvalSuite: {
       /** @description The items on this page. */
       items: {
+        /** @description This suite is unavailable for new runs and versions. */
+        archived: boolean;
         /** @description This project's training data that overlaps the latest version's datasets. */
         contamination: components['schemas']['EvalContamination'][];
         /**
@@ -6060,6 +6089,8 @@ export interface components {
     };
     /** @description How a candidate compares with its baseline. */
     PromotionBaselineRule: {
+      /** @description A READY evaluation of this gate's suite version, selected by the policy author. */
+      baseline_evaluation_id?: string | null;
       /**
        * Format: double
        * @description The largest drop the interval may reach (0: no significant drop at all).
@@ -6082,6 +6113,8 @@ export interface components {
       min_value?: number | null;
       /** @description The suite, `evs_…`. */
       suite_id: string;
+      /** @description Immutable suite version selected by the policy author (the latest at save if omitted). */
+      suite_version_id?: string | null;
       /** @description A task of the suite. */
       task: string;
       vs_baseline?: components['schemas']['PromotionBaselineRule'] | null;
@@ -9061,6 +9094,72 @@ export interface operations {
       };
     };
   };
+  archive_eval_suite: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Suite id. */
+        evs: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Archived. Existing evaluations remain readable. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such suite. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  update_eval_suite: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Suite id. */
+        evs: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EvalSuiteUpdateRequest'];
+      };
+    };
+    responses: {
+      /** @description Updated suite. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvalSuite'];
+        };
+      };
+      /** @description No such suite. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   create_eval_suite_version: {
     parameters: {
       query?: never;
@@ -9176,6 +9275,38 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['Evaluation'];
+        };
+      };
+      /** @description No such evaluation. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_evaluation_results: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Evaluation id. */
+        evr: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Aggregate results with confidence intervals. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvaluationResult'][];
         };
       };
       /** @description No such evaluation. */

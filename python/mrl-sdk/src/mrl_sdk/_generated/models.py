@@ -295,8 +295,7 @@ class BenchmarkCreateRequest(TypedDict):
 class BenchmarkMapping(TypedDict):
     """How source columns become `eval.v1` items. Each field is a column name or a template with"""
 
-    choices: NotRequired[dict[str, Any] | None]
-    """Multiple-choice options: a list column, a template, or a list of texts."""
+    choices: NotRequired[dict[str, Any]]
 
     id: NotRequired[str | None]
     """A unique item id (default: the row's position)."""
@@ -435,8 +434,7 @@ class BenchmarkVersion(TypedDict):
     ready_at: NotRequired[str | None]
     """When it became READY."""
 
-    resolved: NotRequired[dict[str, Any] | None]
-    """The mapping, scoring and output in effect."""
+    resolved: NotRequired[dict[str, Any]]
 
     row_count: NotRequired[int | None]
     """Items."""
@@ -1596,6 +1594,9 @@ class EvalMetricSpec(TypedDict):
 class EvalSuite(TypedDict):
     """A suite."""
 
+    archived: bool
+    """This suite is unavailable for new runs and versions."""
+
     contamination: list[EvalContamination]
     """This project's training data that overlaps the latest version's datasets."""
 
@@ -1670,6 +1671,16 @@ class EvalSuiteSpec(TypedDict):
 
     tasks: list[EvalTaskSpec]
     """1 or more tasks."""
+
+
+class EvalSuiteUpdateRequest(TypedDict):
+    """Changes to a suite's display metadata. Existing versions and results keep their identity."""
+
+    description: NotRequired[str | None]
+    """What it measures."""
+
+    name: NotRequired[str | None]
+    """A unique name within the project."""
 
 
 class EvalSuiteVersion(TypedDict):
@@ -1884,8 +1895,14 @@ class EvaluationComparison(TypedDict):
 class EvaluationCreateRequest(TypedDict):
     """`POST /projects/{prj}/evaluations` (send `Idempotency-Key` to make retries safe)."""
 
+    baseline_checkpoint_id: NotRequired[str | None]
+    """Checkpoint to evaluate as the baseline if none is available yet."""
+
     baseline_evaluation_id: NotRequired[str | None]
     """An earlier evaluation of the same suite version to compare with (`evr_…`)."""
+
+    baseline_model_version_id: NotRequired[str | None]
+    """Model version to evaluate as the baseline if none is available yet."""
 
     checkpoint_id: NotRequired[str | None]
     """A COMMITTED checkpoint of a run in this project (`ckpt_…`)."""
@@ -3225,6 +3242,9 @@ class PromotionApproval(TypedDict):
 class PromotionBaselineRule(TypedDict):
     """How a candidate compares with its baseline."""
 
+    baseline_evaluation_id: NotRequired[str | None]
+    """A READY evaluation of this gate's suite version, selected by the policy author."""
+
     max_drop: NotRequired[float]
     """The largest drop the interval may reach (0: no significant drop at all)."""
 
@@ -3247,6 +3267,9 @@ class PromotionGate(TypedDict):
 
     suite_id: str
     """The suite, `evs_…`."""
+
+    suite_version_id: NotRequired[str | None]
+    """Immutable suite version selected by the policy author (the latest at save if omitted)."""
 
     task: str
     """A task of the suite."""
@@ -4819,6 +4842,7 @@ __all__ = [
     "EvalSuiteCreateRequest",
     "EvalSuitePage",
     "EvalSuiteSpec",
+    "EvalSuiteUpdateRequest",
     "EvalSuiteVersion",
     "EvalSuiteVersionCreateRequest",
     "EvalTaskOutput",

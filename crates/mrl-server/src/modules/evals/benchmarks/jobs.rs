@@ -3,7 +3,7 @@
 //! leakage hashes, and the inputs of the import and scoring tasks.
 
 use super::store::VersionRow;
-use super::{Mapping, Output, Resolved, Source, Spec, INPUT_PREFIX, SCRIPT};
+use super::{Mapping, Resolved, Source, Spec, INPUT_PREFIX, SCRIPT};
 use crate::app::AppState;
 use crate::db::Db;
 use crate::error::{ApiError, ErrorCode, FieldError};
@@ -13,7 +13,9 @@ use crate::modules::checkpoints::service::storage_org;
 use crate::modules::evals::spec::{self, Metric};
 use crate::modules::evals::{codes, EvalsError};
 use crate::modules::jobs::{scope, JobsError};
+use crate::modules::rewards::launch::StageError;
 use crate::seams::{PrincipalKind, RequestContext};
+use axum::http::StatusCode;
 use mrl_domain::ids::{DatasetVersionId, ProjectId, RewardVersionId, SecretId, UploadId};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -299,18 +301,26 @@ pub fn import_inputs(spec: &Spec, mode: &str, grant: bool, against: Value) -> Va
     v
 }
 
+fn stage_artifact(error: artifacts::Error) -> StageError {
+    if error.status().is_client_error() && error.status() != StatusCode::CONFLICT {
+        StageError::Gone(error.to_string())
+    } else {
+        StageError::Storage(error.to_string())
+    }
+}
+
 /// The committed artifact `id` of `org`, or a plain reason it can't be used.
 async fn committed(
     store: &ArtifactStore,
     org: &str,
     id: Uuid,
-) -> Result<artifacts::Artifact, String> {
+) -> Result<artifacts::Artifact, StageError> {
     store
         .get(org, id)
         .await
-        .map_err(|e| format!("storage did not answer: {e}"))?
+        .map_err(stage_artifact)?
         .filter(|a| a.state == "COMMITTED")
-        .ok_or_else(|| "the benchmark's files are no longer stored".to_owned())
+        .ok_or_else(|| StageError::Gone("the benchmark's files are no longer stored".into()))
 }
 
 /// A benchmark version's dataset folder as the folder input `name` (`dataset.json` and the
@@ -320,10 +330,10 @@ pub async fn folder(
     org: &str,
     v: &VersionRow,
     name: &str,
-) -> Result<Vec<InputFile>, String> {
+) -> Result<Vec<InputFile>, StageError> {
     let id = v
         .artifact_id
-        .ok_or_else(|| "the benchmark version has no files yet".to_owned())?;
+        .ok_or_else(|| StageError::Gone("the benchmark version has no files yet".into()))?;
     let found = committed(store, org, id).await?;
     let mut out = Vec::new();
     for f in found.manifest["files"]
@@ -338,11 +348,13 @@ pub async fn folder(
         let (key, file) = store
             .download_source(org, &found, path)
             .await
-            .map_err(|e| format!("storage did not answer: {e}"))?;
+            .map_err(stage_artifact)?;
         out.push(input(name, path, key, file.sha256, file.size));
     }
     if !out.iter().any(|f| f.local_path.ends_with("/dataset.json")) {
-        return Err("the benchmark's folder has no dataset.json".into());
+        return Err(StageError::Gone(
+            "the benchmark's folder has no dataset.json".into(),
+        ));
     }
     Ok(out)
 }
@@ -353,16 +365,16 @@ pub async fn script(
     org: &str,
     v: &VersionRow,
     name: &str,
-) -> Result<InputFile, String> {
+) -> Result<InputFile, StageError> {
     let id = v
         .artifact_id
         .filter(|_| v.has_script)
-        .ok_or_else(|| "the benchmark version has no scoring script".to_owned())?;
+        .ok_or_else(|| StageError::Gone("the benchmark version has no scoring script".into()))?;
     let found = committed(store, org, id).await?;
     let (key, file) = store
         .download_source(org, &found, SCRIPT)
         .await
-        .map_err(|e| format!("the scoring script can't be read: {e}"))?;
+        .map_err(stage_artifact)?;
     Ok(input(name, SCRIPT, key, file.sha256, file.size))
 }
 
@@ -385,14 +397,15 @@ pub async fn scorer(
     task: &str,
     m: &Metric,
     bench: Option<&VersionRow>,
-) -> Result<Scorer, String> {
+) -> Result<Scorer, StageError> {
     let storage_org = storage_org(org);
     match m.name.as_str() {
         "script" => {
-            let bench = bench.ok_or_else(|| "a script metric needs a benchmark".to_owned())?;
+            let bench = bench
+                .ok_or_else(|| StageError::Gone("a script metric needs a benchmark".into()))?;
             let resolved = bench
                 .resolved()
-                .ok_or_else(|| "the benchmark version isn't ready".to_owned())?;
+                .ok_or_else(|| StageError::Gone("the benchmark version isn't ready".into()))?;
             let name = format!("script_{i}");
             let file = script(store, &storage_org, bench, &name).await?;
             let [lo, hi] = resolved.scoring.range();
@@ -402,23 +415,32 @@ pub async fn scorer(
                 files: vec![file],
             })
         }
+        "pass_at_k" => Ok(Scorer {
+            input: json!({"task": task, "metric": "pass_at_k", "kind": "pass_at_k",
+                "k": m.params.get("k").and_then(Value::as_u64).unwrap_or(1)}),
+            files: Vec::new(),
+        }),
         "reward" => {
             let id = m
                 .params
                 .get("reward_version_id")
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse::<RewardVersionId>().ok())
-                .ok_or_else(|| "the reward metric names no reward version".to_owned())?;
+                .ok_or_else(|| {
+                    StageError::Gone("the reward metric names no reward version".into())
+                })?;
             let v = crate::modules::rewards::store::version(db, id.as_uuid())
                 .await
-                .map_err(|e| format!("the reward records could not be read: {e}"))?
+                .map_err(|e| StageError::Storage(e.to_string()))?
                 .filter(|v| v.org_id == org && v.project_id == project)
-                .ok_or_else(|| format!("reward version {id} isn't in this project"))?;
+                .ok_or_else(|| {
+                    StageError::Gone(format!("reward version {id} isn't in this project"))
+                })?;
             if !matches!(v.state.as_str(), "PUBLISHED" | "DEPRECATED") {
-                return Err(format!(
+                return Err(StageError::Gone(format!(
                     "reward version {id} is {}; only published versions score",
                     v.state
-                ));
+                )));
             }
             let prefix = format!("reward_{i}");
             let files = crate::modules::rewards::launch::code_inputs(
@@ -428,8 +450,7 @@ pub async fn scorer(
                 &format!("{prefix}.code"),
                 &format!("{prefix}/code"),
             )
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
             let entry =
                 crate::modules::rewards::launch::spec_entry_at(&v, &format!("{prefix}/code"));
             Ok(Scorer {
@@ -438,24 +459,10 @@ pub async fn scorer(
                 files,
             })
         }
-        other => Err(format!("{other} is not scored in the sandbox")),
+        other => Err(StageError::Gone(format!(
+            "{other} is not scored in the sandbox"
+        ))),
     }
-}
-
-/// Metrics a dry run scores with each item's reference as the answer: answer-scoring
-/// built-ins (not `loss`, `perplexity` or lm-eval's choice metrics, which need a model).
-pub fn dry_run_builtin(m: &Metric) -> bool {
-    matches!(
-        m.name.as_str(),
-        "exact_match"
-            | "normalized_match"
-            | "contains"
-            | "regex"
-            | "numeric_tolerance"
-            | "token_f1"
-            | "bleu"
-            | "rouge_l"
-    )
 }
 
 /// The dry-run job's inputs and files for READY-to-be version `v` with `resolved` scoring.
@@ -464,7 +471,7 @@ pub async fn dry_run(
     store: &ArtifactStore,
     v: &VersionRow,
     resolved: &Resolved,
-) -> Result<(Value, Vec<InputFile>), String> {
+) -> Result<(Value, Vec<InputFile>), StageError> {
     let org = storage_org(v.org_id);
     let mut files = folder(store, &org, v, "benchmark").await?;
     let mut metrics = Vec::new();
@@ -482,7 +489,7 @@ pub async fn dry_run(
             .await?;
             metrics.push(s.input);
             files.extend(s.files);
-        } else if dry_run_builtin(m) && resolved.output == Output::Generate {
+        } else {
             metrics.push(
                 json!({"task": "benchmark", "metric": m.name, "kind": "builtin",
                                 "params": m.params}),

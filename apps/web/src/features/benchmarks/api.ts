@@ -33,6 +33,14 @@ export function useBenchmark(bm: string | undefined) {
   });
 }
 
+export function useBenchmarkVersion(id: string | undefined) {
+  return useQuery({
+    queryKey: ['benchmark-version', id],
+    enabled: Boolean(id),
+    queryFn: () => mrl().GET('/api/v1/benchmark-versions/{bmv}', { path: { bmv: id ?? '' } }),
+  });
+}
+
 export function useCreateBenchmark(prj: string) {
   const qc = useQueryClient();
   return useMutation({

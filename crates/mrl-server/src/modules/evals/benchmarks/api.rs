@@ -91,8 +91,7 @@ pub struct VersionView {
     /// Content hash of the request and its uploads.
     pub spec_sha256: String,
     /// The mapping, scoring and output in effect.
-    #[schema(value_type = Option<Object>)]
-    pub resolved: Option<Value>,
+    pub resolved: Option<super::Resolved>,
     /// Items.
     pub row_count: Option<i64>,
     /// The first mapped items.
@@ -248,7 +247,7 @@ async fn version_view(c: &Ctx, v: &VersionRow) -> Result<VersionView, EvalsError
         state_reason: v.state_reason.clone(),
         spec: v.spec.clone(),
         spec_sha256: v.spec_sha256.clone(),
-        resolved: v.resolved.clone(),
+        resolved: v.resolved(),
         row_count: v.row_count,
         preview: v.preview.clone(),
         dry_run: v.dry_run.clone(),
@@ -656,6 +655,15 @@ async fn create_preview(
     .bind(owner.1)
     .bind(&ctx.principal.id)
     .execute(&mut *tx)
+    .await?;
+    scope::audit(
+        &mut tx,
+        &state,
+        &ctx,
+        owner,
+        "evaluations.benchmark_preview_create",
+        JobId::from_uuid(job.id).to_string(),
+    )
     .await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
     let view = PreviewView {
