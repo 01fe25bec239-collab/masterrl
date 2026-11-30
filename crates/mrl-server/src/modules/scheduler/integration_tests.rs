@@ -1798,28 +1798,7 @@ async fn a_machine_exit_keeps_its_peers_hold_until_that_peer_stops() {
     let attempt = w.running(job).await;
     let rollout = w.agent(1).await;
     let reference = trainer.script.launches()[0].attempt.clone().unwrap();
-    sqlx::query(
-        "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
-         VALUES ($1, $2, $3, 1, 1, 1, 'rollout')",
-    )
-    .bind(attempt)
-    .bind(rollout.node)
-    .bind(w.org)
-    .execute(w.db.pool())
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO resource_reservations
-           (id, org_id, owner_kind, job_id, pool_id, node_id, attempt_id, state, epoch, lease_expires_at)
-         SELECT $1, org_id, 'job', job_id, pool_id, $2, attempt_id, 'ACTIVE', epoch, lease_expires_at
-           FROM resource_reservations WHERE attempt_id = $3",
-    )
-    .bind(Uuid::now_v7())
-    .bind(rollout.node)
-    .bind(attempt)
-    .execute(w.db.pool())
-    .await
-    .unwrap();
+    add_peer_hold(&w, attempt, rollout.node).await;
 
     trainer.script.exit(
         attempt,
@@ -1851,6 +1830,56 @@ async fn a_machine_exit_keeps_its_peers_hold_until_that_peer_stops() {
             .await
             .unwrap();
     assert_eq!(reports, 2, "each machine sequences its own reports");
+    w.invariants().await;
+}
+
+async fn add_peer_hold(w: &World, attempt: Uuid, node: Uuid) {
+    sqlx::query(
+        "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
+         VALUES ($1, $2, $3, 1, 1, 1, 'rollout')",
+    )
+    .bind(attempt)
+    .bind(node)
+    .bind(w.org)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO resource_reservations
+           (id, org_id, owner_kind, job_id, pool_id, node_id, attempt_id, state, epoch, lease_expires_at)
+         SELECT $1, org_id, 'job', job_id, pool_id, $2, attempt_id, 'ACTIVE', epoch, lease_expires_at
+           FROM resource_reservations WHERE attempt_id = $3",
+    )
+    .bind(Uuid::now_v7())
+    .bind(node)
+    .bind(attempt)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn a_live_machine_cannot_renew_its_peers_lease() {
+    let w = World::start(false).await;
+    let _trainer = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let rollout = w.agent(1).await;
+    add_peer_hold(&w, attempt, rollout.node).await;
+    sqlx::query(
+        "UPDATE resource_reservations SET lease_expires_at = now() - interval '1 minute'
+         WHERE attempt_id = $1 AND node_id = $2",
+    )
+    .bind(attempt)
+    .bind(rollout.node)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), w.wait_attempt(attempt, "LOST"))
+        .await
+        .expect("the connected trainer should not extend the rollout node's expired hold");
+    assert_eq!(w.reservations(job).await[1].0, "QUARANTINED");
     w.invariants().await;
 }
 

@@ -241,7 +241,32 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
              AND c.attempt_id IN (SELECT id FROM job_attempts WHERE state IN ('LAUNCHING','RUNNING'))
            GROUP BY c.attempt_id, c.epoch) g
          WHERE g.attempt_id = a.id AND g.epoch = a.epoch AND a.state IN ('LAUNCHING','RUNNING')
-           AND (a.lease_expires_at IS NULL OR a.lease_expires_at < g.until)",
+           AND (a.lease_expires_at IS NULL OR a.lease_expires_at < g.until)
+           AND NOT EXISTS (SELECT 1 FROM attempt_placements ap
+                           WHERE ap.attempt_id = a.id AND ap.node_rank > 0)",
+    )
+    .execute(core.db.pool())
+    .await?;
+    // Machine heartbeats renew only their own lease. The group loses its lease as soon
+    // as any machine's lease runs out, even while the other machines are still online.
+    sqlx::query(
+        "UPDATE job_attempts a SET lease_expires_at = deadlines.until
+         FROM (
+           SELECT held.attempt_id, min(GREATEST(held.lease_expires_at, renewal.until)) AS until
+           FROM resource_reservations held
+           JOIN job_attempts live ON live.id = held.attempt_id AND live.state IN ('LAUNCHING','RUNNING')
+           JOIN compute_pools pool ON pool.id = held.pool_id
+           LEFT JOIN LATERAL (
+             SELECT max(cmd.updated_at + pool.attempt_lease_ttl) AS until
+             FROM agent_commands cmd
+             WHERE cmd.attempt_id = held.attempt_id AND cmd.epoch = held.epoch
+               AND cmd.node_id = held.node_id AND cmd.kind = 'LaunchAttempt'
+               AND cmd.state IN ('SENT','RECEIVED','COMPLETED')
+           ) renewal ON true
+           GROUP BY held.attempt_id HAVING count(*) > 1
+         ) deadlines
+         WHERE deadlines.attempt_id = a.id AND a.state IN ('LAUNCHING','RUNNING')
+           AND a.lease_expires_at IS DISTINCT FROM deadlines.until",
     )
     .execute(core.db.pool())
     .await?;
@@ -269,10 +294,12 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
                     return Ok(());
                 }
                 // A heartbeat can have renewed the command since the bulk mirror.
-                let grants: Vec<time::OffsetDateTime> = sqlx::query_scalar(
-                    "SELECT c.updated_at + p.attempt_lease_ttl FROM agent_commands c
+                let grants: Vec<(Uuid, time::OffsetDateTime)> = sqlx::query_as(
+                    "SELECT c.node_id, c.updated_at + p.attempt_lease_ttl FROM agent_commands c
                      JOIN compute_nodes n ON n.id = c.node_id
-                     JOIN compute_pools p ON p.id = n.pool_id
+                     LEFT JOIN resource_reservations r ON r.attempt_id = c.attempt_id
+                       AND r.node_id = c.node_id AND r.epoch = c.epoch
+                     JOIN compute_pools p ON p.id = COALESCE(r.pool_id, n.pool_id)
                      WHERE c.kind = 'LaunchAttempt' AND c.attempt_id = $1 AND c.epoch = $2
                        AND c.state IN ('SENT','RECEIVED','COMPLETED')
                      ORDER BY c.id FOR UPDATE OF c",
@@ -281,7 +308,17 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
                 .bind(a.epoch)
                 .fetch_all(&mut *tx)
                 .await?;
-                let until = grants.into_iter().chain(a.lease_expires_at).max();
+                let holds: Vec<(Uuid, time::OffsetDateTime)> = sqlx::query_as(
+                    "SELECT node_id, lease_expires_at FROM resource_reservations WHERE attempt_id = $1",
+                ).bind(id).fetch_all(&mut *tx).await?;
+                let until = if holds.len() <= 1 {
+                    grants.into_iter().map(|(_, until)| until).chain(a.lease_expires_at).max()
+                } else {
+                    holds.into_iter().map(|(node, held_until)| {
+                        grants.iter().filter(|(n, _)| *n == node)
+                            .map(|(_, until)| *until).fold(held_until, time::OffsetDateTime::max)
+                    }).min()
+                };
                 let still: Option<bool> = sqlx::query_scalar(
                     "SELECT $1::timestamptz < clock_timestamp() - make_interval(secs => $2)",
                 )
