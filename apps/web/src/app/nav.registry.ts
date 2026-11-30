@@ -42,6 +42,14 @@ export const navRegistry: readonly NavEntry[] = [
   // <mrl:entries P33> P33 entries go right below this line.
   // <mrl:entries P34> P34 entries go right below this line.
   {
+    id: 'datasets',
+    label: 'Dataset Studio',
+    path: '/datasets',
+    icon: 'file',
+    section: 'project',
+    load: () => import('../features/datasets/DatasetsPage'),
+  },
+  {
     id: 'models',
     label: 'Model Registry',
     path: '/models',
