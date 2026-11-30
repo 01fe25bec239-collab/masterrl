@@ -155,7 +155,7 @@ impl CommandHandler for AnswerProbes {
             let _ = self.link.send_control(Msg::ProbeResult(ProbeResult {
                 request_id: p.request_id,
                 checks,
-                inventory: None,
+                ..ProbeResult::default()
             }));
         }
         Ok(())
@@ -771,7 +771,7 @@ async fn probe_answers_count_once_and_only_from_the_machine_asked() {
                     outcome: outcome as i32,
                     ..ProbeCheckResult::default()
                 }],
-                inventory: None,
+                ..ProbeResult::default()
             })),
             ..AgentMessage::default()
         },

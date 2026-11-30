@@ -55,6 +55,7 @@ pub struct SchedulerQueue {
 
 /// Query of `GET /queue`.
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SchedulerQueueQuery {
     /// `pool_…` (required).
     pub pool: Option<String>,
