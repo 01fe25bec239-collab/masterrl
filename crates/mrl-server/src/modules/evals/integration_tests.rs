@@ -1905,13 +1905,16 @@ async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else
 
 // ---- M3: run filter, mirroring ----
 
+/// Calls a fake server saw: `METHOD path` and the JSON body.
+type Calls = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
 /// A fake MLflow tracking server: records every call (`METHOD path` and body) and answers
 /// like MLflow (no experiment at first, then the one made; a run found again by its tag).
-async fn fake_mlflow() -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+async fn fake_mlflow() -> (String, Calls) {
     use axum::extract::{OriginalUri, State};
-    let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
+    let calls: Calls = Arc::default();
     async fn answer(
-        State(calls): State<Arc<std::sync::Mutex<Vec<(String, Value)>>>>,
+        State(calls): State<Calls>,
         method: Method,
         OriginalUri(uri): OriginalUri,
         body: axum::body::Bytes,
