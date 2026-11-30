@@ -1677,8 +1677,8 @@ class LinkCheckRequest(TypedDict):
     node_b: str
     """Machine B (`node_…`): it connects to A."""
 
-    project_id: str
-    """The project the two check jobs belong to (`prj_…`)."""
+    project_id: NotRequired[str | None]
+    """The project the two check jobs belong to (`prj_…`); none: they are machine work"""
 
 
 class LinkCheckView(TypedDict):

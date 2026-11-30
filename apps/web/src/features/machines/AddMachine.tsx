@@ -1,7 +1,6 @@
-import { describeError } from '@mrl/api-client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Button, Icon } from '@mrl/ui';
 import { usePrefs } from '../../app/prefs';
 import { mrl, type Schemas } from '../../app/session';
@@ -91,16 +90,31 @@ function Questions({ onAdvice }: { onAdvice: (a: Schemas['MachinesTransportAdvic
           {advice.isPending ? 'Thinking…' : 'Suggest a way to connect'}
         </Button>
       </div>
-      {advice.isError && <RequestError error={describeError(advice.error)} />}
+      {advice.isError && <RequestError error={advice.error} />}
     </form>
   );
 }
 
-function usePools() {
-  return useQuery({
+/** The pools machines join. A new install has none: the first machine makes "My machines". */
+function usePool(wanted: boolean, chosen: string) {
+  const queryClient = useQueryClient();
+  const pools = useQuery({
     queryKey: ['pools'],
     queryFn: () => mrl().GET('/api/v1/pools', { query: { limit: '200' } }),
   });
+  const create = useMutation({
+    mutationFn: () => mrl().POST('/api/v1/pools', { body: { name: 'My machines' } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['pools'] }),
+  });
+  const none = pools.isSuccess && pools.data.items.length === 0;
+  useEffect(() => {
+    if (wanted && none && create.isIdle) create.mutate();
+  }, [wanted, none, create]);
+  return {
+    pools,
+    pool: chosen || pools.data?.items[0]?.id || '',
+    error: pools.error ?? create.error,
+  };
 }
 
 function InstallProgress({ id }: { id: string }) {
@@ -119,7 +133,7 @@ function InstallProgress({ id }: { id: string }) {
     refetchInterval: (q) => (q.state.data?.state === 'RUNNING' ? 1500 : false),
   });
   const view = install.data;
-  if (install.isError) return <RequestError error={describeError(install.error)} />;
+  if (install.isError) return <RequestError error={install.error} />;
   if (!view) return <p role="status">Starting the install…</p>;
   return (
     <section aria-labelledby={`${id}-h`} className="flex flex-col gap-2">
@@ -264,7 +278,7 @@ function SshConnect({ pool }: { pool: string }) {
           </Button>
         </div>
       </form>
-      {check.isError && <RequestError error={describeError(check.error)} />}
+      {check.isError && <RequestError error={check.error} />}
       {result && (
         <section aria-label="Connection check" className="flex flex-col gap-2">
           <Steps steps={result.steps} label="Check steps" />
@@ -306,8 +320,8 @@ function SshConnect({ pool }: { pool: string }) {
           )}
         </section>
       )}
-      {trust.isError && <RequestError error={describeError(trust.error)} />}
-      {install.isError && <RequestError error={describeError(install.error)} />}
+      {trust.isError && <RequestError error={trust.error} />}
+      {install.isError && <RequestError error={install.error} />}
       {installId && <InstallProgress id={installId} />}
     </div>
   );
@@ -392,7 +406,7 @@ function CommandConnect({ pool, transport }: { pool: string; transport: Transpor
           </Button>
         </div>
       </form>
-      {command.isError && <RequestError error={describeError(command.error)} />}
+      {command.isError && <RequestError error={command.error} />}
       {command.data && (
         <section aria-label="Install command" className="flex flex-col gap-2">
           <p>{command.data.before}</p>
@@ -423,7 +437,7 @@ function CommandConnect({ pool, transport }: { pool: string; transport: Transpor
           </div>
         </section>
       )}
-      {test.isError && <RequestError error={describeError(test.error)} />}
+      {test.isError && <RequestError error={test.error} />}
       {test.data && (
         <section aria-label="Connection test" className="flex flex-col gap-2">
           <Steps steps={test.data.steps} label="Test steps" />
@@ -439,10 +453,9 @@ export function AddMachine() {
   const [advice, setAdvice] = useState<Schemas['MachinesTransportAdvice'] | null>(null);
   const [transport, setTransport] = useState<Transport | null>(null);
   const [poolChoice, setPoolChoice] = useState('');
-  const pools = usePools();
+  const { pools, pool, error: poolError } = usePool(advice !== null, poolChoice);
   const poolId = useId();
   const choiceName = useId();
-  const pool = poolChoice || pools.data?.items[0]?.id || '';
   const chosen = transport ?? advice?.recommended ?? null;
   return (
     <div className="flex flex-col gap-4">
@@ -499,7 +512,7 @@ export function AddMachine() {
               </select>
             </>
           )}
-          {pools.isError && <RequestError error={describeError(pools.error)} />}
+          {poolError && <RequestError error={poolError} />}
           {pool && chosen === 'ssh' && <SshConnect pool={pool} />}
           {pool && chosen && chosen !== 'ssh' && (
             <CommandConnect key={chosen} pool={pool} transport={chosen} />

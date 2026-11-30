@@ -96,3 +96,81 @@ jobs:
           docker logs mrl-sshd || true
           docker exec mrl-sshd sh -c 'cat /tmp/mrl-agent-*.log' || true
           docker compose -f deploy/local/compose.yaml logs postgres
+
+  # The desktop app adds the container over SSH in one click and shows its Doctor report;
+  # axe runs on each screen. Set up as ci-desktop-app's Linux job.
+  e2e:
+    name: machines e2e (desktop app + ssh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install PostgreSQL 17 programs
+        run: |
+          # Programs only: the core starts its own cluster; no apt clusters.
+          sudo mkdir -p /etc/postgresql-common/createcluster.d
+          echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.d/no-main.conf
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17
+          echo "MRL_PGBUNDLE__BIN_DIR=/usr/lib/postgresql/17/bin" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - name: Build the core, the agent and the mock Supabase
+        run: |
+          cargo build -p mrl-server -p mrl-agent
+          cargo test -p mrl-testkit --lib --no-run
+      - name: Build the renderer and Electron main
+        run: |
+          pnpm --filter web build
+          pnpm --filter desktop build:main
+
+      - name: start sshd in a container
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/id"
+          docker pull -q ubuntu:24.04
+          docker run -d --name mrl-sshd -p 127.0.0.1:2222:22 -e PUBKEY="$(cat "$RUNNER_TEMP/id.pub")" ubuntu:24.04 \
+            bash -c 'set -e
+              sed -i "s|http://archive.ubuntu.com|http://azure.archive.ubuntu.com|g; s|http://security.ubuntu.com|http://azure.archive.ubuntu.com|g" /etc/apt/sources.list.d/ubuntu.sources
+              apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update
+              DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server ca-certificates
+              mkdir -p /root/.ssh /run/sshd && echo "$PUBKEY" > /root/.ssh/authorized_keys
+              chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys
+              exec /usr/sbin/sshd -D -e'
+          for _ in $(seq 1 180); do
+            if ssh-keyscan -p 2222 127.0.0.1 2>/dev/null | grep -q ssh-ed25519; then exit 0; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' mrl-sshd)" != "true" ]; then
+              echo "the sshd container stopped:"; docker logs mrl-sshd; exit 1
+            fi
+            sleep 2
+          done
+          echo "sshd did not start within 6 minutes:"; docker logs mrl-sshd
+          exit 1
+
+      - name: Machines e2e
+        env:
+          MRL_E2E_SSH_ADDR: 127.0.0.1:2222
+          MRL_E2E_SSH_USER: root
+          MRL_E2E_SSH_REQUIRED: "1"
+        run: |
+          set -euo pipefail
+          # Ubuntu 24.04 blocks the user namespaces Chromium's sandbox needs; allow them here.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          eval "$(ssh-agent -s)"
+          ssh-add "$RUNNER_TEMP/id"
+          MRL_E2E_AGENT_BUILD="$PWD/target/debug/mrl-agent" \
+            xvfb-run -a pnpm --filter desktop exec playwright test -c ../../tests/e2e/machines/playwright.config.ts
+
+      - name: logs
+        if: failure()
+        run: |
+          docker logs mrl-sshd || true
+          docker exec mrl-sshd sh -c 'cat /tmp/mrl-agent-*.log' || true
+          find /tmp -maxdepth 2 -name 'app-*.log' -path '*mrl-e2e-machines*' -exec tail -n 200 {} + || true

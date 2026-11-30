@@ -196,7 +196,16 @@ describe('machines', () => {
     const user = userEvent.setup();
     common();
     let body: unknown;
+    // A new install has no pool yet: the first machine makes one.
+    let pools: { id: string; name: string }[] = [];
+    let made: unknown;
     server.use(
+      http.get(url('/pools'), () => json({ items: pools })),
+      http.post(url('/pools'), async ({ request }) => {
+        made = await request.json();
+        pools = [{ id: POOL, name: 'My machines' }];
+        return json({ id: POOL, name: 'My machines' }, 201);
+      }),
       http.post(url('/machines/transport-advice'), () =>
         json({
           recommended: 'cloudflare_tunnel',
@@ -236,6 +245,7 @@ describe('machines', () => {
       system: 'linux',
       endpoint: { kind: 'cloudflare_tunnel', hostname: 'agent.example.com' },
     });
+    expect(made).toEqual({ name: 'My machines' });
   });
 
   it('shows a machine: hardware, live use, its Doctor report and running work', async () => {

@@ -1,4 +1,3 @@
-import { describeError } from '@mrl/api-client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { Button } from '@mrl/ui';
@@ -106,7 +105,7 @@ export function LinkDoctor({ machines }: { machines: Machine[] }) {
         body: {
           node_a: a,
           node_b: b,
-          project_id: current.project?.id ?? '',
+          project_id: current.project?.id ?? null,
           address: address.trim() || null,
         },
       }),
@@ -127,7 +126,7 @@ export function LinkDoctor({ machines }: { machines: Machine[] }) {
       {m.hostname}
     </option>
   ));
-  const ready = a !== '' && b !== '' && a !== b && current.project !== undefined;
+  const ready = a !== '' && b !== '' && a !== b;
   return (
     <div className="flex flex-col gap-3">
       <form
@@ -188,8 +187,8 @@ export function LinkDoctor({ machines }: { machines: Machine[] }) {
         </Button>
       </form>
       {a !== '' && a === b && <p>Pick two different machines.</p>}
-      {start.isError && <RequestError error={describeError(start.error)} />}
-      {check.isError && <RequestError error={describeError(check.error)} />}
+      {start.isError && <RequestError error={start.error} />}
+      {check.isError && <RequestError error={check.error} />}
       {check.data && <LinkCheckResult check={check.data} />}
     </div>
   );

@@ -7199,7 +7199,6 @@ components:
       required:
       - node_a
       - node_b
-      - project_id
       properties:
         address:
           type:
@@ -7213,8 +7212,12 @@ components:
           type: string
           description: 'Machine B (`node_…`): it connects to A.'
         project_id:
-          type: string
-          description: The project the two check jobs belong to (`prj_…`).
+          type:
+          - string
+          - 'null'
+          description: |-
+            The project the two check jobs belong to (`prj_…`); none: they are machine work
+            outside any project.
       additionalProperties: false
     LinkCheckView:
       type: object

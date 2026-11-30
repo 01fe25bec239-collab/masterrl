@@ -1204,6 +1204,20 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
         refused["result"]["alternatives"].as_array().unwrap().len(),
         3
     );
+    // Machine work needs no project (a new install has none yet).
+    let no_project = core
+        .call(
+            Method::POST,
+            "/api/v1/machines/link-checks",
+            Some(json!({"node_a": a.to_string(), "node_b": mac.to_string()})),
+        )
+        .await;
+    assert_eq!(
+        (no_project.status, no_project.json()["state"].clone()),
+        (201, json!("REFUSED")),
+        "{}",
+        no_project.text()
+    );
     let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = 'LINK_CHECK'")
         .fetch_one(core.db.pool())
         .await
@@ -1413,7 +1427,7 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
         )
         .await
         .json();
-    assert_eq!(list["items"].as_array().unwrap().len(), 3);
+    assert_eq!(list["items"].as_array().unwrap().len(), 4);
     assert_eq!(list["items"][0]["id"], id.to_string());
 }
 

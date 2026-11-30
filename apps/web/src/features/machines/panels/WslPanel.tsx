@@ -1,4 +1,3 @@
-import { describeError } from '@mrl/api-client';
 import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button, ConfirmDialog, Icon } from '@mrl/ui';
@@ -38,7 +37,7 @@ export default function WslPanel({ machineId }: MachinePanelProps) {
           See what changes
         </Button>
       </div>
-      {plan.isError && <RequestError error={describeError(plan.error)} />}
+      {plan.isError && <RequestError error={plan.error} />}
       {plan.data && (
         <section aria-label="Changes" className="flex flex-col gap-2">
           <ol className="ml-5 list-decimal">
@@ -81,7 +80,7 @@ export default function WslPanel({ machineId }: MachinePanelProps) {
           apply.mutate();
         }}
       />
-      {apply.isError && <RequestError error={describeError(apply.error)} />}
+      {apply.isError && <RequestError error={apply.error} />}
       {result && (
         <ul aria-label="What changed" className="flex flex-col gap-1">
           {result.steps.map((s) => (

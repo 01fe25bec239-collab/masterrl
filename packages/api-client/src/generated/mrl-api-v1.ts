@@ -3725,8 +3725,11 @@ export interface components {
       node_a: string;
       /** @description Machine B (`node_…`): it connects to A. */
       node_b: string;
-      /** @description The project the two check jobs belong to (`prj_…`). */
-      project_id: string;
+      /**
+       * @description The project the two check jobs belong to (`prj_…`); none: they are machine work
+       *     outside any project.
+       */
+      project_id?: string | null;
     };
     /** @description A Link Doctor check. */
     LinkCheckView: {

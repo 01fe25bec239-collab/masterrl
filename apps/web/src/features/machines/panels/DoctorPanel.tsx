@@ -132,7 +132,7 @@ export default function DoctorPanel({ machineId }: MachinePanelProps) {
           ) : (
             state.how && <p>{state.how}</p>
           )}
-          {run.isError && <RequestError error={describeError(run.error)} />}
+          {run.isError && <RequestError error={run.error} />}
         </div>
       )}
     </AsyncView>

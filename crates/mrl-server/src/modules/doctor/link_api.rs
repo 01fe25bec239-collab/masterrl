@@ -27,8 +27,9 @@ pub struct LinkCheckRequest {
     pub node_a: String,
     /// Machine B (`node_…`): it connects to A.
     pub node_b: String,
-    /// The project the two check jobs belong to (`prj_…`).
-    pub project_id: String,
+    /// The project the two check jobs belong to (`prj_…`); none: they are machine work
+    /// outside any project.
+    pub project_id: Option<String>,
     /// Advanced: how B reaches A (name or address). Default: the address the app uses for A.
     pub address: Option<String>,
 }
@@ -251,34 +252,44 @@ pub async fn start_link_check(
     if a == b {
         return Err(invalid("/node_b", "Pick two different machines."));
     }
-    let project = ProjectId::from_str(&req.project_id)
-        .map_err(|_| invalid("/project_id", "This isn't a project id."))?
-        .as_uuid();
     let org_a = authorize_node(&state, &m.db, &ctx, "compute.manage", a).await?;
     let org_b = authorize_node(&state, &m.db, &ctx, "compute.manage", b).await?;
     let tenant = crate::modules::jobs::scope::tenant(&ctx)?;
-    let project_org: Option<Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1 AND deleted_at IS NULL")
+    let (job_org, project) = match req.project_id.as_deref() {
+        // Machine work outside any project: the machines' org (or the caller's), no project.
+        None => (org_a.or(org_b).unwrap_or(tenant), Uuid::nil()),
+        Some(text) => {
+            let project = ProjectId::from_str(text)
+                .map_err(|_| invalid("/project_id", "This isn't a project id."))?
+                .as_uuid();
+            let project_org: Option<Uuid> = sqlx::query_scalar(
+                "SELECT org_id FROM projects WHERE id = $1 AND deleted_at IS NULL",
+            )
             .bind(project)
             .fetch_optional(m.db.pool())
             .await
             .map_err(unavailable)?;
-    // The jobs belong to the project, so it must be the caller's and match the machines' org.
-    let job_org = project_org
-        .filter(|o| *o == tenant && [org_a, org_b].iter().all(|n| n.is_none_or(|n| n == *o)))
-        .ok_or_else(|| JobsError::not_found("project"))?;
-    crate::modules::jobs::scope::authorize(
-        &state,
-        &ctx,
-        "runs.submit",
-        &crate::modules::jobs::scope::resource(
-            "project",
-            Some(req.project_id.clone()),
-            job_org,
-            project,
-        ),
-    )
-    .await?;
+            // The jobs belong to the project: it must be the caller's and the machines' org.
+            let job_org = project_org
+                .filter(|o| {
+                    *o == tenant && [org_a, org_b].iter().all(|n| n.is_none_or(|n| n == *o))
+                })
+                .ok_or_else(|| JobsError::not_found("project"))?;
+            crate::modules::jobs::scope::authorize(
+                &state,
+                &ctx,
+                "runs.submit",
+                &crate::modules::jobs::scope::resource(
+                    "project",
+                    Some(text.to_owned()),
+                    job_org,
+                    project,
+                ),
+            )
+            .await?;
+            (job_org, project)
+        }
+    };
     let address = match req
         .address
         .as_deref()
