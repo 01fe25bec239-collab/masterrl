@@ -31,7 +31,14 @@ function cell(v: unknown): string {
 function RowsTable({ caption, rows }: { caption: string; rows: Record<string, unknown>[] }) {
   const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   return (
-    <div className="max-h-80 overflow-auto rounded-md border border-border">
+    // Scrolls with the keyboard too (focusable region).
+    <div
+      role="region"
+      aria-label={caption}
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region must take focus so the keyboard can scroll it (axe scrollable-region-focusable)
+      tabIndex={0}
+      className="max-h-80 overflow-auto rounded-md border border-border"
+    >
       <table className="w-full text-left text-sm">
         <caption className="p-2 text-left text-fg-muted">{caption}</caption>
         <thead>

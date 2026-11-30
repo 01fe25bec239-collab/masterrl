@@ -73,7 +73,14 @@ export function ResultsMatrix({ results, caption }: { results: Result[]; caption
   const metrics = [...new Set(results.map((r) => r.metric))];
   const at = (t: string, m: string) => results.find((r) => r.task === t && r.metric === m);
   return (
-    <div className="overflow-x-auto">
+    // Wide matrices scroll; the region is focusable so the keyboard can scroll it too.
+    <div
+      role="region"
+      aria-label="Results by task and metric"
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region must take focus so the keyboard can scroll it (axe scrollable-region-focusable)
+      tabIndex={0}
+      className="overflow-x-auto"
+    >
       <table className="w-full text-left">
         <caption className="mb-2 text-left text-sm text-fg-muted">{caption}</caption>
         <thead>
