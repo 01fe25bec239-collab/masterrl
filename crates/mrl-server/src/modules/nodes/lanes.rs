@@ -55,16 +55,32 @@ impl LaneKind {
             Some(Body::Telemetry(_)) => Self::Telemetry,
             Some(Body::Worker(w)) => match w.message.as_ref().and_then(|m| m.body.as_ref()) {
                 Some(WorkerBody::Log(_)) => Self::Logs,
+                // RolloutBatch is CONTROL (kept for the rl sink); its summary metrics still
+                // reach the METRICS sink after it ([`ControlFanout`]).
                 Some(
                     WorkerBody::Metrics(_)
                     | WorkerBody::Samples(_)
-                    | WorkerBody::RolloutBatch(_)
                     | WorkerBody::RewardBatchStats(_),
                 ) => Self::Metrics,
                 _ => Self::Control,
             },
             _ => Self::Control,
         }
+    }
+}
+
+/// Whether the relaying role may send this message. Policy versions and rollout batches come
+/// only from the attempt's trainer role (the primary: `trainer`, or `trainer.0` with replicas);
+/// the agent sets `role_id` from the worker's authenticated hello.
+pub fn role_may_send(msg: &AgentMessage) -> bool {
+    let Some(Body::Worker(w)) = &msg.body else {
+        return true;
+    };
+    match w.message.as_ref().and_then(|m| m.body.as_ref()) {
+        Some(WorkerBody::PolicyVersion(_) | WorkerBody::RolloutBatch(_)) => {
+            matches!(w.role_id.as_str(), "trainer" | "trainer.0")
+        }
+        _ => true,
     }
 }
 
@@ -167,7 +183,10 @@ impl LaneRouter {
         if sinks.is_empty() {
             return None;
         }
-        Some(Arc::new(ControlFanout(sinks)))
+        Some(Arc::new(ControlFanout(
+            sinks,
+            self.sink_for(LaneKind::Metrics),
+        )))
     }
 
     /// The CONTROL sink that takes messages of this kind (a [`control_kind`]), if any.
@@ -194,8 +213,9 @@ fn pick<'a>(
         .cloned()
 }
 
-/// The CONTROL sinks, as one: each item goes to the sink that takes its kind.
-struct ControlFanout(Vec<Arc<dyn LaneSink>>);
+/// The CONTROL sinks, as one: each item goes to the sink that takes its kind. A delivered
+/// rollout batch also goes to the METRICS sink (P22 summary metrics; lossy, errors logged).
+struct ControlFanout(Vec<Arc<dyn LaneSink>>, Option<Arc<dyn LaneSink>>);
 
 #[async_trait::async_trait]
 impl LaneSink for ControlFanout {
@@ -210,7 +230,20 @@ impl LaneSink for ControlFanout {
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
         let kind = control_kind(&item.message);
         match pick(self.0.iter(), kind) {
-            Some(sink) => sink.deliver(item).await,
+            Some(sink) => {
+                let metrics = (kind == "worker.rollout_batch")
+                    .then_some(self.1.as_ref())
+                    .flatten()
+                    .map(|m| (m.clone(), item.clone()));
+                sink.deliver(item).await?;
+                if let Some((m, mut copy)) = metrics {
+                    copy.lane = LaneKind::Metrics;
+                    if let Err(e) = m.deliver(copy).await {
+                        tracing::warn!(error = %e, "rollout batch metrics not stored");
+                    }
+                }
+                Ok(())
+            }
             // Only reachable if a build kept messages for a sink this build no longer has.
             None => {
                 tracing::warn!(
@@ -582,6 +615,33 @@ mod tests {
             LaneKind::of(&worker(WorkerBody::Heartbeat(Default::default()))),
             LaneKind::Control
         );
+        assert_eq!(
+            LaneKind::of(&worker(WorkerBody::RolloutBatch(Default::default()))),
+            LaneKind::Control
+        );
+    }
+
+    #[test]
+    fn only_the_trainer_sends_policy_versions_and_rollout_batches() {
+        let from = |role: &str, body: WorkerBody| {
+            let mut m = worker(body);
+            if let Some(Body::Worker(w)) = &mut m.body {
+                w.role_id = role.into();
+            }
+            m
+        };
+        let batch = || WorkerBody::RolloutBatch(Default::default());
+        let version = || WorkerBody::PolicyVersion(Default::default());
+        for role in ["trainer", "trainer.0"] {
+            assert!(role_may_send(&from(role, batch())));
+            assert!(role_may_send(&from(role, version())));
+        }
+        for role in ["rollout", "trainer.1", "reward", ""] {
+            assert!(!role_may_send(&from(role, batch())), "{role}");
+            assert!(!role_may_send(&from(role, version())), "{role}");
+        }
+        let metrics = WorkerBody::Metrics(MetricsBatch::default());
+        assert!(role_may_send(&from("rollout", metrics)));
     }
 
     /// A sink that blocks until released and records what it got.

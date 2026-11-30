@@ -438,6 +438,10 @@ fn route_of(gw: &Gateway, node: Uuid, msg: &AgentMessage) -> Route {
     if own(&msg.body) {
         return Route::None;
     }
+    if !crate::modules::nodes::lanes::role_may_send(msg) {
+        tracing::warn!(node = %NodeId::from_uuid(node), body = body_name(msg), "a role that may not send this message sent it; journaled to node_events");
+        return Route::Journal;
+    }
     if gw
         .lanes
         .control_sink(crate::modules::nodes::lanes::control_kind(msg))
