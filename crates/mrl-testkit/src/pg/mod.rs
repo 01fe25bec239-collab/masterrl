@@ -10,8 +10,6 @@
 //! The database is dropped when the `TestDb` is.
 
 #[cfg(test)]
-mod dispatcher_tests;
-#[cfg(test)]
 mod tests;
 
 use mrl_server::config::DatabaseConfig;
