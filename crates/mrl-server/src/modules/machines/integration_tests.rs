@@ -855,7 +855,11 @@ async fn ssh_install_into_a_container_in_one_click() {
     let core = Core::start(Mode::Solo, OrgId::new(), |cfg, dir| {
         let builds = dir.join("builds");
         std::fs::create_dir_all(&builds).unwrap();
-        std::fs::copy(&build, builds.join("mrl-agent-linux-x86_64")).unwrap();
+        // The container runs this runner's own system: x86-64 in CI, ARM64 on an Apple
+        // silicon Mac.
+        for arch in ["x86_64", "aarch64"] {
+            std::fs::copy(&build, builds.join(format!("mrl-agent-linux-{arch}"))).unwrap();
+        }
         cfg.machines.agent_builds = Some(builds);
         cfg.machines.verify_seconds = 120;
     })

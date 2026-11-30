@@ -48,6 +48,7 @@ jobs:
 
       # Same container as ci-gateway: Ubuntu 24.04 (the runner's own system, so the agent
       # built here runs there), openssh-server from the runner's Azure mirror, our key only.
+      # ca-certificates as on any real machine: the agent's HTTP client needs a trust store.
       - name: start sshd in a container
         timeout-minutes: 8
         run: |
@@ -58,7 +59,7 @@ jobs:
             bash -c 'set -e
               sed -i "s|http://archive.ubuntu.com|http://azure.archive.ubuntu.com|g; s|http://security.ubuntu.com|http://azure.archive.ubuntu.com|g" /etc/apt/sources.list.d/ubuntu.sources
               apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update
-              DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server
+              DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server ca-certificates
               mkdir -p /root/.ssh /run/sshd && echo "$PUBKEY" > /root/.ssh/authorized_keys
               chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys
               exec /usr/sbin/sshd -D -e'
