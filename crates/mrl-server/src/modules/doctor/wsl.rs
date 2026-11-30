@@ -25,7 +25,6 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
-use uuid::Uuid;
 
 /// The firewall rules' name.
 pub const RULE: &str = "MasterRL link";

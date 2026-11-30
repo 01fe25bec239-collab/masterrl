@@ -177,6 +177,11 @@ impl MachinesModule {
         gateway: Arc<Gateway>,
         local_doctor: Arc<dyn crate::modules::desktop::doctor::DoctorSource>,
     ) -> Self {
+        gateway
+            .lanes
+            .register(Arc::new(crate::modules::doctor::remote::DoctorSink(
+                db.clone(),
+            )));
         let env = gateway.transport_env();
         let m = &config.machines;
         let installer = crate::modules::ssh_install::flow::Installer {
@@ -452,6 +457,9 @@ impl ServerModule for MachinesModule {
                     if let Err(e) = crate::modules::ssh_install::store::close_abandoned(&m.db).await
                     {
                         tracing::warn!(error = %e, "abandoned installs not closed yet");
+                    }
+                    if let Err(e) = crate::modules::doctor::remote::prune(&m.db).await {
+                        tracing::warn!(error = %e, "expired Doctor requests not removed yet");
                     }
                     tokio::select! {
                         () = cancel.cancelled() => break,

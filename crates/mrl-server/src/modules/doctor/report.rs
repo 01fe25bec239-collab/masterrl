@@ -1,7 +1,7 @@
 //! The Environment Doctor report of one machine, as stored and shown.
 //!
 //! Reports come from the agent's own doctor (`mrl-agent doctor --json`, P20): run over SSH for
-//! a machine the core reaches by SSH, or in the core for this computer. Both give the same
+//! a machine the core reaches by SSH, over the agent connection, or on this computer. All give the same
 //! JSON, read by [`from_agent_json`]; anything it can't read is dropped, never guessed.
 
 use crate::db::Db;
@@ -82,7 +82,7 @@ pub struct MachineDoctorReport {
 pub struct MachineDoctorView {
     /// `node_…`.
     pub node_id: String,
-    /// `ssh` (run on the machine over SSH) or `local` (this computer).
+    /// `ssh`, `agent` (the agent connection), or `local` (this computer).
     pub source: String,
     /// When it was taken.
     #[serde(with = "time::serde::rfc3339")]
@@ -203,7 +203,8 @@ pub async fn save(
         "INSERT INTO machine_doctor_reports (node_id, report, source, taken_at)
          VALUES ($1, $2, $3, now())
          ON CONFLICT (node_id) DO UPDATE
-           SET report = EXCLUDED.report, source = EXCLUDED.source, taken_at = EXCLUDED.taken_at",
+           SET report = EXCLUDED.report, source = EXCLUDED.source, taken_at = EXCLUDED.taken_at
+           WHERE machine_doctor_reports.taken_at <= EXCLUDED.taken_at",
     )
     .bind(node)
     .bind(json)
@@ -221,15 +222,21 @@ pub async fn latest(db: &Db, node: Uuid) -> Result<Option<MachineDoctorView>, sq
     .bind(node)
     .fetch_optional(db.pool())
     .await?;
-    Ok(row.and_then(|(report, source, taken_at)| {
-        // Stored by `save`, so it reads back; a row from an older shape is treated as none.
-        Some(MachineDoctorView {
-            node_id: mrl_domain::ids::NodeId::from_uuid(node).to_string(),
-            source,
-            taken_at,
-            report: stored(&report)?,
-        })
-    }))
+    Ok(row.and_then(|(report, source, at)| view(node, &source, at, &report)))
+}
+
+pub(super) fn view(
+    node: Uuid,
+    source: &str,
+    at: OffsetDateTime,
+    json: &Value,
+) -> Option<MachineDoctorView> {
+    Some(MachineDoctorView {
+        node_id: mrl_domain::ids::NodeId::from_uuid(node).to_string(),
+        source: source.to_owned(),
+        taken_at: at,
+        report: stored(json)?,
+    })
 }
 
 /// Reads a stored report (the shape [`save`] writes).

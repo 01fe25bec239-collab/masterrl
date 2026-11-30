@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router';
 import { describeError } from '@mrl/api-client';
 import { useQuery } from '@tanstack/react-query';
 import { AsyncView, StateChip, formatDateTime, type StateOf } from '@mrl/ui';
@@ -32,7 +33,16 @@ export default function AttemptsPanel({ machineId }: MachinePanelProps) {
                 <StateChip machine="job" state={a.state as StateOf<'job'>} />
                 <span>{a.kind}</span>
                 <span className="text-fg-muted">({a.role})</span>
-                {a.run_id && <code className="text-sm">{a.run_id}</code>}
+                {a.run_id && (
+                  <Link
+                    to="/runs/$runId"
+                    params={{ runId: a.run_id }}
+                    search={{}}
+                    className="text-sm underline"
+                  >
+                    <code>{a.run_id}</code>
+                  </Link>
+                )}
                 {a.started_at && (
                   <span className="text-sm text-fg-muted">
                     since {formatDateTime(new Date(a.started_at))}

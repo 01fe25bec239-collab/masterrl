@@ -704,7 +704,7 @@ async fn another_orgs_machines_and_installs_stay_hidden() {
         .await;
     assert_eq!(missing.json()["code"], "MRL-RES-330");
 
-    // A machine without SSH: no doctor run from here, and no self-update.
+    // A machine without SSH or a connected agent cannot run the Doctor or self-update.
     let d = core
         .call(
             Method::GET,
@@ -1047,6 +1047,74 @@ async fn ssh_install_into_a_container_in_one_click() {
     assert_eq!(updated["state"], "SUCCEEDED", "{updated}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn the_doctor_uses_the_agent_connection_without_ssh() {
+    use mrl_agent::attempts::service::AttemptsService;
+    use mrl_agent::registry::AgentService;
+    use tokio_util::sync::CancellationToken;
+
+    let core = Core::start(Mode::Solo, OrgId::new(), |_, _| {}).await;
+    let token = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/pools/{}/enrollment-tokens", core.pool),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(token.status, 201, "{}", token.text());
+    let agent = TestAgent::new(1, |_| {});
+    let enrolled = mrl_agent::enroll::enroll_dial(
+        &agent.ctx,
+        &core.server.running().grpc_addr().unwrap().to_string(),
+        token.json()["token"].as_str().unwrap(),
+        mrl_agent::transports::TransportKind::Direct,
+        false,
+    )
+    .await
+    .unwrap();
+    let node = enrolled.link.node_id;
+    let path = format!("/api/v1/machines/{node}/doctor");
+    assert_eq!(
+        core.call(Method::GET, &path, None).await.json()["can_run"],
+        false
+    );
+
+    let stop = CancellationToken::new();
+    let attempts = tokio::spawn({
+        let (ctx, stop) = (agent.ctx.clone(), stop.clone());
+        async move { AttemptsService::new().run(ctx, stop).await }
+    });
+    let link = agent.run();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if core.call(Method::GET, &path, None).await.json()["can_run"] == true {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the agent should connect");
+
+    let r = core.call(Method::POST, &format!("{path}/run"), None).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let report = r.json();
+    assert_eq!(report["node_id"], node);
+    assert_eq!(report["source"], "agent");
+    assert!(report["report"]["checks"]
+        .as_array()
+        .is_some_and(|c| !c.is_empty()));
+    assert_eq!(
+        core.call(Method::GET, &path, None).await.json()["latest"],
+        report
+    );
+
+    stop.cancel();
+    attempts.await.unwrap().unwrap();
+    link.stop().await;
+}
+
 // ---------- the Link Doctor ----------
 
 /// The workspace Python with mrl-runtime (`uv sync`), to run the real `link_check` task.
@@ -1162,6 +1230,12 @@ async fn finish_link_job(
     assert_eq!(verdict, Verification::Verified);
     let mut tx = core.db.db().begin().await.unwrap();
     write.unwrap().commit(&mut tx).await.unwrap();
+    // This test runs the verifier directly, so finish the job as the finalize pass would.
+    sqlx::query("UPDATE jobs SET state = 'COMPLETED' WHERE id = $1")
+        .bind(job)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -1494,6 +1568,33 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
         .json();
     assert_eq!(list["items"].as_array().unwrap().len(), 4);
     assert_eq!(list["items"][0]["id"], id.to_string());
+    assert_eq!(measured.dialer, b.as_uuid());
+    assert!(!measured.measured_by.is_empty());
+
+    // A refusal that finishes later supersedes the passing measurement.
+    core.db
+        .seed(&format!(
+            "INSERT INTO link_checks (id, org_id, project_id, node_a, node_b, address, port,
+                                 state, created_by, finished_at)
+         VALUES ('{refused}', '{org}', '{prj}', '{b}', '{a}', '127.0.0.1', {port},
+                  'REFUSED', 'test', now());",
+            refused = Uuid::now_v7(),
+            org = org.as_uuid(),
+            prj = prj.as_uuid(),
+            a = a.as_uuid(),
+            b = b.as_uuid(),
+        ))
+        .await;
+    assert!(passed(
+        core.db.db(),
+        Some(org.as_uuid()),
+        a.as_uuid(),
+        b.as_uuid(),
+        Duration::from_secs(60)
+    )
+    .await
+    .unwrap()
+    .is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

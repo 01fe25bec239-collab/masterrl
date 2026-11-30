@@ -907,6 +907,12 @@ pub async fn reconcile(tx: &mut Tx, id: Uuid) -> Result<Option<LinkCheckRow>, sq
 pub struct MeasuredLink {
     /// Machine that ran the listener.
     pub listener: Uuid,
+    /// Machine that made the connection.
+    pub dialer: Uuid,
+    /// When both sides finished measurement.
+    pub measured_at: OffsetDateTime,
+    /// Actor that started the check.
+    pub measured_by: String,
     /// Address the dialer used to reach it.
     pub address: String,
     /// The listener's port.
@@ -947,6 +953,9 @@ pub async fn passed(
         }
         Some(MeasuredLink {
             listener: row.node_a,
+            dialer: row.node_b,
+            measured_at: row.finished_at?,
+            measured_by: row.created_by,
             address: row.address,
             port: row.port.try_into().ok()?,
             peer_ip: side.peer?.parse().ok()?,

@@ -19,18 +19,18 @@ function useLiveSamples(machineId: string, onSample: (s: Sample) => void) {
         const res = await mrl().stream(`/api/v1/machines/${machineId}/live`, {
           signal: abort.signal,
         });
-        if (abort.signal.aborted) return;
+        abort.signal.throwIfAborted();
         if (res.status === 404) {
           setState('ended');
           return;
         }
         if (!res.ok || !res.body) throw new Error(`status ${res.status.toString()}`);
         setState('live');
-        let removed = false;
+        const last = { removed: false };
         const parser = new SseParser((e) => {
           if (abort.signal.aborted || e.type !== 'sample' || !e.json) return;
           const sample = e.json as Sample;
-          removed = sample.status === 'DECOMMISSIONED';
+          last.removed = sample.status === 'DECOMMISSIONED';
           onSample(sample);
         });
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -39,7 +39,7 @@ function useLiveSamples(machineId: string, onSample: (s: Sample) => void) {
           if (done) break;
           parser.push(value);
         }
-        if (removed) {
+        if (last.removed) {
           if (!abort.signal.aborted) setState('ended');
           return;
         }

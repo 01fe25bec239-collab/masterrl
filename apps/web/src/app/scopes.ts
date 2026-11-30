@@ -7,7 +7,7 @@ const named = z.object({ id: z.string(), name: z.string() });
 
 /**
  * Organization → Workspace → Project tree the person can see.
- * Mock contract `GET /api/v1/me/scopes` until the tenancy module's spec lands (P30 aligns it).
+ * Loaded from the core for the signed-in person.
  */
 export const scopeTreeSchema = z.object({
   orgs: z.array(

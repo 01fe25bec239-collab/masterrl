@@ -287,13 +287,11 @@ def _summary(r: Result) -> bytes:
     return json.dumps({k: getattr(r, k) for k in keep}).encode() + b"\n"
 
 
-def _read_summary(s: socket.socket) -> dict[str, Any] | None:
-    try:
-        doc = json.loads(_recv_line(s))
-    except (ValueError, _ClosedError):
-        return None
-    return cast(dict[str, Any], doc) if isinstance(doc, dict) else None
-
+def _read_summary(s: socket.socket) -> dict[str, Any]:
+    doc = json.loads(_recv_line(s))
+    if not isinstance(doc, dict):
+        raise _ClosedError
+    return cast(dict[str, Any], doc)
 
 def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
     inputs: Mapping[str, Any], cancelled: Callable[[], bool], r: Result
@@ -365,8 +363,6 @@ def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
                     json.dumps([x["port"] for x in r.ports if x["listening"]]).encode() + b"\n"
                 )
                 tried = _read_summary(conn)
-                if tried is None:
-                    raise _ClosedError
                 for x in r.ports:
                     x["open"] = bool(x["listening"] and tried.get(str(x["port"])))
             finally:
@@ -374,12 +370,10 @@ def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
                     o.close()
             conn.sendall(_summary(r))
             r.peer_view = _read_summary(conn)
-            if r.peer_view is None:
-                raise _ClosedError
             r.rtt_ms = r.peer_view.get("rtt_ms")
             offset = r.peer_view.get("clock_offset_ms")
             r.clock_offset_ms = None if offset is None else -float(offset)
-        except (OSError, _ClosedError) as e:
+        except (OSError, _ClosedError, ValueError) as e:
             r.error, r.problem = (
                 "closed",
                 f"The connection dropped during the check: {e or 'closed'}.",
@@ -466,8 +460,6 @@ def _connect_side(
             conn.sendall(json.dumps(tried).encode() + b"\n")
             r.ports = [{"port": int(p), "open": ok} for p, ok in tried.items()]
             r.peer_view = _read_summary(conn)
-            if r.peer_view is None:
-                raise _ClosedError
             r.send_mbps = r.peer_view.get("receive_mbps")
             conn.sendall(_summary(r))
         except (OSError, _ClosedError, ValueError) as e:

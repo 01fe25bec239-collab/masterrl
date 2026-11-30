@@ -1,5 +1,6 @@
 //! `GET /machines/{node}/doctor` and `POST /machines/{node}/doctor/run`.
 
+use super::remote;
 use super::report::{self, MachineDoctorView};
 use crate::app::AppState;
 use crate::error::{ApiError, ErrorCode};
@@ -16,6 +17,7 @@ use axum::{Extension, Json};
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// A machine's doctor state.
@@ -25,7 +27,7 @@ pub struct MachineDoctorState {
     pub node_id: String,
     /// The latest report, if one was taken.
     pub latest: Option<MachineDoctorView>,
-    /// True when the app can run the doctor there itself (SSH, or this computer).
+    /// True when the app can run the doctor there.
     pub can_run: bool,
     /// How to get a report when it can't, in plain words.
     pub how: Option<String>,
@@ -87,7 +89,8 @@ pub(crate) async fn reach(m: &Machines, node: Uuid) -> Result<Reach, JobsError> 
     )
 }
 
-const NO_REACH: &str = "The app reaches this machine without SSH. Run `mrl-agent doctor` on the machine to see its report there.";
+const NO_REACH: &str =
+    "Reconnect the machine to run the Doctor here, or run `mrl-agent doctor` on the machine.";
 
 #[utoipa::path(get, path = "/machines/{node}/doctor", tag = "machines", operation_id = "machines_get_doctor",
     params(("node" = String, Path, description = "`node_…`")),
@@ -102,7 +105,8 @@ pub async fn get_doctor(
 ) -> Result<Json<MachineDoctorState>, JobsError> {
     let node = node_id(&node)?;
     authorize_node(&state, &m.db, &ctx, "compute.read", node).await?;
-    let can_run = !matches!(reach(&m, node).await?, Reach::None);
+    let can_run = !matches!(reach(&m, node).await?, Reach::None)
+        || remote::connected(&m.db, node).await.map_err(unavailable)?;
     Ok(Json(MachineDoctorState {
         node_id: mrl_domain::ids::NodeId::from_uuid(node).to_string(),
         latest: report::latest(&m.db, node).await.map_err(unavailable)?,
@@ -172,7 +176,7 @@ async fn over_ssh(
     responses((status = 200, body = MachineDoctorView),
         (status = 404, description = "No such machine", body = crate::error::Problem),
         (status = 503, description = "The doctor couldn't run there (MRL-ENV-332)", body = crate::error::Problem)))]
-/// Runs the Environment Doctor on the machine now (over SSH, or here for this computer) and
+/// Runs the Environment Doctor on the machine now and
 /// saves the report.
 pub async fn run_doctor(
     State(state): State<AppState>,
@@ -202,7 +206,7 @@ pub async fn run_doctor(
             over_ssh(&m, &host, port, user.as_deref(), wsl).await?,
             "ssh",
         ),
-        Reach::None => return Err(unreachable(NO_REACH)),
+        Reach::None => return run_remote(&state, &m, &ctx, node).await.map(Json),
     };
     let mut tx = m.db.begin().await?;
     report::save(&mut tx, node, &r, source)
@@ -223,4 +227,42 @@ pub async fn run_doctor(
         .map_err(unavailable)?
         .ok_or_else(|| unreachable("the report was not saved"))?;
     Ok(Json(view))
+}
+
+async fn run_remote(
+    state: &AppState,
+    m: &Machines,
+    ctx: &RequestContext,
+    node: Uuid,
+) -> Result<MachineDoctorView, JobsError> {
+    if !remote::connected(&m.db, node).await.map_err(unavailable)? {
+        return Err(unreachable(NO_REACH));
+    }
+    let mut tx = m.db.begin().await?;
+    let id = remote::request(&mut tx, &m.gateway, node)
+        .await
+        .map_err(unavailable)?;
+    crate::modules::machines::audit(
+        &mut tx,
+        state,
+        ctx,
+        "machines.doctor_run",
+        &mrl_domain::ids::NodeId::from_uuid(node).to_string(),
+    )
+    .await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
+    tokio::time::timeout(remote::WAIT, async {
+        loop {
+            if let Some(reply) = remote::answer(&m.db, node, id).await.map_err(unavailable)? {
+                return reply.ok_or_else(|| {
+                    unreachable("The agent gave no Doctor report. Update the agent and try again.")
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        unreachable("The agent did not answer in time. Check that it is connected and try again.")
+    })?
 }

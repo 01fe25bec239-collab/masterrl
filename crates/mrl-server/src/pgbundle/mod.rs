@@ -294,6 +294,13 @@ async fn supervise(s: Supervised, mut child: Child) {
                     "the bundled database stopped unexpectedly");
                 match restart(&s, &mut crashes).await {
                     Some(c) => child = c,
+                    // A stop that came while restarting is a clean stop, not a give-up.
+                    None if s.stop.is_cancelled() => {
+                        cluster::stop_leftover(&s.bins, &s.pgdata).await;
+                        remove_socket_dir(&s.target);
+                        tracing::info!("bundled database stopped while restarting");
+                        return;
+                    }
                     None => {
                         s.failed.cancel();
                         remove_socket_dir(&s.target);

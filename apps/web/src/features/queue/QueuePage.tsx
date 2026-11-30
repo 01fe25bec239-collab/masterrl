@@ -1,28 +1,11 @@
 import { describeError } from '@mrl/api-client';
 import { useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
-import { z } from 'zod';
+import type { components } from '@mrl/api-client/generated/mrl-api-v1';
 import { AsyncView, PageHeader, formatAge, useGuidance } from '@mrl/ui';
 import { mrl } from '../../app/session';
 
-/** `GET /queue` (its spec names the query as path parameters, so the typed call can't send them). */
-const queueSchema = z.object({
-  pool_id: z.string(),
-  total: z.number(),
-  jobs: z.array(
-    z.object({
-      job_id: z.string(),
-      position: z.number(),
-      priority: z.number(),
-      project_id: z.string(),
-      queued_at: z.string().nullish(),
-      reason: z.string().nullish(),
-      reason_code: z.string().nullish(),
-      run_id: z.string().nullish(),
-    }),
-  ),
-});
-type Entry = z.infer<typeof queueSchema>['jobs'][number];
+type Entry = components['schemas']['SchedulerQueueEntry'];
 
 function Reason({ entry }: { entry: Entry }) {
   const g = useGuidance(entry.reason_code ?? undefined);
@@ -50,8 +33,7 @@ export default function QueuePage() {
   const queue = useQuery({
     queryKey: ['queue', pool],
     enabled: pool !== '',
-    queryFn: () =>
-      mrl().get(`/api/v1/queue?pool=${encodeURIComponent(pool)}&limit=500`, queueSchema),
+    queryFn: () => mrl().GET('/api/v1/queue', { query: { pool, limit: 500 } }),
     refetchInterval: 5000,
   });
   return (
