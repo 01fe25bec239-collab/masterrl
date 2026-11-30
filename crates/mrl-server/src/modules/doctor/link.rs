@@ -1284,6 +1284,7 @@ mod tests {
         );
         let sa = LinkSide {
             error: Some("no_peer".into()),
+            wsl_mirrored: Some(true),
             ..LinkSide::default()
         };
         let sb = LinkSide {
@@ -1310,7 +1311,11 @@ mod tests {
             open: Some(false),
             ..LinkPort::default()
         }];
-        let r = evaluate(&a, &b, &side("listen", true), &sb, "192.168.1.20", 29500);
+        let sa = LinkSide {
+            wsl_mirrored: Some(true),
+            ..side("listen", true)
+        };
+        let r = evaluate(&a, &b, &sa, &sb, "192.168.1.20", 29500);
         assert_eq!(r.findings[0].code, "MRL-LINK-004");
         assert!(r.findings[0].detail.contains("not on 29501"));
         assert!(!r.ready);
