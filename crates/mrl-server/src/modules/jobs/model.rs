@@ -21,8 +21,8 @@ pub fn is_probe(row: &JobRow) -> bool {
         == Some(PROBE_SUBJECT_KIND)
 }
 
-/// Every job kind (the `jobs.kind` check in migration 17004).
-pub const JOB_KINDS: [&str; 10] = [
+/// Every filterable job kind (the base SQL constraint is in migration 17004).
+pub const JOB_KINDS: [&str; 11] = [
     "TRAIN",
     "EVAL",
     "DATA_PREP",
@@ -33,6 +33,7 @@ pub const JOB_KINDS: [&str; 10] = [
     "QUANTIZE",
     "EXPORT",
     "GENERATE",
+    "LINK_CHECK",
 ];
 
 /// One `jobs` row.
