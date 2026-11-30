@@ -192,6 +192,48 @@ describe('machines', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it('adds this computer with one button and follows the install', async () => {
+    const user = userEvent.setup();
+    common();
+    let body: unknown;
+    server.use(
+      http.post(url('/machines/installs'), async ({ request }) => {
+        body = await request.json();
+        return json(
+          {
+            id: 'inst-here',
+            pool_id: POOL,
+            target: 'this_computer',
+            state: 'RUNNING',
+            steps: [],
+            created_at: '2026-11-30T10:00:00Z',
+          },
+          202,
+        );
+      }),
+      http.get(url('/machines/installs/inst-here'), () =>
+        json({
+          id: 'inst-here',
+          pool_id: POOL,
+          target: 'this_computer',
+          state: 'SUCCEEDED',
+          node_id: NODE_A,
+          steps: [{ name: 'verify', ok: true, detail: 'this computer is online' }],
+          created_at: '2026-11-30T10:00:00Z',
+        }),
+      ),
+    );
+    const { container } = await renderDesktop('/machines', { core: fakeCore({ step: 'done' }) });
+    await user.click(await screen.findByRole('button', { name: 'Add a machine' }));
+    await user.click(screen.getByRole('button', { name: 'Add this computer' }));
+    expect(await screen.findByRole('heading', { name: 'This computer is ready' })).toBeDefined();
+    expect(body).toEqual({ pool: POOL, target: 'this_computer' });
+    expect(
+      screen.getByRole('link', { name: 'Open this computer and its Doctor report' }),
+    ).toBeDefined();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it('gives the one-line install command for a machine that only dials out', async () => {
     const user = userEvent.setup();
     common();

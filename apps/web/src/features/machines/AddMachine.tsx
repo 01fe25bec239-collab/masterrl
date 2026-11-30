@@ -133,16 +133,17 @@ function InstallProgress({ id }: { id: string }) {
     refetchInterval: (q) => (q.state.data?.state === 'RUNNING' ? 1500 : false),
   });
   const view = install.data;
+  const name = view?.target === 'this_computer' ? 'This computer' : view?.target;
   if (install.isError) return <RequestError error={install.error} />;
   if (!view) return <p role="status">Starting the install…</p>;
   return (
     <section aria-labelledby={`${id}-h`} className="flex flex-col gap-2">
       <h3 id={`${id}-h`} className="font-semibold">
         {view.state === 'RUNNING'
-          ? `Installing on ${view.target}…`
+          ? `Installing on ${name ?? ''}…`
           : view.state === 'SUCCEEDED'
-            ? `${view.target} is ready`
-            : `The install on ${view.target} stopped`}
+            ? `${name ?? ''} is ready`
+            : `The install on ${name ?? ''} stopped`}
       </h3>
       <div role="status" aria-live="polite">
         <Steps steps={view.steps} label="Install steps" />
@@ -152,7 +153,7 @@ function InstallProgress({ id }: { id: string }) {
       )}
       {view.state === 'SUCCEEDED' && view.node_id && (
         <Link to={`/machines/${view.node_id}`} className="text-accent underline">
-          Open {view.target} and its Doctor report
+          Open {view.target === 'this_computer' ? 'this computer' : name} and its Doctor report
         </Link>
       )}
     </section>
@@ -327,6 +328,24 @@ function SshConnect({ pool }: { pool: string }) {
   );
 }
 
+/** Installs the agent on the computer the app runs on. */
+function ThisComputer({ pool }: { pool: string }) {
+  const [installId, setInstallId] = useState<string | null>(null);
+  const install = useMutation({
+    mutationFn: () =>
+      mrl().POST('/api/v1/machines/installs', { body: { pool, target: 'this_computer' } }),
+    onSuccess: (v) => {
+      setInstallId(v.id);
+    },
+  });
+  const { mutate, isIdle } = install;
+  useEffect(() => {
+    if (isIdle) mutate();
+  }, [isIdle, mutate]);
+  if (install.isError) return <RequestError error={install.error} />;
+  return installId ? <InstallProgress id={installId} /> : <p role="status">Starting…</p>;
+}
+
 const systems = [
   { value: 'linux', label: 'Linux' },
   { value: 'windows', label: 'Windows (WSL2)' },
@@ -449,16 +468,33 @@ function CommandConnect({ pool, transport }: { pool: string; transport: Transpor
 }
 
 /** Add a machine: a few questions, a suggested way to connect, then the install. */
-export function AddMachine() {
+export function AddMachine({ thisComputerAdded = false }: { thisComputerAdded?: boolean }) {
   const [advice, setAdvice] = useState<Schemas['MachinesTransportAdvice'] | null>(null);
   const [transport, setTransport] = useState<Transport | null>(null);
   const [poolChoice, setPoolChoice] = useState('');
-  const { pools, pool, error: poolError } = usePool(advice !== null, poolChoice);
+  const [here, setHere] = useState(false);
+  const { pools, pool, error: poolError } = usePool(advice !== null || here, poolChoice);
   const poolId = useId();
   const choiceName = useId();
   const chosen = transport ?? advice?.recommended ?? null;
   return (
     <div className="flex flex-col gap-4">
+      {!thisComputerAdded && (
+        <div className="flex flex-col gap-2">
+          <p>Train on this computer too: the app installs the agent here and checks it.</p>
+          <div>
+            <Button
+              disabled={here}
+              onClick={() => {
+                setHere(true);
+              }}
+            >
+              Add this computer
+            </Button>
+          </div>
+          {here && pool && <ThisComputer pool={pool} />}
+        </div>
+      )}
       <Questions
         onAdvice={(a) => {
           setAdvice(a);

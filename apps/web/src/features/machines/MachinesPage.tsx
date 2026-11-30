@@ -52,7 +52,9 @@ export default function MachinesPage() {
           <h2 id="add-h" className="mb-2 text-lg font-semibold">
             Add a machine
           </h2>
-          <AddMachine />
+          <AddMachine
+            thisComputerAdded={machines.data?.items.some((m) => m.this_computer) ?? false}
+          />
         </section>
       )}
       <section aria-labelledby="list-h" className="mb-6">
