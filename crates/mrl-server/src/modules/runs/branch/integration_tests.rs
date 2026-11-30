@@ -643,63 +643,54 @@ async fn explicit_branch_and_resume_refuse_missing_checkpoint_files() {
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
-async fn paused_resume_child_waits_for_an_in_place_claim() {
+async fn paused_resume_child_uses_the_same_ledger_as_in_place_resume() {
     let w = world().await;
     w.set_state("PAUSED").await;
-    let mut tx = w.core.db.db().begin().await.unwrap();
-    let claimant: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO run_action_results (org_id, principal_id, key, fingerprint, result_run_id)
-         SELECT org_id, created_by, 'p31:resume:race', decode('00', 'hex'), id
-           FROM runs WHERE id = $1",
-    )
-    .bind(RunId::from_str(&w.run).unwrap().as_uuid())
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-
-    let response = {
-        let action = format!("{}:resume", w.run);
-        let child = w.post(
+    let action = format!("{}:resume", w.run);
+    let child = w
+        .post(
             &w.owner,
             &action,
             Some(json!({"checkpoint_id": w.early.to_string()})),
-            Some("race"),
-        );
-        tokio::pin!(child);
-        tokio::select! {
-            response = &mut child => panic!("child finished before the claim committed: {}", response.text()),
-            () = async {
-                tokio::time::timeout(std::time::Duration::from_secs(90), async {
-                    loop {
-                        let waiting: bool = sqlx::query_scalar(
-                            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                          WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
-                            AND query LIKE 'INSERT INTO run_action_results%')",
-                        )
-                    .bind(claimant)
-                        .fetch_one(w.core.db.pool()).await.unwrap();
-                        if waiting {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                    }
-                }).await.unwrap();
-            } => {}
-        }
-        tx.commit().await.unwrap();
-        child.await
-    };
+            Some("shared-key"),
+        )
+        .await;
+    assert_eq!(child.status, 200, "{}", child.text());
+    let child_id: RunId = child.json()["id"].as_str().unwrap().parse().unwrap();
+    // Both paths must claim this row in their write transaction. A child with its own
+    // submit key alone can race an in-place resume and let both effects commit.
+    let claim: Uuid = sqlx::query_scalar(
+        "SELECT a.result_run_id FROM run_action_results a JOIN runs r ON r.id = $1
+          WHERE a.org_id = r.org_id AND a.principal_id = r.created_by
+            AND a.key = 'p31:resume:shared-key'",
+    )
+    .bind(RunId::from_str(&w.run).unwrap().as_uuid())
+    .fetch_one(w.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(claim, child_id.as_uuid());
+
+    let response = w
+        .post(
+            &w.owner,
+            &action,
+            Some(json!({"checkpoint_id": w.latest.to_string()})),
+            Some("shared-key"),
+        )
+        .await;
     assert_eq!(response.status, 422, "{}", response.text());
     assert_eq!(response.json()["code"], "MRL-IDEM-002");
+    let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
+        .bind(w.job)
+        .fetch_one(w.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(state, "PAUSED");
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs")
         .fetch_one(w.core.db.pool())
         .await
         .unwrap();
-    assert_eq!(runs, 1);
+    assert_eq!(runs, 2);
     w.core.stop().await;
 }
 
