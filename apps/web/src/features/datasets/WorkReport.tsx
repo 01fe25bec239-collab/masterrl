@@ -1,3 +1,4 @@
+import { PreviewReport } from './Reports';
 import { useQuery } from '@tanstack/react-query';
 import { mrl } from '../../app/session';
 import { Failure } from '../models/registry-ui';
@@ -21,9 +22,7 @@ export function WorkReport({ query }: { query: ReturnType<typeof useWorkReport> 
     <>
       <Failure error={query.error} />
       <p role="status">{query.data?.failure ?? query.data?.state ?? 'Waiting for the preview…'}</p>
-      {query.data?.report && (
-        <pre className="overflow-auto">{JSON.stringify(query.data.report, null, 2)}</pre>
-      )}
+      {query.data?.report && <PreviewReport value={query.data.report} />}
     </>
   );
 }
