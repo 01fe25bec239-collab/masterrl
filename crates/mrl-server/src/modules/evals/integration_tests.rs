@@ -1961,7 +1961,12 @@ async fn p32_ready_evaluations_are_mirrored_once_and_failures_retry_later() {
     let suite = env.suite("mirrored", false).await;
     let evsv = suite["versions"][0]["id"].as_str().unwrap().to_owned();
     let (evr, id) = env
-        .ready_eval(&evsv, env.model, "mirror-a", &lines(&[(2.0, 1.0), (1.0, 0.0), (3.0, 1.0)]))
+        .ready_eval(
+            &evsv,
+            env.model,
+            "mirror-a",
+            &lines(&[(2.0, 1.0), (1.0, 0.0), (3.0, 1.0)]),
+        )
         .await;
     // The run filter finds the evaluation by its EVAL run.
     let run: Uuid = sqlx::query_scalar("SELECT run_id FROM evaluations WHERE id = $1")
@@ -1972,16 +1977,28 @@ async fn p32_ready_evaluations_are_mirrored_once_and_failures_retry_later() {
     let (s, list) = env
         .call(
             Method::GET,
-            &format!("/api/v1/projects/{}/evaluations?run={}", env.prj, RunId::from_uuid(run)),
+            &format!(
+                "/api/v1/projects/{}/evaluations?run={}",
+                env.prj,
+                RunId::from_uuid(run)
+            ),
             &env.owner,
             None,
         )
         .await;
-    assert_eq!((s, list["items"].as_array().map(Vec::len)), (200, Some(1)), "{list}");
+    assert_eq!(
+        (s, list["items"].as_array().map(Vec::len)),
+        (200, Some(1)),
+        "{list}"
+    );
     let (s, none) = env
         .call(
             Method::GET,
-            &format!("/api/v1/projects/{}/evaluations?run={}", env.prj, RunId::new()),
+            &format!(
+                "/api/v1/projects/{}/evaluations?run={}",
+                env.prj,
+                RunId::new()
+            ),
             &env.owner,
             None,
         )
@@ -2025,14 +2042,20 @@ async fn p32_ready_evaluations_are_mirrored_once_and_failures_retry_later() {
         ]
     );
     assert_eq!(seen[1].1["name"], "lab/mirrored");
-    assert_eq!(seen[3].1["tags"][0], json!({"key": "masterrl.evaluation_id", "value": evr}));
+    assert_eq!(
+        seen[3].1["tags"][0],
+        json!({"key": "masterrl.evaluation_id", "value": evr})
+    );
     let keys: Vec<&str> = seen[4].1["metrics"]
         .as_array()
         .unwrap()
         .iter()
         .map(|m| m["key"].as_str().unwrap())
         .collect();
-    assert!(keys.contains(&"repeat.loss") && keys.contains(&"repeat.loss.ci_lo"), "{keys:?}");
+    assert!(
+        keys.contains(&"repeat.loss") && keys.contains(&"repeat.loss.ci_lo"),
+        "{keys:?}"
+    );
     // Sent once: a second pass sends nothing.
     assert_eq!(sender.pass(&mlflow).await.unwrap(), 0);
     assert_eq!(calls.lock().unwrap().len(), seen.len());
@@ -2055,9 +2078,20 @@ async fn p32_ready_evaluations_are_mirrored_once_and_failures_retry_later() {
         .fetch_one(env.core.db.pool())
         .await
         .unwrap();
-        assert_eq!((state.as_str(), attempts, due), ("FAILED", 1, true), "{name}");
-        assert!(error.as_deref().unwrap_or_default().contains(why), "{name}: {error:?}");
+        assert_eq!(
+            (state.as_str(), attempts, due),
+            ("FAILED", 1, true),
+            "{name}"
+        );
+        assert!(
+            error.as_deref().unwrap_or_default().contains(why),
+            "{name}: {error:?}"
+        );
         assert_eq!(sender.pass(&t).await.unwrap(), 0, "not due again yet");
     }
-    assert_eq!(calls.lock().unwrap().len(), seen.len(), "the guarded target was never called");
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        seen.len(),
+        "the guarded target was never called"
+    );
 }
