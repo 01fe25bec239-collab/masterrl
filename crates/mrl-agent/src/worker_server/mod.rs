@@ -36,6 +36,8 @@ use crate::AgentError;
 
 /// Worker Protocol versions this agent speaks.
 pub const PROTOCOL_VERSIONS: &[&str] = &["1.0"];
+/// Longest wait in [`WorkerServer::stop`] for open connections to close.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Heartbeat interval asked of workers, seconds.
 pub const HEARTBEAT_INTERVAL_S: u32 = 5;
 /// Largest message the agent accepts, bytes: the gateway's limit
@@ -450,8 +452,11 @@ impl WorkerServer {
                     .map_err(|e| sock_err(e.to_string()))?;
             }
             let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
+            let stop = shared.stop.clone();
             let task = tokio::spawn(async move {
-                let _ = router.serve_with_incoming(incoming).await;
+                let _ = router
+                    .serve_with_incoming_shutdown(incoming, stop.cancelled_owned())
+                    .await;
             });
             (
                 socket.display().to_string(),
@@ -466,8 +471,11 @@ impl WorkerServer {
                 .map_err(|e| sock_err(e.to_string()))?;
             let addr = listener.local_addr().map_err(|e| sock_err(e.to_string()))?;
             let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+            let stop = shared.stop.clone();
             let task = tokio::spawn(async move {
-                let _ = router.serve_with_incoming(incoming).await;
+                let _ = router
+                    .serve_with_incoming_shutdown(incoming, stop.cancelled_owned())
+                    .await;
             });
             (addr.to_string(), None, task)
         };
@@ -516,12 +524,20 @@ impl WorkerServer {
         }
     }
 
-    /// Stops serving and removes the socket file.
-    pub async fn stop(self) {
+    /// Stops serving and removes the socket file. Open connections are closed too (GOAWAY),
+    /// not only the listener: a worker's gRPC client reuses a live connection, so one left
+    /// open would keep reaching this stopped server after a new agent takes the socket.
+    pub async fn stop(mut self) {
         self.shared.stop.cancel();
         lock(&self.shared.outboxes).clear();
-        self.task.abort();
-        let _ = self.task.await;
+        // Every stream ends once the fence is cancelled; a stuck one doesn't hold the stop.
+        if tokio::time::timeout(STOP_GRACE, &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+        }
         if let Some(s) = &self.socket {
             let _ = std::fs::remove_file(s);
         }
