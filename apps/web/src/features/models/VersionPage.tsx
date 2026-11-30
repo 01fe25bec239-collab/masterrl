@@ -1,3 +1,4 @@
+import { Compatibility } from './VersionSummary';
 import { lazy, Suspense, useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { PageHeader, Button, HashLabel } from '@mrl/ui';
@@ -13,7 +14,7 @@ export function mayApprove(me: Schemas['Me'] | undefined, scopeIds: string[]) {
     me?.principal_kind === 'local_owner' ||
     Boolean(
       me?.roles.some(
-        (r) => scopeIds.includes(r.scope_id) && ['owner', 'admin', 'maintainer'].includes(r.role),
+        (r) => scopeIds.includes(r.scope_id) && ['owner', 'maintainer'].includes(r.role),
       ),
     )
   );
@@ -89,6 +90,7 @@ function Version({ mv }: { mv: string }) {
           </section>
           <section className={panel}>
             <h2>Training requirements</h2>
+            {v.files?.some((f) => f.format === 'safetensors') && <p>Safetensors weights found</p>}
             <p>License · {v.license.spdx ?? v.license.kind ?? 'Unknown'}</p>
             {v.license.acknowledged
               ? 'License accepted'
@@ -145,7 +147,7 @@ function Version({ mv }: { mv: string }) {
           </details>
           <details className={panel}>
             <summary>Compatibility</summary>
-            <pre className="overflow-auto">{JSON.stringify(v.compatibility, null, 2)}</pre>
+            <Compatibility value={v.compatibility} />
           </details>
           {mode === 'advanced' && v.state === 'READY' && (
             <div>
