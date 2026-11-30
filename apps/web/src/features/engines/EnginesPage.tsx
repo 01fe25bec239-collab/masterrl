@@ -26,7 +26,7 @@ function hw(h: string) {
   return hardwareWords[h] ?? h;
 }
 
-function Methods({ items }: { items: Schemas['CapabilityItem'][] }) {
+function Methods({ items, hardware }: { items: Schemas['CapabilityItem'][]; hardware: string[] }) {
   return (
     <ul aria-label="Training methods" className="flex flex-col gap-2">
       {items.map((c) => (
@@ -42,7 +42,14 @@ function Methods({ items }: { items: Schemas['CapabilityItem'][] }) {
             </span>
           </p>
           {c.runnable ? (
-            <p>Can run here on {c.enabled_hardware.map(hw).join(', ') || 'no machine yet'}.</p>
+            <p>
+              Probed on connected hardware:{' '}
+              {c.enabled_hardware
+                .filter((h) => hardware.includes(h))
+                .map(hw)
+                .join(', ') || 'none yet'}
+              . Compatibility with your settings is estimated until a machine checks them.
+            </p>
           ) : (
             <ul className="ml-5 list-disc">
               {c.problems.map((p) => (
@@ -101,7 +108,10 @@ export default function EnginesPage() {
                 Your machines:{' '}
                 {c.hardware.length > 0 ? c.hardware.map(hw).join(', ') : 'none connected'}.
               </p>
-              <Methods items={mode === 'advanced' ? c.items : c.items.filter((i) => i.runnable)} />
+              <Methods
+                hardware={c.hardware}
+                items={mode === 'advanced' ? c.items : c.items.filter((i) => i.runnable)}
+              />
             </>
           )}
         </AsyncView>

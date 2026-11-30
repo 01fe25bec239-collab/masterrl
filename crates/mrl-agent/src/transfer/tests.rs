@@ -316,8 +316,8 @@ async fn solo_launch_secret_stays_on_the_configured_proxy_request() {
     .unwrap();
     assert!(!format!("{client:?}").contains("fixture-secret"));
     let proxy = ticket("/api/v1/transfer/v1.fixture", TicketMethod::Get, 10);
-    let proxied_url = client.url(&proxy).unwrap();
-    let request = client.request(reqwest::Method::GET, &proxied_url, &proxy);
+    let endpoint = client.endpoint(&proxy).unwrap();
+    let request = client.request(reqwest::Method::GET, &endpoint, &proxy);
     assert!(
         request.try_clone().unwrap().build().unwrap().headers()["x-mrl-launch-secret"]
             .is_sensitive()
@@ -328,7 +328,11 @@ async fn solo_launch_secret_stays_on_the_configured_proxy_request() {
     );
     // The desktop app writes a new secret at its next launch; the running agent uses it.
     std::fs::write(dir.path().join("launch-secret"), "next-launch\n").unwrap();
-    let again = client.request(reqwest::Method::GET, &proxied_url, &proxy);
+    let again = client.request(
+        reqwest::Method::GET,
+        &client.endpoint(&proxy).unwrap(),
+        &proxy,
+    );
     assert_eq!(
         again.build().unwrap().headers()["x-mrl-launch-secret"],
         "next-launch"
@@ -337,7 +341,11 @@ async fn solo_launch_secret_stays_on_the_configured_proxy_request() {
     let absolute = ticket(&url, TicketMethod::Get, 10);
     assert_eq!(
         client
-            .request(reqwest::Method::GET, &url, &absolute)
+            .request(
+                reqwest::Method::GET,
+                &client.endpoint(&absolute).unwrap(),
+                &absolute
+            )
             .send()
             .await
             .unwrap()

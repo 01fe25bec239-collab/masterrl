@@ -15,8 +15,8 @@ const queueSchema = z.object({
       position: z.number(),
       priority: z.number(),
       project_id: z.string(),
-      queued_at: z.string(),
-      reason: z.string(),
+      queued_at: z.string().nullish(),
+      reason: z.string().nullish(),
       reason_code: z.string().nullish(),
       run_id: z.string().nullish(),
     }),
@@ -28,7 +28,7 @@ function Reason({ entry }: { entry: Entry }) {
   const g = useGuidance(entry.reason_code ?? undefined);
   return (
     <span>
-      {entry.reason}
+      {entry.reason ?? 'Waiting for the scheduler.'}
       {entry.reason_code && g.known && (
         <span className="block text-sm text-fg-muted">
           {g.what_to_do.steps[0] ?? ''} ({entry.reason_code})
@@ -81,9 +81,9 @@ export default function QueuePage() {
       <AsyncView
         noun="the queue"
         status={pool === '' ? pools.status : queue.status}
-        data={queue.data}
+        data={pool ? queue.data : pools.data && { pool_id: '', jobs: [], total: 0 }}
         error={describeError(queue.error ?? pools.error)}
-        onRetry={() => void queue.refetch()}
+        onRetry={() => void (pool ? queue.refetch() : pools.refetch())}
         isEmpty={(q) => q.jobs.length === 0}
         empty={{
           title: 'Nothing waiting',
@@ -101,7 +101,7 @@ export default function QueuePage() {
                 <span className="flex flex-col">
                   <code className="text-sm">{j.run_id ?? j.job_id}</code>
                   <span className="text-sm text-fg-muted">
-                    waiting {formatAge(new Date(j.queued_at))}
+                    {j.queued_at ? `waiting ${formatAge(new Date(j.queued_at))}` : 'Waiting'}
                     {j.priority !== 0 ? ` · priority ${j.priority.toString()}` : ''}
                   </span>
                 </span>

@@ -93,9 +93,7 @@ export default function DoctorPanel({ machineId }: MachinePanelProps) {
   const run = useMutation({
     mutationFn: () =>
       mrl().POST('/api/v1/machines/{node}/doctor/run', { path: { node: machineId } }),
-    onSuccess: (state) => {
-      queryClient.setQueryData(key, state);
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: key }),
   });
   return (
     <AsyncView

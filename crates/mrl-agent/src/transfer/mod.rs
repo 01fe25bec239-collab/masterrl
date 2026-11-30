@@ -150,6 +150,12 @@ fn read_launch_secret(path: &Path) -> Result<reqwest::header::HeaderValue> {
     Ok(value)
 }
 
+#[derive(PartialEq, Eq)]
+struct TransferEndpoint {
+    url: String,
+    secret: Option<reqwest::header::HeaderValue>,
+}
+
 impl TransferClient {
     /// A client with these settings. With `config.settings_file` set, `server_url` and
     /// `server_launch_secret_file` are read from that file again before each request.
@@ -195,9 +201,12 @@ impl TransferClient {
         })
     }
 
-    fn url(&self, t: &TransferTicket) -> Result<String> {
+    fn endpoint(&self, t: &TransferTicket) -> Result<TransferEndpoint> {
         if t.url.starts_with("http://") || t.url.starts_with("https://") {
-            return Ok(t.url.clone());
+            return Ok(TransferEndpoint {
+                url: t.url.clone(),
+                secret: None,
+            });
         }
         let now = self.live.current();
         let base = now
@@ -208,10 +217,33 @@ impl TransferClient {
                 reason: "the ticket points at the server, but transfer.server_url is not set"
                     .into(),
             })?;
+        let mut secret = None;
         if let Some(file) = &now.server_launch_secret_file {
             solo_base(Some(base), file)?;
+            if t.url
+                .strip_prefix("/api/v1/transfer/")
+                .is_some_and(|token| {
+                    !token.is_empty()
+                        && token
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                })
+            {
+                secret = Some(self.launch_secret.current(file)?);
+            }
         }
-        Ok(format!("{}{}", base.trim_end_matches('/'), t.url))
+        Ok(TransferEndpoint {
+            url: format!("{}{}", base.trim_end_matches('/'), t.url),
+            secret,
+        })
+    }
+
+    fn moved(&self, t: &TransferTicket, used: &TransferEndpoint) -> bool {
+        if used.secret.is_none() {
+            return false;
+        }
+        self.live.refresh();
+        self.endpoint(t).is_ok_and(|current| current != *used)
     }
 
     fn check(t: &TransferTicket, method: TicketMethod) -> Result<()> {
@@ -228,40 +260,24 @@ impl TransferClient {
         Ok(())
     }
 
-    /// The launch secret this ticket's request carries: only a core-proxied ticket while a
-    /// Solo secret file is configured. Fails when that file can't be read (and no earlier value
-    /// of the same file is known).
-    fn secret_for(&self, t: &TransferTicket) -> Result<Option<reqwest::header::HeaderValue>> {
-        let proxied = t.url.strip_prefix("/api/v1/transfer/").filter(|token| {
-            !token.is_empty()
-                && token
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        });
-        match (self.live.current().server_launch_secret_file, proxied) {
-            (Some(file), Some(_)) => self.launch_secret.current(&file).map(Some),
-            _ => Ok(None),
-        }
-    }
-
-    /// Builds the ticket's request. Callers check [`Self::secret_for`] first, so a secret
-    /// that can't be read fails the try instead of going out without it.
+    /// Builds a request from the endpoint and secret selected together for this try.
     fn request(
         &self,
         method: reqwest::Method,
-        url: &str,
+        endpoint: &TransferEndpoint,
         t: &TransferTicket,
     ) -> reqwest::RequestBuilder {
-        let secret = self.secret_for(t).ok().flatten();
-        let mut req = match &secret {
-            Some(_) => self.private.request(method, url),
-            None => self.http.request(method, url),
+        let client = if endpoint.secret.is_some() {
+            &self.private
+        } else {
+            &self.http
         };
+        let mut req = client.request(method, &endpoint.url);
         for (k, v) in &t.headers {
             req = req.header(k, v);
         }
-        if let Some(secret) = secret {
-            req = req.header("x-mrl-launch-secret", secret);
+        if let Some(secret) = &endpoint.secret {
+            req = req.header("x-mrl-launch-secret", secret.clone());
         }
         req
     }
@@ -280,8 +296,6 @@ impl TransferClient {
         dest: &Path,
         expected_sha256: Option<&str>,
     ) -> Result<TransferReport> {
-        // Checked up front; each try builds the URL again, so a retry follows a core that moved.
-        self.url(ticket)?;
         let mut part = dest.as_os_str().to_owned();
         part.push(".part");
         let part = PathBuf::from(part);
@@ -290,8 +304,7 @@ impl TransferClient {
         loop {
             Self::check(ticket, TicketMethod::Get)?;
             attempts += 1;
-            let url = self.url(ticket)?;
-            match self.download_once(ticket, &url, &part).await? {
+            match self.download_once(ticket, &part).await? {
                 Step::Done => break,
                 Step::Retry(reason) if attempts > self.retries => {
                     return Err(AgentError::Transfer {
@@ -325,14 +338,14 @@ impl TransferClient {
         })
     }
 
-    async fn download_once(&self, t: &TransferTicket, url: &str, part: &Path) -> Result<Step> {
+    async fn download_once(&self, t: &TransferTicket, part: &Path) -> Result<Step> {
         let io = |e| AgentError::state(part, e);
         let mut offset = tokio::fs::metadata(part).await.map_or(0, |m| m.len());
         if offset > t.max_size {
             offset = 0;
         }
-        self.secret_for(t)?;
-        let mut req = self.request(reqwest::Method::GET, url, t);
+        let endpoint = self.endpoint(t)?;
+        let mut req = self.request(reqwest::Method::GET, &endpoint, t);
         if offset > 0 {
             req = req.header("range", format!("bytes={offset}-"));
         }
@@ -359,6 +372,9 @@ impl TransferClient {
             }
             // The partial file already holds the whole object; the hash check decides.
             416 if offset > 0 => return Ok(Step::Done),
+            401 | 403 if self.moved(t, &endpoint) => {
+                return Ok(Step::Retry("the app restarted".into()))
+            }
             401 | 403 => {
                 return Err(AgentError::TicketRefused {
                     key: t.key.clone(),
@@ -415,7 +431,6 @@ impl TransferClient {
     /// Uploads `src` with the ticket. Fails with [`StorageError::SourceChanged`] if the file
     /// changes while it is sent.
     pub async fn upload(&self, ticket: &TransferTicket, src: &Path) -> Result<TransferReport> {
-        self.url(ticket)?;
         let stamp = |m: std::fs::Metadata| (m.len(), m.modified().ok());
         let before = stamp(
             tokio::fs::metadata(src)
@@ -428,8 +443,7 @@ impl TransferClient {
         loop {
             Self::check(ticket, TicketMethod::Put)?;
             attempts += 1;
-            let url = self.url(ticket)?;
-            match self.upload_once(ticket, &url, src, bytes, &sha256).await? {
+            match self.upload_once(ticket, src, bytes, &sha256).await? {
                 Step::Done => break,
                 Step::Retry(reason) if attempts > self.retries => {
                     return Err(AgentError::Transfer {
@@ -459,7 +473,6 @@ impl TransferClient {
     async fn upload_once(
         &self,
         t: &TransferTicket,
-        url: &str,
         src: &Path,
         len: u64,
         sha256: &str,
@@ -477,9 +490,9 @@ impl TransferClient {
                 chunk
             }
         });
-        self.secret_for(t)?;
+        let endpoint = self.endpoint(t)?;
         let resp = self
-            .request(reqwest::Method::PUT, url, t)
+            .request(reqwest::Method::PUT, &endpoint, t)
             .header("content-length", len)
             .header(SHA256_HEADER, sha256)
             .body(reqwest::Body::wrap_stream(stream))
@@ -491,6 +504,7 @@ impl TransferClient {
         };
         match resp.status().as_u16() {
             200..=299 => Ok(Step::Done),
+            401 | 403 if self.moved(t, &endpoint) => Ok(Step::Retry("the app restarted".into())),
             s @ (401 | 403) => Err(AgentError::TicketRefused {
                 key: t.key.clone(),
                 status: s,

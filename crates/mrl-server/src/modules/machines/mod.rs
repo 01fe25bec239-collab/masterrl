@@ -113,8 +113,10 @@ impl MachinesConfig {
         if self.agent_port == 0 {
             p.push("machines.agent_port must be 1–65535".to_owned());
         }
-        if self.link_check_port == 0 {
-            p.push("machines.link_check_port must be 1–65535".to_owned());
+        if !(1024..=u16::MAX - crate::modules::doctor::link::EXTRA_PORTS)
+            .contains(&self.link_check_port)
+        {
+            p.push("machines.link_check_port must be 1024–65533".to_owned());
         }
         for (name, v, lo, hi) in [
             ("command_seconds", self.command_seconds, 10, 3600),

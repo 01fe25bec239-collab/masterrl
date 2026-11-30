@@ -193,7 +193,7 @@ pub fn from_agent_json(v: &Value) -> Option<MachineDoctorReport> {
 
 /// Stores the latest report of `node` (one per machine; a newer one replaces it).
 pub async fn save(
-    db: &Db,
+    tx: &mut crate::db::Tx,
     node: Uuid,
     report: &MachineDoctorReport,
     source: &str,
@@ -208,7 +208,7 @@ pub async fn save(
     .bind(node)
     .bind(json)
     .bind(source)
-    .execute(db.pool())
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }

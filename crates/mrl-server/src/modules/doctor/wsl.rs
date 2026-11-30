@@ -277,11 +277,24 @@ pub async fn wsl_networking(
     if !req.confirm {
         return Ok(Json(result));
     }
-    if req.restart && running(&m, node).await? > 0 {
-        return Err(conflict(
-            codes::MACHINE_BUSY,
-            "This machine is running work. Restart WSL2 once it finishes, or apply the change without restarting.",
-        ));
+    if req.restart {
+        let mut tx = m.db.begin().await.map_err(|e| unavailable(&e))?;
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM compute_nodes WHERE id = $1 FOR UPDATE")
+                .bind(node)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| unavailable(&e))?;
+        if status != "DRAINING"
+            || crate::modules::nodes::store::decommission_blocker(&mut tx, node)
+                .await
+                .map_err(|e| unavailable(&e))?
+                .is_some()
+        {
+            return Err(conflict(codes::MACHINE_BUSY,
+                "Stop new work on this machine and wait for the drain to finish before restarting WSL2. You can apply the settings without restarting."));
+        }
+        tx.commit().await.map_err(|e| unavailable(&e))?;
     }
     let target = SshTarget::resolve(
         &host,
@@ -302,20 +315,32 @@ pub async fn wsl_networking(
         session: &session,
         wrap: Wrap::Wsl,
     };
-    result.steps = apply(&shell, lo, hi, req.restart, m.installer.command_limit).await;
-    session.close().await;
-    result.applied = true;
-    result.restart_needed = !result.steps.iter().any(|s| s.name == "restart" && s.ok);
     let mut tx = m.db.begin().await.map_err(|e| unavailable(&e))?;
     audit(
         &mut tx,
         &state,
         &ctx,
-        "machines.wsl_networking",
+        "machines.wsl_networking_requested",
         &result.node_id,
     )
     .await?;
     tx.commit().await.map_err(|e| unavailable(&e))?;
+    result.steps = apply(&shell, lo, hi, req.restart, m.installer.command_limit).await;
+    session.close().await;
+    result.applied = result.steps.iter().any(|s| s.ok);
+    result.restart_needed = !result.steps.iter().any(|s| s.name == "restart" && s.ok);
+    if result.steps.iter().all(|s| s.ok) {
+        let mut tx = m.db.begin().await.map_err(|e| unavailable(&e))?;
+        audit(
+            &mut tx,
+            &state,
+            &ctx,
+            "machines.wsl_networking",
+            &result.node_id,
+        )
+        .await?;
+        tx.commit().await.map_err(|e| unavailable(&e))?;
+    }
     Ok(Json(result))
 }
 
@@ -326,14 +351,6 @@ fn unavailable(e: &dyn std::fmt::Display) -> JobsError {
         "The database did not answer.",
     )
     .into()
-}
-
-async fn running(m: &Machines, node: Uuid) -> Result<i32, JobsError> {
-    sqlx::query_scalar("SELECT running_attempts FROM compute_nodes WHERE id = $1")
-        .bind(node)
-        .fetch_one(m.db.pool())
-        .await
-        .map_err(|e| unavailable(&e))
 }
 
 #[cfg(test)]

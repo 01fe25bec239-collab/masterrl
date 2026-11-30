@@ -19,10 +19,19 @@ function useLiveSamples(machineId: string, onSample: (s: Sample) => void) {
         const res = await mrl().stream(`/api/v1/machines/${machineId}/live`, {
           signal: abort.signal,
         });
+        if (abort.signal.aborted) return;
+        if (res.status === 404) {
+          setState('ended');
+          return;
+        }
         if (!res.ok || !res.body) throw new Error(`status ${res.status.toString()}`);
         setState('live');
+        let removed = false;
         const parser = new SseParser((e) => {
-          if (e.type === 'sample' && e.json) onSample(e.json as Sample);
+          if (abort.signal.aborted || e.type !== 'sample' || !e.json) return;
+          const sample = e.json as Sample;
+          removed = sample.status === 'DECOMMISSIONED';
+          onSample(sample);
         });
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
         for (;;) {
@@ -30,12 +39,16 @@ function useLiveSamples(machineId: string, onSample: (s: Sample) => void) {
           if (done) break;
           parser.push(value);
         }
-        setState('ended');
+        if (removed) {
+          if (!abort.signal.aborted) setState('ended');
+          return;
+        }
       } catch {
-        if (abort.signal.aborted) return;
-        setState('retrying');
-        timer = setTimeout(() => void open(), RETRY_MS);
+        // A broken connection follows the same retry path as a clean close.
       }
+      if (abort.signal.aborted) return;
+      setState('retrying');
+      timer = setTimeout(() => void open(), RETRY_MS);
     };
     void open();
     return () => {

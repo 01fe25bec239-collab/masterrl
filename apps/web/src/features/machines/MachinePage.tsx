@@ -16,6 +16,7 @@ import {
 import { visibleFor } from '../../app/pages';
 import { usePrefs } from '../../app/prefs';
 import { mrl } from '../../app/session';
+import { InstallProgress } from './AddMachine';
 import { machinePanels } from './machine-panels.registry';
 import {
   MACHINES_KEY,
@@ -26,7 +27,7 @@ import {
   useMachines,
 } from './shared';
 
-function Actions({ id, ssh, name }: { id: string; ssh: boolean; name: string }) {
+function Actions({ id, canUpdate, name }: { id: string; canUpdate: boolean; name: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [confirm, setConfirm] = useState<'drain' | 'remove' | null>(null);
@@ -58,7 +59,7 @@ function Actions({ id, ssh, name }: { id: string; ssh: boolean; name: string }) 
         >
           Stop new work
         </Button>
-        {ssh && (
+        {canUpdate && (
           <Button
             disabled={update.isPending}
             onClick={() => {
@@ -104,9 +105,7 @@ function Actions({ id, ssh, name }: { id: string; ssh: boolean; name: string }) 
           remove.mutate();
         }}
       />
-      {update.data && (
-        <p role="status">Updating the agent: follow it under Add a machine on the Machines page.</p>
-      )}
+      {update.data && <InstallProgress key={update.data.id} id={update.data.id} />}
       {[drain, remove, update].map(
         (m, i) => m.isError && <RequestError key={i} error={describeError(m.error)} />,
       )}
@@ -147,7 +146,14 @@ export default function MachinePage() {
           <PageHeader
             title={n.hostname}
             meta={<StateChip machine="node" state={n.status as StateOf<'node'>} />}
-            actions={<Actions id={id} ssh={summary?.ssh ?? false} name={n.hostname} />}
+            actions={
+              <Actions
+                key={id}
+                id={id}
+                canUpdate={Boolean(summary?.ssh || summary?.this_computer)}
+                name={n.hostname}
+              />
+            }
           />
           <section aria-labelledby="hw-h" className="mb-6">
             <h2 id="hw-h" className="mb-2 text-lg font-semibold">
@@ -192,7 +198,7 @@ export default function MachinePage() {
                 {title}
               </h2>
               <Suspense fallback={<LoadingState label={`Loading ${title}`} />}>
-                <Panel machineId={id} />
+                <Panel key={id} machineId={id} />
               </Suspense>
             </section>
           ))}

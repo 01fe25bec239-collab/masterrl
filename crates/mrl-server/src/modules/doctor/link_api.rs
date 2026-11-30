@@ -110,11 +110,11 @@ fn missing() -> JobsError {
     )
 }
 
-/// A name or address B may dial: letters, digits and `.-_:[]%`.
+/// A name or address B may dial: letters, digits and `.-_`.
 fn address_ok(a: &str) -> bool {
     (1..=253).contains(&a.len())
         && a.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-_:[]%".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
 }
 
 /// The host in `host:port` (`[v6]:port` too).
@@ -229,6 +229,17 @@ async fn visible(
             Err(e) => return Err(e.into()),
         }
     }
+    if !row.project_id.is_nil() {
+        let project = ProjectId::from_uuid(row.project_id);
+        let resource = crate::seams::Resource {
+            project: Some(project.to_string()),
+            org: row.org_id.and_then(crate::modules::jobs::scope::org_text),
+            ..crate::seams::Resource::kind("project")
+        };
+        return crate::modules::jobs::scope::allowed(state, ctx, "runs.read", &resource)
+            .await
+            .map_err(unavailable);
+    }
     Ok(true)
 }
 
@@ -255,6 +266,15 @@ pub async fn start_link_check(
     let org_a = authorize_node(&state, &m.db, &ctx, "compute.manage", a).await?;
     let org_b = authorize_node(&state, &m.db, &ctx, "compute.manage", b).await?;
     let tenant = crate::modules::jobs::scope::tenant(&ctx)?;
+    if matches!((org_a, org_b), (Some(a), Some(b)) if a != b)
+        || (!tenant.is_nil()
+            && [org_a, org_b]
+                .into_iter()
+                .flatten()
+                .any(|org| org != tenant))
+    {
+        return Err(missing());
+    }
     let (job_org, project) = match req.project_id.as_deref() {
         // Machine work outside any project: the machines' org (or the caller's), no project.
         None => (org_a.or(org_b).unwrap_or(tenant), Uuid::nil()),
@@ -297,12 +317,10 @@ pub async fn start_link_check(
         .filter(|s| !s.is_empty())
     {
         Some(a) if address_ok(a) => a.to_owned(),
-        Some(_) => {
-            return Err(invalid(
-                "/address",
-                "Use the other machine's name or address, like 192.168.1.20 or laptop-a.local.",
-            ))
-        }
+        Some(_) => return Err(invalid(
+            "/address",
+            "Use the other machine's name or IPv4 address, like 192.168.1.20 or laptop-a.local.",
+        )),
         None => default_address(&m, a).await?,
     };
     if !address_ok(&address) {
@@ -328,7 +346,11 @@ pub async fn start_link_check(
         let still = link::reconcile(&mut tx, running)
             .await
             .map_err(unavailable)?;
-        if still.is_some_and(|r| r.state == "RUNNING") {
+        if still.is_some_and(|r| r.state == "RUNNING")
+            || link::has_live_jobs(&mut tx, running)
+                .await
+                .map_err(unavailable)?
+        {
             return Err(JobsError::domain(
                 codes::LINK_CHECK_BUSY,
                 StatusCode::CONFLICT,
@@ -348,7 +370,7 @@ pub async fn start_link_check(
     let refused = findings.iter().any(|f| f.code == "MRL-LINK-001");
     let mut new = NewLinkCheck {
         id,
-        org_id: org_a.or(org_b),
+        org_id: crate::modules::jobs::scope::org_text(job_org).map(|_| job_org),
         project_id: project,
         node_a: a,
         node_b: b,
@@ -470,16 +492,19 @@ mod tests {
 
     #[test]
     fn addresses_are_names_or_ips_only() {
-        for ok in [
-            "192.168.1.20",
-            "laptop-a.local",
-            "fe80::1%en0",
-            "[::1]",
-            "100.64.0.2",
-        ] {
+        for ok in ["192.168.1.20", "laptop-a.local", "100.64.0.2"] {
             assert!(address_ok(ok), "{ok}");
         }
-        for bad in ["", "a b", "a;rm -rf", "$(id)", "a/b", &"x".repeat(254)] {
+        for bad in [
+            "",
+            "fe80::1%en0",
+            "[::1]",
+            "a b",
+            "a;rm -rf",
+            "$(id)",
+            "a/b",
+            &"x".repeat(254),
+        ] {
             assert!(!address_ok(bad), "{bad}");
         }
         assert_eq!(host_of("10.0.0.2:7443"), "10.0.0.2");

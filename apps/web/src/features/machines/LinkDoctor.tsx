@@ -52,6 +52,12 @@ export function LinkCheckResult({ check }: { check: Check }) {
             {check.node_b.name} → {check.node_a.name}
           </dt>
           <dd>{mbps(r.b_to_a_mbps)}</dd>
+          {r.method && (
+            <>
+              <dt>Measurement</dt>
+              <dd>{r.method.toUpperCase()}</dd>
+            </>
+          )}
           <dt>Round trip</dt>
           <dd>{r.rtt_ms === null ? '—' : `${r.rtt_ms.toFixed(1)} ms`}</dd>
           {r.wifi.length > 0 && (

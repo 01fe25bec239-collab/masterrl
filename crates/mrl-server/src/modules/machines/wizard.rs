@@ -351,6 +351,17 @@ pub async fn trust_host_key(
         None,
         m.installer.ssh_config.as_deref(),
     );
+    let target_label = format!("{} {}", body.host, body.fingerprint);
+    let mut tx = m.db.begin().await?;
+    super::audit(
+        &mut tx,
+        &state,
+        &ctx,
+        "machines.trust_host_key_requested",
+        &target_label,
+    )
+    .await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
     let env = m.gateway.transport_env();
     let ssh = Ssh::new(target, 1, None, env.known_hosts, env.secrets);
     ssh.trust_host_key(&body.fingerprint).await.map_err(|e| {
@@ -367,7 +378,7 @@ pub async fn trust_host_key(
         &state,
         &ctx,
         "machines.trust_host_key",
-        &format!("{} {}", body.host, body.fingerprint),
+        &target_label,
     )
     .await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;

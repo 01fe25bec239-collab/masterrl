@@ -117,7 +117,7 @@ function usePool(wanted: boolean, chosen: string) {
   };
 }
 
-function InstallProgress({ id }: { id: string }) {
+export function InstallProgress({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const install = useQuery({
     queryKey: ['machines', 'installs', id],
@@ -479,7 +479,7 @@ export function AddMachine({ thisComputerAdded = false }: { thisComputerAdded?: 
   const chosen = transport ?? advice?.recommended ?? null;
   return (
     <div className="flex flex-col gap-4">
-      {!thisComputerAdded && (
+      {(!thisComputerAdded || here) && (
         <div className="flex flex-col gap-2">
           <p>Train on this computer too: the app installs the agent here and checks it.</p>
           <div>
@@ -493,6 +493,7 @@ export function AddMachine({ thisComputerAdded = false }: { thisComputerAdded?: 
             </Button>
           </div>
           {here && pool && <ThisComputer pool={pool} />}
+          {here && poolError && <RequestError error={poolError} />}
         </div>
       )}
       <Questions

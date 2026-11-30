@@ -364,7 +364,9 @@ def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
                 conn.sendall(
                     json.dumps([x["port"] for x in r.ports if x["listening"]]).encode() + b"\n"
                 )
-                tried = _read_summary(conn) or {}
+                tried = _read_summary(conn)
+                if tried is None:
+                    raise _ClosedError
                 for x in r.ports:
                     x["open"] = bool(x["listening"] and tried.get(str(x["port"])))
             finally:
@@ -372,10 +374,11 @@ def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
                     o.close()
             conn.sendall(_summary(r))
             r.peer_view = _read_summary(conn)
-            if r.peer_view is not None:
-                r.rtt_ms = r.peer_view.get("rtt_ms")
-                offset = r.peer_view.get("clock_offset_ms")
-                r.clock_offset_ms = None if offset is None else -float(offset)
+            if r.peer_view is None:
+                raise _ClosedError
+            r.rtt_ms = r.peer_view.get("rtt_ms")
+            offset = r.peer_view.get("clock_offset_ms")
+            r.clock_offset_ms = None if offset is None else -float(offset)
         except (OSError, _ClosedError) as e:
             r.error, r.problem = (
                 "closed",
@@ -463,8 +466,9 @@ def _connect_side(
             conn.sendall(json.dumps(tried).encode() + b"\n")
             r.ports = [{"port": int(p), "open": ok} for p, ok in tried.items()]
             r.peer_view = _read_summary(conn)
-            if r.peer_view is not None:
-                r.send_mbps = r.peer_view.get("receive_mbps")
+            if r.peer_view is None:
+                raise _ClosedError
+            r.send_mbps = r.peer_view.get("receive_mbps")
             conn.sendall(_summary(r))
         except (OSError, _ClosedError, ValueError) as e:
             r.error, r.problem = (

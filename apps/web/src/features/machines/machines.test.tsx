@@ -293,6 +293,7 @@ describe('machines', () => {
   it('shows a machine: hardware, live use, its Doctor report and running work', async () => {
     setPrefs({ mode: 'advanced' });
     common();
+    let refreshed = false;
     const encoder = new TextEncoder();
     const sample = {
       at: '2026-11-30T10:00:00Z',
@@ -371,6 +372,15 @@ describe('machines', () => {
           ],
         }),
       ),
+      http.post(url(`/machines/${NODE_A}/doctor/run`), () => {
+        refreshed = true;
+        return json({
+          node_id: NODE_A,
+          taken_at: '2026-11-30T10:01:00Z',
+          source: 'ssh',
+          report: {},
+        });
+      }),
       http.get(url(`/machines/${NODE_A}/doctor`), () =>
         json({
           node_id: NODE_A,
@@ -385,7 +395,7 @@ describe('machines', () => {
               can: [
                 {
                   task: 'sft_lora',
-                  name: 'LoRA fine-tuning',
+                  name: refreshed ? 'Updated fine-tuning report' : 'LoRA fine-tuning',
                   download_first_gb_low: 2,
                   download_first_gb_high: 3,
                 },
@@ -428,6 +438,9 @@ describe('machines', () => {
     expect(await screen.findByRole('region', { name: 'GPU 0: RTX 3050 usage' })).toBeDefined();
     expect(screen.getByText('Memory: 6.0 GB of 16 GB')).toBeDefined();
     expect(await screen.findByText('And 1 you can’t see.'.replace('’', "'"))).toBeDefined();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Run the Doctor again' }));
+    expect(await screen.findByText(/Updated fine-tuning report/)).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Run the Doctor again' })).toBeDefined();
     await waitFor(async () => {
       expect(await axeViolations(container)).toEqual([]);
     });

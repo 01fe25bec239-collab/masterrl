@@ -21,6 +21,7 @@ pub const THIS_COMPUTER: &str = "this_computer";
 
 /// Where the agent goes on every machine.
 const BIN: &str = "$HOME/.local/bin/mrl-agent";
+const RESTART_PENDING: &str = "$HOME/.local/bin/.mrl-agent.restart-pending";
 
 /// What an install needs from the core.
 #[derive(Clone)]
@@ -150,7 +151,7 @@ fn have_script() -> String {
 fn upload_script(sha: &str) -> String {
     let part = "$HOME/.local/bin/.mrl-agent.part";
     format!(
-        "set -e; umask 022; mkdir -p $HOME/.local/bin; cat > {part}; s=$({}); if [ x$s != x{sha} ]; then rm -f {part}; echo the uploaded file was damaged on the way >&2; exit 4; fi; chmod 755 {part}; mv -f {part} {BIN}",
+        "set -e; umask 022; mkdir -p $HOME/.local/bin; cat > {part}; s=$({}); if [ x$s != x{sha} ]; then rm -f {part}; echo the uploaded file was damaged on the way >&2; exit 4; fi; chmod 755 {part}; touch {RESTART_PENDING}; mv -f {part} {BIN}",
         sha256_cmd(part)
     )
 }
@@ -331,6 +332,7 @@ async fn over_session(
         wrap: if platform.wsl { Wrap::Wsl } else { Wrap::Posix },
     };
     if session.by_password {
+        existing_identity(run, &shell, state_dir(&platform)).await?;
         run.step("authorize_key", async {
             if platform.wsl {
                 return Err(InstallError::new(
@@ -403,6 +405,8 @@ async fn finish_install(
         None,
     )
     .await;
+    let state = state_dir(platform);
+    let existing = existing_identity(run, shell, state).await?;
     let build = match run.inst.builds.find(platform) {
         Ok(b) => b,
         Err(e) => {
@@ -421,7 +425,19 @@ async fn finish_install(
             let sha = mrl_storage::sha256_hex(&bytes);
             let have = shell.run(&have_script(), None, limit).await?;
             if have.ok() && have.stdout.trim() == sha {
-                return Ok((false, "the agent there is already this version".to_owned()));
+                let pending = shell
+                    .run(&format!("test -f {RESTART_PENDING}"), None, limit)
+                    .await?;
+                return match pending.status {
+                    Some(0 | 1) => Ok((
+                        pending.ok(),
+                        "the agent file is already this version".to_owned(),
+                    )),
+                    _ => Err(InstallError::new(
+                        codes::COMMAND_FAILED,
+                        "could not check whether the agent needs a restart",
+                    )),
+                };
             }
             let script = upload_script(&sha);
             ok(
@@ -443,19 +459,28 @@ async fn finish_install(
             ))
         })
         .await?;
-    let state = state_dir(platform);
     let known = run
         .step("enroll", async {
-            enroll(run, shell, config, state, endpoint.as_ref()).await
+            enroll(run, shell, config, existing, endpoint.as_ref()).await
         })
         .await?;
     let _ = store::found(db, run.row.id, None, Some(known.node)).await;
+    let verify_since = OffsetDateTime::now_utc();
     run.step("service", async {
         service(shell, platform, config, state, changed || known.new, limit).await
     })
     .await?;
     run.step("verify", async {
-        wait_online(db, known.node, run.row.created_at, run.inst.verify_limit).await
+        let verified = wait_online(db, known.node, verify_since, run.inst.verify_limit).await?;
+        if changed {
+            ok(
+                shell
+                    .run(&format!("rm -f {RESTART_PENDING}"), None, limit)
+                    .await?,
+                "clearing the restart marker",
+            )?;
+        }
+        Ok(verified)
     })
     .await?;
     // The doctor is a report, not a gate: a failure is recorded, the install still worked.
@@ -470,16 +495,20 @@ async fn finish_install(
         {
             Some(report) => {
                 let source = if endpoint.is_some() { "ssh" } else { "local" };
-                crate::modules::doctor::report::save(db, known.node, &report, source)
-                    .await
-                    .map(|()| {
-                        format!(
-                            "{} checks; platform {}",
-                            report.checks.len(),
-                            report.platform
-                        )
-                    })
-                    .map_err(|e| format!("the report could not be saved ({e})"))
+                async {
+                    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+                    crate::modules::doctor::report::save(&mut tx, known.node, &report, source)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    tx.commit().await.map_err(|e| e.to_string())?;
+                    Ok(format!(
+                        "{} checks; platform {}",
+                        report.checks.len(),
+                        report.platform
+                    ))
+                }
+                .await
+                .map_err(|e: String| format!("the report could not be saved ({e})"))
             }
             None => Err(format!("the report could not be read: {}", out.last_line())),
         },
@@ -497,48 +526,72 @@ struct Enrolled {
     new: bool,
 }
 
+async fn existing_identity(
+    run: &Run<'_>,
+    shell: &dyn Shell,
+    state: &str,
+) -> Result<Option<Uuid>, InstallError> {
+    let file = format!("{state}/identity/identity.json");
+    let out = ok(
+        shell
+            .run(
+                &format!("if [ -e {file} ]; then cat {file}; else echo absent; fi"),
+                None,
+                run.inst.command_limit,
+            )
+            .await?,
+        "reading the agent identity",
+    )?;
+    if out.stdout.trim() == "absent" && run.row.node_id.is_none() {
+        return Ok(None);
+    }
+    let node = serde_json::from_str::<serde_json::Value>(&out.stdout)
+        .ok()
+        .and_then(|doc| {
+            doc["link"]["node_id"]
+                .as_str()?
+                .parse::<mrl_domain::ids::NodeId>()
+                .ok()
+        })
+        .map(|id| id.as_uuid())
+        .ok_or_else(|| {
+            InstallError::new(
+                codes::COMMAND_FAILED,
+                "the machine's enrolled identity could not be read",
+            )
+        })?;
+    let belongs: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM compute_nodes WHERE id = $1 AND pool_id = $2 AND status <> 'DECOMMISSIONED')",
+    )
+    .bind(node)
+    .bind(run.row.pool_id)
+    .fetch_one(run.inst.db.pool())
+    .await
+    .map_err(|e| InstallError::new(codes::COMMAND_FAILED, format!("the database: {e}")))?;
+    if !belongs || run.row.node_id.is_some_and(|expected| node != expected) {
+        return Err(InstallError::new(
+            codes::COMMAND_FAILED,
+            "this machine is already enrolled elsewhere or has been removed. Move it explicitly before running this install.",
+        ));
+    }
+    Ok(Some(node))
+}
+
 async fn enroll(
     run: &Run<'_>,
     shell: &dyn Shell,
     config: &str,
-    state: &str,
+    existing: Option<Uuid>,
     endpoint: Option<&Endpoint>,
 ) -> Result<(Enrolled, String), InstallError> {
-    let limit = run.inst.command_limit;
-    let db = &run.inst.db;
-    let identity = shell
-        .run(
-            &format!("cat {state}/identity/identity.json 2>/dev/null || true"),
-            None,
-            limit,
-        )
-        .await?;
-    let mut force = false;
-    if let Some(id) = node_in(&identity.stdout) {
-        let node = id
-            .parse::<mrl_domain::ids::NodeId>()
-            .map(|n| n.as_uuid())
-            .map_err(|_| InstallError::new(codes::COMMAND_FAILED, "unreadable machine id"))?;
-        let status: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM compute_nodes WHERE id = $1 AND status <> 'DECOMMISSIONED'",
-        )
-        .bind(node)
-        .fetch_optional(db.pool())
-        .await
-        .map_err(|e| InstallError::new(codes::COMMAND_FAILED, format!("the database: {e}")))?;
-        if status.is_some() {
-            return Ok((
-                Enrolled { node, new: false },
-                format!("already joined as {id}; kept"),
-            ));
-        }
-        // Joined to another core, or removed here: stop that agent and join again.
-        force = true;
-        let stop = format!(
-            "{BIN} {config}service uninstall >/dev/null 2>&1 || true; p=$(cat {state}/agent.pid 2>/dev/null || true); if [ ${{#p}} -gt 0 ]; then kill $p 2>/dev/null || true; sleep 2; fi"
-        );
-        shell.run(&stop, None, limit).await?;
+    if let Some(node) = existing {
+        let id = mrl_domain::ids::NodeId::from_uuid(node);
+        return Ok((
+            Enrolled { node, new: false },
+            format!("already joined as {id}; kept"),
+        ));
     }
+    let db = &run.inst.db;
     let ca: Option<String> = sqlx::query_scalar("SELECT fingerprint FROM gateway_ca WHERE id = 1")
         .fetch_optional(db.pool())
         .await
@@ -568,13 +621,9 @@ async fn enroll(
         Some(_) => format!("--listen 127.0.0.1:{}", run.inst.agent_port),
         None => format!("--server 127.0.0.1:{}", run.inst.grpc_port),
     };
-    let force_flag = if force { " --force" } else { "" };
     let out = shell
         .run(
-            &format!(
-                "{BIN} {config}enroll {how} --token {}{force_flag}",
-                sh_word(&token)
-            ),
+            &format!("{BIN} {config}enroll {how} --token {}", sh_word(&token)),
             None,
             run.inst.verify_limit,
         )

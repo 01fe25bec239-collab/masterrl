@@ -440,6 +440,15 @@ pub async fn start_install(
     let pool = pool_id(&body.pool)?;
     let org = authorize_pool(&state, &m.db, &ctx, "compute.manage", pool).await?;
     let here = body.target == THIS_COMPUTER;
+    if body.port == Some(0) {
+        return Err(ApiError::validation(vec![FieldError::new(
+            "/port",
+            ErrorCode::FieldValue,
+            "Use an SSH port from 1 to 65535.",
+            "Leave it empty to use the SSH settings.",
+        )])
+        .into());
+    }
     if !here {
         super::wizard::check_host(&body.target)?;
         super::wizard::check_user(body.user.as_deref())?;
@@ -467,6 +476,7 @@ pub async fn start_install(
         target: body.target.clone(),
         ssh_port: body.port,
         ssh_user: body.user.clone(),
+        node_id: None,
         created_by: ctx.principal.id.clone(),
     };
     let v = launch(&state, &m, &ctx, new, body.password.clone()).await?;
@@ -541,6 +551,7 @@ pub async fn update_agent(
             target: THIS_COMPUTER.to_owned(),
             ssh_port: None,
             ssh_user: None,
+            node_id: Some(node),
             created_by: ctx.principal.id.clone(),
         },
         (Some(Endpoint::Ssh { host, port, user, .. }), false) => NewInstall {
@@ -549,6 +560,7 @@ pub async fn update_agent(
             target: host,
             ssh_port: port,
             ssh_user: user,
+            node_id: Some(node),
             created_by: ctx.principal.id.clone(),
         },
         _ => {
@@ -598,7 +610,10 @@ pub fn one_line(system: &str, listen: &str, token: &str) -> Option<String> {
     );
     match system {
         "linux" | "macos" => Some(format!("sh -c '{script}'")),
-        "windows" => Some(format!("wsl.exe -e sh -c \"{script}\"")),
+        "windows" => {
+            let script = format!("{script}; schtasks.exe /Run /TN 'MasterRL Agent'");
+            Some(format!("wsl.exe -e sh -c '{}'", script.replace('\'', "''")))
+        }
         _ => None,
     }
 }
@@ -729,7 +744,7 @@ mod tests {
         assert!(unix.starts_with("sh -c '") && unix.ends_with("service install'"));
         assert!(unix.contains("enroll --listen 0.0.0.0:7443 --token mrlj_a_b"));
         let win = one_line("windows", "0.0.0.0:7443", "mrlj_a_b").unwrap();
-        assert!(win.starts_with("wsl.exe -e sh -c \""));
+        assert!(win.starts_with("wsl.exe -e sh -c '"));
         assert!(!win[18..win.len() - 1].contains('"'));
         assert!(one_line("plan9", "x", "y").is_none());
         assert!(crate::modules::ssh_install::Wrap::Wsl

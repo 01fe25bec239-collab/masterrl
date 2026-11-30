@@ -235,13 +235,19 @@ impl Shell for ScriptedMachine {
                         .unwrap_or_default(),
                     "",
                 ))
-            } else if script.starts_with("cat ") && script.contains("identity/identity.json") {
-                Then::Reply(out(0, &s.identity.clone().unwrap_or_default(), ""))
+            } else if script.contains("identity/identity.json") {
+                Then::Reply(out(
+                    0,
+                    &s.identity.clone().unwrap_or_else(|| "absent".into()),
+                    "",
+                ))
             } else if script.contains(" enroll --listen 127.0.0.1:") {
                 s.enrolls += 1;
                 let node = NodeId::new();
                 s.identity = Some(format!("{{\"link\":{{\"node_id\":\"{node}\"}}}}"));
                 Then::Enroll(node)
+            } else if script.starts_with("test -f ") {
+                Then::Reply(out(1, "", ""))
             } else if script.ends_with("service install") {
                 Then::Reply(out(1, "", "mrl-agent: this Linux has no systemd, so the agent can't install itself as a service"))
             } else if script.contains("nohup $HOME/.local/bin/mrl-agent") {
@@ -294,6 +300,7 @@ async fn new_install(core: &Core, target: &str) -> store::InstallRow {
             target: target.to_owned(),
             ssh_port: Some(22),
             ssh_user: Some("me".into()),
+            node_id: None,
             created_by: "test".into(),
         },
     )
@@ -437,6 +444,31 @@ async fn the_install_steps_run_once_and_a_rerun_keeps_what_is_there() {
     );
     assert_eq!(second["node_id"], node.as_str());
     assert_eq!(machine.state.lock().unwrap().enrolls, 1);
+
+    // A machine belonging to another core must stay untouched.
+    {
+        let mut state = machine.state.lock().unwrap();
+        let unknown = NodeId::new();
+        state.identity = Some(format!("{{\"link\":{{\"node_id\":\"{unknown}\"}}}}"));
+        state.scripts.clear();
+    }
+    let foreign = new_install(&core, "gpu-box").await;
+    let err = install_on(
+        &core.machines.installer,
+        &foreign,
+        &machine,
+        &linux,
+        Some(endpoint.clone()),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.detail.contains("already enrolled elsewhere"));
+    {
+        let mut state = machine.state.lock().unwrap();
+        assert_eq!(state.scripts.len(), 1);
+        assert!(state.scripts[0].contains("identity/identity.json"));
+        state.identity = Some(format!("{{\"link\":{{\"node_id\":\"{node}\"}}}}"));
+    }
 
     // A new build damaged on the way fails the upload with a plain reason; nothing is replaced.
     let builds = core.machines.installer.builds.dir.clone().unwrap();
@@ -708,7 +740,7 @@ async fn another_orgs_machines_and_installs_stay_hidden() {
     assert_eq!(c.status, 201, "{}", c.text());
     let command = c.json()["command"].as_str().unwrap().to_owned();
     assert!(
-        command.starts_with("wsl.exe -e sh -c \"") && command.contains("--token mrlj_"),
+        command.starts_with("wsl.exe -e sh -c '") && command.contains("--token mrlj_"),
         "{command}"
     );
     assert!(command.contains("enroll --listen 0.0.0.0:7443"));
@@ -1350,9 +1382,16 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
         fix.contains(&format!("sudo ufw allow {port}:{}/tcp", port + 2)),
         "{fix}"
     );
-    assert!(!passed(core.db.db(), a.as_uuid(), b.as_uuid())
-        .await
-        .unwrap());
+    assert!(passed(
+        core.db.db(),
+        Some(org.as_uuid()),
+        a.as_uuid(),
+        b.as_uuid(),
+        Duration::from_secs(60)
+    )
+    .await
+    .unwrap()
+    .is_none());
 
     // With the port open: the real measurement between the two (both tasks on this machine
     // when it has the Python environment), bandwidth and a passing verdict.
@@ -1386,7 +1425,7 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
         None => {
             let good = json!({"connected": true, "rtt_ms": {"median": 0.3, "min": 0.2},
                 "clock_offset_ms": 0.0, "send_mbps": 5000.0, "receive_mbps": 5000.0,
-                "wifi": false, "ports": [{"port": port + 1, "open": true}]});
+                "wifi": false, "peer": "127.0.0.1", "ports": [{"port": port + 1, "open": true, "listening": true}, {"port": port + 2, "open": true, "listening": true}]});
             (
                 side_json("listen", good.clone()),
                 side_json("connect", good),
@@ -1413,12 +1452,38 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
     );
     assert!(res["rtt_ms"].as_f64().is_some());
     assert_eq!(res["ready"], true, "{res}");
-    assert!(
-        passed(core.db.db(), b.as_uuid(), a.as_uuid())
-            .await
-            .unwrap(),
-        "either way round"
-    );
+    let measured = passed(
+        core.db.db(),
+        Some(org.as_uuid()),
+        b.as_uuid(),
+        a.as_uuid(),
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap()
+    .expect("either way round");
+    assert_eq!((measured.listener, measured.port), (a.as_uuid(), port));
+    assert_eq!(measured.peer_ip.to_string(), "127.0.0.1");
+    assert!(passed(
+        core.db.db(),
+        Some(Uuid::new_v4()),
+        a.as_uuid(),
+        b.as_uuid(),
+        Duration::from_secs(60)
+    )
+    .await
+    .unwrap()
+    .is_none());
+    assert!(passed(
+        core.db.db(),
+        Some(org.as_uuid()),
+        a.as_uuid(),
+        b.as_uuid(),
+        Duration::ZERO
+    )
+    .await
+    .unwrap()
+    .is_none());
     let list = core
         .call(
             Method::GET,

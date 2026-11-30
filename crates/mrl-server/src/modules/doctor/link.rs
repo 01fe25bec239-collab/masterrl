@@ -46,10 +46,6 @@ pub const EXTRA_PORTS: u16 = 2;
 pub const MIN_DISK_BYTES: u64 = 10 << 30;
 /// Clock difference over which the machines can't share a job (MRL-LINK-005).
 pub const MAX_CLOCK_MS: f64 = 1000.0;
-/// A running check older than this no longer keeps its machines busy.
-pub const STALE_MINUTES: i64 = 15;
-/// How recent a passed check must be for [`passed`].
-pub const PASSED_FOR_DAYS: i64 = 7;
 const MAX_REPORT_BYTES: u64 = 1 << 20;
 const MAX_TEXT: usize = 300;
 
@@ -145,6 +141,8 @@ pub struct LinkSide {
     pub role: String,
     /// The two machines met.
     pub connected: bool,
+    /// Source IP observed by the authenticated listener.
+    pub peer: Option<String>,
     /// `refused`, `timeout`, `unreachable`, `unknown_host`, `closed`, `no_peer`,
     /// `port_in_use` or `cancelled`.
     pub error: Option<String>,
@@ -202,13 +200,20 @@ impl LinkSide {
         let mut side: Self = serde_json::from_value(doc).ok()?;
         let cut = |s: &mut Option<String>| {
             if let Some(t) = s {
-                *t = t.chars().take(MAX_TEXT).collect();
+                *t = t
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(MAX_TEXT)
+                    .collect();
             }
         };
         cut(&mut side.error);
         cut(&mut side.problem);
         cut(&mut side.interface);
-        side.role = side.role.chars().take(16).collect();
+        if !matches!(side.role.as_str(), "listen" | "connect") {
+            return None;
+        }
+        side.peer = side.peer.filter(|p| p.parse::<std::net::IpAddr>().is_ok());
         side.ports.truncate(16);
         Some(side)
     }
@@ -438,17 +443,31 @@ pub fn evaluate(
     address: &str,
     port: u16,
 ) -> LinkResult {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    a.disk_free_bytes = side_a.disk_free_bytes.or(a.disk_free_bytes);
+    b.disk_free_bytes = side_b.disk_free_bytes.or(b.disk_free_bytes);
+    let (a, b) = (&a, &b);
     let mut r = LinkResult {
         findings: evaluate_machines(a, b, port),
         method: Some("tcp".to_owned()),
         ..LinkResult::default()
     };
     let (lo, hi) = ports(port);
-    if side_a.connected && side_b.connected {
-        r.b_to_a_mbps = side_a.receive_mbps;
-        r.a_to_b_mbps = side_b.receive_mbps;
-        r.rtt_ms = side_b.rtt_ms.as_ref().map(|t| t.median);
-        r.clock_offset_ms = side_b.clock_offset_ms;
+    if side_a.connected
+        && side_b.connected
+        && side_a.error.is_none()
+        && side_b.error.is_none()
+        && side_a.role == "listen"
+        && side_b.role == "connect"
+    {
+        r.b_to_a_mbps = side_a.receive_mbps.filter(|v| v.is_finite() && *v > 0.0);
+        r.a_to_b_mbps = side_b.receive_mbps.filter(|v| v.is_finite() && *v > 0.0);
+        r.rtt_ms = side_b
+            .rtt_ms
+            .as_ref()
+            .map(|t| t.median)
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        r.clock_offset_ms = side_b.clock_offset_ms.filter(|v| v.is_finite());
         if let (Some(x), Some(y), Some(rtt)) = (r.a_to_b_mbps, r.b_to_a_mbps, r.rtt_ms) {
             let slower = x.min(y);
             let mut rating = rate(slower, rtt);
@@ -525,7 +544,7 @@ pub fn evaluate(
         if !taken.is_empty() {
             r.findings.push(finding(
                 "MRL-LINK-331",
-                false,
+                true,
                 Some(&a.name),
                 format!(
                     "Another program on {} holds port {}; a multi-machine job there needs it free.",
@@ -533,6 +552,23 @@ pub fn evaluate(
                     list(&taken)
                 ),
             ));
+        }
+        if !r.findings.iter().any(|f| f.blocking)
+            && (r.rating.is_none()
+                || r.clock_offset_ms.is_none()
+                || (lo + 1..=hi).any(|port| {
+                    !side_a
+                        .ports
+                        .iter()
+                        .any(|p| p.port == port && p.listening == Some(true))
+                        || !side_b
+                            .ports
+                            .iter()
+                            .any(|p| p.port == port && p.open == Some(true))
+                }))
+        {
+            r.findings.push(finding("MRL-LINK-331", true, None,
+                "The two machines did not finish all required measurements. Run the Link Doctor again.".into()));
         }
     } else {
         r.findings
@@ -708,17 +744,28 @@ pub async fn recent(
     .await
 }
 
-/// Running checks involving either machine, newer than [`STALE_MINUTES`].
+/// Checks involving either machine that are unsettled or still hold a live job.
 pub async fn running_with(tx: &mut Tx, a: Uuid, b: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT id FROM link_checks WHERE state = 'RUNNING'
-            AND created_at > now() - make_interval(mins => $3)
-            AND (node_a IN ($1, $2) OR node_b IN ($1, $2))",
+        "SELECT c.id FROM link_checks c WHERE (node_a IN ($1, $2) OR node_b IN ($1, $2))
+            AND (state = 'RUNNING' OR EXISTS (
+                SELECT 1 FROM jobs WHERE id IN (c.job_a, c.job_b)
+                AND state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'REJECTED')))",
     )
     .bind(a)
     .bind(b)
-    .bind(i32::try_from(STALE_MINUTES).unwrap_or(15))
     .fetch_all(&mut **tx)
+    .await
+}
+
+/// Whether either job can still do work for the given check.
+pub async fn has_live_jobs(tx: &mut Tx, id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM link_checks c JOIN jobs j ON j.id IN (c.job_a, c.job_b)
+          WHERE c.id = $1 AND j.state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'REJECTED'))",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
     .await
 }
 
@@ -855,22 +902,56 @@ pub async fn reconcile(tx: &mut Tx, id: Uuid) -> Result<Option<LinkCheckRow>, sq
     .await
 }
 
-/// True when the latest finished check between `a` and `b` (either way round), within
-/// [`PASSED_FOR_DAYS`], found nothing blocking. Multi-machine placement asks this.
-pub async fn passed(db: &Db, a: Uuid, b: Uuid) -> Result<bool, sqlx::Error> {
-    let result: Option<Value> = sqlx::query_scalar(
-        "SELECT result FROM link_checks
-          WHERE state IN ('DONE', 'REFUSED', 'FAILED')
-            AND ((node_a = $1 AND node_b = $2) OR (node_a = $2 AND node_b = $1))
-            AND created_at > now() - make_interval(days => $3)
-          ORDER BY created_at DESC LIMIT 1",
-    )
+/// The path observed by the latest successful Link Doctor measurement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeasuredLink {
+    /// Machine that ran the listener.
+    pub listener: Uuid,
+    /// Address the dialer used to reach it.
+    pub address: String,
+    /// The listener's port.
+    pub port: u16,
+    /// Numeric source IP observed by the listener.
+    pub peer_ip: std::net::IpAddr,
+}
+
+/// Reads the latest finished check for this pair in either order. A newer failed or
+/// refused check supersedes a pass, and the age is measured from completion.
+pub async fn passed(
+    db: &Db,
+    org: Option<Uuid>,
+    a: Uuid,
+    b: Uuid,
+    max_age: std::time::Duration,
+) -> Result<Option<MeasuredLink>, sqlx::Error> {
+    let row: Option<LinkCheckRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} FROM link_checks
+          WHERE org_id IS NOT DISTINCT FROM $1 AND state IN ('DONE', 'REFUSED', 'FAILED')
+            AND ((node_a = $2 AND node_b = $3) OR (node_a = $3 AND node_b = $2))
+            AND finished_at >= now() - make_interval(secs => $4)
+          ORDER BY finished_at DESC, id DESC LIMIT 1"
+    )))
+    .bind(org)
     .bind(a)
     .bind(b)
-    .bind(i32::try_from(PASSED_FOR_DAYS).unwrap_or(7))
+    .bind(max_age.as_secs_f64())
     .fetch_optional(db.pool())
     .await?;
-    Ok(result.is_some_and(|r| r["ready"] == true))
+    Ok(row.and_then(|row| {
+        if row.state != "DONE" || row.result["ready"] != true || row.result["method"] != "tcp" {
+            return None;
+        }
+        let side = side_of(row.side_a.as_ref())?;
+        if side.role != "listen" {
+            return None;
+        }
+        Some(MeasuredLink {
+            listener: row.node_a,
+            address: row.address,
+            port: row.port.try_into().ok()?,
+            peer_ip: side.peer?.parse().ok()?,
+        })
+    }))
 }
 
 // ---- the completion verifier ----
@@ -1063,6 +1144,14 @@ mod tests {
             send_mbps: Some(940.0),
             receive_mbps: Some(940.0),
             wifi: Some(false),
+            ports: (29501..=29502)
+                .map(|port| LinkPort {
+                    port,
+                    open: Some(true),
+                    listening: Some(true),
+                    in_use: None,
+                })
+                .collect(),
             ..LinkSide::default()
         }
     }
@@ -1147,6 +1236,18 @@ mod tests {
         assert_eq!(r.findings[0].code, "MRL-LINK-004");
         assert!(r.findings[0].detail.contains("not on 29501"));
         assert!(!r.ready);
+    }
+
+    #[test]
+    fn an_interrupted_check_or_missing_port_cannot_pass() {
+        let (a, b) = (nvidia("a", "PLATFORM_LINUX"), nvidia("b", "PLATFORM_LINUX"));
+        let listen = side("listen", true);
+        let mut connect = side("connect", true);
+        connect.error = Some("closed".into());
+        assert!(!evaluate(&a, &b, &listen, &connect, "a", 29500).ready);
+        connect.error = None;
+        connect.ports.pop();
+        assert!(!evaluate(&a, &b, &listen, &connect, "a", 29500).ready);
     }
 
     #[test]

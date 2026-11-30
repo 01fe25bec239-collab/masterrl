@@ -204,10 +204,10 @@ pub async fn run_doctor(
         ),
         Reach::None => return Err(unreachable(NO_REACH)),
     };
-    report::save(&m.db, node, &r, source)
+    let mut tx = m.db.begin().await?;
+    report::save(&mut tx, node, &r, source)
         .await
         .map_err(unavailable)?;
-    let mut tx = m.db.begin().await?;
     crate::modules::machines::audit(
         &mut tx,
         &state,

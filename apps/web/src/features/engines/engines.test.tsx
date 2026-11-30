@@ -30,7 +30,7 @@ describe('engines', () => {
               display_name: 'Fine-tuning (MLX)',
               maturity: 'beta',
               runnable: true,
-              enabled_hardware: ['apple'],
+              enabled_hardware: ['apple', 'nvidia'],
               precision: ['bf16'],
               update_strategies: ['lora'],
               problems: [],
@@ -80,7 +80,9 @@ describe('engines', () => {
     );
     const { container } = await renderDesktop('/engines', { core: fakeCore({ step: 'done' }) });
     const methods = await screen.findByRole('list', { name: 'Training methods' });
-    expect(within(methods).getByText(/Can run here on Apple silicon/)).toBeDefined();
+    expect(
+      within(methods).getByText(/Probed on connected hardware: Apple silicon\. Compatibility/),
+    ).toBeDefined();
     expect(
       within(methods).getByText(/Needs an NVIDIA GPU\. Add a machine with one\./),
     ).toBeDefined();

@@ -89,6 +89,8 @@ pub struct NewInstall {
     pub ssh_port: Option<u16>,
     /// SSH user.
     pub ssh_user: Option<String>,
+    /// The node an update is allowed to change.
+    pub node_id: Option<Uuid>,
     /// Who.
     pub created_by: String,
 }
@@ -98,8 +100,8 @@ pub struct NewInstall {
 pub async fn create(tx: &mut Tx, new: &NewInstall) -> Result<Option<InstallRow>, sqlx::Error> {
     close_abandoned_in(tx).await?;
     sqlx::query_as::<_, InstallRow>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO machine_installs (id, org_id, pool_id, target, ssh_port, ssh_user, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "INSERT INTO machine_installs (id, org_id, pool_id, target, ssh_port, ssh_user, created_by, node_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT DO NOTHING RETURNING {COLS}"
     )))
     .bind(Uuid::now_v7())
@@ -109,6 +111,7 @@ pub async fn create(tx: &mut Tx, new: &NewInstall) -> Result<Option<InstallRow>,
     .bind(new.ssh_port.map(i32::from))
     .bind(&new.ssh_user)
     .bind(&new.created_by)
+    .bind(new.node_id)
     .fetch_optional(&mut **tx)
     .await
 }

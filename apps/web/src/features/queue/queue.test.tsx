@@ -23,7 +23,7 @@ describe('queue', () => {
         asked = new URL(request.url);
         return HttpResponse.json({
           pool_id: 'pool_1',
-          total: 2,
+          total: 3,
           jobs: [
             {
               job_id: 'job_1',
@@ -45,6 +45,16 @@ describe('queue', () => {
               reason_code: 'MRL-QUOTA-210',
               run_id: null,
             },
+            {
+              job_id: 'job_new',
+              position: 3,
+              priority: 0,
+              project_id: 'prj_support_bot',
+              queued_at: null,
+              reason: null,
+              reason_code: null,
+              run_id: null,
+            },
           ],
         });
       }),
@@ -52,7 +62,8 @@ describe('queue', () => {
     const { container } = await renderDesktop('/queue', { core: fakeCore({ step: 'done' }) });
     const list = await screen.findByRole('list', { name: 'Waiting work' });
     const items = within(list).getAllByRole('listitem');
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
+    expect(screen.getByText('Waiting for the scheduler.')).toBeDefined();
     expect(within(items[0] as HTMLElement).getByText('#1')).toBeDefined();
     expect(within(items[0] as HTMLElement).getByText('run_first')).toBeDefined();
     expect(
@@ -62,5 +73,10 @@ describe('queue', () => {
     expect(within(items[1] as HTMLElement).getByText(/MRL-QUOTA-210/)).toBeDefined();
     expect(asked?.searchParams.get('pool')).toBe('pool_1');
     expect(await axeViolations(container)).toEqual([]);
+  });
+  it('shows the empty queue before the first pool exists', async () => {
+    server.use(http.get(url('/pools'), () => HttpResponse.json({ items: [] })));
+    await renderDesktop('/queue', { core: fakeCore({ step: 'done' }) });
+    expect(await screen.findByText('Nothing waiting')).toBeDefined();
   });
 });
