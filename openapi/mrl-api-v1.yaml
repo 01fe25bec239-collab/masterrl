@@ -1627,13 +1627,11 @@ paths:
       operationId: machines_list_link_checks
       parameters:
       - name: node
-        in: path
+        in: query
         description: Only checks with this machine (`node_…`).
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       responses:
         '200':
           content:

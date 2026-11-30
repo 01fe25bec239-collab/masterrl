@@ -9074,12 +9074,12 @@ export interface operations {
   };
   machines_list_link_checks: {
     parameters: {
-      query?: never;
-      header?: never;
-      path: {
+      query?: {
         /** @description Only checks with this machine (`node_…`). */
-        node: string | null;
+        node?: string;
       };
+      header?: never;
+      path?: never;
       cookie?: never;
     };
     requestBody?: never;

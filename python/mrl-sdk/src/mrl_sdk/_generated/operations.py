@@ -1017,8 +1017,8 @@ OPERATIONS: dict[str, Operation] = {
     "machines_list_link_checks": Operation(
         "GET",
         "/api/v1/machines/link-checks",
-        ("node",),
         (),
+        ("node",),
         (),
         False,
     ),

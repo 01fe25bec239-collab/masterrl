@@ -22,4 +22,27 @@ export interface MachinePanel {
  * One entry per feature (append-only, README §3.3). Example:
  *   { id: 'gpus', title: 'GPUs', order: 10, load: () => import('./panels/GpusPanel') },
  */
-export const machinePanels: readonly MachinePanel[] = [];
+export const machinePanels: readonly MachinePanel[] = [
+  // P33: live use, running work, the Environment and Link Doctors, WSL2 networking.
+  { id: 'live', title: 'Live use', order: 10, load: () => import('./panels/LivePanel') },
+  {
+    id: 'attempts',
+    title: 'Running work',
+    order: 20,
+    load: () => import('./panels/AttemptsPanel'),
+  },
+  {
+    id: 'doctor',
+    title: 'Environment Doctor',
+    order: 30,
+    load: () => import('./panels/DoctorPanel'),
+  },
+  { id: 'link', title: 'Link Doctor', order: 40, load: () => import('./panels/LinkChecksPanel') },
+  {
+    id: 'wsl',
+    title: 'WSL2 networking',
+    order: 50,
+    level: 'advanced',
+    load: () => import('./panels/WslPanel'),
+  },
+];

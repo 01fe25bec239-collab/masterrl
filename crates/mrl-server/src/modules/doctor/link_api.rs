@@ -80,6 +80,7 @@ pub struct LinkCheckList {
 
 /// `?node=`.
 #[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct LinkCheckFilter {
     /// Only checks with this machine (`node_…`).
     pub node: Option<String>,
