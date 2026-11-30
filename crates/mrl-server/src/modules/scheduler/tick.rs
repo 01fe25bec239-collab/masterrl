@@ -771,29 +771,31 @@ async fn place_one(
             Topology::AcrossNodes => across_fit(&demand, nodes, &hints),
         };
         match fit {
-            Fit::Placed(p) => match hold_and_launch(core, job, pool, &p).await? {
-                Some((j, a)) => {
-                    if let Some(nodes) = capacity.get_mut(&pool.id) {
-                        take(nodes, &p);
+            Fit::Placed(p) => {
+                match hold_and_launch(core, job, pool, std::slice::from_ref(&p)).await? {
+                    Some((j, a)) => {
+                        if let Some(nodes) = capacity.get_mut(&pool.id) {
+                            take(nodes, &p);
+                        }
+                        tracing::info!(job = %JobId::from_uuid(j.id), node = %NodeId::from_uuid(p.node_id), "job placed");
+                        let launched = async {
+                            super::failpoint("launch.after_placement", j.org_id)?;
+                            launch::ensure_launched(core, &j, &a, leader_for).await
+                        };
+                        log("launch", launched.await);
+                        return Ok(true);
                     }
-                    tracing::info!(job = %JobId::from_uuid(j.id), node = %NodeId::from_uuid(p.node_id), "job placed");
-                    let launched = async {
-                        super::failpoint("launch.after_placement", j.org_id)?;
-                        launch::ensure_launched(core, &j, &a, leader_for).await
-                    };
-                    log("launch", launched.await);
-                    return Ok(true);
+                    None => {
+                        // Taken meanwhile: read the pool again next time.
+                        capacity.remove(&pool.id);
+                        keep(
+                            3,
+                            codes::WAITING_FOR_MACHINE.to_string(),
+                            "Waiting for a machine: the one chosen was taken meanwhile.".into(),
+                        );
+                    }
                 }
-                None => {
-                    // Taken meanwhile: read the pool again next time.
-                    capacity.remove(&pool.id);
-                    keep(
-                        3,
-                        codes::WAITING_FOR_MACHINE.to_string(),
-                        "Waiting for a machine: the one chosen was taken meanwhile.".into(),
-                    );
-                }
-            },
+            }
             Fit::Busy(msg) => keep(3, codes::WAITING_FOR_MACHINE.to_string(), msg),
             Fit::Never(msg) => keep(2, codes::NEVER_FITS.to_string(), msg),
         }
@@ -868,14 +870,14 @@ fn across_fit(demand: &Demand, nodes: &[NodeCapacity], hints: &PlacementHints) -
     }
 }
 
-/// One transaction: QUEUED → ALLOCATING (pool set), the hold, ALLOCATING → PREPARING with a
-/// new PENDING attempt at `epoch + 1`, the hold ACTIVE for it, and its placement rows.
+/// One transaction: QUEUED → ALLOCATING (pool set), all holds, ALLOCATING → PREPARING with a
+/// new PENDING attempt at `epoch + 1`, its ACTIVE holds and placement rows.
 /// `None`: the job or the machine changed meanwhile (nothing written).
 async fn hold_and_launch(
     core: &Core,
     snapshot: &JobRow,
     pool: &PoolInfo,
-    p: &Placement,
+    placements: &[Placement],
 ) -> Result<Option<(JobRow, crate::modules::jobs::AttemptRow)>, SchedError> {
     let Some(provider) = core.pipeline.providers.get(pool.provider_kind.as_str()) else {
         return Ok(None);
@@ -901,25 +903,31 @@ async fn hold_and_launch(
         .bind(pool.id)
         .execute(&mut *tx)
         .await?;
-    let new = NewReservation {
-        id: Uuid::now_v7(),
-        org_id: placed.org_id,
-        owner: ReservationOwner::Job(JobId::from_uuid(placed.id)),
-        pool_id: pool.id,
-        node_id: p.node_id,
-        gpus: p.gpu_ids(),
-        roles: launch::role_gpus(p),
-        cpu_millis: p.cpu_millis,
-        mem_bytes: p.mem_bytes,
-        epoch: placed.epoch + 1,
-        lease: pool.lease_ttl + Duration::from_secs(core.cfg.launch_deadline_seconds),
-    };
-    let held = match provider.place(&mut tx, &new).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return Ok(None),
-        Err(e) if e.is_unique_violation("one_holder_per_gpu") => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    // Lock nodes in the same order even when jobs request their roles in opposite orders.
+    let mut ordered: Vec<_> = placements.iter().collect();
+    ordered.sort_unstable_by_key(|p| p.node_id);
+    let mut held = Vec::with_capacity(ordered.len());
+    for p in ordered {
+        let new = NewReservation {
+            id: Uuid::now_v7(),
+            org_id: placed.org_id,
+            owner: ReservationOwner::Job(JobId::from_uuid(placed.id)),
+            pool_id: pool.id,
+            node_id: p.node_id,
+            gpus: p.gpu_ids(),
+            roles: launch::role_gpus(p),
+            cpu_millis: p.cpu_millis,
+            mem_bytes: p.mem_bytes,
+            epoch: placed.epoch + 1,
+            lease: pool.lease_ttl + Duration::from_secs(core.cfg.launch_deadline_seconds),
+        };
+        match provider.place(&mut tx, &new).await {
+            Ok(Some(r)) => held.push(r),
+            Ok(None) => return Ok(None),
+            Err(e) if e.is_unique_violation("one_holder_per_gpu") => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
     // A checkpoint an attempt couldn't stage (checksum mismatch, MRL-STORE-010) is skipped
     // until the checkpoints pass re-hashes it: CORRUPT, or verified again and usable.
     // INT-5: the attempt pins a verified COMMITTED checkpoint (verified at commit), the run's
@@ -948,18 +956,24 @@ async fn hold_and_launch(
         None => None,
     };
     let (job, attempt) = JobTransitions::launch(&mut tx, &placed, resume).await?;
-    reservations::activate(&mut tx, &held, attempt.id, attempt.epoch).await?;
-    for (role, _) in &p.roles {
-        sqlx::query(
-            "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
-             VALUES ($1, $2, $3, 0, 0, 0, $4)",
-        )
-        .bind(attempt.id)
-        .bind(p.node_id)
-        .bind(attempt.org_id)
-        .bind(role)
-        .execute(&mut *tx)
-        .await?;
+    for r in &held {
+        reservations::activate(&mut tx, r, attempt.id, attempt.epoch).await?;
+    }
+    for (rank, p) in placements.iter().enumerate() {
+        let rank = i32::try_from(rank).map_err(|e| SchedError::internal(e.to_string()))?;
+        for (role, _) in &p.roles {
+            sqlx::query(
+                "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
+                 VALUES ($1, $2, $3, $4, $4, $4, $5)",
+            )
+            .bind(attempt.id)
+            .bind(p.node_id)
+            .bind(attempt.org_id)
+            .bind(rank)
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     core.audit_job(&mut tx, &job, "scheduler.place").await?;
     tx.commit().await?;

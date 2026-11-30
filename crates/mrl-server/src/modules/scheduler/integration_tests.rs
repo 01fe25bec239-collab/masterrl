@@ -1857,6 +1857,41 @@ async fn one_holder_per_gpu_refuses_a_forced_double_allocation() {
     w.invariants().await;
 }
 
+/// A cross-machine attempt can hold both machines, with one usable hold per node.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn a_job_can_hold_a_reservation_per_machine() {
+    let w = World::start(false).await;
+    let trainer = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let rollout = w.agent(1).await;
+    let insert = |node| {
+        sqlx::query(
+            "INSERT INTO resource_reservations
+               (id, org_id, owner_kind, job_id, pool_id, node_id, state, epoch, lease_expires_at)
+             SELECT $1, org_id, 'job', job_id, pool_id, $2, 'HELD', epoch, lease_expires_at
+               FROM resource_reservations WHERE attempt_id = $3",
+        )
+        .bind(Uuid::now_v7())
+        .bind(node)
+        .bind(attempt)
+    };
+    assert_eq!(
+        insert(rollout.node)
+            .execute(w.db.pool())
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+    let error = insert(trainer.node).execute(w.db.pool()).await.unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.constraint()),
+        Some("one_usable_reservation_per_job")
+    );
+}
+
 /// The generic reserve/release, for a deployment owner: holds GPUs and CPU/memory counters,
 /// is fenced by its epoch, and gives everything back.
 #[tokio::test(flavor = "multi_thread")]
