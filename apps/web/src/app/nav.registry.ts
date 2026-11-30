@@ -41,4 +41,12 @@ export const navRegistry: readonly NavEntry[] = [
   // <mrl:entries P32> P32 entries go right below this line.
   // <mrl:entries P33> P33 entries go right below this line.
   // <mrl:entries P34> P34 entries go right below this line.
+  {
+    id: 'models',
+    label: 'Model Registry',
+    path: '/models',
+    icon: 'archive',
+    section: 'project',
+    load: () => import('../features/models/ModelsPage'),
+  },
 ];
