@@ -68,7 +68,7 @@ function RunPage() {
             </nav>
           )}
           {Panel ? (
-            <Suspense fallback={<LoadingState label={`Loading ${selected?.label}`} />}>
+            <Suspense fallback={<LoadingState label={`Loading ${selected.label}`} />}>
               <Panel runId={runId} />
             </Suspense>
           ) : (

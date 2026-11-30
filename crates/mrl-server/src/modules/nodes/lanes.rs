@@ -534,7 +534,11 @@ pub(crate) fn body_name(msg: &AgentMessage) -> &'static str {
         Some(Body::Inventory(_)) => "inventory",
         Some(Body::Telemetry(_)) => "telemetry",
         Some(Body::Guard(_)) => "guard",
-        Some(Body::ProbeResult(result)) if result.request_id.starts_with("doctor:") => {
+        Some(Body::ProbeResult(result))
+            if result
+                .request_id
+                .starts_with(mrl_proto::DOCTOR_PROBE_PREFIX) =>
+        {
             "doctor_probe_result"
         }
         Some(Body::ProbeResult(_)) => "probe_result",

@@ -33,7 +33,9 @@ it('opens a scoped upload, resumes stored parts and sends zero-based byte parts'
       size: 5,
       sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
     },
-    headers: { 'Idempotency-Key': expect.stringMatching(/^[a-f0-9]{64}$/) },
+    headers: {
+      'Idempotency-Key': 'b7356c3a23fb485ecfdf5085992e54188fa2eca0d878d1032085f804ced93b71',
+    },
   });
   expect(ticket.completedParts).toEqual([{ partNumber: 1, etag: '' }]);
   const body = file.slice(4);
