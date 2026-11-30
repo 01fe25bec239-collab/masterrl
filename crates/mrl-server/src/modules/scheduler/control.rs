@@ -17,7 +17,7 @@ use crate::db::Tx;
 use crate::modules::jobs::{AttemptChange, AttemptRow, JobChange, JobTransitions};
 use crate::modules::nodes::commands::{CommandKind, CommandSender, NewCommand};
 use crate::modules::nodes::lanes::{LaneItem, LaneKind, LaneSink, SinkError};
-use mrl_domain::failure::{FailureClass, FailureCode};
+use mrl_domain::failure::{FailureClass, FailureCode, SubCode};
 use mrl_domain::ids::{AttemptId, NodeId};
 use mrl_domain::state::{JobAttemptEvent, JobAttemptState, JobEvent, JobState, Owner};
 use mrl_proto::agent::v1::agent_message::Body;
@@ -538,6 +538,28 @@ pub(crate) async fn lose(
     .await
 }
 
+/// The attempt's lease ran out with no word from its worker: LOST with the scheduler's own
+/// `NODE_LOST/LEASE_EXPIRED`, also kept as the attempt's exit report (no worker wrote one).
+pub(crate) async fn lease_ran_out(
+    tx: &mut Tx,
+    attempt: &AttemptRow,
+    why: &str,
+) -> Result<(), SchedError> {
+    let sub = SubCode::LeaseExpired;
+    let report = serde_json::json!({ "failure": {
+        "class": "FAILURE_CLASS_NODE_LOST", "sub_code": sub.as_str(),
+        "message": why, "classified_by": "scheduler" } });
+    lose_with(
+        tx,
+        attempt,
+        FailureCode::from_sub(sub),
+        why,
+        false,
+        Some(report),
+    )
+    .await
+}
+
 async fn lose_with_failure(
     tx: &mut Tx,
     attempt: &AttemptRow,
@@ -545,8 +567,20 @@ async fn lose_with_failure(
     why: &str,
     gone: bool,
 ) -> Result<(), SchedError> {
+    lose_with(tx, attempt, failure, why, gone, None).await
+}
+
+async fn lose_with(
+    tx: &mut Tx,
+    attempt: &AttemptRow,
+    failure: FailureCode,
+    why: &str,
+    gone: bool,
+    exit_report: Option<serde_json::Value>,
+) -> Result<(), SchedError> {
     let change = AttemptChange {
         failure: Some(failure),
+        exit_report,
         ..AttemptChange::default()
     };
     JobTransitions::apply_attempt(tx, attempt, JobAttemptEvent::LoseLease, change).await?;

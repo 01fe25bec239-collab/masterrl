@@ -1639,6 +1639,13 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("A part of system memory that programs use to pass data to each other quickly.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("SSH")),
+            ("plain", Value::Str("A secure way to connect to another computer and run commands there.")),
+            ("aliases", Value::List(&[
+                Value::Str("Secure Shell"),
+            ])),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("Step")),
             ("aliases", Value::List(&[
                 Value::Str("training step"),
@@ -1702,6 +1709,13 @@ pub static CATALOG: Value = Value::Map(&[
             ("term", Value::Str("vLLM")),
             ("plain", Value::Str("A fast engine that writes model answers, used for reinforcement learning and the Playground.")),
             ("learn_more", Value::Str("https://docs.vllm.ai/")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("VPN")),
+            ("plain", Value::Str("A private network connection between computers over another network.")),
+            ("aliases", Value::List(&[
+                Value::Str("Virtual Private Network"),
+            ])),
         ]),
         Value::Map(&[
             ("term", Value::Str("VRAM")),
@@ -4612,6 +4626,20 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Check that the machine is on and connected."),
                     Value::Str("Resume from the last checkpoint once it is back."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("NODE_LOST/LEASE_EXPIRED")),
+            ("title", Value::Str("The app lost contact with the machine running this run.")),
+            ("why", Value::Str("The machine stopped answering until the run's time to check in ran out. The network may have dropped, or the machine went to sleep or shut down.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check that the machine is on, awake and connected to the network."),
+                    Value::Str("The run tries again on its own when it has retries left. Otherwise, resume it from the last checkpoint."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("Turn off sleep while long runs train (Settings > System > Power)."),
                 ])),
             ])),
         ]),

@@ -41,6 +41,10 @@ const PICKLE: [&str; 6] = [".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle"];
 /// The only export format of this release.
 const EXPORT_FORMAT: &str = "hf-safetensors";
 
+/// License names in the same precedence order as the builtin importer.
+pub(super) const LICENSE_NAMES: [&str; 5] =
+    ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "COPYING"];
+
 /// Where an import's files come from.
 #[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -205,6 +209,142 @@ fn repo_ok(repo: &str) -> bool {
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
+}
+
+/// Query for resolving a Hub revision before an import.
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct HubRevisionQuery {
+    /// Hub repository, such as `org/name`.
+    pub repo: String,
+    /// Branch, tag or commit. Defaults to `main`.
+    pub revision: Option<String>,
+    /// A project-authorized Hub token for a private or gated model.
+    pub secret_id: Option<String>,
+}
+
+/// Links to the source files at the resolved commit, when present.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct HubRevision {
+    /// Full immutable Git commit SHA. Pass this as the import revision.
+    pub commit: String,
+    /// Pinned model card link.
+    pub card_url: Option<String>,
+    /// Pinned license file link, in the same priority order as import.
+    pub license_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct HubInfo {
+    sha: String,
+    siblings: Vec<HubFile>,
+}
+
+#[derive(Deserialize)]
+struct HubFile {
+    rfilename: String,
+}
+
+/// Resolve a Hub reference without scheduling an import or downloading weights.
+#[utoipa::path(get, path = "/projects/{prj}/models:resolve-hub", tag = "models",
+    params(("prj" = String, Path, description = "Project id."), HubRevisionQuery),
+    responses((status = 200, body = HubRevision), (status = 404, body = crate::error::Problem),
+              (status = 422, body = crate::error::Problem), (status = 503, body = crate::error::Problem)))]
+pub async fn resolve_hub(
+    State(state): State<AppState>,
+    Extension(models): Extension<Arc<Models>>,
+    ctx: RequestContext,
+    Path(prj): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<HubRevisionQuery>,
+) -> Result<Json<HubRevision>, JobsError> {
+    let (org, project) =
+        project_scope(&state, &ctx, &models.projects, &prj, "models.import").await?;
+    let revision = q.revision.as_deref().unwrap_or("main");
+    if !repo_ok(&q.repo) {
+        return Err(invalid("/repo", "Name a Hub repository like `org/name`."));
+    }
+    if revision.len() > 255 || !safe_path(revision) {
+        return Err(invalid("/revision", "Name a branch, tag or commit."));
+    }
+    let unavailable = || {
+        ApiError::new(
+            ErrorCode::Unavailable,
+            "The Hub did not return model information. Try again shortly.",
+        )
+    };
+    let mut url =
+        reqwest::Url::parse("https://huggingface.co/api/models/").map_err(|_| unavailable())?;
+    url.path_segments_mut()
+        .map_err(|_| unavailable())?
+        .pop_if_empty()
+        .extend(q.repo.split('/'))
+        .push("revision")
+        .push(revision);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| unavailable())?;
+    let mut request = client.get(url);
+    if let Some(id) = q.secret_id.as_deref() {
+        let grant = secret(
+            &state,
+            &models,
+            &ctx,
+            (org, project),
+            id,
+            "/secret_id",
+            ("model_download", "hf"),
+        )
+        .await?;
+        let resolver = crate::modules::secrets::SecretResolver::new(
+            models.db.clone(),
+            state.config.server.mode,
+        );
+        let token = resolver
+            .resolve(
+                state.seams.secrets.as_ref(),
+                &super::outputs::storage_org(org),
+                grant.secret,
+                "model_download",
+            )
+            .await
+            .map_err(p19)?;
+        request = request.bearer_auth(token.expose());
+    }
+    let mut response = request.send().await.map_err(|_| unavailable())?;
+    match response.status() {
+        StatusCode::OK => {}
+        StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            return Err(JobsError::not_found("Hub model revision"));
+        }
+        _ => return Err(unavailable().into()),
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        if bytes.len() + chunk.len() > 2 << 20 {
+            return Err(unavailable().into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let info: HubInfo = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    if info.sha.len() != 40 || !info.sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(unavailable().into());
+    }
+    let link = |filename: &str| {
+        format!(
+            "https://huggingface.co/{}/blob/{}/{filename}",
+            q.repo, info.sha
+        )
+    };
+    let has = |filename: &str| info.siblings.iter().any(|f| f.rfilename == filename);
+    let card_url = has("README.md").then(|| link("README.md"));
+    let license_url = LICENSE_NAMES.into_iter().find(|name| has(name)).map(link);
+    Ok(Json(HubRevision {
+        commit: info.sha,
+        card_url,
+        license_url,
+    }))
 }
 
 async fn secret(
