@@ -1506,7 +1506,7 @@ async fn an_accepted_probe_survives_restart_before_receipt() {
     let command = Command {
         command_id: "probe-1".into(),
         kind: Some(Kind::Probe(mrl_proto::agent::v1::Probe {
-            request_id: "probe-request".into(),
+            request_id: "doctor:probe-request".into(),
             ..Default::default()
         })),
     };
@@ -1522,7 +1522,11 @@ async fn an_accepted_probe_survives_restart_before_receipt() {
     let AttemptEvent::Probe(result) = envelope.saved() else {
         panic!("expected a saved probe");
     };
-    assert_eq!(result.request_id, "probe-request");
+    assert_eq!(result.request_id, "doctor:probe-request");
+    let report: serde_json::Value =
+        serde_json::from_str(result.doctor_report_json.as_deref().unwrap()).unwrap();
+    assert!(report["checks"].is_array());
+    assert!(report["capabilities"].is_object());
     let probe_dir = ctx.state.root().join("probes");
     tokio::time::timeout(WAIT, async {
         while std::fs::read_dir(&probe_dir).unwrap().next().is_some() {

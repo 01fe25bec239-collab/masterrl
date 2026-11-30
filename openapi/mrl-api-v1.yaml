@@ -1803,6 +1803,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/me/scopes:
+    get:
+      tags:
+      - tenancy
+      operationId: my_scopes
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScopeTree'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/model-versions/{mv}:
     get:
       tags:
@@ -1825,6 +1841,30 @@ paths:
                 $ref: '#/components/schemas/ModelVersionInfo'
         '404':
           description: No such model version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/model-versions/{mv}/source-docs:
+    get:
+      tags:
+      - models
+      summary: Read text from the immutable import, rather than the current Hub branch.
+      operationId: source_docs
+      parameters:
+      - name: mv
+        in: path
+        description: Model version id.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelSourceDocs'
+        '404':
           content:
             application/json:
               schema:
@@ -2958,6 +2998,58 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/models:resolve-hub:
+    get:
+      tags:
+      - models
+      summary: Resolve a Hub reference without scheduling an import or downloading weights.
+      operationId: resolve_hub
+      parameters:
+      - name: prj
+        in: path
+        description: Project id.
+        required: true
+        schema:
+          type: string
+      - name: repo
+        in: query
+        description: Hub repository, such as `org/name`.
+        required: true
+        schema:
+          type: string
+      - name: revision
+        in: query
+        description: Branch, tag or commit. Defaults to `main`.
+        required: false
+        schema:
+          type: string
+      - name: secret_id
+        in: query
+        description: A project-authorized Hub token for a private or gated model.
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HubRevision'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/projects/{prj}/promotion-policy:
     get:
       tags:
@@ -3395,21 +3487,17 @@ paths:
       operationId: get_scheduler_queue
       parameters:
       - name: pool
-        in: path
+        in: query
         description: '`pool_…` (required).'
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       - name: limit
-        in: path
+        in: query
         description: Most jobs to list, 1–500 (default 100).
-        required: true
+        required: false
         schema:
-          type:
-          - integer
-          - 'null'
+          type: integer
           format: int32
           minimum: 0
       responses:
@@ -6508,8 +6596,6 @@ components:
     DatasetTokenizeRequest:
       type: object
       description: Request to tokenize a dataset using a registered tokenizer artifact.
-      required:
-      - tokenizer_artifact_id
       properties:
         context_length:
           type:
@@ -6525,8 +6611,15 @@ components:
           format: int32
           description: Maximum records to inspect, capped at 2000.
           minimum: 0
+        model_version_id:
+          type:
+          - string
+          - 'null'
+          description: Alternatively, use the tokenizer of a READY model version in this project.
         tokenizer_artifact_id:
-          type: string
+          type:
+          - string
+          - 'null'
           description: Committed tokenizer artifact in this project.
       additionalProperties: false
     DatasetTransformPreviewRequest:
@@ -8330,6 +8423,25 @@ components:
         status:
           type: string
           description: '`ok`.'
+    HubRevision:
+      type: object
+      description: Links to the source files at the resolved commit, when present.
+      required:
+      - commit
+      properties:
+        card_url:
+          type:
+          - string
+          - 'null'
+          description: Pinned model card link.
+        commit:
+          type: string
+          description: Full immutable Git commit SHA. Pass this as the import revision.
+        license_url:
+          type:
+          - string
+          - 'null'
+          description: Pinned license file link, in the same priority order as import.
     ImportModel:
       type: object
       description: '`POST /projects/{prj}/models:import` body.'
@@ -8916,6 +9028,20 @@ components:
           - string
           - 'null'
           description: SPDX id, like `apache-2.0`.
+    ModelSourceDocs:
+      type: object
+      description: Pinned source documentation kept with a model version.
+      properties:
+        card:
+          type:
+          - string
+          - 'null'
+          description: Stored README text, if present and readable.
+        license:
+          type:
+          - string
+          - 'null'
+          description: Exact stored license text whose hash the approval names, if present and readable.
     ModelVersionAction:
       type: object
       description: Body of the `/model-versions/{mv}:…` actions.
@@ -9065,6 +9191,11 @@ components:
           - string
           - 'null'
           description: The revision approvals name.
+        scope:
+          oneOf:
+          - $ref: '#/components/schemas/ModelVersionScope'
+            description: Ownership and approval permission (only on `GET /model-versions/{mv}`).
+          - type: 'null'
         seq:
           type: integer
           format: int32
@@ -9086,6 +9217,29 @@ components:
           - string
           - 'null'
           description: The hash runs record as `base_model_sha256`.
+    ModelVersionScope:
+      type: object
+      description: Scope and capability for the actual owning model, independent of shell selection.
+      required:
+      - project_id
+      - can_approve_remote_code
+      properties:
+        can_approve_remote_code:
+          type: boolean
+          description: The caller has both permissions required by the remote-code approval action.
+        org_id:
+          type:
+          - string
+          - 'null'
+          description: Owning organization, when it has an explicit id.
+        project_id:
+          type: string
+          description: Owning project.
+        workspace_id:
+          type:
+          - string
+          - 'null'
+          description: Owning workspace, when the project is registered.
     NewArtifact:
       type: object
       description: '`POST /artifacts` body.'
@@ -10534,6 +10688,11 @@ components:
                 - string
                 - 'null'
                 description: The revision approvals name.
+              scope:
+                oneOf:
+                - $ref: '#/components/schemas/ModelVersionScope'
+                  description: Ownership and approval permission (only on `GET /model-versions/{mv}`).
+                - type: 'null'
               seq:
                 type: integer
                 format: int32
@@ -13145,6 +13304,55 @@ components:
           - string
           - 'null'
           description: '`run_…`, for training and evaluation jobs.'
+    ScopeOrg:
+      type: object
+      required:
+      - id
+      - name
+      - workspaces
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        workspaces:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScopeWorkspace'
+    ScopeProject:
+      type: object
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    ScopeTree:
+      type: object
+      required:
+      - orgs
+      properties:
+        orgs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScopeOrg'
+    ScopeWorkspace:
+      type: object
+      required:
+      - id
+      - name
+      - projects
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScopeProject'
     SecretMeta:
       type: object
       description: A secret reference. Never has the value.

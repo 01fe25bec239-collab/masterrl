@@ -946,6 +946,21 @@ pub async fn get_validation(
             leakage.retain(|label, _| visible.contains(label));
         }
     }
+    // Never derive a visible result from hidden evaluation datasets.
+    if let Some(checks) = report
+        .as_mut()
+        .and_then(|report| report.get_mut("check_passed"))
+        .and_then(Value::as_object_mut)
+    {
+        checks.insert(
+            "leakage".into(),
+            if rows.is_empty() {
+                Value::Null
+            } else {
+                Value::Bool(rows.iter().all(|(_, _, n, _)| *n == 0))
+            },
+        );
+    }
     Ok(Json(DatasetValidation {
         dataset_version_id: DatasetVersionId::from_uuid(v.id).to_string(),
         state: state_name,
