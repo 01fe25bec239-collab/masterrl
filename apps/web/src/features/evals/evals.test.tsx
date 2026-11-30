@@ -1,6 +1,7 @@
 import { createMemoryHistory } from '@tanstack/react-router';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
 import { App } from '../../App';
 import { navRegistry } from '../../app/nav.registry';
@@ -10,9 +11,9 @@ import { runTabs } from '../runs/run-tabs.registry';
 import { resetSession, setDesktopBridge, startSession } from '../../app/session';
 import { fakeCore } from '../../app/session/fake-core';
 import { axeViolations, renderDesktop } from '../../app/session/test-render';
-import { createQueryClient } from '../../lib/api';
+import { API_URL, createQueryClient } from '../../lib/api';
 import { server } from '../../mocks/test-setup';
-import { fakeEvals, MV, TRAIN } from './fake-evals';
+import { fakeEvals, MV, PRJ, TRAIN } from './fake-evals';
 
 afterEach(() => {
   setDesktopBridge(undefined);
@@ -145,6 +146,56 @@ describe('benchmarks', () => {
     expect(screen.getByText('Scoring scripts run only in the Linux sandbox.')).toBeDefined();
     expect(screen.getByText('Check run: exact_match scored 5 of 5.')).toBeDefined();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it('uploads folder files in the benchmark project and sends only the selected uploads', async () => {
+    const user = userEvent.setup();
+    const { fake, container } = await open('/benchmarks/bm_arith');
+    setPrefs({ mode: 'advanced' });
+    const sent: { filename: string; project_id: string }[] = [];
+    server.use(
+      http.post(`${API_URL}/api/v1/uploads`, async ({ request }) => {
+        const body = (await request.json()) as { filename: string; project_id: string };
+        sent.push(body);
+        return HttpResponse.json({
+          id: `upl_${body.filename}`,
+          state: 'COMPLETED',
+          part_size: 10000,
+          part_count: 1,
+          parts_received: [0],
+        });
+      }),
+      http.post(`${API_URL}/api/v1/uploads/:up`, () => HttpResponse.json({})),
+    );
+    await user.click(await screen.findByRole('button', { name: 'New version' }));
+    await user.click(screen.getByRole('radio', { name: 'A folder with benchmark.yaml' }));
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) throw new Error('The upload picker is missing.');
+    await user.upload(input, [
+      new File(['data: data.jsonl'], 'benchmark.yaml'),
+      new File(['{"question":"Hello"}'], 'data.jsonl'),
+      new File(['unused'], 'extra.txt'),
+    ]);
+    await waitFor(() => {
+      expect(screen.getAllByText('Uploaded')).toHaveLength(3);
+    });
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    const extra = screen.getByText('extra.txt').closest('li');
+    if (!extra) throw new Error('The file should stay visible when returning to the source step.');
+    await user.click(within(extra).getByRole('button', { name: 'Remove from list' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Import and check' }));
+    await waitFor(() => {
+      expect(
+        fake.state.calls.find((c) => c.call === 'POST /benchmarks/versions')?.body,
+      ).toMatchObject({
+        source: { kind: 'folder', upload_ids: ['upl_benchmark.yaml', 'upl_data.jsonl'] },
+      });
+    });
+    expect(sent).toHaveLength(3);
+    expect(sent.every((r) => r.project_id === PRJ)).toBe(true);
   });
 
   it('adds a version from a pinned Hub commit with a 10-row mapping preview', async () => {

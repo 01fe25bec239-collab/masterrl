@@ -24,9 +24,6 @@
 //! `allow_private_network` (a self-hosted server on the same network).
 //!
 //! Tokens come from the P19 secret store through `SecretResolver` (use `experiment_mirror`).
-//! Background tasks don't see the server's seams, so the store is remembered the first time
-//! an Evaluation Lab route is served ([`remember`]); deliveries needing a stored secret wait
-//! until then.
 
 pub mod deliver;
 pub mod guard;
@@ -34,11 +31,9 @@ pub mod guard;
 use crate::app::{ServerModule, Task};
 use crate::config::Role;
 use crate::db::{Db, LeaderElection};
-use crate::seams::SecretStore;
+use crate::seams::Seams;
 use mrl_domain::ids::{OrgId, SecretId};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
 /// Attempts before a delivery is given up (it stays FAILED with its reason).
@@ -159,44 +154,6 @@ impl MirrorConfig {
     }
 }
 
-static STORES: LazyLock<RwLock<HashMap<String, Arc<dyn SecretStore>>>> =
-    LazyLock::new(Default::default);
-
-fn key(db: &Db) -> String {
-    let o = db.pool().connect_options();
-    format!(
-        "{}:{}/{}",
-        o.get_host(),
-        o.get_port(),
-        o.get_database().unwrap_or_default()
-    )
-}
-
-/// Remembers the server's secret store for `db` (called by Evaluation Lab handlers).
-pub fn remember(db: &Db, store: Option<&Arc<dyn SecretStore>>) {
-    let Some(store) = store else { return };
-    let k = key(db);
-    let known = STORES
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains_key(&k);
-    if !known {
-        STORES
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(k, store.clone());
-    }
-}
-
-/// The remembered secret store for `db`.
-pub fn store_for(db: &Db) -> Option<Arc<dyn SecretStore>> {
-    STORES
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key(db))
-        .cloned()
-}
-
 /// The `mirror` module: only a background task, and only when enabled.
 pub struct MirrorModule {
     db: Db,
@@ -220,11 +177,12 @@ impl ServerModule for MirrorModule {
         "mirror"
     }
 
-    fn background_tasks(&self) -> Vec<Task> {
+    fn background_tasks_with_seams(&self, seams: &Seams) -> Vec<Task> {
         if !self.config.enabled || self.config.targets.is_empty() {
             return Vec::new();
         }
         let (db, config, mode) = (self.db.clone(), self.config.clone(), self.mode);
+        let store = seams.secrets.clone();
         vec![Task::new(
             "evals.mirror",
             Role::Background,
@@ -232,9 +190,9 @@ impl ServerModule for MirrorModule {
                 let election = LeaderElection::new(db.clone(), "evals-mirror", EVERY);
                 election
                     .run(cancel, |lead| {
-                        let (db, config) = (db.clone(), config.clone());
+                        let (db, config, store) = (db.clone(), config.clone(), store.clone());
                         async move {
-                            let sender = deliver::Sender::new(db.clone(), mode);
+                            let sender = deliver::Sender::new(db, mode, store);
                             loop {
                                 for t in &config.targets {
                                     match sender.pass(t).await {

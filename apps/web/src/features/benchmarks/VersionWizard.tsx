@@ -1,7 +1,8 @@
 import { useId, useState } from 'react';
 import { describeError, ProblemError } from '@mrl/api-client';
-import { Button, PlainError, Wizard } from '@mrl/ui';
+import { Button, FileUploader, PlainError, Wizard } from '@mrl/ui';
 import { usePrefs } from '../../app/prefs';
+import { projectUploadTransport } from '../../lib/uploads';
 import { Field } from '../evals/parts';
 import {
   previewReport,
@@ -15,7 +16,7 @@ type Kind = 'hf' | 'file' | 'lmeval_yaml' | 'folder';
 
 const kindWords: Record<Kind, string> = {
   hf: 'A Hugging Face dataset at a fixed commit',
-  file: 'Files you uploaded (CSV, JSONL, JSON, Parquet)',
+  file: 'Files (CSV, JSONL, JSON, Parquet)',
   lmeval_yaml: 'An lm-evaluation-harness task file',
   folder: 'A folder with benchmark.yaml',
 };
@@ -84,7 +85,7 @@ export function VersionWizard({
   const [revision, setRevision] = useState('');
   const [split, setSplit] = useState('');
   const [yaml, setYaml] = useState('');
-  const [uploads, setUploads] = useState('');
+  const [uploads, setUploads] = useState(new Map<File, string | null>());
   const [input, setInput] = useState('');
   const [reference, setReference] = useState('');
   const [choices, setChoices] = useState('');
@@ -98,7 +99,6 @@ export function VersionWizard({
     revision: useId(),
     split: useId(),
     yaml: useId(),
-    uploads: useId(),
     input: useId(),
     reference: useId(),
     choices: useId(),
@@ -113,10 +113,19 @@ export function VersionWizard({
   const createError = create.isError ? describeError(create.error) : null;
   const previewError = start.isError ? describeError(start.error) : null;
 
-  const uploadIds = uploads
-    .split(/[\s,]+/)
-    .map((u) => u.trim())
-    .filter(Boolean);
+  const uploadIds = Array.from(uploads.values()).filter((id) => id !== null);
+  const usesUploads = kind === 'file' || kind === 'folder';
+  const uploadProblem = () => {
+    if (!usesUploads) return null;
+    if (uploadIds.length !== uploads.size) return 'Finish or cancel the remaining uploads.';
+    if (uploadIds.length === 0) return 'Upload at least one file.';
+    if (
+      kind === 'folder' &&
+      !Array.from(uploads.keys()).some((file) => file.name === 'benchmark.yaml')
+    )
+      return 'Include benchmark.yaml with the data files.';
+    return null;
+  };
   const source = (): BenchmarkSpec['source'] => {
     switch (kind) {
       case 'hf':
@@ -188,15 +197,14 @@ export function VersionWizard({
         {
           id: 'source',
           title: 'Where the rows come from',
+          keepMounted: true,
           validate: () => {
             if ((kind === 'hf' || kind === 'lmeval_yaml') && !pinned)
               return 'Give the full 40-character commit, so the rows never change under you.';
             if (kind === 'hf' && !/^[\w.-]+\/[\w.-]+$/.test(repo.trim()))
               return 'Give the dataset as owner/name.';
             if (kind === 'lmeval_yaml' && yaml.trim() === '') return 'Paste the task file.';
-            if ((kind === 'file' || kind === 'folder') && uploadIds.length === 0)
-              return 'Give at least one upload id.';
-            return null;
+            return uploadProblem();
           },
           render: () => (
             <div className="flex flex-col gap-3">
@@ -262,16 +270,25 @@ export function VersionWizard({
                   hint="A branch or tag could change; a commit never does."
                 />
               )}
-              {(kind === 'file' || kind === 'folder') && (
-                <Field
-                  id={ids.uploads}
-                  label="Upload ids"
-                  value={uploads}
-                  onChange={setUploads}
-                  placeholder="upl_…, upl_…"
-                  hint="Upload the files with `mrl upload` first."
+              <div hidden={!usesUploads}>
+                <FileUploader
+                  transport={projectUploadTransport(prj)}
+                  hint={
+                    kind === 'folder' ? 'Select benchmark.yaml and the files it uses.' : undefined
+                  }
+                  onAdded={(file) => {
+                    setUploads((current) => new Map(current).set(file, null));
+                  }}
+                  onUploaded={(file, id) => {
+                    setUploads((current) => new Map(current).set(file, id));
+                  }}
+                  onRemoved={(file) => {
+                    setUploads(
+                      (current) => new Map([...current].filter(([item]) => item !== file)),
+                    );
+                  }}
                 />
-              )}
+              </div>
             </div>
           ),
         },
@@ -388,6 +405,8 @@ export function VersionWizard({
           id: 'scoring',
           title: 'How answers are scored',
           validate: () => {
+            const problem = uploadProblem();
+            if (problem) return problem;
             if (!brings && metrics.length === 0) return 'Pick at least one way to score.';
             if (metrics.includes('reward') && !reward.trim().startsWith('rwdv_'))
               return 'Give the reward version, rwdv_….';

@@ -1910,16 +1910,22 @@ type Calls = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 
 /// A fake MLflow tracking server: records every call (`METHOD path` and body) and answers
 /// like MLflow (no experiment at first, then the one made; a run found again by its tag).
-async fn fake_mlflow() -> (String, Calls) {
+async fn fake_mlflow(token: Option<&'static str>) -> (String, Calls) {
     use axum::extract::{OriginalUri, State};
     let calls: Calls = Arc::default();
     async fn answer(
-        State(calls): State<Calls>,
+        State((calls, token)): State<(Calls, Option<&'static str>)>,
         method: Method,
         OriginalUri(uri): OriginalUri,
+        headers: axum::http::HeaderMap,
         body: axum::body::Bytes,
     ) -> axum::response::Response {
         use axum::response::IntoResponse;
+        if token.is_some_and(|token| {
+            headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(token)
+        }) {
+            return axum::http::StatusCode::UNAUTHORIZED.into_response();
+        }
         let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let path = uri.path().trim_start_matches("/api/2.0/mlflow/").to_owned();
         let mut seen = calls.lock().unwrap();
@@ -1946,11 +1952,92 @@ async fn fake_mlflow() -> (String, Calls) {
     }
     let app = axum::Router::new()
         .fallback(answer)
-        .with_state(calls.clone());
+        .with_state((calls.clone(), token));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{addr}"), calls)
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_mirror_uses_the_secret_store_at_startup_without_a_lab_request() {
+    use crate::agent::gateway::{fast_config, server_config};
+    use crate::server::TestServer;
+    use mrl_domain::ids::SecretId;
+    use mrl_server::modules::mirror::{Kind, MirrorModule, Target, SECRET_USE};
+    use mrl_server::seams::Secret;
+    use std::time::Duration;
+
+    let env = env().await;
+    let suite = env.suite("mirror-startup", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (_, evaluation) = env
+        .ready_eval(
+            version,
+            env.model,
+            "startup",
+            &lines(&[(2.0, 1.0), (1.0, 0.0), (3.0, 1.0)]),
+        )
+        .await;
+    let (url, _) = fake_mlflow(Some("Bearer mirror-test-token")).await;
+    let secret = SecretId::new();
+    sqlx::query(
+        "INSERT INTO secrets_metadata (id, org_id, name, backend, ref, kind, allowed_uses, created_by)
+         VALUES ($1, $2, 'mlflow', 'secret_store', 'mirror-startup', 'generic', $3, 'test')",
+    )
+    .bind(secret.as_uuid())
+    .bind(env.org.to_string())
+    .bind([SECRET_USE])
+    .execute(env.core.db.pool())
+    .await
+    .unwrap();
+
+    let seams = crate::seams::build(crate::seams::team(&[]), Mode::Team);
+    seams
+        .secrets
+        .as_ref()
+        .unwrap()
+        .set("mirror-startup", Secret::new("mirror-test-token"))
+        .await
+        .unwrap();
+    let mut config = server_config(fast_config(), Mode::Team, 0);
+    config.mirror.enabled = true;
+    config.mirror.targets = vec![Target {
+        name: "mirror-startup".into(),
+        kind: Kind::Mlflow,
+        url,
+        org_id: env.org.to_string(),
+        secret_id: Some(secret.to_string()),
+        project: None,
+        entity: None,
+        allow_private_network: true,
+    }];
+    let db = env.core.db.db();
+    let module = MirrorModule::new(db.clone(), &config);
+    let server = TestServer::start(config, seams, vec![Box::new(module)])
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let delivery: Option<(String, Option<String>)> = sqlx::query_as(
+                "SELECT state, remote_ref FROM mirror_deliveries
+                 WHERE target = 'mirror-startup' AND evaluation_id = $1",
+            )
+            .bind(evaluation)
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+            if let Some(delivery) = delivery {
+                break delivery;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the startup mirror should attempt a delivery");
+    assert_eq!(result, ("SENT".into(), Some("r1".into())));
+    server.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -2005,7 +2092,7 @@ async fn p32_ready_evaluations_are_mirrored_once_and_failures_retry_later() {
         .await;
     assert_eq!((s, none["items"].as_array().map(Vec::len)), (200, Some(0)));
 
-    let (url, calls) = fake_mlflow().await;
+    let (url, calls) = fake_mlflow(None).await;
     let target = |name: &str, url: &str, private: bool| Target {
         name: name.into(),
         kind: Kind::Mlflow,
@@ -2016,7 +2103,7 @@ async fn p32_ready_evaluations_are_mirrored_once_and_failures_retry_later() {
         entity: None,
         allow_private_network: private,
     };
-    let sender = Sender::new(env.core.db.db().clone(), Mode::Team);
+    let sender = Sender::new(env.core.db.db().clone(), Mode::Team, None);
     let mlflow = target("team-mlflow", &url, true);
     assert_eq!(sender.pass(&mlflow).await.unwrap(), 1);
     let (state, remote): (String, Option<String>) = sqlx::query_as(

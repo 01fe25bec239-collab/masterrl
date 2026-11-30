@@ -435,8 +435,6 @@ pub(crate) async fn project_scope(
     prj: &str,
     action: &str,
 ) -> Result<(Uuid, Uuid), EvalsError> {
-    // The mirror's background task resolves tokens with the server's secret store.
-    crate::modules::mirror::remember(&c.db, state.seams.secrets.as_ref());
     let project: ProjectId = scope::parse_id(prj, "project")?;
     let org = c.projects.org_for(ctx, project).await?;
     scope::authorize(
@@ -477,7 +475,6 @@ async fn read_evaluation(
     c: &Ctx,
     evr: &str,
 ) -> Result<EvaluationRow, EvalsError> {
-    crate::modules::mirror::remember(&c.db, state.seams.secrets.as_ref());
     let e = match evr.parse::<EvaluationId>() {
         Ok(id) => store::evaluation(&c.db, id.as_uuid()).await?,
         Err(_) => None,

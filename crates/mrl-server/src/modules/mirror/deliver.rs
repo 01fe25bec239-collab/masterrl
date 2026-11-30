@@ -7,8 +7,10 @@ use crate::config::Mode;
 use crate::db::Db;
 use crate::modules::evals::{ids, store as evals};
 use crate::modules::secrets::SecretResolver;
+use crate::seams::SecretStore;
 use mrl_domain::ids::{CheckpointId, EvaluationId, ModelVersionId, OrgId, SecretId};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -83,14 +85,16 @@ async fn json_of(what: &str, r: reqwest::Response) -> Result<Value, DeliverError
 pub struct Sender {
     db: Db,
     secrets: SecretResolver,
+    store: Option<Arc<dyn SecretStore>>,
 }
 
 impl Sender {
     /// A sender over `db` for a server in `mode`.
-    pub fn new(db: Db, mode: Mode) -> Self {
+    pub fn new(db: Db, mode: Mode, store: Option<Arc<dyn SecretStore>>) -> Self {
         Self {
             secrets: SecretResolver::new(db.clone(), mode),
             db,
+            store,
         }
     }
 
@@ -179,10 +183,9 @@ impl Sender {
         let id: SecretId = secret
             .parse()
             .map_err(|_| DeliverError::Secret("the secret id can't be read".into()))?;
-        let store = super::store_for(&self.db);
         let value = self
             .secrets
-            .resolve(store.as_ref(), &org.to_string(), id, SECRET_USE)
+            .resolve(self.store.as_ref(), &org.to_string(), id, SECRET_USE)
             .await
             .map_err(|e| DeliverError::Secret(e.to_string()))?;
         Ok(Some(value.expose().to_owned()))
