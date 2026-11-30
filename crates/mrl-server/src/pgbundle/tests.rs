@@ -332,6 +332,27 @@ async fn a_crashed_server_is_restarted() {
     b.stop().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs PostgreSQL programs"]
+async fn a_stop_while_restarting_is_a_clean_stop() {
+    let Some(bins) = binaries().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let b = PgBundle::start(options(dir.path(), bins.clone(), 7)).await.unwrap();
+    let pid = b.server_pid().unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    // The supervisor waits 1 s before restarting; stop inside that wait.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    b.stop().await.unwrap();
+    // Nothing is left holding the folder: the next start works.
+    let again = PgBundle::start(options(dir.path(), bins, 7)).await.unwrap();
+    again.stop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL programs"]
 async fn a_newer_data_folder_is_refused() {
