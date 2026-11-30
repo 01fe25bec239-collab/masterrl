@@ -32,6 +32,7 @@ pub mod doctor;
 pub mod envs;
 pub mod janitor;
 pub mod lanes;
+pub mod roles;
 pub mod worker_server;
 
 use std::path::PathBuf;

@@ -1809,6 +1809,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("HARNESS_ERROR/REQUIRED_ROLE_EXITED")),
+            ("title", Value::Str("A required worker stopped.")),
+            ("why", Value::Str("A companion worker exited while the main worker still needed it.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the stopped worker's logs in the run details."),
+                    Value::Str("Resume the run after fixing the reported problem."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("INFRA_TRANSIENT")),
             ("title", Value::Str("The run hit a short system problem.")),
             ("why", Value::Str("Something outside training, like the network or storage, failed for a moment.")),

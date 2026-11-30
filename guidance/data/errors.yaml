@@ -221,6 +221,14 @@ errors:
       windows:
         - Pause Windows updates while long runs train.
 
+  - code: HARNESS_ERROR/REQUIRED_ROLE_EXITED
+    title: A required worker stopped.
+    why: A companion worker exited while the main worker still needed it.
+    what_to_do:
+      steps:
+        - Check the stopped worker's logs in the run details.
+        - Resume the run after fixing the reported problem.
+
   - code: NODE_LOST/LEASE_EXPIRED
     title: The app lost contact with the machine running this run.
     why: The machine stopped answering until the run's time to check in ran out. The network may have dropped, or the machine went to sleep or shut down.

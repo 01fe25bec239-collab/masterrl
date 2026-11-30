@@ -1065,6 +1065,27 @@ mod runner_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_required_role_exit_stops_the_trainer() {
+        let rt = format!("uv:sha256:{SHA}");
+        let roles = serde_json::json!({"roles": [
+            {"role_id": "trainer", "primary": true, "runtime_ref": rt},
+            {"role_id": "rollout", "kind": "rollout", "runtime_ref": rt},
+        ]});
+        let mut fx = RunnerFixture::readopt(spec("att_sidecar", roles), |_| {}).await;
+        fx.stand_ins[1].kill().unwrap();
+        fx.stand_ins[1].wait().unwrap();
+        let exit = tokio::time::timeout(Duration::from_secs(8), &mut fx.task)
+            .await
+            .expect("the trainer must stop when its rollout role exits")
+            .unwrap()
+            .unwrap();
+        assert_eq!(exit.exit_kind, ExitKind::Failed as i32);
+        let failure = exit.failure.unwrap();
+        assert_eq!(failure.sub_code, "REQUIRED_ROLE_EXITED");
+        assert!(failure.message.contains("rollout"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn the_barrier_waits_for_every_good_prepared() {
         let rt = format!("uv:sha256:{SHA}");
         let extra = serde_json::json!({

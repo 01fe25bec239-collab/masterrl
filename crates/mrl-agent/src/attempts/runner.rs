@@ -241,6 +241,7 @@ pub struct Runner {
     report: Option<ExitReport>,
     primary_exit: Option<WorkerExit>,
     secondary_oom: bool,
+    required_role_exit: Option<String>,
     env_mismatch: Option<String>,
     protocol_error: Option<String>,
     stalled: bool,
@@ -376,6 +377,7 @@ impl Runner {
             report: None,
             primary_exit: None,
             secondary_oom: false,
+            required_role_exit: None,
             env_mismatch: None,
             protocol_error: None,
             stalled: false,
@@ -2125,6 +2127,20 @@ impl Runner {
                 self.primary_exit = Some(exit);
             } else {
                 self.secondary_oom |= exit.oom;
+                let companion = self
+                    .rec
+                    .spec
+                    .workers()
+                    .iter()
+                    .any(|(id, role, _)| id == &exit.role_id && !role.primary);
+                if companion
+                    && self.primary_exit.is_none()
+                    && !self.rec.cancel_requested
+                    && !self.agent_stopped
+                {
+                    self.required_role_exit = Some(exit.role_id);
+                    self.stop_all().await;
+                }
             }
         }
         self.workers.is_empty()
@@ -2143,6 +2159,7 @@ impl Runner {
             env_mismatch: self.env_mismatch.clone(),
             cancel_requested: self.rec.cancel_requested,
             protocol_error: self.protocol_error.clone(),
+            required_role_exit: self.required_role_exit.clone(),
             final_committed: self.rec.final_committed(),
             needs_final_checkpoint: self.rec.needs_final_checkpoint(),
             readopted: p.as_ref().is_some_and(|p| p.readopted),

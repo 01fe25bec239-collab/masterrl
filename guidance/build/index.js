@@ -1761,6 +1761,17 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "HARNESS_ERROR/REQUIRED_ROLE_EXITED",
+      "title": "A required worker stopped.",
+      "why": "A companion worker exited while the main worker still needed it.",
+      "what_to_do": {
+        "steps": [
+          "Check the stopped worker's logs in the run details.",
+          "Resume the run after fixing the reported problem."
+        ]
+      }
+    },
+    {
       "code": "INFRA_TRANSIENT",
       "title": "The run hit a short system problem.",
       "why": "Something outside training, like the network or storage, failed for a moment.",
