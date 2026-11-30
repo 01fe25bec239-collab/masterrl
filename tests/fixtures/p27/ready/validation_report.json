@@ -34,6 +34,60 @@
       "mean": 2.65,
       "p50": 2.0,
       "p95": 4.05
+    },
+    "field_length_histograms": {
+      "messages.content": [
+        {
+          "low": 0,
+          "high": 3,
+          "count": 0
+        },
+        {
+          "low": 4,
+          "high": 7,
+          "count": 0
+        },
+        {
+          "low": 8,
+          "high": 11,
+          "count": 0
+        },
+        {
+          "low": 12,
+          "high": 15,
+          "count": 0
+        },
+        {
+          "low": 16,
+          "high": 19,
+          "count": 173
+        },
+        {
+          "low": 20,
+          "high": 23,
+          "count": 67
+        },
+        {
+          "low": 24,
+          "high": 27,
+          "count": 173
+        },
+        {
+          "low": 28,
+          "high": 31,
+          "count": 67
+        },
+        {
+          "low": 32,
+          "high": 35,
+          "count": 0
+        },
+        {
+          "low": 36,
+          "high": 36,
+          "count": 50
+        }
+      ]
     }
   },
   "checks": {
@@ -43,6 +97,13 @@
     "duplicates": "full",
     "stats": "full",
     "leakage": "skipped"
+  },
+  "check_passed": {
+    "parse": true,
+    "schema": true,
+    "rules": true,
+    "duplicates": true,
+    "stats": true
   },
   "passed": true,
   "error_code": null

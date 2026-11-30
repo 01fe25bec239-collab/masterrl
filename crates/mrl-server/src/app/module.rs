@@ -98,6 +98,12 @@ pub trait ServerModule: Send + Sync {
         Vec::new()
     }
 
+    /// Background tasks using the server's configured seams. Modules with no need for
+    /// seams can continue to provide `background_tasks`.
+    fn background_tasks_with_seams(&self, _seams: &crate::seams::Seams) -> Vec<Task> {
+        self.background_tasks()
+    }
+
     /// Checks behind `/readyz`.
     fn readiness_checks(&self) -> Vec<Arc<dyn ReadinessCheck>> {
         Vec::new()

@@ -164,6 +164,22 @@ pub struct ModelVersionInfo {
     /// Its files (only on `GET /model-versions/{mv}`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<ModelFileInfo>>,
+    /// Ownership and approval permission (only on `GET /model-versions/{mv}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ModelVersionScope>,
+}
+
+/// Scope and capability for the actual owning model, independent of shell selection.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct ModelVersionScope {
+    /// Owning organization, when it has an explicit id.
+    pub org_id: Option<String>,
+    /// Owning workspace, when the project is registered.
+    pub workspace_id: Option<String>,
+    /// Owning project.
+    pub project_id: String,
+    /// The caller has both permissions required by the remote-code approval action.
+    pub can_approve_remote_code: bool,
 }
 
 /// The API view of `v`, including whether the project accepted this license.
@@ -173,6 +189,7 @@ pub fn version_view(
     files: Option<&[store::FileRow]>,
 ) -> ModelVersionInfo {
     ModelVersionInfo {
+        scope: None,
         id: ModelVersionId::from_uuid(v.id).to_string(),
         model_id: ModelId::from_uuid(v.model_id).to_string(),
         seq: v.seq,
@@ -433,7 +450,95 @@ pub async fn get_version(
     let v = authorized_version(&state, &models, &ctx, &mv, &["models.read"]).await?;
     let files = store::files(&models.db, v.id).await?;
     let ack = store::acknowledged(&models.db, v.project_id, v.model_id).await?;
-    Ok(Json(version_view(&v, &ack, Some(&files))))
+    let project_id = ProjectId::from_uuid(v.project_id).to_string();
+    let scoped_ctx = ctx.clone().with_project(project_id.clone());
+    let resource = scope::resource(
+        "model",
+        Some(ModelId::from_uuid(v.model_id).to_string()),
+        v.org_id,
+        v.project_id,
+    );
+    let can_approve_remote_code = scope::allowed(&state, &scoped_ctx, "models.import", &resource)
+        .await?
+        && scope::allowed(&state, &scoped_ctx, "promotions.approve", &resource).await?;
+    let workspace: Option<Uuid> = sqlx::query_scalar(
+        "SELECT workspace_id FROM projects WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(v.project_id)
+    .bind(v.org_id)
+    .fetch_optional(models.db.pool())
+    .await?;
+    let mut view = version_view(&v, &ack, Some(&files));
+    view.scope = Some(ModelVersionScope {
+        org_id: scope::org_text(v.org_id),
+        workspace_id: workspace.map(|id| mrl_domain::ids::WorkspaceId::from_uuid(id).to_string()),
+        project_id,
+        can_approve_remote_code,
+    });
+    Ok(Json(view))
+}
+
+/// Pinned source documentation kept with a model version.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct ModelSourceDocs {
+    /// Stored README text, if present and readable.
+    pub card: Option<String>,
+    /// Exact stored license text whose hash the approval names, if present and readable.
+    pub license: Option<String>,
+}
+
+/// Read text from the immutable import, rather than the current Hub branch.
+#[utoipa::path(get, path = "/model-versions/{mv}/source-docs", tag = "models",
+    params(("mv" = String, Path, description = "Model version id.")),
+    responses((status = 200, body = ModelSourceDocs), (status = 404, body = crate::error::Problem)))]
+pub async fn source_docs(
+    State(state): State<AppState>,
+    Extension(models): Extension<Arc<Models>>,
+    ctx: RequestContext,
+    Path(mv): Path<String>,
+) -> Result<Json<ModelSourceDocs>, JobsError> {
+    let v = authorized_version(&state, &models, &ctx, &mv, &["models.read"]).await?;
+    let files = store::files(&models.db, v.id).await?;
+    let card = files.iter().find(|f| f.path == "README.md");
+    let license = super::jobs::LICENSE_NAMES
+        .iter()
+        .find_map(|name| files.iter().find(|f| f.path == *name))
+        .filter(|f| v.license_sha256.as_ref() == Some(&f.sha256));
+    if card.is_none() && license.is_none() {
+        return Ok(Json(ModelSourceDocs {
+            card: None,
+            license: None,
+        }));
+    }
+    let unavailable = || {
+        ApiError::new(
+            ErrorCode::Unavailable,
+            "The app could not read the stored model documents.",
+        )
+    };
+    let objects = models
+        .store
+        .org_store(&super::outputs::storage_org(v.org_id))
+        .await
+        .map_err(|_| unavailable())?;
+    let read = |file: Option<&store::FileRow>| {
+        let file = file
+            .filter(|f| (0..=1_048_576).contains(&f.size_bytes))
+            .cloned();
+        let store = &objects;
+        async move {
+            let Some(file) = file else { return Ok(None) };
+            let bytes = store
+                .get(&file.object_key)
+                .await
+                .map_err(|_| unavailable())?;
+            Ok::<_, JobsError>(std::str::from_utf8(&bytes).ok().map(str::to_owned))
+        }
+    };
+    Ok(Json(ModelSourceDocs {
+        card: read(card).await?,
+        license: read(license).await?,
+    }))
 }
 
 /// Body of the `/model-versions/{mv}:…` actions.

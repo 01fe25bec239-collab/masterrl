@@ -564,6 +564,9 @@ async fn runs_need_the_license_accepted_and_custom_code_approved() {
 
     // Another license text or revision than the version holds is a stale confirmation.
     let v = env.get_version(mv).await;
+    assert_eq!(v["scope"]["project_id"], env.project.to_string());
+    assert_eq!(v["scope"]["can_approve_remote_code"], true);
+
     let wrong = env
         .action(
             mv,
