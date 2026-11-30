@@ -364,14 +364,14 @@ async fn launches(core: &Core, leader_for: Duration) -> Result<(), SchedError> {
     Ok(())
 }
 
-/// The machine an attempt was placed on.
-async fn node_of(core: &Core, attempt: Uuid) -> Result<Option<Uuid>, SchedError> {
-    Ok(
-        sqlx::query_scalar("SELECT node_id FROM attempt_placements WHERE attempt_id = $1 LIMIT 1")
-            .bind(attempt)
-            .fetch_optional(core.db.pool())
-            .await?,
+/// The distinct machines an attempt was placed on.
+async fn nodes_of(core: &Core, attempt: Uuid) -> Result<Vec<Uuid>, SchedError> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT node_id FROM attempt_placements WHERE attempt_id = $1 ORDER BY node_id",
     )
+    .bind(attempt)
+    .fetch_all(core.db.pool())
+    .await?)
 }
 
 async fn controls(core: &Core) -> Result<(), SchedError> {
@@ -397,12 +397,13 @@ async fn controls(core: &Core) -> Result<(), SchedError> {
                 ) {
                     return Ok(());
                 }
-                let Some(node) = node_of(core, attempt.id).await? else {
+                let nodes = nodes_of(core, attempt.id).await?;
+                if nodes.is_empty() {
                     return Ok(());
-                };
+                }
                 match job.job_state()? {
-                    JobState::Cancelling => deliver_cancel(core, &attempt, node).await,
-                    JobState::Pausing => deliver_pause(core, &job, &attempt, node).await,
+                    JobState::Cancelling => deliver_cancel(core, &attempt, &nodes).await,
+                    JobState::Pausing => deliver_pause(core, &job, &attempt, &nodes).await,
                     _ => Ok(()),
                 }
             }
@@ -471,19 +472,28 @@ async fn controls(core: &Core) -> Result<(), SchedError> {
 async fn deliver_cancel(
     core: &Core,
     attempt: &crate::modules::jobs::AttemptRow,
-    node: Uuid,
+    nodes: &[Uuid],
 ) -> Result<(), SchedError> {
     if attempt.attempt_state()? == JobAttemptState::Pending {
-        let launch = latest_command(&core.db, "LaunchAttempt", attempt).await?;
-        if launch.as_ref().is_none_or(|row| {
-            !row.sent || (!row.accepted() && (!row.in_flight() || row.past_deadline))
-        }) {
-            let why = "Cancelled before the machine confirmed it started.".to_owned();
+        let mut launched = false;
+        for &node in nodes {
+            let launch = latest_command(&core.db, "LaunchAttempt", attempt, node).await?;
+            launched |= launch.is_some_and(|row| {
+                row.sent && (row.accepted() || (row.in_flight() && !row.past_deadline))
+            });
+        }
+        if !launched {
+            let why = "Cancelled before any machine confirmed it started.".to_owned();
             return end_unstarted(core, attempt, FailureClass::CancelledByUser, why).await;
         }
     }
     let grace = Duration::from_secs(u64::from(core.cfg.cancel_grace_seconds));
-    cancel(core, node, attempt_ref(attempt), "USER", grace).await?;
+    let mut result = Ok(());
+    for &node in nodes {
+        let sent = cancel(core, node, attempt_ref(attempt), "USER", grace).await;
+        result = result.and(sent);
+    }
+    result?;
     let mut tx = core.db.begin().await?;
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM resource_reservations WHERE attempt_id = $1 AND state = 'ACTIVE'",
@@ -508,7 +518,7 @@ async fn deliver_pause(
     core: &Core,
     job: &JobRow,
     attempt: &crate::modules::jobs::AttemptRow,
-    node: Uuid,
+    nodes: &[Uuid],
 ) -> Result<(), SchedError> {
     let refuse = |why: String| async move {
         let mut tx = core.db.begin().await?;
@@ -534,40 +544,48 @@ async fn deliver_pause(
         AttemptId::from_uuid(attempt.id),
         job.state_version
     );
-    // An expired pause never reached the machine (it was away): the job still asks, so it
-    // is sent again instead of refused (INT-4).
-    match latest_command(&core.db, "PauseAttempt", attempt)
-        .await?
-        .filter(|row| row.is_pause_request(&request_id) && row.state != "EXPIRED")
+    // An expired pause never reached the machine; deliver it again on this node (INT-4).
+    let mut unsent = Vec::new();
+    for &node in nodes {
+        match latest_command(&core.db, "PauseAttempt", attempt, node)
+            .await?
+            .filter(|row| row.is_pause_request(&request_id) && row.state != "EXPIRED")
+        {
+            None => unsent.push(node),
+            Some(row) if !row.in_flight() && !row.accepted() => {
+                return refuse(row.failure_message()).await;
+            }
+            Some(_) => {}
+        }
+    }
+    if unsent.is_empty() {
+        return Ok(());
+    }
+    // Publish all copies together while the job still asks this attempt to pause (INT-2).
+    let mut tx = core.db.begin().await?;
+    let row = lock_job(&mut tx, job.org_id, job.id).await?;
+    if row.job_state()? == JobState::Pausing
+        && row.state_version == job.state_version
+        && row.current_attempt_id == Some(attempt.id)
+        && row.epoch == attempt.epoch
     {
-        None => {
+        for node in unsent {
             let k = Kind::PauseAttempt(PauseAttempt {
                 attempt: Some(attempt_ref(attempt)),
-                request_id,
+                request_id: request_id.clone(),
                 deadline_s: core.cfg.pause_deadline_seconds,
                 reason: mrl_proto::worker::v1::PauseReason::User as i32,
             });
             let cmd = NewCommand::new(k)
                 .attempt(AttemptId::from_uuid(attempt.id), epoch)
                 .deadline(Duration::from_secs(core.cfg.cancel_deadline_seconds));
-            // Written only while the job still asks this attempt to pause (INT-2).
-            let mut tx = core.db.begin().await?;
-            let row = lock_job(&mut tx, job.org_id, job.id).await?;
-            if row.job_state()? == JobState::Pausing
-                && row.state_version == job.state_version
-                && row.current_attempt_id == Some(attempt.id)
-                && row.epoch == attempt.epoch
-            {
-                core.sender
-                    .send_in(&mut tx, NodeId::from_uuid(node), cmd)
-                    .await?;
-                tx.commit().await?;
-            }
-            Ok(())
+            core.sender
+                .send_in(&mut tx, NodeId::from_uuid(node), cmd)
+                .await?;
         }
-        Some(row) if !row.in_flight() && !row.accepted() => refuse(row.failure_message()).await,
-        Some(_) => Ok(()),
+        tx.commit().await?;
     }
+    Ok(())
 }
 
 async fn finalize_all(core: &Core) -> Result<(), SchedError> {

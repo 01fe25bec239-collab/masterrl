@@ -1717,6 +1717,78 @@ async fn a_pause_is_delivered_only_when_the_engine_can_pause() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn pause_reaches_each_placed_machine() {
+    control_reaches_each_placed_machine("PauseAttempt").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn cancel_reaches_each_placed_machine() {
+    control_reaches_each_placed_machine("CancelAttempt").await;
+}
+
+async fn control_reaches_each_placed_machine(kind: &str) {
+    let w = World::start(true).await;
+    let mut trainer = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let mut rollout = w.agent(1).await;
+    trainer.disconnect().await;
+    rollout.disconnect().await;
+    let mut tx = w.db.db().begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
+         VALUES ($1, $2, $3, 1, 1, 1, 'rollout')",
+    )
+    .bind(attempt)
+    .bind(rollout.node)
+    .bind(w.org)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let row = JobTransitions::lock(&mut tx, w.org, job)
+        .await
+        .unwrap()
+        .unwrap();
+    if kind == "CancelAttempt" {
+        JobTransitions::request_cancel(&mut tx, &row, "tester")
+            .await
+            .unwrap();
+    } else {
+        JobTransitions::apply(
+            &mut tx,
+            &row,
+            JobEvent::RequestPause,
+            Owner::Jobs,
+            JobChange::default(),
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let actual = loop {
+        let nodes: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT node_id FROM agent_commands
+             WHERE attempt_id = $1 AND kind = $2 ORDER BY node_id",
+        )
+        .bind(attempt)
+        .bind(kind)
+        .fetch_all(w.db.pool())
+        .await
+        .unwrap();
+        if nodes.len() == 2 || tokio::time::Instant::now() >= deadline {
+            break nodes;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let mut expected = [trainer.node, rollout.node];
+    expected.sort_unstable();
+    assert_eq!(actual, expected, "{kind}");
+}
+
 /// P35 (A1): two roles share one GPU only when the request opts in (held once, each role
 /// gets its own device list); roles pinned to different machines wait for the Link Doctor.
 #[tokio::test(flavor = "multi_thread")]

@@ -503,10 +503,10 @@ pub(crate) async fn plan(
         )));
     }
     let done = (
-        latest_command(&core.db, "StageArtifacts", attempt)
+        latest_command(&core.db, "StageArtifacts", attempt, res.node_id)
             .await?
             .is_some(),
-        latest_command(&core.db, "UpdateCredentials", attempt)
+        latest_command(&core.db, "UpdateCredentials", attempt, res.node_id)
             .await?
             .is_some(),
     );
@@ -571,7 +571,7 @@ async fn prerequisite(
     command: NewCommand,
     audit: Option<&'static str>,
 ) -> Result<bool, SchedError> {
-    match latest_command(&core.db, kind, attempt).await? {
+    match latest_command(&core.db, kind, attempt, node.as_uuid()).await? {
         None => {
             send_current(core, node, job, attempt, command, audit).await?;
             Ok(false)
@@ -596,7 +596,7 @@ async fn send(
     let id = AttemptId::from_uuid(attempt.id);
     let epoch = u64::try_from(attempt.epoch).unwrap_or(0);
     let deadline = Duration::from_secs(core.cfg.launch_deadline_seconds);
-    let expiry = latest_command(&core.db, "StageArtifacts", attempt)
+    let expiry = latest_command(&core.db, "StageArtifacts", attempt, node.as_uuid())
         .await?
         .and_then(|row| row.staging_expiry())
         .or_else(|| earliest_ticket_expiry(&plan.stage));
@@ -726,23 +726,25 @@ impl CommandStatus {
     }
 }
 
-/// The newest command of this kind for the attempt's epoch.
+/// The newest command of this kind for the attempt's epoch on one node.
 pub(crate) async fn latest_command(
     db: &Db,
     kind: &str,
     attempt: &AttemptRow,
+    node: Uuid,
 ) -> Result<Option<CommandStatus>, SchedError> {
     Ok(sqlx::query_as(
         "SELECT state, result, extract(epoch from now() - updated_at)::float8 AS age,
                 sent_at IS NOT NULL AS sent, deadline_at <= now() AS past_deadline, not_after,
                 CASE WHEN kind IN ('PauseAttempt','StageArtifacts') THEN payload ELSE ''::bytea END AS payload
          FROM agent_commands
-         WHERE kind = $1 AND attempt_id = $2 AND epoch = $3
+         WHERE kind = $1 AND attempt_id = $2 AND epoch = $3 AND node_id = $4
          ORDER BY seq DESC LIMIT 1",
     )
     .bind(kind)
     .bind(attempt.id)
     .bind(attempt.epoch)
+    .bind(node)
     .fetch_optional(db.pool())
     .await?)
 }
@@ -768,12 +770,12 @@ pub(crate) async fn ensure_launched(
     };
     let pool = super::pool_info(&core.db, res.pool_id).await?;
     let lease = pool.map_or(Duration::from_secs(90), |p| p.lease_ttl);
-    match latest_command(&core.db, "LaunchAttempt", attempt).await? {
+    match latest_command(&core.db, "LaunchAttempt", attempt, res.node_id).await? {
         None => {
             // A prerequisite sent earlier for this epoch: wait for its result (or end the
             // attempt when it failed), so tickets and secrets go out once.
             for kind in ["StageArtifacts", "UpdateCredentials"] {
-                match latest_command(&core.db, kind, attempt).await? {
+                match latest_command(&core.db, kind, attempt, res.node_id).await? {
                     Some(row) if row.in_flight() && !row.past_deadline => return Ok(()),
                     Some(row) if !row.accepted() => {
                         let (class, why) = (row.failure_class(), row.failure_message());
