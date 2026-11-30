@@ -1580,6 +1580,13 @@
       "plain": "A part of system memory that programs use to pass data to each other quickly."
     },
     {
+      "term": "SSH",
+      "plain": "A secure way to connect to another computer and run commands there.",
+      "aliases": [
+        "Secure Shell"
+      ]
+    },
+    {
       "term": "Step",
       "aliases": [
         "training step"
@@ -1643,6 +1650,13 @@
       "term": "vLLM",
       "plain": "A fast engine that writes model answers, used for reinforcement learning and the Playground.",
       "learn_more": "https://docs.vllm.ai/"
+    },
+    {
+      "term": "VPN",
+      "plain": "A private network connection between computers over another network.",
+      "aliases": [
+        "Virtual Private Network"
+      ]
     },
     {
       "term": "VRAM",
@@ -4553,6 +4567,20 @@
         "steps": [
           "Check that the machine is on and connected.",
           "Resume from the last checkpoint once it is back."
+        ]
+      }
+    },
+    {
+      "code": "NODE_LOST/LEASE_EXPIRED",
+      "title": "The app lost contact with the machine running this run.",
+      "why": "The machine stopped answering until the run's time to check in ran out. The network may have dropped, or the machine went to sleep or shut down.",
+      "what_to_do": {
+        "steps": [
+          "Check that the machine is on, awake and connected to the network.",
+          "The run tries again on its own when it has retries left. Otherwise, resume it from the last checkpoint."
+        ],
+        "windows": [
+          "Turn off sleep while long runs train (Settings > System > Power)."
         ]
       }
     },

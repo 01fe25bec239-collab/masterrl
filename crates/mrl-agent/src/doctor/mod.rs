@@ -842,6 +842,10 @@ impl DoctorReport {
             request_id: request_id.to_owned(),
             checks,
             inventory: Some(inventory.to_proto(state_dir)),
+            doctor_report_json: request_id
+                .starts_with(mrl_proto::DOCTOR_PROBE_PREFIX)
+                .then(|| serde_json::to_string(self).ok())
+                .flatten(),
         }
     }
 

@@ -292,17 +292,21 @@ pub enum SubCode {
     GpuContended,
     /// `NODE_LOST/NODE_REBOOTED`: the machine restarted.
     NodeRebooted,
+    /// `NODE_LOST/LEASE_EXPIRED`: the core heard nothing from the attempt until its lease ran
+    /// out (set by the scheduler, not the worker).
+    LeaseExpired,
 }
 
 impl SubCode {
     /// Every sub-code.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::OomGpu,
         Self::OomHost,
         Self::ShmExhausted,
         Self::DiskFull,
         Self::GpuContended,
         Self::NodeRebooted,
+        Self::LeaseExpired,
     ];
 
     /// The class this sub-code belongs to.
@@ -311,7 +315,7 @@ impl SubCode {
             Self::OomGpu | Self::OomHost => FailureClass::Oom,
             Self::ShmExhausted | Self::DiskFull => FailureClass::InfraTransient,
             Self::GpuContended => FailureClass::Hardware,
-            Self::NodeRebooted => FailureClass::NodeLost,
+            Self::NodeRebooted | Self::LeaseExpired => FailureClass::NodeLost,
         }
     }
 
@@ -324,6 +328,7 @@ impl SubCode {
             Self::DiskFull => "DISK_FULL",
             Self::GpuContended => "GPU_CONTENDED",
             Self::NodeRebooted => "NODE_REBOOTED",
+            Self::LeaseExpired => "LEASE_EXPIRED",
         }
     }
 }
