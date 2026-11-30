@@ -1,21 +1,27 @@
-use crate::db::Db;
+use crate::db::{Db, Tx};
 use crate::modules::audit::PgAuditSink;
 use crate::modules::jobs::{scope::org_text, JobsError};
 use crate::modules::nodes::lanes::{LaneItem, LaneKind, LaneSink, SinkError};
 use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
-use mrl_domain::ids::{AttemptId, JobId, ProjectId};
+use mrl_domain::ids::{ArtifactId, AttemptId, JobId, ProjectId};
 use mrl_proto::agent::v1::agent_message::Body;
-use mrl_proto::worker::v1::worker_message::Body as WorkerBody;
+use mrl_proto::worker::v1::{worker_message::Body as WorkerBody, PolicyVersionState};
 use prost::Message;
 use serde_json::{json, Value};
 use sqlx::Row;
+use std::ops::RangeInclusive;
 use uuid::Uuid;
 
 pub(super) struct RolloutSink(pub(super) Db);
 
+struct ArchiveRef {
+    id: ArtifactId,
+    versions: RangeInclusive<u64>,
+}
+
 enum Record {
-    Version(i64, i16, Value),
-    Batch(i64, Value),
+    Version(i64, PolicyVersionState, Value),
+    Batch(i64, Option<ArchiveRef>, Value),
 }
 
 fn record(body: &WorkerBody) -> Option<Record> {
@@ -27,7 +33,7 @@ fn record(body: &WorkerBody) -> Option<Record> {
         {
             Some(Record::Version(
                 v.policy_version.try_into().ok()?,
-                v.state as i16,
+                v.state(),
                 json!({
                     "policy_version":v.policy_version,"parent_policy_version":v.parent_policy_version,
                     "state":v.state().as_str_name(),"trainer_step":v.trainer_step,"fingerprint":v.fingerprint,
@@ -43,19 +49,153 @@ fn record(body: &WorkerBody) -> Option<Record> {
                 && (0.0..=1.0).contains(&b.truncated_frac)
                 && b.policy_version_min <= b.policy_version_max =>
         {
-            let archive = (!b.archive_ref.is_empty()).then_some(&b.archive_ref);
             Some(Record::Batch(
                 b.batch_no.try_into().ok()?,
+                b.archive_ref.parse().ok().map(|id| ArchiveRef {
+                    id,
+                    versions: b.policy_version_min..=b.policy_version_max,
+                }),
                 json!({
                     "batch_no":b.batch_no,"trainer_step":b.trainer_step,"policy_version_min":b.policy_version_min,
                     "policy_version_max":b.policy_version_max,"lag_histogram":b.lag_histogram,
                     "n_prompts":b.n_prompts,"n_samples":b.n_samples,"tokens_generated":b.tokens_generated,
-                    "truncated_frac":b.truncated_frac,"reward_version_id":b.reward_version_id,"archive_ref":archive
+                    "truncated_frac":b.truncated_frac,"reward_version_id":b.reward_version_id,"archive_ref":null
                 }),
             ))
         }
         _ => None,
     }
+}
+
+// Delivery can skip intermediate states, but it cannot cross between branches of the lifecycle.
+fn precedes(earlier: PolicyVersionState, later: PolicyVersionState) -> bool {
+    use PolicyVersionState::*;
+    matches!(
+        (earlier, later),
+        (
+            Proposed,
+            Transferring | Acked | Active | Superseded | Aborted | Orphaned
+        ) | (
+            Transferring,
+            Acked | Active | Superseded | Aborted | Orphaned
+        ) | (Acked, Active | Superseded | Orphaned)
+            | (Active, Superseded | Orphaned)
+            | (Superseded, Orphaned)
+    )
+}
+
+fn missing(v: &Value) -> bool {
+    v.is_null() || v.as_str() == Some("") || v.as_f64() == Some(0.0)
+}
+
+async fn store_version(
+    tx: &mut Tx,
+    run: Uuid,
+    attempt: AttemptId,
+    version: i64,
+    state: PolicyVersionState,
+    mut summary: Value,
+) -> Result<bool, JobsError> {
+    // The caller holds the run row lock across this read and write.
+    let current: Option<(Uuid, i16, Value)> = sqlx::query_as(
+        "SELECT attempt_id, state, summary FROM policy_versions WHERE run_id=$1 AND version=$2",
+    )
+    .bind(run)
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let mut next = state;
+    if let Some((owner, previous, mut kept)) = current {
+        let previous = PolicyVersionState::try_from(i32::from(previous)).ok();
+        let Some(previous) = previous.filter(|_| owner == attempt.as_uuid()) else {
+            return Ok(false);
+        };
+        let advance = precedes(previous, state);
+        if !advance && !precedes(state, previous) {
+            return Ok(false);
+        }
+        let before = kept.clone();
+        if let Some(incoming) = summary.as_object() {
+            for (field, value) in incoming {
+                // The wire uses proto3 defaults for fields a state event leaves out.
+                let state_data = matches!(
+                    field.as_str(),
+                    "state"
+                        | "time"
+                        | "acked_workers"
+                        | "transfer_ms"
+                        | "probe_delta"
+                        | "abort_reason"
+                );
+                if !missing(value) && (missing(&kept[field]) || advance && state_data) {
+                    kept[field] = value.clone();
+                }
+            }
+        }
+        if !advance {
+            if kept == before {
+                return Ok(false);
+            }
+            next = previous;
+        }
+        summary = kept;
+    }
+    sqlx::query(
+        "INSERT INTO policy_versions(run_id, attempt_id, version, state, summary)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT(run_id, version) DO UPDATE
+         SET state = EXCLUDED.state, summary = EXCLUDED.summary",
+    )
+    .bind(run)
+    .bind(attempt.as_uuid())
+    .bind(version)
+    .bind(next as i16)
+    .bind(summary)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
+// The worker supplies a P19 artifact ID. Only its checked Parquet file for this
+// batch, linked to this run and allowed by the dataset policy, can be indexed.
+async fn archived(
+    tx: &mut Tx,
+    run: Uuid,
+    org: Uuid,
+    project: ProjectId,
+    archive: &ArchiveRef,
+    batch: i64,
+) -> Result<bool, JobsError> {
+    let path: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT a.manifest->'files'->0->>'path'
+           FROM artifacts a
+           JOIN lineage_edges l ON l.org_id=a.org_id AND l.to_kind='art' AND l.to_id=a.id
+           JOIN run_configs c ON c.run_id=l.from_id AND c.org_id=$5
+          WHERE a.id=$1 AND a.org_id=$2 AND a.project_id=$3 AND a.kind='other'
+            AND a.state='COMMITTED' AND a.files_checked AND a.manifest->'files'->1 IS NULL
+            AND l.from_kind='run' AND l.from_id=$4 AND l.relation='produced'
+            AND NOT EXISTS (
+                SELECT 1 FROM unnest(c.dataset_version_ids) AS dataset(id)
+                LEFT JOIN dataset_versions v ON v.id=dataset.id AND v.org_id=c.org_id
+                WHERE v.id IS NULL OR dataset_version_is_restricted(v.id)
+            )",
+    )
+    .bind(archive.id.as_uuid())
+    .bind(crate::modules::telemetry::storage_org(org))
+    .bind(project.to_string())
+    .bind(run)
+    .bind(org)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(path) = path.flatten() else {
+        return Ok(false);
+    };
+    let batch_suffix = format!("/{batch}.parquet");
+    let version = path
+        .strip_prefix("rollouts/")
+        .and_then(|p| p.strip_suffix(&batch_suffix))
+        .and_then(|v| v.parse::<u64>().ok().filter(|n| n.to_string() == v));
+    Ok(version.is_some_and(|v| archive.versions.contains(&v)))
 }
 
 impl RolloutSink {
@@ -77,7 +217,7 @@ impl RolloutSink {
             return Ok(());
         };
         let summary = match &record {
-            Record::Version(_, _, s) | Record::Batch(_, s) => s,
+            Record::Version(_, _, s) | Record::Batch(_, _, s) => s,
         };
         if crate::modules::jobs::scope::no_nul(summary).is_err() {
             return Ok(());
@@ -99,30 +239,30 @@ impl RolloutSink {
         .await?;
         let Some(row) = owner else { return Ok(()) };
         let run: Uuid = row.try_get("id")?;
+        let org: Uuid = row.try_get("org_id")?;
+        let project = ProjectId::from_uuid(row.try_get("project_id")?);
         let (written, action) = match record {
-            Record::Version(version, state, summary) => {
-                let result = sqlx::query(
-                    "INSERT INTO policy_versions(run_id, attempt_id, version, state, summary)
-                     VALUES ($1, $2, $3, $4, $5)
-                     ON CONFLICT(run_id, version) DO UPDATE
-                     SET state = EXCLUDED.state, summary = EXCLUDED.summary
-                     WHERE policy_versions.attempt_id = EXCLUDED.attempt_id
-                       AND policy_versions.state < EXCLUDED.state
-                       AND (EXCLUDED.state != 6 OR policy_versions.state < 4)",
-                )
-                .bind(run)
-                .bind(attempt.as_uuid())
-                .bind(version)
-                .bind(state)
-                .bind(summary)
-                .execute(&mut *tx)
-                .await?;
-                (result, "worker.policy_version")
-            }
-            Record::Batch(batch, summary) => {
+            Record::Version(version, state, summary) => (
+                store_version(&mut tx, run, attempt, version, state, summary).await?,
+                "worker.policy_version",
+            ),
+            Record::Batch(batch, archive, mut summary) => {
+                summary["archive_ref"] = match archive {
+                    Some(archive)
+                        if archived(&mut tx, run, org, project, &archive, batch).await? =>
+                    {
+                        json!(archive.id)
+                    }
+                    _ => Value::Null,
+                };
                 let result = sqlx::query(
                     "INSERT INTO rollout_batches(run_id, attempt_id, batch_no, summary)
-                     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT(attempt_id, batch_no) DO UPDATE
+                       SET summary = jsonb_set(rollout_batches.summary, '{archive_ref}', EXCLUDED.summary->'archive_ref')
+                     WHERE rollout_batches.summary->>'archive_ref' IS NULL
+                       AND EXCLUDED.summary->>'archive_ref' IS NOT NULL
+                       AND rollout_batches.summary - 'archive_ref' = EXCLUDED.summary - 'archive_ref'",
                 )
                 .bind(run)
                 .bind(attempt.as_uuid())
@@ -130,18 +270,18 @@ impl RolloutSink {
                 .bind(summary)
                 .execute(&mut *tx)
                 .await?;
-                (result, "worker.rollout_batch")
+                (result.rows_affected() != 0, "worker.rollout_batch")
             }
         };
-        if written.rows_affected() != 0 {
+        if written {
             PgAuditSink::new(self.0.clone())
                 .record_in(
                     &mut tx,
                     AuditEvent {
                         at: time::OffsetDateTime::now_utc(),
                         actor: format!("node_{}", item.node_id),
-                        org: org_text(row.try_get("org_id")?),
-                        project: Some(ProjectId::from_uuid(row.try_get("project_id")?).to_string()),
+                        org: org_text(org),
+                        project: Some(project.to_string()),
                         action: action.into(),
                         target: at.attempt_id,
                         outcome: AuditOutcome::Success,

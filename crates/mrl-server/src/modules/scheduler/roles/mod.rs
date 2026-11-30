@@ -42,15 +42,26 @@ pub fn across_nodes(
     if groups.len() < 2 {
         return Err(Fit::Never("Select at least two different machines.".into()));
     }
-    groups
-        .into_values()
-        .map(
-            |group| match SingleNodePacking.place(&group, nodes, hints) {
-                Fit::Placed(p) => Ok(p),
-                failure => Err(failure),
-            },
-        )
-        .collect()
+    all_placements(
+        groups
+            .into_values()
+            .map(|group| SingleNodePacking.place(&group, nodes, hints)),
+    )
+}
+
+fn all_placements(fits: impl Iterator<Item = Fit>) -> Result<Vec<Placement>, Fit> {
+    let mut placements = Vec::new();
+    let mut busy = None;
+    for fit in fits {
+        match fit {
+            Fit::Placed(p) => placements.push(p),
+            never @ Fit::Never(_) => return Err(never),
+            blocked @ Fit::Busy(_) => {
+                busy.get_or_insert(blocked);
+            }
+        }
+    }
+    busy.map_or(Ok(placements), Err)
 }
 
 /// Place roles sharing devices on a specific node. CPU and memory remain additive.
@@ -62,21 +73,22 @@ pub fn shared_on_node(demand: &Demand, node: &NodeCapacity) -> Fit {
     for role in &mut resources.roles {
         role.gpu_count = 0;
     }
-    let mut placement = match SingleNodePacking.place(&resources, nodes, &hints) {
-        Fit::Placed(p) => p,
-        failure => return failure,
-    };
-    placement.roles.clear();
-    for role in &demand.roles {
+    let masks = demand.roles.iter().map(|role| {
         let one = Demand {
             roles: vec![role.clone()],
         };
-        match SingleNodePacking.place(&one, nodes, &hints) {
-            Fit::Placed(p) => placement.roles.extend(p.roles),
-            failure => return failure,
-        }
+        SingleNodePacking.place(&one, nodes, &hints)
+    });
+    let fits = std::iter::once(SingleNodePacking.place(&resources, nodes, &hints)).chain(masks);
+    match all_placements(fits) {
+        Ok(plan) => Fit::Placed(Placement {
+            node_id: node.node_id,
+            roles: plan.into_iter().skip(1).flat_map(|p| p.roles).collect(),
+            cpu_millis: demand.cpu_millis(),
+            mem_bytes: demand.mem_bytes(),
+        }),
+        Err(failure) => failure,
     }
-    Fit::Placed(placement)
 }
 
 #[cfg(test)]
@@ -107,7 +119,7 @@ mod tests {
                 free: true,
             }],
         };
-        let nodes = [node(1), node(2)];
+        let mut nodes = [node(1), node(2)];
         let mut d = Demand {
             roles: ["trainer", "rollout"]
                 .map(|name| RoleDemand {
@@ -133,5 +145,20 @@ mod tests {
         }
         assert!(across_nodes(&d, &nodes, &hints, false).is_err());
         assert_eq!(across_nodes(&d, &nodes, &hints, true).unwrap().len(), 2);
+
+        nodes[0].gpus[0].free = false;
+        assert!(matches!(
+            across_nodes(&d, &nodes, &hints, true),
+            Err(Fit::Busy(_))
+        ));
+        d.roles[1].gpu_count = 2;
+        assert!(matches!(
+            across_nodes(&d, &nodes, &hints, true),
+            Err(Fit::Never(_))
+        ));
+        d.roles[1].node_ids.clear();
+        assert!(matches!(shared_on_node(&d, &nodes[0]), Fit::Never(_)));
+        nodes[0].cpu_millis_free = 0;
+        assert!(matches!(shared_on_node(&d, &nodes[0]), Fit::Never(_)));
     }
 }

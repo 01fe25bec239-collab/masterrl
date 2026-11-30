@@ -1,5 +1,6 @@
 """Select rollout evidence before any text is written to staging."""
 
+import filecmp
 import hashlib
 import math
 import tempfile
@@ -12,12 +13,13 @@ import pyarrow.parquet as pq
 
 def sampled(rows, *, batch_no, restricted_pii, run_id):
     """Select the first 50 batches, reward tails, failures and a stable 2% sample."""
-    if restricted_pii or not rows:
+    if restricted_pii is not False:
         return []
     if batch_no < 0:
         raise ValueError("Batch numbers start at zero")
+    rows = list(rows)
     if batch_no < 50:
-        return list(rows)
+        return rows
     ranked = sorted(
         (r for r in rows if r["reward_total"] is not None and math.isfinite(r["reward_total"])),
         key=lambda r: (r["reward_total"], r["sample_id"]),
@@ -42,7 +44,7 @@ class RolloutArchive:
     restricted_pii: bool
 
     def stage(self, rows, *, policy_version, batch_no):
-        """Stage an archive atomically and return its relative object key."""
+        """Stage an immutable archive and return its relative path for upload."""
         if (
             type(policy_version) is not int
             or type(batch_no) is not int
@@ -58,10 +60,25 @@ class RolloutArchive:
         dest = self.staging / key
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
-            name = tmp.name
+            path = Path(tmp.name)
         try:
-            pq.write_table(pa.Table.from_pylist(chosen), name)
-            Path(name).replace(dest)
+            # Infer types from complete columns so optional fields survive in any row.
+            columns = {key for row in chosen for key in row}
+            table = pa.table(
+                {
+                    key: pa.array(
+                        [row.get(key) for row in chosen],
+                        type=pa.map_(pa.string(), pa.float64()) if key == "components" else None,
+                    )
+                    for key in sorted(columns)
+                }
+            )
+            pq.write_table(table, path)
+            try:
+                dest.hardlink_to(path)
+            except FileExistsError:
+                if not filecmp.cmp(path, dest, shallow=False):
+                    raise ValueError("This rollout batch already has a different archive") from None
         finally:
-            Path(name).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
         return key.as_posix()

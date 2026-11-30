@@ -67,7 +67,9 @@ async fn page(
 
 #[utoipa::path(get, path = "/runs/{run}/policy-versions", tag="rl", operation_id="list_run_policy_versions",
     params(("run" = String, Path), RlHistoryQuery),
-    responses((status=200, body=RlHistoryPage), (status=404, description="No such run")))]
+    responses((status=200, body=RlHistoryPage),
+        (status=403, description="You cannot read this run's history", body=crate::error::Problem, content_type="application/problem+json"),
+        (status=404, description="No such run")))]
 pub(super) async fn versions(
     State(state): State<AppState>,
     Extension(db): Extension<Db>,
@@ -80,7 +82,9 @@ pub(super) async fn versions(
 
 #[utoipa::path(get, path = "/runs/{run}/rollout-batches", tag="rl", operation_id="list_run_rollout_batches",
     params(("run" = String, Path), RlHistoryQuery),
-    responses((status=200, body=RlHistoryPage), (status=404, description="No such run")))]
+    responses((status=200, body=RlHistoryPage),
+        (status=403, description="You cannot read this run's history", body=crate::error::Problem, content_type="application/problem+json"),
+        (status=404, description="No such run")))]
 pub(super) async fn batches(
     State(state): State<AppState>,
     Extension(db): Extension<Db>,
