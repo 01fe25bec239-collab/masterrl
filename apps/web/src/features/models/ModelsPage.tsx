@@ -1,3 +1,4 @@
+import { submitOnce } from './submission';
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Button, PageHeader } from '@mrl/ui';
@@ -22,7 +23,9 @@ function Models({ prj }: { prj: string }) {
   const [files, setFiles] = useState<Record<string, string>>({});
   const add = useMutation({
     mutationFn: (body: Schemas['ImportModel']) =>
-      mrl().POST('/api/v1/projects/{prj}/models:import', { path: { prj }, body }),
+      submitOnce('import:' + prj, body, (headers) =>
+        mrl().POST('/api/v1/projects/{prj}/models:import', { path: { prj }, body, headers }),
+      ),
     onSuccess: (v) => {
       window.location.hash = recordHref('model-versions', v.id);
     },
