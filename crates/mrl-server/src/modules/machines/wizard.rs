@@ -364,7 +364,24 @@ pub async fn trust_host_key(
     tx.commit().await.map_err(crate::db::DbError::from)?;
     let env = m.gateway.transport_env();
     let ssh = Ssh::new(target, 1, None, env.known_hosts, env.secrets);
-    ssh.trust_host_key(&body.fingerprint).await.map_err(|e| {
+    let trusted = ssh.trust_host_key(&body.fingerprint).await;
+    let outcome = if trusted.is_ok() {
+        crate::seams::AuditOutcome::Success
+    } else {
+        crate::seams::AuditOutcome::Failed
+    };
+    let mut tx = m.db.begin().await?;
+    super::audit_outcome(
+        &mut tx,
+        &state,
+        &ctx,
+        "machines.trust_host_key",
+        &target_label,
+        outcome,
+    )
+    .await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
+    trusted.map_err(|e| {
         JobsError::from(ApiError::validation(vec![FieldError::new(
             "/fingerprint",
             ErrorCode::FieldValue,
@@ -372,16 +389,6 @@ pub async fn trust_host_key(
             "Run the check again and compare the fingerprint it shows.",
         )]))
     })?;
-    let mut tx = m.db.begin().await?;
-    super::audit(
-        &mut tx,
-        &state,
-        &ctx,
-        "machines.trust_host_key",
-        &target_label,
-    )
-    .await?;
-    tx.commit().await.map_err(crate::db::DbError::from)?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 

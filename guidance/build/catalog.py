@@ -2382,11 +2382,11 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
             {'code': 'MRL-STATE-333',
              'title': "This machine is running work, so WSL2 can't restart now.",
              'why': 'Restarting WSL2 stops everything running inside it, including training.',
-             'what_to_do': {'steps': ['Wait for the running work to finish, then restart WSL2 from '
-                                      'the Link Doctor.',
+             'what_to_do': {'steps': ['Select Stop new work on the machine page and wait for all '
+                                      'work to finish before restarting WSL2.',
                                       'Or apply the change now and restart WSL2 later yourself.'],
-                            'windows': ['Run `wsl --shutdown` in PowerShell, then open WSL2 '
-                                        'again.']}},
+                            'windows': ['After work finishes, you can run `wsl --shutdown` in '
+                                        'PowerShell and open WSL2 again.']}},
             {'code': 'MRL-STORE-001',
              'title': 'The app refused a storage path.',
              'why': "The path points outside your workspace's storage area, or it has a part the "

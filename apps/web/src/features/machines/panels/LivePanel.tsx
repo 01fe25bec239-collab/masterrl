@@ -15,6 +15,7 @@ function useLiveSamples(machineId: string, onSample: (s: Sample) => void) {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const open = async () => {
+      const stream = { removed: false };
       try {
         const res = await mrl().stream(`/api/v1/machines/${machineId}/live`, {
           signal: abort.signal,
@@ -26,11 +27,13 @@ function useLiveSamples(machineId: string, onSample: (s: Sample) => void) {
         }
         if (!res.ok || !res.body) throw new Error(`status ${res.status.toString()}`);
         setState('live');
-        const last = { removed: false };
         const parser = new SseParser((e) => {
           if (abort.signal.aborted || e.type !== 'sample' || !e.json) return;
           const sample = e.json as Sample;
-          last.removed = sample.status === 'DECOMMISSIONED';
+          if (sample.status === 'DECOMMISSIONED') {
+            stream.removed = true;
+            setState('ended');
+          }
           onSample(sample);
         });
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -39,14 +42,10 @@ function useLiveSamples(machineId: string, onSample: (s: Sample) => void) {
           if (done) break;
           parser.push(value);
         }
-        if (last.removed) {
-          if (!abort.signal.aborted) setState('ended');
-          return;
-        }
       } catch {
         // A broken connection follows the same retry path as a clean close.
       }
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted || stream.removed) return;
       setState('retrying');
       timer = setTimeout(() => void open(), RETRY_MS);
     };

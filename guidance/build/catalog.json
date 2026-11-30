@@ -4299,11 +4299,11 @@
       "why": "Restarting WSL2 stops everything running inside it, including training.",
       "what_to_do": {
         "steps": [
-          "Wait for the running work to finish, then restart WSL2 from the Link Doctor.",
+          "Select Stop new work on the machine page and wait for all work to finish before restarting WSL2.",
           "Or apply the change now and restart WSL2 later yourself."
         ],
         "windows": [
-          "Run `wsl --shutdown` in PowerShell, then open WSL2 again."
+          "After work finishes, you can run `wsl --shutdown` in PowerShell and open WSL2 again."
         ]
       }
     },

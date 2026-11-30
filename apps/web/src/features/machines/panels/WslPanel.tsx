@@ -53,7 +53,7 @@ export default function WslPanel({ machineId }: MachinePanelProps) {
                 setRestart(e.target.checked);
               }}
             />
-            Restart WSL2 now (running work there stops)
+            Restart WSL2 now (stop new work and wait for running work to finish first)
           </label>
           <div>
             <Button

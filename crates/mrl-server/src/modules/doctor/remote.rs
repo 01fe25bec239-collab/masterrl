@@ -117,10 +117,8 @@ impl DoctorSink {
         .bind(json)
         .execute(&mut *tx)
         .await?;
-        if updated.rows_affected() == 1 {
-            if let Some(parsed) = parsed {
-                report::save(&mut tx, item.node_id, &parsed, SOURCE).await?;
-            }
+        if let Some(parsed) = parsed.filter(|_| updated.rows_affected() == 1) {
+            report::save(&mut tx, item.node_id, &parsed, SOURCE).await?;
         }
         tx.commit().await.map_err(DbError::from)
     }

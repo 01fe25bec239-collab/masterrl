@@ -64,6 +64,8 @@ pub struct MachineFacts {
     pub cuda: String,
     /// Agent version.
     pub agent: Option<String>,
+    /// Engine versions last probed successfully on this machine.
+    pub engines: BTreeSet<String>,
     /// Free disk.
     pub disk_free_bytes: Option<u64>,
     /// WSL2 with mirrored networking on.
@@ -106,6 +108,7 @@ impl MachineFacts {
                 .collect(),
             cuda: inv["cuda_runtime"].as_str().unwrap_or_default().to_owned(),
             agent,
+            engines: BTreeSet::new(),
             disk_free_bytes: inv["disk_free_bytes"].as_u64(),
             wsl_mirrored: inv["wsl2_mirrored_networking"].as_bool() == Some(true),
             clock_skew_ms: skew,
@@ -164,6 +167,8 @@ pub struct LinkSide {
     pub wifi: Option<bool>,
     /// Free disk where the job ran.
     pub disk_free_bytes: Option<u64>,
+    /// Effective WSL networking mode as reported by the worker.
+    pub wsl_mirrored: Option<bool>,
 }
 
 /// A round trip.
@@ -355,6 +360,15 @@ pub fn evaluate_machines(a: &MachineFacts, b: &MachineFacts, port: u16) -> Vec<L
             b.name
         ));
     }
+    if a.engines != b.engines && !a.engines.is_empty() && !b.engines.is_empty() {
+        differ.push(format!(
+            "engines {} on {}, {} on {}",
+            joined(&a.engines),
+            a.name,
+            joined(&b.engines),
+            b.name
+        ));
+    }
     if !differ.is_empty() {
         out.push(finding(
             "MRL-LINK-002",
@@ -446,6 +460,12 @@ pub fn evaluate(
     let (mut a, mut b) = (a.clone(), b.clone());
     a.disk_free_bytes = side_a.disk_free_bytes.or(a.disk_free_bytes);
     b.disk_free_bytes = side_b.disk_free_bytes.or(b.disk_free_bytes);
+    if a.wsl() {
+        a.wsl_mirrored = side_a.wsl_mirrored.unwrap_or(false);
+    }
+    if b.wsl() {
+        b.wsl_mirrored = side_b.wsl_mirrored.unwrap_or(false);
+    }
     let (a, b) = (&a, &b);
     let mut r = LinkResult {
         findings: evaluate_machines(a, b, port),
@@ -697,8 +717,14 @@ pub struct LinkCheckRow {
 const COLS: &str = "id, org_id, project_id, node_a, node_b, address, port, state, job_a, job_b, \
                     side_a, side_b, result, created_by, created_at, finished_at";
 
-/// `hostname, inventory, agent_version, clock_skew_ms`.
-type NodeFactsRow = (String, Option<Value>, Option<String>, Option<i64>);
+/// `hostname, inventory, agent_version, clock_skew_ms, engines`.
+type NodeFactsRow = (
+    String,
+    Option<Value>,
+    Option<String>,
+    Option<i64>,
+    Vec<String>,
+);
 
 /// A machine's facts (`None`: no such machine).
 pub async fn facts(
@@ -706,16 +732,25 @@ pub async fn facts(
     node: Uuid,
 ) -> Result<Option<MachineFacts>, sqlx::Error> {
     let row: Option<NodeFactsRow> = sqlx::query_as(
-        "SELECT hostname, inventory, agent_version, clock_skew_ms FROM compute_nodes WHERE id = $1",
+        "SELECT hostname, inventory, agent_version, clock_skew_ms, ARRAY(
+             SELECT name || ' ' || version FROM (
+               SELECT DISTINCT ON (e.engine_version_id) te.name, ev.version, e.result
+                 FROM capability_evidence e
+                 JOIN engine_versions ev ON ev.id = e.engine_version_id
+                 JOIN training_engines te ON te.id = ev.engine_id
+                WHERE e.node_id = $1 AND e.source = 'probe' AND e.result <> 'PENDING'
+                ORDER BY e.engine_version_id, e.decided_at DESC NULLS LAST, e.at DESC
+             ) evidence WHERE result = 'PASSED'
+           ) FROM compute_nodes WHERE id = $1",
     )
     .bind(node)
     .fetch_optional(conn)
     .await?;
-    Ok(
-        row.map(|(name, inv, agent, skew)| {
-            MachineFacts::from_row(&name, inv.as_ref(), agent, skew)
-        }),
-    )
+    Ok(row.map(|(name, inv, agent, skew, engines)| {
+        let mut facts = MachineFacts::from_row(&name, inv.as_ref(), agent, skew);
+        facts.engines = engines.into_iter().collect();
+        facts
+    }))
 }
 
 /// The check.
@@ -767,6 +802,40 @@ pub async fn has_live_jobs(tx: &mut Tx, id: Uuid) -> Result<bool, sqlx::Error> {
     .bind(id)
     .fetch_one(&mut **tx)
     .await
+}
+
+/// Cancels work left in the queue or running after the check's deadline.
+pub async fn cancel_expired(db: &Db) -> Result<(), crate::modules::jobs::JobsError> {
+    use crate::modules::jobs::JobTransitions;
+    const ACTIVE: &[&str] = &[
+        "QUEUED",
+        "ALLOCATING",
+        "PREPARING",
+        "RUNNING",
+        "PAUSING",
+        "PAUSED",
+        "RESUMING",
+        "RETRY_WAIT",
+        "FINALIZING",
+    ];
+    let jobs: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT j.id, j.org_id, c.created_by FROM link_checks c JOIN jobs j ON j.id IN (c.job_a, c.job_b)
+          WHERE c.created_at < now() - interval '15 minutes' AND j.state = ANY($1)
+          ORDER BY c.created_at LIMIT 50",
+    )
+    .bind(ACTIVE)
+    .fetch_all(db.pool())
+    .await?;
+    for (job, org, actor) in jobs {
+        let mut tx = db.begin().await?;
+        if let Some(row) = JobTransitions::lock(&mut tx, org, job).await? {
+            if ACTIVE.contains(&row.state.as_str()) {
+                JobTransitions::request_cancel(&mut tx, &row, &actor).await?;
+            }
+        }
+        tx.commit().await.map_err(crate::db::DbError::from)?;
+    }
+    Ok(())
 }
 
 /// A new check row.
@@ -1119,7 +1188,7 @@ pub fn inputs(session: &str, address: &str, port: u16, seconds: u64) -> (Value, 
     (
         json!({"role": "listen", "session": session, "port": port, "ports": extra,
                "seconds": seconds, "bytes": BYTES}),
-        json!({"role": "connect", "session": session, "port": port, "peer": address,
+        json!({"role": "connect", "session": session, "port": port, "peer": address, "ports": extra,
                "seconds": seconds, "bytes": BYTES}),
     )
 }

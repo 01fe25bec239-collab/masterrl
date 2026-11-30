@@ -318,6 +318,17 @@ pub async fn audit(
     action: &str,
     target: &str,
 ) -> Result<(), JobsError> {
+    audit_outcome(tx, state, ctx, action, target, AuditOutcome::Success).await
+}
+
+pub(crate) async fn audit_outcome(
+    tx: &mut Tx,
+    state: &AppState,
+    ctx: &RequestContext,
+    action: &str,
+    target: &str,
+    outcome: AuditOutcome,
+) -> Result<(), JobsError> {
     let event = AuditEvent {
         at: state.seams.clock.now(),
         actor: ctx.principal.id.clone(),
@@ -325,7 +336,7 @@ pub async fn audit(
         project: ctx.project.clone(),
         action: action.to_owned(),
         target: target.to_owned(),
-        outcome: AuditOutcome::Success,
+        outcome,
         trace_id: ctx.trace_id.clone(),
     };
     state.seams.audit.record_in(tx, event).await?;
@@ -460,6 +471,9 @@ impl ServerModule for MachinesModule {
                     }
                     if let Err(e) = crate::modules::doctor::remote::prune(&m.db).await {
                         tracing::warn!(error = %e, "expired Doctor requests not removed yet");
+                    }
+                    if let Err(e) = crate::modules::doctor::link::cancel_expired(&m.db).await {
+                        tracing::warn!(error = %e, "expired link checks not cancelled yet");
                     }
                     tokio::select! {
                         () = cancel.cancelled() => break,

@@ -465,7 +465,10 @@ async fn finish_install(
         })
         .await?;
     let _ = store::found(db, run.row.id, None, Some(known.node)).await;
-    let verify_since = OffsetDateTime::now_utc();
+    let verify_since: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(db.pool())
+        .await
+        .map_err(|e| InstallError::new(codes::NOT_ONLINE, format!("the database: {e}")))?;
     run.step("service", async {
         service(shell, platform, config, state, changed || known.new, limit).await
     })

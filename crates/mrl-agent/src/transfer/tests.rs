@@ -145,6 +145,69 @@ async fn download_resumes_and_checks_the_hash() {
 }
 
 #[tokio::test]
+async fn a_partial_download_retries_when_the_core_rotates_during_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("agent.toml");
+    let secret = dir.path().join("launch-secret");
+    let dest = dir.path().join("part.bin");
+    std::fs::write(dir.path().join("part.bin.part"), b"hello ").unwrap();
+    std::fs::write(&secret, "old").unwrap();
+    let settings_for = |base: &str| {
+        format!(
+            "[transfer]\nserver_url = {base:?}\nserver_launch_secret_file = {:?}\n",
+            secret.to_string_lossy()
+        )
+    };
+    let path = "/api/v1/transfer/v1.fixture";
+    let current = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let current_settings = settings_for(&format!("http://{}", current.local_addr().unwrap()));
+    std::fs::write(
+        &settings,
+        settings_for(&format!("http://{}", old.local_addr().unwrap())),
+    )
+    .unwrap();
+    let app = Router::new().route(
+        path,
+        get({
+            let settings = settings.clone();
+            move |headers: HeaderMap| async move {
+                assert_eq!(headers["x-mrl-launch-secret"], "old");
+                assert_eq!(headers["range"], "bytes=6-");
+                std::fs::write(secret, "new").unwrap();
+                let tmp = settings.with_extension("tmp");
+                std::fs::write(&tmp, current_settings).unwrap();
+                std::fs::rename(tmp, settings).unwrap();
+                StatusCode::FORBIDDEN
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(old, app).await.unwrap() });
+    let app = Router::new().route(
+        path,
+        get(|headers: HeaderMap| async move {
+            assert_eq!(headers["x-mrl-launch-secret"], "new");
+            assert_eq!(headers["range"], "bytes=6-");
+            Response::builder()
+                .status(206)
+                .header("content-range", "bytes 6-10/11")
+                .body(Body::from("world"))
+                .unwrap()
+        }),
+    );
+    tokio::spawn(async move { axum::serve(current, app).await.unwrap() });
+
+    let (cfg, _) = crate::config::AgentConfig::load(Some(&settings)).unwrap();
+    let client = TransferClient::new(&cfg.transfer).unwrap();
+    let report = client
+        .download(&ticket(path, TicketMethod::Get, 11), &dest, None)
+        .await
+        .unwrap();
+    assert_eq!((report.attempts, report.resumed_from), (2, 6));
+    assert_eq!(std::fs::read(dest).unwrap(), b"hello world");
+}
+
+#[tokio::test]
 async fn bad_content_and_refusals_fail_with_their_codes() {
     let (base, _) = serve(Server {
         data: data(),

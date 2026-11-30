@@ -6,6 +6,7 @@ use crate::app::AppState;
 use crate::error::{ApiError, ErrorCode};
 use crate::modules::jobs::JobsError;
 use crate::modules::machines::{authorize_node, codes, node_id, Machines};
+use crate::modules::nodes::NodesError;
 use crate::modules::ssh_install::session::{Credentials, Session};
 use crate::modules::ssh_install::{Shell, SshShell, Wrap};
 use crate::seams::RequestContext;
@@ -241,7 +242,10 @@ async fn run_remote(
     let mut tx = m.db.begin().await?;
     let id = remote::request(&mut tx, &m.gateway, node)
         .await
-        .map_err(unavailable)?;
+        .map_err(|e| match e {
+            NodesError::CommandRefused(detail) => unreachable(detail),
+            other => unavailable(other),
+        })?;
     crate::modules::machines::audit(
         &mut tx,
         state,

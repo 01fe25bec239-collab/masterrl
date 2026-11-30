@@ -274,6 +274,7 @@ class Result:
     interface: str | None = None
     wifi: bool | None = None
     disk_free_bytes: int | None = None
+    wsl_mirrored: bool | None = None
     peer_view: dict[str, Any] | None = None
 
     def doc(self) -> dict[str, Any]:
@@ -292,6 +293,7 @@ def _read_summary(s: socket.socket) -> dict[str, Any]:
     if not isinstance(doc, dict):
         raise _ClosedError
     return cast(dict[str, Any], doc)
+
 
 def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
     inputs: Mapping[str, Any], cancelled: Callable[[], bool], r: Result
@@ -410,6 +412,23 @@ def _dial(
     return None
 
 
+def _check_ports(conn: socket.socket, peer: str, allowed_ports: set[int]) -> list[dict[str, Any]]:
+    listening = json.loads(_recv_line(conn))
+    tried: dict[str, bool] = {}
+    if not isinstance(listening, list) or any(
+        not _port_ok(p) or p not in allowed_ports for p in listening
+    ):
+        raise _ClosedError
+    for p in dict.fromkeys(listening):
+        try:
+            socket.create_connection((peer, p), timeout=PORT_TIMEOUT_S).close()
+            tried[str(p)] = True
+        except OSError:
+            tried[str(p)] = False
+    conn.sendall(json.dumps(tried).encode() + b"\n")
+    return [{"port": int(p), "open": ok} for p, ok in tried.items()]
+
+
 def _connect_side(
     inputs: Mapping[str, Any], cancelled: Callable[[], bool], r: Result
 ) -> Iterator[TaskEvent]:
@@ -449,16 +468,7 @@ def _connect_side(
             conn.sendall(struct.pack(">Q", ns))
             r.receive_mbps = _mbps(size, ns)
             yield Progress(step=4, total_steps=5, phase="ports")
-            listening = json.loads(_recv_line(conn))
-            tried: dict[str, bool] = {}
-            for p in [int(p) for p in listening][:MAX_PORTS]:
-                try:
-                    socket.create_connection((peer, p), timeout=PORT_TIMEOUT_S).close()
-                    tried[str(p)] = True
-                except OSError:
-                    tried[str(p)] = False
-            conn.sendall(json.dumps(tried).encode() + b"\n")
-            r.ports = [{"port": int(p), "open": ok} for p, ok in tried.items()]
+            r.ports = _check_ports(conn, peer, set(inputs.get("ports", [])))
             r.peer_view = _read_summary(conn)
             r.send_mbps = r.peer_view.get("receive_mbps")
             conn.sendall(_summary(r))
@@ -485,6 +495,8 @@ def _run_check(ctx: TaskContext) -> Iterator[TaskEvent]:
     ctx.output_dir.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         r.disk_free_bytes = shutil.disk_usage(ctx.output_dir).free
+    if "microsoft" in _kernel_release().lower():
+        r.wsl_mirrored = _run(["wslinfo", "--networking-mode"]).strip().lower() == "mirrored"
     (ctx.output_dir / REPORT).write_text(json.dumps(r.doc(), indent=2), encoding="utf-8")
     yield TaskOutput(REPORT, role="data", format="json")
 

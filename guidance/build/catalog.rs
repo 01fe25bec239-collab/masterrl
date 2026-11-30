@@ -4358,11 +4358,11 @@ pub static CATALOG: Value = Value::Map(&[
             ("why", Value::Str("Restarting WSL2 stops everything running inside it, including training.")),
             ("what_to_do", Value::Map(&[
                 ("steps", Value::List(&[
-                    Value::Str("Wait for the running work to finish, then restart WSL2 from the Link Doctor."),
+                    Value::Str("Select Stop new work on the machine page and wait for all work to finish before restarting WSL2."),
                     Value::Str("Or apply the change now and restart WSL2 later yourself."),
                 ])),
                 ("windows", Value::List(&[
-                    Value::Str("Run `wsl --shutdown` in PowerShell, then open WSL2 again."),
+                    Value::Str("After work finishes, you can run `wsl --shutdown` in PowerShell and open WSL2 again."),
                 ])),
             ])),
         ]),

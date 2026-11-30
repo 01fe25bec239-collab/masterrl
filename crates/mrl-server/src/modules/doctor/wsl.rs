@@ -96,26 +96,40 @@ pub fn script(lo: u16, hi: u16) -> String {
 $p = Join-Path $env:USERPROFILE '.wslconfig'
 $t = ''
 if (Test-Path $p) {{ $t = [IO.File]::ReadAllText($p) }}
-if ($t -match '(?im)^\s*networkingMode\s*=\s*mirrored\s*$') {{ 'wslconfig=kept' }} else {{
-  if (Test-Path $p) {{ Copy-Item $p ($p + '.masterrl-backup') -Force }}
-  $lines = @($t -split "`r?`n" | Where-Object {{ $_ -notmatch '(?i)^\s*networkingMode\s*=' }})
-  $i = -1
-  for ($k = 0; $k -lt $lines.Count; $k++) {{ if ($lines[$k] -match '(?i)^\s*\[wsl2\]\s*$') {{ $i = $k; break }} }}
-  if ($i -ge 0) {{ $lines = @($lines[0..$i]) + @('networkingMode=mirrored') + @($lines | Select-Object -Skip ($i + 1)) }}
-  else {{ $lines = @($lines) + @('[wsl2]', 'networkingMode=mirrored') }}
-  [IO.File]::WriteAllText($p, ((@($lines) -join "`r`n").Trim() + "`r`n"))
+$section = [regex]::new('(?im)^([ \t]*\[wsl2\][^\r\n]*\r?\n?)(.*?(?=^[ \t]*\[|\z))', 'Singleline')
+$next = $section.Replace($t, {{
+  param($m)
+  $body = [regex]::Replace($m.Groups[2].Value, '(?im)^[ \t]*networkingMode[ \t]*=[^\r\n]*\r?\n?', '')
+  $m.Groups[1].Value.TrimEnd("`r", "`n") + "`r`nnetworkingMode=mirrored`r`n" + $body
+}}, 1)
+if (-not $section.IsMatch($t)) {{ $next = $t.TrimEnd() + "`r`n[wsl2]`r`nnetworkingMode=mirrored`r`n" }}
+if ($next -eq $t) {{ 'wslconfig=kept' }} else {{
+  $tmp = $p + '.masterrl-new.' + $PID
+  try {{
+    [IO.File]::WriteAllText($tmp, $next)
+    if (Test-Path $p) {{ [IO.File]::Replace($tmp, $p, ($p + '.masterrl-backup')) }}
+    else {{ [IO.File]::Move($tmp, $p) }}
+  }} finally {{ if (Test-Path $tmp) {{ Remove-Item $tmp }} }}
   'wslconfig=changed'
 }}
 try {{
-  if (-not (Get-NetFirewallRule -DisplayName '{RULE}' -ErrorAction SilentlyContinue)) {{
-    New-NetFirewallRule -DisplayName '{RULE}' -Direction Inbound -Protocol TCP -LocalPort {lo}-{hi} -Action Allow | Out-Null
+  $name = 'MasterRL-link-{lo}-{hi}'
+  if (-not (Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue)) {{
+    New-NetFirewallRule -Name $name -DisplayName '{RULE}' -Direction Inbound -Protocol TCP -LocalPort {lo}-{hi} -Action Allow | Out-Null
+  }} else {{
+    Set-NetFirewallRule -Name $name -Enabled True -Direction Inbound -Protocol TCP -LocalPort {lo}-{hi} -Action Allow | Out-Null
   }}
+  Get-NetFirewallRule -Name 'MasterRL-link-*' | Where-Object Name -ne $name | Remove-NetFirewallRule
   'firewall=ok'
 }} catch {{ 'firewall=admin' }}
 try {{
-  if (-not (Get-NetFirewallHyperVRule -Name 'MasterRL-link' -ErrorAction SilentlyContinue)) {{
-    New-NetFirewallHyperVRule -Name 'MasterRL-link' -DisplayName '{RULE}' -Direction Inbound -VMCreatorId '{WSL_VM_CREATOR}' -Protocol TCP -LocalPorts {lo}-{hi} | Out-Null
+  $name = 'MasterRL-link-{lo}-{hi}'
+  if (-not (Get-NetFirewallHyperVRule -Name $name -ErrorAction SilentlyContinue)) {{
+    New-NetFirewallHyperVRule -Name $name -DisplayName '{RULE}' -Direction Inbound -VMCreatorId '{WSL_VM_CREATOR}' -Protocol TCP -LocalPorts {lo}-{hi} -Action Allow | Out-Null
+  }} else {{
+    Set-NetFirewallHyperVRule -Name $name -Direction Inbound -VMCreatorId '{WSL_VM_CREATOR}' -Protocol TCP -LocalPorts {lo}-{hi} -Action Allow -Enabled True | Out-Null
   }}
+  Get-NetFirewallHyperVRule | Where-Object {{ ($_.Name -eq 'MasterRL-link' -or $_.Name -like 'MasterRL-link-*') -and $_.Name -ne $name }} | ForEach-Object {{ Remove-NetFirewallHyperVRule -Name $_.Name }}
   'hyperv=ok'
 }} catch {{ 'hyperv=admin' }}
 "#
@@ -328,18 +342,22 @@ pub async fn wsl_networking(
     session.close().await;
     result.applied = result.steps.iter().any(|s| s.ok);
     result.restart_needed = !result.steps.iter().any(|s| s.name == "restart" && s.ok);
-    if result.steps.iter().all(|s| s.ok) {
-        let mut tx = m.db.begin().await.map_err(|e| unavailable(&e))?;
-        audit(
-            &mut tx,
-            &state,
-            &ctx,
-            "machines.wsl_networking",
-            &result.node_id,
-        )
-        .await?;
-        tx.commit().await.map_err(|e| unavailable(&e))?;
-    }
+    let outcome = if result.steps.iter().all(|s| s.ok) {
+        crate::seams::AuditOutcome::Success
+    } else {
+        crate::seams::AuditOutcome::Failed
+    };
+    let mut tx = m.db.begin().await.map_err(|e| unavailable(&e))?;
+    crate::modules::machines::audit_outcome(
+        &mut tx,
+        &state,
+        &ctx,
+        "machines.wsl_networking",
+        &result.node_id,
+        outcome,
+    )
+    .await?;
+    tx.commit().await.map_err(|e| unavailable(&e))?;
     Ok(Json(result))
 }
 

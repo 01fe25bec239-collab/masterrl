@@ -70,6 +70,7 @@ struct Core {
     server: TestServer,
     machines: Arc<Machines>,
     _gw: Arc<Gateway>,
+    lanes: Arc<LaneRouter>,
     db: TestDb,
     pool: String,
     auth: (&'static str, String),
@@ -93,11 +94,12 @@ impl Core {
         cfg.gateway.ssh_config = Some(ssh_config);
         cfg.machines.verify_seconds = 30;
         tune(&mut cfg, dir.path());
+        let lanes = LaneRouter::new();
         let nodes = NodesModule::new(
             db.db().clone(),
             &cfg,
             Arc::new(InMemorySecretStore::default()),
-            LaneRouter::new(),
+            lanes.clone(),
         );
         let gw = nodes.gateway();
         let module =
@@ -129,6 +131,7 @@ impl Core {
             server,
             machines,
             _gw: gw,
+            lanes,
             db,
             pool: String::new(),
             auth,
@@ -176,6 +179,7 @@ struct MachineState {
     identity: Option<String>,
     running: bool,
     enrolls: usize,
+    restart_pending: bool,
     scripts: Vec<String>,
     damage_uploads: bool,
 }
@@ -224,6 +228,7 @@ impl Shell for ScriptedMachine {
                     Then::Reply(out(4, "", "the uploaded file was damaged on the way"))
                 } else {
                     s.binary = Some(sha);
+                    s.restart_pending = true;
                     Then::Reply(out(0, "", ""))
                 }
             } else if script.starts_with("f=$HOME/.local/bin/mrl-agent;") {
@@ -247,7 +252,10 @@ impl Shell for ScriptedMachine {
                 s.identity = Some(format!("{{\"link\":{{\"node_id\":\"{node}\"}}}}"));
                 Then::Enroll(node)
             } else if script.starts_with("test -f ") {
-                Then::Reply(out(1, "", ""))
+                Then::Reply(out(u32::from(!s.restart_pending), "", ""))
+            } else if script.starts_with("rm -f ") && script.contains(".restart-pending") {
+                s.restart_pending = false;
+                Then::Reply(out(0, "", ""))
             } else if script.ends_with("service install") {
                 Then::Reply(out(1, "", "mrl-agent: this Linux has no systemd, so the agent can't install itself as a service"))
             } else if script.contains("nohup $HOME/.local/bin/mrl-agent") {
@@ -444,6 +452,31 @@ async fn the_install_steps_run_once_and_a_rerun_keeps_what_is_there() {
     );
     assert_eq!(second["node_id"], node.as_str());
     assert_eq!(machine.state.lock().unwrap().enrolls, 1);
+
+    // An interrupted update left the right file in place but missed the service restart.
+    {
+        let mut state = machine.state.lock().unwrap();
+        state.restart_pending = true;
+        state.scripts.clear();
+    }
+    let recovering = new_install(&core, "gpu-box").await;
+    install_on(
+        &core.machines.installer,
+        &recovering,
+        &machine,
+        &linux,
+        Some(endpoint.clone()),
+    )
+    .await
+    .unwrap();
+    {
+        let state = machine.state.lock().unwrap();
+        assert!(!state.restart_pending);
+        assert!(state
+            .scripts
+            .iter()
+            .any(|s| s.contains("nohup") && s.contains("kill $p")));
+    }
 
     // A machine belonging to another core must stay untouched.
     {
@@ -805,6 +838,10 @@ async fn a_settings_change_redials_the_core_and_keeps_the_running_attempt() {
         std::fs::rename(&tmp, &file).unwrap();
     };
     write(a);
+    if mrl_agent::envs::which("uv").is_none() {
+        eprintln!("SKIPPED: the real attempt needs uv");
+        return;
+    }
     let agent = TestAgent::new(0, |c| {
         c.source = Some(file.clone());
         c.gateway.server = Some(a.to_string());
@@ -812,14 +849,87 @@ async fn a_settings_change_redials_the_core_and_keeps_the_running_attempt() {
     let node = agent.enroll(&gw, &gw.token(json!({})).await).await.unwrap();
     let attempt = mrl_domain::ids::AttemptId::new();
     gw.track_attempt(attempt, 1).await;
-    mrl_agent::session::Link::of(&agent.ctx)
-        .unwrap()
-        .set_running(vec![mrl_proto::common::v1::AttemptRef {
-            attempt_id: attempt.to_string(),
-            fencing_epoch: 1,
-            ..Default::default()
-        }]);
-    let running = agent.run();
+    let job: Uuid = sqlx::query_scalar("SELECT job_id FROM job_attempts WHERE id = $1")
+        .bind(attempt.as_uuid())
+        .fetch_one(gw.db.pool())
+        .await
+        .unwrap();
+
+    let project = agent.ctx.state.root().join("runtimes").join("build");
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../python/mrl-runtime")
+        .canonicalize()
+        .unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("pyproject.toml"), format!(
+        "[project]\nname = \"p33-fixture\"\nversion = \"0\"\nrequires-python = \">=3.12,<3.13\"\ndependencies = [\"mrl-runtime\"]\n[tool.uv.sources]\nmrl-runtime = {{ path = {:?} }}\n",
+        runtime.display().to_string()
+    )).unwrap();
+    let locked = tokio::process::Command::new("uv")
+        .arg("lock")
+        .current_dir(&project)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        locked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&locked.stderr)
+    );
+    let lock = std::fs::read(project.join("uv.lock")).unwrap();
+    let runtime_ref = format!("uv:sha256:{}", mrl_storage::sha256_hex(&lock));
+    std::fs::rename(
+        &project,
+        project.with_file_name(runtime_ref.replace(':', "-")),
+    )
+    .unwrap();
+
+    use mrl_proto::agent::v1::{command::Kind, CancelAttempt, LaunchAttempt, RoleLaunch};
+    use mrl_server::modules::nodes::commands::{CommandKind, CommandSender, NewCommand};
+    let attempt_ref = mrl_proto::common::v1::AttemptRef {
+        job_id: mrl_domain::ids::JobId::from_uuid(job).to_string(),
+        attempt_id: attempt.to_string(),
+        fencing_epoch: 1,
+    };
+    let stop = tokio_util::sync::CancellationToken::new();
+    let daemon = tokio::spawn(mrl_agent::run_agent(
+        agent.ctx.clone(),
+        mrl_agent::registry::services(),
+        stop.clone(),
+    ));
+    gw.wait_status(&node, "ONLINE").await;
+    let sender = CommandSender::new(
+        &gw.gw,
+        &[CommandKind::LaunchAttempt, CommandKind::CancelAttempt],
+    );
+    let node_id = NodeId::from_str(&node).unwrap();
+    sender
+        .send(
+            node_id,
+            NewCommand::new(Kind::LaunchAttempt(LaunchAttempt {
+                attempt: Some(attempt_ref.clone()),
+                engine_name: "fake".into(),
+                job_spec_json: json!({
+                    "run_id": "run_t", "job_kind": "TRAIN", "algorithm": "x-fake.steps",
+                    "common": {"seed": 7}, "engine": {"steps": 600, "step_seconds": 0.2},
+                    "switch": {}, "base_model_sha256": "0".repeat(64)
+                })
+                .to_string(),
+                roles: vec![RoleLaunch {
+                    role_id: "trainer".into(),
+                    kind: "trainer".into(),
+                    primary: true,
+                    count: 1,
+                    runtime_ref,
+                    ..RoleLaunch::default()
+                }],
+                lease_duration_s: 90,
+                ..LaunchAttempt::default()
+            }))
+            .attempt(attempt, 1),
+        )
+        .await
+        .unwrap();
     let before = gw
         .wait(
             &node,
@@ -859,7 +969,31 @@ async fn a_settings_change_redials_the_core_and_keeps_the_running_attempt() {
         .await
         .unwrap();
     assert_eq!(state, "RUNNING");
-    running.stop().await;
+    sender
+        .send(
+            node_id,
+            NewCommand::new(Kind::CancelAttempt(CancelAttempt {
+                attempt: Some(attempt_ref),
+                request_id: "stop-reload-fixture".into(),
+                grace_s: 5,
+                reason: "test finished".into(),
+            }))
+            .attempt(attempt, 1),
+        )
+        .await
+        .unwrap();
+    gw.wait(
+        &node,
+        |n| n["running_attempts"] == 0,
+        "worker stopped through new connection",
+    )
+    .await;
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(60), daemon)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }
 
 /// A real SSH server (ci-machines runs one in a container): one-click install, idempotent
@@ -1115,6 +1249,58 @@ async fn the_doctor_uses_the_agent_connection_without_ssh() {
     link.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn the_doctor_keeps_only_the_first_reply_from_the_machine_it_asked() {
+    use mrl_proto::agent::v1::{agent_message::Body, AgentMessage, Lane, ProbeResult};
+    use mrl_server::modules::nodes::lanes::{LaneItem, LaneKind};
+
+    let core = Core::start(Mode::Solo, OrgId::new(), |_, _| {}).await;
+    let (request, a, b) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let pool = core.pool_uuid();
+    core.db
+        .seed(&format!(
+            "INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status) VALUES
+             ('{a}', '{pool}', 'a', 'STATIC', 'ONLINE'), ('{b}', '{pool}', 'b', 'STATIC', 'ONLINE');
+         INSERT INTO machine_doctor_requests (id, node_id, expires_at)
+             VALUES ('{request}', '{a}', now() + interval '20 seconds');",
+        ))
+        .await;
+    let sink = core.lanes.control_sink("doctor_probe_result").unwrap();
+    let reply = |node, seq, doc| LaneItem {
+        node_id: node,
+        session_epoch: 1,
+        lane: LaneKind::Control,
+        stream: Lane::Control,
+        seq,
+        dropped_before: 0,
+        message: AgentMessage {
+            body: Some(Body::ProbeResult(ProbeResult {
+                request_id: format!("{}{request}", mrl_proto::DOCTOR_PROBE_PREFIX),
+                doctor_report_json: doc,
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+    };
+    let valid = serde_json::to_string(&fake_report().await).unwrap();
+    sink.deliver(reply(b, 1, Some(valid.clone())))
+        .await
+        .unwrap();
+    let latest = |node| mrl_server::modules::doctor::report::latest(core.db.db(), node);
+    assert!(latest(a).await.unwrap().is_none());
+    assert!(latest(b).await.unwrap().is_none());
+    sink.deliver(reply(a, 1, Some(valid.clone())))
+        .await
+        .unwrap();
+    let saved = latest(a)
+        .await
+        .unwrap()
+        .expect("the requested machine can answer");
+    sink.deliver(reply(a, 2, Some(valid))).await.unwrap();
+    assert_eq!(latest(a).await.unwrap(), Some(saved));
+}
+
 // ---------- the Link Doctor ----------
 
 /// The workspace Python with mrl-runtime (`uv sync`), to run the real `link_check` task.
@@ -1229,13 +1415,12 @@ async fn finish_link_job(
     let (verdict, write) = verifier.prepare(&row).await.unwrap();
     assert_eq!(verdict, Verification::Verified);
     let mut tx = core.db.db().begin().await.unwrap();
-    write.unwrap().commit(&mut tx).await.unwrap();
-    // This test runs the verifier directly, so finish the job as the finalize pass would.
     sqlx::query("UPDATE jobs SET state = 'COMPLETED' WHERE id = $1")
         .bind(job)
         .execute(&mut *tx)
         .await
         .unwrap();
+    write.unwrap().commit(&mut tx).await.unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -1521,7 +1706,8 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
     assert_eq!(good["state"], "DONE", "{good}");
     let res = &good["result"];
     assert!(
-        res["a_to_b_mbps"].as_f64().unwrap() > 0.0 && res["b_to_a_mbps"].as_f64().unwrap() > 0.0,
+        res["a_to_b_mbps"].as_f64().is_some_and(|v| v > 0.0)
+            && res["b_to_a_mbps"].as_f64().is_some_and(|v| v > 0.0),
         "{res}"
     );
     assert!(res["rtt_ms"].as_f64().is_some());
@@ -1570,21 +1756,10 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
     assert_eq!(list["items"][0]["id"], id.to_string());
     assert_eq!(measured.dialer, b.as_uuid());
     assert!(!measured.measured_by.is_empty());
-
-    // A refusal that finishes later supersedes the passing measurement.
-    core.db
-        .seed(&format!(
-            "INSERT INTO link_checks (id, org_id, project_id, node_a, node_b, address, port,
-                                 state, created_by, finished_at)
-         VALUES ('{refused}', '{org}', '{prj}', '{b}', '{a}', '127.0.0.1', {port},
-                  'REFUSED', 'test', now());",
-            refused = Uuid::now_v7(),
-            org = org.as_uuid(),
-            prj = prj.as_uuid(),
-            a = a.as_uuid(),
-            b = b.as_uuid(),
-        ))
-        .await;
+    sqlx::query("INSERT INTO link_checks (id, org_id, project_id, node_a, node_b, address, port, state, created_by, finished_at)
+                 VALUES ($1, $2, $3, $4, $5, '127.0.0.1', $6, 'REFUSED', 'test', now())")
+        .bind(Uuid::now_v7()).bind(org.as_uuid()).bind(prj.as_uuid()).bind(b.as_uuid()).bind(a.as_uuid()).bind(i32::from(port))
+        .execute(core.db.pool()).await.unwrap();
     assert!(passed(
         core.db.db(),
         Some(org.as_uuid()),
