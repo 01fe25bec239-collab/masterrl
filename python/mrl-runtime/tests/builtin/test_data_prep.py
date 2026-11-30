@@ -206,6 +206,7 @@ def test_tokenize_preview_histogram(tmp_path: Path, tokenizer: Path) -> None:
     preview = json.loads((out / "token_preview.json").read_text("utf-8"))
     assert preview["records"] == 200
     assert preview["context_length"] == 64
+    assert all(len(sample["token_offsets"]) == sample["tokens"] for sample in preview["samples"])
     assert sum(b["count"] for b in preview["histogram"]) == preview["sequences"]
     assert preview["histogram"][-1]["high"] is None
     assert preview["mask_supported"] is True

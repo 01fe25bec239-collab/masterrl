@@ -21,8 +21,8 @@ pub fn is_probe(row: &JobRow) -> bool {
         == Some(PROBE_SUBJECT_KIND)
 }
 
-/// Every job kind (the `jobs.kind` check in migration 17004).
-pub const JOB_KINDS: [&str; 10] = [
+/// Every filterable job kind (the base SQL constraint is in migration 17004).
+pub const JOB_KINDS: [&str; 11] = [
     "TRAIN",
     "EVAL",
     "DATA_PREP",
@@ -33,6 +33,7 @@ pub const JOB_KINDS: [&str; 10] = [
     "QUANTIZE",
     "EXPORT",
     "GENERATE",
+    "LINK_CHECK",
 ];
 
 /// One `jobs` row.
@@ -191,6 +192,12 @@ impl AttemptRow {
             epoch: self.epoch,
             state: self.state.clone(),
             failure_class: self.failure_class.clone(),
+            failure_sub_code: self
+                .exit_report
+                .as_ref()
+                .and_then(|r| r["failure"]["sub_code"].as_str())
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned),
             last_step: self.last_step,
             started_at: self.started_at,
             ended_at: self.ended_at,
@@ -283,6 +290,8 @@ pub struct Attempt {
     pub state: String,
     /// Failure class of an error exit.
     pub failure_class: Option<String>,
+    /// The worker's own failure sub-code as it reported it (like `OOM_GPU`), if any.
+    pub failure_sub_code: Option<String>,
     /// Last training step reported.
     pub last_step: Option<i64>,
     /// When it started running.
@@ -349,4 +358,37 @@ pub fn reason(problems: &[Rejection]) -> serde_json::Value {
         "message": first.map(|p| p.message.as_str()),
         "problems": problems,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_attempt_shows_the_sub_code_its_worker_reported() {
+        let row = |report: Option<serde_json::Value>| AttemptRow {
+            id: Uuid::nil(),
+            org_id: Uuid::nil(),
+            job_id: Uuid::nil(),
+            attempt_no: 1,
+            epoch: 1,
+            state: "EXITED_ERROR".into(),
+            state_version: 1,
+            resume_from_checkpoint_id: None,
+            lease_expires_at: None,
+            exit_report: report,
+            failure_class: Some("OOM".into()),
+            last_step: None,
+            started_at: None,
+            ended_at: None,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        };
+        let failed = row(Some(
+            serde_json::json!({"failure": {"class": "FAILURE_CLASS_OOM", "sub_code": "OOM_GPU"}}),
+        ));
+        assert_eq!(failed.view().failure_sub_code.as_deref(), Some("OOM_GPU"));
+        let blank = row(Some(serde_json::json!({"failure": {"sub_code": ""}})));
+        assert_eq!(blank.view().failure_sub_code, None);
+        assert_eq!(row(None).view().failure_sub_code, None);
+    }
 }

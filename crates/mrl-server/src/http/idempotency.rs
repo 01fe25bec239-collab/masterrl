@@ -13,7 +13,7 @@ use crate::app::AppState;
 use crate::error::{ApiError, ErrorCode};
 use crate::seams::{IdempotencyBegin, RequestContext, StoredResponse};
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{FromRequestParts, RawPathParams, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -53,6 +53,12 @@ pub async fn middleware(State(state): State<AppState>, req: Request, next: Next)
             .into_response()
         }
     };
+    let (mut parts, body) = req.into_parts();
+    // Decoded like the handler's `Path` sees it, so `%3A` can't hide the action.
+    let params = RawPathParams::from_request_parts(&mut parts, &())
+        .await
+        .ok();
+    let req = Request::from_parts(parts, body);
     if let (Some(owned), Some(path)) = (
         req.extensions().get::<HandlerOwned>(),
         req.extensions().get::<axum::extract::MatchedPath>(),
@@ -62,12 +68,11 @@ pub async fn middleware(State(state): State<AppState>, req: Request, next: Next)
         if owned.0.contains(path)
             || owned.0.iter().any(|route| {
                 route.rsplit_once("}:").is_some_and(|(base, action)| {
+                    let name = base.rsplit_once('{').map_or("", |(_, n)| n);
                     path.strip_suffix('}') == Some(base)
-                        && req
-                            .uri()
-                            .path()
-                            .rsplit_once(':')
-                            .is_some_and(|(_, a)| a == action)
+                        && params.iter().flat_map(|p| p.iter()).any(|(k, v)| {
+                            k == name && v.rsplit_once(':').is_some_and(|(_, a)| a == action)
+                        })
                 })
             })
         {
@@ -257,6 +262,33 @@ mod tests {
         assert!(!h.contains_key(&REPLAYED));
         let (_, h, _, _) = send(&app, r()).await;
         assert!(!h.contains_key(&REPLAYED));
+    }
+
+    /// `/things/{id}:own` is handler-owned (the test module says so), encoded or not; other
+    /// actions on the route are kept for replay.
+    #[tokio::test]
+    async fn a_handler_owned_action_is_never_kept_however_it_is_spelled() {
+        let app = app(Config::default());
+        let post = |path: &str| {
+            req(Method::POST, path)
+                .header(&IDEMPOTENCY_KEY, "k-own")
+                .body(Body::from("x"))
+                .unwrap()
+        };
+        for path in [
+            "/api/v1/things/t1:own",
+            "/api/v1/things/t1%3Aown",
+            "/api/v1/things/t1%3aown",
+        ] {
+            for _ in 0..2 {
+                let (status, h, _, _) = send(&app, post(path)).await;
+                assert_eq!(status, StatusCode::CREATED, "{path}");
+                assert!(!h.contains_key(&REPLAYED), "{path}");
+            }
+        }
+        send(&app, post("/api/v1/things/t1:other")).await;
+        let (_, h, _, _) = send(&app, post("/api/v1/things/t1:other")).await;
+        assert_eq!(h[&REPLAYED], "true");
     }
 
     #[test]

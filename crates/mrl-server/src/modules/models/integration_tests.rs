@@ -375,10 +375,21 @@ impl Env {
         mv: Uuid,
         edit: impl FnOnce(&mut JobRow),
     ) -> Result<LaunchPlan, LaunchError> {
+        self.launch_on("trl", org, mv, edit).await
+    }
+
+    /// [`Env::launch_as`] on the engine `engine`.
+    async fn launch_on(
+        &self,
+        engine: &str,
+        org: Uuid,
+        mv: Uuid,
+        edit: impl FnOnce(&mut JobRow),
+    ) -> Result<LaunchPlan, LaunchError> {
         let (mut job, attempt) = self.run_job(org).await;
         edit(&mut job);
         let mut plan = LaunchPlan::default();
-        plan.launch.engine_name = "trl".to_owned();
+        plan.launch.engine_name = engine.to_owned();
         plan.launch.job_spec_json =
             json!({"base_model_version_id": ModelVersionId::from_uuid(mv).to_string()}).to_string();
         let placement = Placement {
@@ -520,6 +531,41 @@ async fn an_imported_tiny_llama_becomes_ready_with_its_golden_inspection() {
         .any(|(a, _)| a == "models.create"));
 }
 
+#[tokio::test]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn source_docs_returns_the_exact_text_named_by_the_license_hash() {
+    let env = Env::start().await;
+    let (mv, _) = env
+        .ready("docs", |report| {
+            for path in ["README.md", "LICENSE"] {
+                report["files"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"path": path, "role": "other"}));
+            }
+            report["license"] = json!({
+                "kind": "custom",
+                "sha256": sha256_hex(b"bytes of LICENSE"),
+            });
+        })
+        .await;
+    let response = env
+        .call(
+            Method::GET,
+            &format!(
+                "/model-versions/{}/source-docs",
+                ModelVersionId::from_uuid(mv)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        response.json(),
+        json!({"card": "bytes of README.md", "license": "bytes of LICENSE"})
+    );
+}
+
 /// The gates: a run on a version needs its license accepted in the project and, for
 /// versions shipping code, a maintainer's approval of that exact revision (both audited).
 /// The launch stages the version's files as the `model` folder with the weights hash.
@@ -553,6 +599,9 @@ async fn runs_need_the_license_accepted_and_custom_code_approved() {
 
     // Another license text or revision than the version holds is a stale confirmation.
     let v = env.get_version(mv).await;
+    assert_eq!(v["scope"]["project_id"], env.project.to_string());
+    assert_eq!(v["scope"]["can_approve_remote_code"], true);
+
     let wrong = env
         .action(
             mv,
@@ -1260,6 +1309,16 @@ async fn promote_merge_and_export_round_trip() {
         .inputs
         .iter()
         .any(|f| f.local_path == "model_adapter/model.safetensors"));
+    // lm-eval stages the adapter on its base too; other engines are refused.
+    let eval = env
+        .launch_on("lmeval", Uuid::nil(), adapter, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(eval.inputs.len(), plan.inputs.len());
+    assert!(env
+        .launch_on("other", Uuid::nil(), adapter, |_| {})
+        .await
+        .is_err());
     let spec: Value = serde_json::from_str(&plan.launch.job_spec_json).unwrap();
     assert_eq!(
         spec["base_model_sha256"],

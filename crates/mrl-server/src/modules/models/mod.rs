@@ -114,9 +114,9 @@ impl ModelsModule {
 #[derive(OpenApi)]
 #[openapi(
     paths(api::list_models, api::create_model, api::get_model, api::list_versions,
-          api::get_version, api::approve, api::acknowledge, jobs::import, jobs::merge,
+          api::get_version, api::source_docs, api::approve, api::acknowledge, jobs::resolve_hub, jobs::import, jobs::merge,
           jobs::export, jobs::promote),
-    components(schemas(api::ModelInfo, api::NewModel, api::ModelVersionInfo,
+    components(schemas(api::ModelInfo, api::NewModel, api::ModelVersionInfo, api::ModelVersionScope, api::ModelSourceDocs, jobs::HubRevision,
                        api::ModelFileInfo, api::ModelLicense, api::ModelVersionAction,
                        jobs::ImportModel, jobs::ImportSource, jobs::MergeAdapter,
                        jobs::ExportModel, jobs::ExportTarget, jobs::ModelExportJob)),
@@ -136,12 +136,14 @@ impl ServerModule for ModelsModule {
                 get(api::list_models).post(api::create_model),
             )
             .route("/projects/{prj}/models:import", post(jobs::import))
+            .route("/projects/{prj}/models:resolve-hub", get(jobs::resolve_hub))
             .route("/models/{mdl}", get(api::get_model))
             .route("/models/{mdl}/versions", get(api::list_versions))
             .route(
                 "/model-versions/{mv}",
                 get(api::get_version).post(api::version_action),
             )
+            .route("/model-versions/{mv}/source-docs", get(api::source_docs))
             .route_layer(axum::middleware::from_fn(
                 crate::modules::jobs::error::render,
             ))
