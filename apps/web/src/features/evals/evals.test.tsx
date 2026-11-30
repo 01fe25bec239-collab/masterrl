@@ -46,6 +46,7 @@ describe('Evaluation Lab', () => {
       within(form).getByLabelText('Test data (a dataset version or a benchmark version)'),
       'bmv_arith1',
     );
+    expect(await within(form).findByText('Uses the saved metrics: exact_match.')).toBeDefined();
     await user.click(within(form).getByRole('button', { name: 'Save suite' }));
     expect(await within(form).findByText('Suite saved.')).toBeDefined();
     expect(fake.state.calls.find((c) => c.call === 'POST /eval-suites')?.body).toEqual({
@@ -66,7 +67,12 @@ describe('Evaluation Lab', () => {
     await user.click(within(start).getByRole('button', { name: 'Evaluate' }));
     expect(await within(start).findByText('Open the evaluation')).toBeDefined();
     const call = fake.state.calls.find((c) => c.call === 'POST /evaluations');
-    expect(call?.body).toEqual({ suite_version_id: 'evsv_qa1', model_version_id: MV });
+    expect(call?.body).toEqual({
+      suite_version_id: 'evsv_qa1',
+      model_version_id: MV,
+      baseline_evaluation_id: null,
+      use_gpu: false,
+    });
     expect(call?.headers['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/);
     expect(await axeViolations(container)).toEqual([]);
   });

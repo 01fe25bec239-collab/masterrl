@@ -155,6 +155,7 @@ export function fakeEvals(initial: Partial<FakeEvalsState> = {}) {
             seq: 1,
             state: 'READY',
             spec: {},
+            resolved: { output: 'generate', scoring: { metrics: [{ name: 'exact_match' }] } },
             spec_sha256: 'ef'.repeat(32),
             has_script: false,
             row_count: 50,
@@ -267,6 +268,12 @@ export function fakeEvals(initial: Partial<FakeEvalsState> = {}) {
     http.get(url('/benchmarks/:bm'), ({ params }) => {
       const b = s.benchmarks.find((x) => x.id === params.bm);
       return b ? HttpResponse.json(b) : problem(404, 'MRL-NOTFOUND-001', 'No such benchmark.');
+    }),
+    http.get(url('/benchmark-versions/:bmv'), ({ params }) => {
+      const version = s.benchmarks.flatMap((b) => b.versions).find((v) => v.id === params.bmv);
+      return version
+        ? HttpResponse.json(version)
+        : problem(404, 'MRL-NOTFOUND-001', 'No such benchmark version.');
     }),
     http.post(url('/benchmarks/:bm/versions'), async ({ request }) => {
       await record(request, 'POST /benchmarks/versions');
