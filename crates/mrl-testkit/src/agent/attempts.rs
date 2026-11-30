@@ -1081,7 +1081,10 @@ mod runner_tests {
             .unwrap();
         assert_eq!(exit.exit_kind, ExitKind::Failed as i32);
         let failure = exit.failure.unwrap();
-        assert_eq!(failure.sub_code, "REQUIRED_ROLE_EXITED");
+        assert_eq!(
+            failure.sub_code,
+            mrl_domain::failure::SubCode::RequiredRoleExited.as_str()
+        );
         assert!(failure.message.contains("rollout"));
     }
 
