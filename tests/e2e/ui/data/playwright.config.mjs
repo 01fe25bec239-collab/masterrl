@@ -1,0 +1,16 @@
+import { defineConfig } from '../../../../apps/desktop/node_modules/@playwright/test/index.mjs';
+export default defineConfig({
+  testDir: '.',
+  testMatch: '*.spec.mjs',
+  use: { baseURL: 'http://127.0.0.1:5194', serviceWorkers: 'block' },
+  webServer: {
+    command: 'pnpm --filter web dev --host 127.0.0.1 --port 5194 --strictPort',
+    cwd: new URL('../../../../', import.meta.url).pathname,
+    url: 'http://127.0.0.1:5194',
+    env: {
+      VITE_MRL_MOCKS: 'off',
+      VITE_MRL_API_TOKEN: 'browser-test',
+      VITE_MRL_API_URL: 'http://127.0.0.1:7801',
+    },
+  },
+});

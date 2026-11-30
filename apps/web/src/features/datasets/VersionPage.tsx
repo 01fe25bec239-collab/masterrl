@@ -60,6 +60,9 @@ function Version({ dsv }: { dsv: string }) {
             <a href={recordHref('datasets', v.dataset_id)} className={linkClass}>
               All dataset versions
             </a>
+            <a className={linkClass} href={recordHref('lineage', dsv)}>
+              View lineage
+            </a>
             <p role="status">
               {v.state} · {v.row_count?.toLocaleString() ?? 'Pending'} records
             </p>

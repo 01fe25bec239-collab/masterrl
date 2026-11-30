@@ -74,6 +74,9 @@ function Version({ mv }: { mv: string }) {
             <a className={linkClass} href={recordHref('models', v.model_id)}>
               All versions
             </a>
+            <a className={linkClass} href={recordHref('lineage', mv)}>
+              View lineage
+            </a>
             <p role="status">
               {v.state} · {v.stage}
             </p>
