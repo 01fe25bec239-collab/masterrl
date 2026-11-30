@@ -64,6 +64,12 @@ pub mod codes {
     pub const NO_SSH_LINK: ErrorCode = code(ErrorFamily::State, 331);
     /// No install with this id.
     pub const NO_SUCH_INSTALL: ErrorCode = code(ErrorFamily::Res, 330);
+    /// A link check is already running on one of the machines.
+    pub const LINK_CHECK_BUSY: ErrorCode = code(ErrorFamily::State, 332);
+    /// The machine is running work, so WSL2 can't restart now.
+    pub const MACHINE_BUSY: ErrorCode = code(ErrorFamily::State, 333);
+    /// No link check with this id.
+    pub const NO_SUCH_LINK_CHECK: ErrorCode = code(ErrorFamily::Res, 331);
 }
 
 /// `[machines]`: installs and the Link Doctor.
@@ -334,6 +340,10 @@ pub async fn audit(
         api::install_command,
         crate::modules::doctor::api::get_doctor,
         crate::modules::doctor::api::run_doctor,
+        crate::modules::doctor::link_api::start_link_check,
+        crate::modules::doctor::link_api::get_link_check,
+        crate::modules::doctor::link_api::list_link_checks,
+        crate::modules::doctor::wsl::wsl_networking,
     ),
     components(schemas(
         wizard::MachinesTransportAnswers,
@@ -361,6 +371,15 @@ pub async fn audit(
         crate::modules::doctor::report::MachineDoctorInstall,
         crate::modules::doctor::report::MachineDoctorView,
         crate::modules::doctor::api::MachineDoctorState,
+        crate::modules::doctor::link_api::LinkCheckRequest,
+        crate::modules::doctor::link_api::LinkCheckMachine,
+        crate::modules::doctor::link_api::LinkCheckView,
+        crate::modules::doctor::link_api::LinkCheckList,
+        crate::modules::doctor::link::LinkResult,
+        crate::modules::doctor::link::LinkFinding,
+        crate::modules::doctor::wsl::WslNetworkingRequest,
+        crate::modules::doctor::wsl::WslNetworkingStep,
+        crate::modules::doctor::wsl::WslNetworkingResult,
     )),
     tags((name = "machines", description = "Adding machines, installing the agent, and the Environment and Link Doctors."))
 )]
@@ -382,6 +401,19 @@ impl ServerModule for MachinesModule {
             .route("/machines/installs", post(api::start_install))
             .route("/machines/installs/{install}", get(api::get_install))
             .route("/machines/install-command", post(api::install_command))
+            .route(
+                "/machines/link-checks",
+                get(crate::modules::doctor::link_api::list_link_checks)
+                    .post(crate::modules::doctor::link_api::start_link_check),
+            )
+            .route(
+                "/machines/{node}/wsl-networking",
+                post(crate::modules::doctor::wsl::wsl_networking),
+            )
+            .route(
+                "/machines/link-checks/{check}",
+                get(crate::modules::doctor::link_api::get_link_check),
+            )
             .route("/machines/{node}/attempts", get(api::machine_attempts))
             .route("/machines/{node}/update-agent", post(api::update_agent))
             .route(

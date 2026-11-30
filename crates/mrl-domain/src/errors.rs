@@ -926,6 +926,15 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         "The app can't update the agent on this machine itself.",
     ),
     (code(Res, 330), "There is no install with this id."),
+    (
+        code(ErrorFamily::State, 332),
+        "A link check is already running on one of these machines.",
+    ),
+    (code(Res, 331), "There is no link check with this id."),
+    (
+        code(ErrorFamily::State, 333),
+        "This machine is running work, so WSL2 can't restart now.",
+    ),
     // <mrl:errors P34> rows for P34 go right below this line.
     // <mrl:errors P35> rows for P35 go right below this line.
 ];

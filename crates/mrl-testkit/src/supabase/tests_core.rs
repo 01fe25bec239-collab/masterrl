@@ -938,6 +938,22 @@ async fn every_route_answers_by_role_in_team_mode() {
             p = PoolId::from_str(&pool).unwrap().as_uuid()
         ))
         .await;
+    // A second machine for the Link Doctor, and a finished check between the two.
+    let (p33_node, p33_check) = (NodeId::new(), uuid::Uuid::now_v7());
+    core.db
+        .seed(&format!(
+            "INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+             VALUES ('{b}', '{p}', 'rbac-host-b', 'STATIC', 'ONLINE');
+             INSERT INTO link_checks (id, project_id, node_a, node_b, address, port, state,
+                created_by, finished_at)
+             VALUES ('{p33_check}', '{prj}', '{a}', '{b}', 'rbac-host', 29500, 'REFUSED',
+                'seed', now());",
+            a = node.as_uuid(),
+            b = p33_node.as_uuid(),
+            prj = prj.as_uuid(),
+            p = PoolId::from_str(&pool).unwrap().as_uuid()
+        ))
+        .await;
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
     let mut routes: Vec<(Method, String, Action, Option<Value>)> = base
@@ -1690,6 +1706,33 @@ async fn every_route_answers_by_role_in_team_mode() {
             Action::ComputeManage,
             None,
         ),
+        row(
+            Method::POST,
+            "/api/v1/machines/link-checks".into(),
+            Action::ComputeManage,
+            Some(
+                json!({"node_a": node.to_string(), "node_b": p33_node.to_string(),
+                "project_id": prj.to_string(), "address": "rbac-host"}),
+            ),
+        ),
+        row(
+            Method::GET,
+            "/api/v1/machines/link-checks".into(),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/link-checks/{p33_check}"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/wsl-networking"),
+            Action::ComputeManage,
+            Some(json!({"confirm": false})),
+        ),
         // <mrl:roles-routes P34> P34 role-table rows go right below this line.
         // <mrl:roles-routes P35> P35 role-table rows go right below this line.
     ]);
@@ -1803,6 +1846,13 @@ async fn every_route_answers_by_role_in_team_mode() {
             }
             ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/doctor/run") => {
                 &[503]
+            }
+            // The first allowed role starts a check on the two machines; while it runs, the
+            // next roles are told one is running.
+            ("POST", "/api/v1/machines/link-checks") => &[201, 409],
+            // The seeded machine has no SSH link into Windows.
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/wsl-networking") => {
+                &[409]
             }
             // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
             // <mrl:roles-expected P35> P35 expected-status arms go right below this line.

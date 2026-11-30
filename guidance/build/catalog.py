@@ -2129,6 +2129,11 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
              'title': 'There is no install with this id.',
              'why': "The id is wrong, or the install belongs to a pool you can't see.",
              'what_to_do': {'steps': ['Open Machines and start the install again from there.']}},
+            {'code': 'MRL-RES-331',
+             'title': 'There is no link check with this id.',
+             'why': "The id is wrong, or the check is between machines you can't see.",
+             'what_to_do': {'steps': ['Open Machines, pick two machines and run the Link Doctor '
+                                      'from there.']}},
             {'code': 'MRL-RWD-140',
              'title': 'The reward policy has a problem.',
              'why': "A field in the policy is missing, has a value the app doesn't accept, or "
@@ -2361,6 +2366,21 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
              'what_to_do': {'steps': ['Copy the new `mrl-agent` program to the machine.',
                                       'Run the install command on the machine again. It keeps the '
                                       "machine's identity."]}},
+            {'code': 'MRL-STATE-332',
+             'title': 'A link check is already running on one of these machines.',
+             'why': "Each machine takes part in one link check at a time, so the two checks don't "
+                    'measure each other.',
+             'what_to_do': {'steps': ['Wait for the running check to finish. It takes about a '
+                                      'minute once both machines start it.',
+                                      'Then run this check again.']}},
+            {'code': 'MRL-STATE-333',
+             'title': "This machine is running work, so WSL2 can't restart now.",
+             'why': 'Restarting WSL2 stops everything running inside it, including training.',
+             'what_to_do': {'steps': ['Wait for the running work to finish, then restart WSL2 from '
+                                      'the Link Doctor.',
+                                      'Or apply the change now and restart WSL2 later yourself.'],
+                            'windows': ['Run `wsl --shutdown` in PowerShell, then open WSL2 '
+                                        'again.']}},
             {'code': 'MRL-STORE-001',
              'title': 'The app refused a storage path.',
              'why': "The path points outside your workspace's storage area, or it has a part the "

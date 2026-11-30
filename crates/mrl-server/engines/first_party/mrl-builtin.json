@@ -36,6 +36,10 @@
         {
           "kind": "REWARD_PREVIEW",
           "sandbox": "code_exec"
+        },
+        {
+          "kind": "LINK_CHECK",
+          "sandbox": "fetch"
         }
       ],
       "runtime": {

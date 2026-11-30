@@ -3961,6 +3961,16 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-RES-331")),
+            ("title", Value::Str("There is no link check with this id.")),
+            ("why", Value::Str("The id is wrong, or the check is between machines you can't see.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open Machines, pick two machines and run the Link Doctor from there."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-RWD-140")),
             ("title", Value::Str("The reward policy has a problem.")),
             ("why", Value::Str("A field in the policy is missing, has a value the app doesn't accept, or clashes with another field. Details names the field.")),
@@ -4314,6 +4324,31 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Copy the new `mrl-agent` program to the machine."),
                     Value::Str("Run the install command on the machine again. It keeps the machine's identity."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-332")),
+            ("title", Value::Str("A link check is already running on one of these machines.")),
+            ("why", Value::Str("Each machine takes part in one link check at a time, so the two checks don't measure each other.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait for the running check to finish. It takes about a minute once both machines start it."),
+                    Value::Str("Then run this check again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-333")),
+            ("title", Value::Str("This machine is running work, so WSL2 can't restart now.")),
+            ("why", Value::Str("Restarting WSL2 stops everything running inside it, including training.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait for the running work to finish, then restart WSL2 from the Link Doctor."),
+                    Value::Str("Or apply the change now and restart WSL2 later yourself."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("Run `wsl --shutdown` in PowerShell, then open WSL2 again."),
                 ])),
             ])),
         ]),

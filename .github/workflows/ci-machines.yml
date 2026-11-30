@@ -3,8 +3,10 @@ name: ci-machines
 # P33 machines against PostgreSQL and a real sshd in a container: one-click agent install over
 # SSH (detect, upload, enroll through the core's SSH dialer, background start, ONLINE, doctor),
 # an idempotent re-run and the agent update, the first-use host key and a refused sign-in with
-# their plain fixes; plus the scripted install steps, cross-tenant hiding, and the running
-# agent following a rewritten settings file. MRL_TEST_SSH_REQUIRED makes a missing server fail.
+# their plain fixes; plus the scripted install steps, cross-tenant hiding, the running agent
+# following a rewritten settings file, and the Link Doctor (jobs pinned per machine, a blocked
+# port's firewall fix, the real link_check task measuring both ways). MRL_TEST_SSH_REQUIRED
+# and MRL_TEST_LINK_PYTHON_REQUIRED make a missing server or Python fail.
 on:
   pull_request:
   push:
@@ -20,6 +22,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  UV_VERSION: "0.11.28"
 
 jobs:
   machines:
@@ -32,6 +35,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      # The Link Doctor test runs the real link_check task (both sides on this runner).
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked
 
       - name: start PostgreSQL
         run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
@@ -71,6 +81,7 @@ jobs:
           MRL_TEST_SSH_ADDR: 127.0.0.1:2222
           MRL_TEST_SSH_USER: root
           MRL_TEST_SSH_REQUIRED: "1"
+          MRL_TEST_LINK_PYTHON_REQUIRED: "1"
         run: |
           set -euo pipefail
           eval "$(ssh-agent -s)"

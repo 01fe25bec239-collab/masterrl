@@ -1648,6 +1648,126 @@ Lifecycle = Literal["STATIC", "EPHEMERAL"]
 """Node lifecycle (Doc 04 PBC-04-5)."""
 
 
+class LinkCheckList(TypedDict):
+    """Recent checks."""
+
+    items: list[LinkCheckView]
+    """Newest first."""
+
+
+class LinkCheckMachine(TypedDict):
+    """A machine in a check."""
+
+    id: str
+    """`node_…`."""
+
+    name: str
+    """Its name."""
+
+
+class LinkCheckRequest(TypedDict):
+    """Start a Link Doctor check."""
+
+    address: NotRequired[str | None]
+    """Advanced: how B reaches A (name or address). Default: the address the app uses for A."""
+
+    node_a: str
+    """Machine A (`node_…`): it waits for B."""
+
+    node_b: str
+    """Machine B (`node_…`): it connects to A."""
+
+    project_id: str
+    """The project the two check jobs belong to (`prj_…`)."""
+
+
+class LinkCheckView(TypedDict):
+    """A Link Doctor check."""
+
+    address: str
+    """How B reaches A."""
+
+    created_at: str
+    """Started."""
+
+    finished_at: NotRequired[str | None]
+    """Finished."""
+
+    id: str
+    """Id."""
+
+    node_a: LinkCheckMachine
+    """Waits for B."""
+
+    node_b: LinkCheckMachine
+    """Connects to A."""
+
+    port: int
+    """The port it measures (and the ones after it)."""
+
+    result: LinkResult
+    """The verdict (findings so far while running)."""
+
+    state: str
+    """`RUNNING`, `DONE`, `REFUSED` (different chips: nothing ran) or `FAILED`."""
+
+    waiting_for: list[str]
+    """Machines whose check hasn't started yet."""
+
+
+class LinkFinding(TypedDict):
+    """One thing the Link Doctor found."""
+
+    blocking: bool
+    """True when the machines can't share a job until it is fixed."""
+
+    code: str
+    """Catalog code, like `MRL-LINK-004`."""
+
+    detail: str
+    """What was found, in plain words."""
+
+    fix: list[str]
+    """What to do on that machine, step by step (its system's steps)."""
+
+    machine: NotRequired[str | None]
+    """The machine it is about, if one."""
+
+
+class LinkResult(TypedDict):
+    """The verdict on a pair."""
+
+    a_to_b_mbps: NotRequired[float | None]
+    """A to B (Mbit/s)."""
+
+    alternatives: NotRequired[list[str]]
+    """What to do instead when they can't share a job."""
+
+    b_to_a_mbps: NotRequired[float | None]
+    """B to A (Mbit/s)."""
+
+    clock_offset_ms: NotRequired[float | None]
+    """A's clock minus B's (ms)."""
+
+    findings: NotRequired[list[LinkFinding]]
+    """What was found, blocking first."""
+
+    method: NotRequired[str | None]
+    """How it was measured: `tcp`."""
+
+    rating: NotRequired[str | None]
+    """`good`, `usable` or `poor`; none when it couldn't be measured."""
+
+    ready: NotRequired[bool]
+    """True when nothing blocks the two machines from sharing a job."""
+
+    rtt_ms: NotRequired[float | None]
+    """Median round trip (ms)."""
+
+    wifi: NotRequired[list[str]]
+    """Machines on Wi-Fi."""
+
+
 class LogEntryView(TypedDict):
     """One log chunk."""
 
@@ -4297,6 +4417,48 @@ class WorkspacePage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class WslNetworkingRequest(TypedDict):
+    """What to do."""
+
+    confirm: NotRequired[bool]
+    """Make the changes (false: only show them)."""
+
+    restart: NotRequired[bool]
+    """Also restart WSL2 so they take effect, then start the agent again."""
+
+
+class WslNetworkingResult(TypedDict):
+    """The plan, and what happened when confirmed."""
+
+    applied: bool
+    """True once the changes ran."""
+
+    changes: list[str]
+    """What will change (or changed) on the machine."""
+
+    node_id: str
+    """`node_…`."""
+
+    restart_needed: bool
+    """True when WSL2 still has to restart for the change to work."""
+
+    steps: list[WslNetworkingStep]
+    """Each part's outcome (empty until applied)."""
+
+
+class WslNetworkingStep(TypedDict):
+    """One part of the change."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    name: str
+    """`wslconfig`, `firewall`, `hyperv_firewall`, `restart`."""
+
+    ok: bool
+    """It worked (or was already so)."""
+
+
 __all__ = [
     "AlertPage",
     "AlertView",
@@ -4387,6 +4549,12 @@ __all__ = [
     "JobPage",
     "JobPatch",
     "Lifecycle",
+    "LinkCheckList",
+    "LinkCheckMachine",
+    "LinkCheckRequest",
+    "LinkCheckView",
+    "LinkFinding",
+    "LinkResult",
     "LogEntryView",
     "LogPage",
     "LoginRequest",
@@ -4529,4 +4697,7 @@ __all__ = [
     "Verdict",
     "Workspace",
     "WorkspacePage",
+    "WslNetworkingRequest",
+    "WslNetworkingResult",
+    "WslNetworkingStep",
 ]

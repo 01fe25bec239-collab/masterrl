@@ -877,6 +877,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/machines/{node}/wsl-networking': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Turns on WSL2 mirrored networking and opens the Link Doctor's ports on a Windows machine
+     *     the app reaches over SSH. Without `confirm` it only shows the change.
+     */
+    post: operations['machines_wsl_networking'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/machines/connection-test': {
     parameters: {
       query?: never;
@@ -943,6 +963,45 @@ export interface paths {
     };
     /** An install and its steps so far. */
     get: operations['machines_get_install'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/link-checks': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The latest Link Doctor checks (50), newest first; only those whose machines you can see. */
+    get: operations['machines_list_link_checks'];
+    put?: never;
+    /**
+     * Starts the Link Doctor between two machines: checks what they reported, then runs one
+     *     measuring job on each (A waits, B connects). Different kinds of chips are refused at once,
+     *     with the reason and what to do instead.
+     */
+    post: operations['machines_start_link_check'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/link-checks/{check}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** A Link Doctor check: its state, measurements and findings with their fixes. */
+    get: operations['machines_get_link_check'];
     put?: never;
     post?: never;
     delete?: never;
@@ -3629,6 +3688,131 @@ export interface components {
      * @enum {string}
      */
     Lifecycle: 'STATIC' | 'EPHEMERAL';
+    /** @description Recent checks. */
+    LinkCheckList: {
+      /** @description Newest first. */
+      items: components['schemas']['LinkCheckView'][];
+    };
+    /** @description A machine in a check. */
+    LinkCheckMachine: {
+      /** @description `node_…`. */
+      id: string;
+      /** @description Its name. */
+      name: string;
+    };
+    /** @description Start a Link Doctor check. */
+    LinkCheckRequest: {
+      /** @description Advanced: how B reaches A (name or address). Default: the address the app uses for A. */
+      address?: string | null;
+      /** @description Machine A (`node_…`): it waits for B. */
+      node_a: string;
+      /** @description Machine B (`node_…`): it connects to A. */
+      node_b: string;
+      /** @description The project the two check jobs belong to (`prj_…`). */
+      project_id: string;
+    };
+    /** @description A Link Doctor check. */
+    LinkCheckView: {
+      /** @description How B reaches A. */
+      address: string;
+      /**
+       * Format: date-time
+       * @description Started.
+       */
+      created_at: string;
+      /**
+       * Format: date-time
+       * @description Finished.
+       */
+      finished_at?: string | null;
+      /** @description Id. */
+      id: string;
+      /** @description Waits for B. */
+      node_a: components['schemas']['LinkCheckMachine'];
+      /** @description Connects to A. */
+      node_b: components['schemas']['LinkCheckMachine'];
+      /**
+       * Format: int32
+       * @description The port it measures (and the ones after it).
+       */
+      port: number;
+      /** @description The verdict (findings so far while running). */
+      result: components['schemas']['LinkResult'];
+      /** @description `RUNNING`, `DONE`, `REFUSED` (different chips: nothing ran) or `FAILED`. */
+      state: string;
+      /** @description Machines whose check hasn't started yet. */
+      waiting_for: string[];
+    };
+    /** @description One thing the Link Doctor found. */
+    LinkFinding: {
+      /** @description True when the machines can't share a job until it is fixed. */
+      blocking: boolean;
+      /** @description Catalog code, like `MRL-LINK-004`. */
+      code: string;
+      /** @description What was found, in plain words. */
+      detail: string;
+      /** @description What to do on that machine, step by step (its system's steps). */
+      fix: string[];
+      /** @description The machine it is about, if one. */
+      machine?: string | null;
+    };
+    /** @description The verdict on a pair. */
+    LinkResult: {
+      /**
+       * Format: double
+       * @description A to B (Mbit/s).
+       * @default null
+       */
+      a_to_b_mbps: number | null;
+      /**
+       * @description What to do instead when they can't share a job.
+       * @default []
+       */
+      alternatives: string[];
+      /**
+       * Format: double
+       * @description B to A (Mbit/s).
+       * @default null
+       */
+      b_to_a_mbps: number | null;
+      /**
+       * Format: double
+       * @description A's clock minus B's (ms).
+       * @default null
+       */
+      clock_offset_ms: number | null;
+      /**
+       * @description What was found, blocking first.
+       * @default []
+       */
+      findings: components['schemas']['LinkFinding'][];
+      /**
+       * @description How it was measured: `tcp`.
+       * @default null
+       */
+      method: string | null;
+      /**
+       * @description `good`, `usable` or `poor`; none when it couldn't be measured.
+       * @default null
+       */
+      rating: string | null;
+      /**
+       * @description True when nothing blocks the two machines from sharing a job.
+       * @default false
+       */
+      ready: boolean;
+      /**
+       * Format: double
+       * @description Median round trip (ms).
+       * @default null
+       */
+      rtt_ms: number | null;
+      /**
+       * @description Machines on Wi-Fi.
+       * @default []
+       */
+      wifi: string[];
+    };
     /** @description One log chunk. */
     LogEntryView: {
       /** @description `att_…`. */
@@ -6542,6 +6726,41 @@ export interface components {
       /** @description Slug, unique in the org. */
       slug: string;
     };
+    /** @description What to do. */
+    WslNetworkingRequest: {
+      /**
+       * @description Make the changes (false: only show them).
+       * @default false
+       */
+      confirm: boolean;
+      /**
+       * @description Also restart WSL2 so they take effect, then start the agent again.
+       * @default false
+       */
+      restart: boolean;
+    };
+    /** @description The plan, and what happened when confirmed. */
+    WslNetworkingResult: {
+      /** @description True once the changes ran. */
+      applied: boolean;
+      /** @description What will change (or changed) on the machine. */
+      changes: string[];
+      /** @description `node_…`. */
+      node_id: string;
+      /** @description True when WSL2 still has to restart for the change to work. */
+      restart_needed: boolean;
+      /** @description Each part's outcome (empty until applied). */
+      steps: components['schemas']['WslNetworkingStep'][];
+    };
+    /** @description One part of the change. */
+    WslNetworkingStep: {
+      /** @description What happened, in plain words. */
+      detail: string;
+      /** @description `wslconfig`, `firewall`, `hyperv_firewall`, `restart`. */
+      name: string;
+      /** @description It worked (or was already so). */
+      ok: boolean;
+    };
   };
   responses: never;
   parameters: never;
@@ -8534,6 +8753,59 @@ export interface operations {
       };
     };
   };
+  machines_wsl_networking: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WslNetworkingRequest'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WslNetworkingResult'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Not a Windows machine the app reaches over SSH, or it runs work */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The machine didn't answer over SSH */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   machines_connection_test: {
     parameters: {
       query?: never;
@@ -8678,6 +8950,110 @@ export interface operations {
         };
       };
       /** @description No such install (MRL-RES-330) */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_list_link_checks: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Only checks with this machine (`node_…`). */
+        node: string | null;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['LinkCheckList'];
+        };
+      };
+    };
+  };
+  machines_start_link_check: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['LinkCheckRequest'];
+      };
+    };
+    responses: {
+      /** @description Started, or refused (different chips) with the reason */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['LinkCheckView'];
+        };
+      };
+      /** @description No such machine or project */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A check is already running on one of the machines */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Invalid request */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_get_link_check: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The check's id */
+        check: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['LinkCheckView'];
+        };
+      };
+      /** @description No such check */
       404: {
         headers: {
           [name: string]: unknown;

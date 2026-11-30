@@ -315,6 +315,10 @@ impl Chains {
                 // <mrl:completion-verifiers P31> P31 verifiers go right below this line.
                 // <mrl:completion-verifiers P32> P32 verifiers go right below this line.
                 // <mrl:completion-verifiers P33> P33 verifiers go right below this line.
+                Arc::new(crate::modules::doctor::link::LinkCheckVerifier::new(
+                    db.clone(),
+                    config,
+                )),
                 // <mrl:completion-verifiers P34> P34 verifiers go right below this line.
                 // <mrl:completion-verifiers P35> P35 verifiers go right below this line.
             ],

@@ -36,19 +36,23 @@ fn unavailable(e: impl std::fmt::Display) -> JobsError {
     ApiError::new(ErrorCode::Unavailable, "The database did not answer.").into()
 }
 
-/// How the app reaches a machine's doctor.
-enum Reach {
+/// How the app reaches a machine's doctor (and its Windows shell, for WSL2 changes).
+pub(crate) enum Reach {
+    /// This computer.
     Here,
+    /// Over SSH; `wsl` as the install found it.
     Ssh {
         host: String,
         port: Option<u16>,
         user: Option<String>,
         wsl: Option<bool>,
     },
+    /// Neither.
     None,
 }
 
-async fn reach(m: &Machines, node: Uuid) -> Result<Reach, JobsError> {
+/// How the app reaches `node`.
+pub(crate) async fn reach(m: &Machines, node: Uuid) -> Result<Reach, JobsError> {
     let row: Option<(Option<Value>, bool, Option<Value>)> = sqlx::query_as(
         "SELECT n.endpoint,
                 EXISTS (SELECT 1 FROM machine_installs i WHERE i.node_id = n.id

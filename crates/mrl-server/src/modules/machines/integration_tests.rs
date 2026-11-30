@@ -581,7 +581,11 @@ async fn another_orgs_machines_and_installs_stay_hidden() {
                        '{{\"kind\":\"ssh\",\"host\":\"their-box\",\"port\":null,\"user\":null,\"agent_port\":7443,\"key_secret\":null}}'),
                       ('{m}', '{mine}', 'my-box', 'STATIC', 'ONLINE', NULL);
              INSERT INTO machine_installs (id, org_id, pool_id, target, created_by)
-               VALUES ('{theirs_install}', '{other}', '{theirs_pool}', 'their-box', 'someone');",
+               VALUES ('{theirs_install}', '{other}', '{theirs_pool}', 'their-box', 'someone');
+             INSERT INTO link_checks (id, project_id, node_a, node_b, address, port, state,
+                created_by, finished_at)
+               VALUES ('{theirs_install}', '{theirs_pool}', '{t}', '{m}', 'their-box', 29500,
+                'REFUSED', 'someone', now());",
             other = OrgId::new().as_uuid(),
             t = theirs_node.as_uuid(),
             m = mine_node.as_uuid(),
@@ -635,6 +639,24 @@ async fn another_orgs_machines_and_installs_stay_hidden() {
             Some(
                 json!({"pool": pool, "system": "linux", "endpoint": {"kind": "direct", "address": "10.0.0.5:7443"}}),
             ),
+        ),
+        (
+            Method::POST,
+            "/api/v1/machines/link-checks".to_owned(),
+            Some(
+                json!({"node_a": mine_node.to_string(), "node_b": theirs_node.to_string(),
+                "project_id": mrl_domain::ids::ProjectId::new().to_string()}),
+            ),
+        ),
+        (
+            Method::GET,
+            format!("/api/v1/machines/link-checks/{theirs_install}"),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/api/v1/machines/link-checks?node={theirs_node}"),
+            None,
         ),
     ] {
         let r = core.call(method.clone(), &path, body).await;
@@ -987,4 +1009,406 @@ async fn ssh_install_into_a_container_in_one_click() {
     assert_eq!(update.status, 202, "{}", update.text());
     let updated = wait(update.json()["id"].as_str().unwrap().to_owned()).await;
     assert_eq!(updated["state"], "SUCCEEDED", "{updated}");
+}
+
+// ---------- the Link Doctor ----------
+
+/// The workspace Python with mrl-runtime (`uv sync`), to run the real `link_check` task.
+fn task_python() -> Option<std::path::PathBuf> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let found = std::env::var_os("MRL_TEST_PYTHON")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            [".venv/bin/python", ".venv/Scripts/python.exe"]
+                .iter()
+                .map(|p| root.join(p))
+                .find(|p| p.is_file())
+        });
+    if found.is_none() && std::env::var("MRL_TEST_LINK_PYTHON_REQUIRED").as_deref() == Ok("1") {
+        panic!("MRL_TEST_LINK_PYTHON_REQUIRED=1 but no Python with mrl-runtime (run uv sync)");
+    }
+    found
+}
+
+const RUN_LINK_TASK: &str = r#"
+import json, sys
+from pathlib import Path
+from mrl_runtime.builtin.link_check import LINK_CHECK
+from mrl_runtime.builtin.tasks import TaskContext
+inputs = json.loads(sys.argv[1])
+assert not LINK_CHECK.validate(inputs, {})
+list(LINK_CHECK.run(TaskContext(inputs, {}, Path(sys.argv[2]), lambda: False)))
+"#;
+
+/// Runs the job's real task on this machine and returns its `link.json`.
+async fn run_link_task(python: &std::path::Path, inputs: &Value) -> Vec<u8> {
+    let out = tempfile::tempdir().unwrap();
+    let status = tokio::process::Command::new(python)
+        .arg("-c")
+        .arg(RUN_LINK_TASK)
+        .arg(inputs.to_string())
+        .arg(out.path())
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success(), "link_check task failed");
+    std::fs::read(out.path().join("link.json")).unwrap()
+}
+
+fn side_json(role: &str, extra: Value) -> Vec<u8> {
+    let mut doc = json!({"format": "mrl-link-check/1", "method": "tcp", "role": role});
+    for (k, v) in extra.as_object().unwrap() {
+        doc[k] = v.clone();
+    }
+    doc.to_string().into_bytes()
+}
+
+/// What INT-6 records once a built-in job's outputs are in: a committed artifact holding
+/// `link.json`, on the job's row, with the job FINALIZING.
+async fn register_link_outputs(
+    core: &Core,
+    store: &mrl_server::modules::artifacts::ArtifactStore,
+    org: OrgId,
+    project: Uuid,
+    job: Uuid,
+    bytes: Vec<u8>,
+) {
+    let org_text = org.to_string();
+    let st = store.org_store(&org_text).await.unwrap();
+    let sha = mrl_storage::sha256_hex(&bytes);
+    let key = st.keys().blob(&sha).unwrap();
+    st.put(&key, bytes.clone().into()).await.unwrap();
+    let manifest = json!({"schema_version": "artifact-manifest/v1", "kind": "other",
+        "created_at": "2026-11-30T00:00:00Z",
+        "files": [{"path": "link.json", "size": bytes.len(), "sha256": sha, "role": "data"}]});
+    let art = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO artifacts (id, org_id, project_id, name, kind, prefix, manifest, size_bytes,
+            state, created_by, committed_at, files_checked)
+         VALUES ($1, $2, $3, $4, 'other', $5, $6, $7, 'COMMITTED', 'test', now(), true)",
+    )
+    .bind(art)
+    .bind(&org_text)
+    .bind(mrl_domain::ids::ProjectId::from_uuid(project).to_string())
+    .bind(format!("outputs-{job}"))
+    .bind(format!("orgs/{org_text}/outputs/{job}/"))
+    .bind(&manifest)
+    .bind(i64::try_from(bytes.len()).unwrap())
+    .execute(core.db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE builtin_jobs SET artifact_id = $2 WHERE job_id = $1")
+        .bind(job)
+        .bind(art)
+        .execute(core.db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE jobs SET state = 'FINALIZING' WHERE id = $1")
+        .bind(job)
+        .execute(core.db.pool())
+        .await
+        .unwrap();
+}
+
+/// Runs the verifier on a finished job and applies its write, as the finalize pass does.
+async fn finish_link_job(
+    core: &Core,
+    verifier: &mrl_server::modules::doctor::link::LinkCheckVerifier,
+    job: Uuid,
+) {
+    use mrl_server::modules::jobs::chains::{CompletionVerifier, Verification};
+    let row: mrl_server::modules::jobs::JobRow = sqlx::query_as("SELECT * FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    let (verdict, write) = verifier.prepare(&row).await.unwrap();
+    assert_eq!(verdict, Verification::Verified);
+    let mut tx = core.db.db().begin().await.unwrap();
+    write.unwrap().commit(&mut tx).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// `(task, inputs, node_ids)` of a check's job.
+async fn link_job(core: &Core, job: Uuid) -> (String, Value, Value) {
+    sqlx::query_as(
+        "SELECT j.kind, b.inputs, j.resource_request -> 'roles' -> 0 -> 'node_ids'
+           FROM jobs j JOIN builtin_jobs b ON b.job_id = j.id WHERE j.id = $1",
+    )
+    .bind(job)
+    .fetch_one(core.db.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix() {
+    use mrl_server::modules::doctor::link::{passed, LinkCheckVerifier};
+    let org = OrgId::new();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port() // nobody listens here: a firewall that turns it away
+    };
+    let core = Core::start(Mode::Team, org, |cfg, _| {
+        cfg.machines.link_check_port = port;
+        cfg.machines.link_check_seconds = 5;
+    })
+    .await;
+    let (ws, prj) = (Uuid::now_v7(), mrl_domain::ids::ProjectId::new());
+    let (a, b, mac) = (NodeId::new(), NodeId::new(), NodeId::new());
+    let linux = r#"{"platform": "PLATFORM_LINUX", "disk_free_bytes": 107374182400, "cuda_runtime": "12.4",
+        "gpus": [{"vendor": "nvidia", "driver_version": "550.1", "model": "RTX 4060"}]}"#;
+    core.db
+        .seed(&format!(
+            "INSERT INTO organizations (id, slug, name, kind) VALUES ('{o}', 'p33-link', 'Link', 'team');
+             INSERT INTO workspaces (id, org_id, slug, name) VALUES ('{ws}', '{o}', 'w', 'W');
+             INSERT INTO projects (id, org_id, workspace_id, slug, name)
+               VALUES ('{p}', '{o}', '{ws}', 'p', 'P');
+             UPDATE compute_pools SET org_id = '{o}' WHERE id = '{pool}';
+             INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status, agent_version, inventory)
+               VALUES ('{a}', '{pool}', 'laptop-a', 'STATIC', 'ONLINE', '0.7.0', '{linux}'),
+                      ('{b}', '{pool}', 'laptop-b', 'STATIC', 'ONLINE', '0.7.0', '{linux}'),
+                      ('{mac}', '{pool}', 'the-mac', 'STATIC', 'ONLINE', '0.7.0',
+                       '{{\"platform\": \"PLATFORM_MACOS\", \"apple_silicon\": true}}');",
+            o = org.as_uuid(),
+            p = prj.as_uuid(),
+            pool = core.pool_uuid(),
+            a = a.as_uuid(),
+            b = b.as_uuid(),
+            mac = mac.as_uuid(),
+        ))
+        .await;
+    let start = |x: NodeId, y: NodeId| {
+        json!({"node_a": x.to_string(), "node_b": y.to_string(), "project_id": prj.to_string(),
+               "address": "127.0.0.1"})
+    };
+
+    // Different chips: refused at once, with why and what to do instead; nothing runs.
+    let r = core
+        .call(
+            Method::POST,
+            "/api/v1/machines/link-checks",
+            Some(start(a, mac)),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{}", r.text());
+    let refused = r.json();
+    assert_eq!(refused["state"], "REFUSED");
+    assert_eq!(refused["result"]["findings"][0]["code"], "MRL-LINK-001");
+    assert_eq!(
+        refused["result"]["alternatives"].as_array().unwrap().len(),
+        3
+    );
+    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = 'LINK_CHECK'")
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(jobs, 0);
+
+    // Two NVIDIA laptops: one job pinned to each, A waits and B dials A.
+    let r = core
+        .call(
+            Method::POST,
+            "/api/v1/machines/link-checks",
+            Some(start(a, b)),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{}", r.text());
+    let check = r.json();
+    assert_eq!(check["state"], "RUNNING");
+    assert_eq!(check["waiting_for"], json!(["laptop-a", "laptop-b"]));
+    let id = Uuid::from_str(check["id"].as_str().unwrap()).unwrap();
+    let (job_a, job_b): (Uuid, Uuid) =
+        sqlx::query_as("SELECT job_a, job_b FROM link_checks WHERE id = $1")
+            .bind(id)
+            .fetch_one(core.db.pool())
+            .await
+            .unwrap();
+    let (kind_a, in_a, pin_a) = link_job(&core, job_a).await;
+    let (kind_b, in_b, pin_b) = link_job(&core, job_b).await;
+    assert_eq!(
+        (kind_a.as_str(), kind_b.as_str()),
+        ("LINK_CHECK", "LINK_CHECK")
+    );
+    assert_eq!(
+        (pin_a, pin_b),
+        (json!([a.to_string()]), json!([b.to_string()]))
+    );
+    assert_eq!(
+        (in_a["role"].clone(), in_b["role"].clone()),
+        (json!("listen"), json!("connect"))
+    );
+    assert_eq!(in_a["session"], in_b["session"]);
+    assert_eq!(in_a["session"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        (in_b["peer"].clone(), in_b["port"].clone()),
+        (json!("127.0.0.1"), json!(port))
+    );
+
+    // One check per machine at a time.
+    let busy = core
+        .call(
+            Method::POST,
+            "/api/v1/machines/link-checks",
+            Some(start(b, a)),
+        )
+        .await;
+    assert_eq!(
+        (busy.status, busy.json()["code"].clone()),
+        (409, json!("MRL-STATE-332"))
+    );
+
+    // The verifier waits for outputs, then stores each side; with both in, the verdict.
+    let store = mrl_server::modules::artifacts::ArtifactsModule::with_backend(
+        core.db.db().clone(),
+        mrl_storage::BackendConfig::Local {
+            root: core._dir.path().join("objects"),
+        },
+        Mode::Team,
+        core._dir.path().join("scratch"),
+    )
+    .store();
+    let verifier = LinkCheckVerifier::with_store(core.db.db().clone(), store.clone());
+    {
+        use mrl_server::modules::jobs::chains::CompletionVerifier;
+        let row: mrl_server::modules::jobs::JobRow =
+            sqlx::query_as("SELECT * FROM jobs WHERE id = $1")
+                .bind(job_a)
+                .fetch_one(core.db.pool())
+                .await
+                .unwrap();
+        assert!(verifier.verify(&row).await.is_err(), "no outputs yet: wait");
+    }
+    let python = task_python();
+    let blocked = match &python {
+        Some(py) => run_link_task(py, &in_b).await,
+        None => side_json(
+            "connect",
+            json!({"connected": false, "error": "refused", "peer": "127.0.0.1", "port": port}),
+        ),
+    };
+    let listened = side_json(
+        "listen",
+        json!({"connected": false, "error": "no_peer", "port": port}),
+    );
+    register_link_outputs(&core, &store, org, prj.as_uuid(), job_b, blocked).await;
+    finish_link_job(&core, &verifier, job_b).await;
+    let half = core
+        .call(
+            Method::GET,
+            &format!("/api/v1/machines/link-checks/{id}"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(half["state"], "RUNNING", "one side in: still running");
+    register_link_outputs(&core, &store, org, prj.as_uuid(), job_a, listened).await;
+    finish_link_job(&core, &verifier, job_a).await;
+    let done = core
+        .call(
+            Method::GET,
+            &format!("/api/v1/machines/link-checks/{id}"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(done["state"], "DONE", "{done}");
+    assert_eq!(done["result"]["ready"], false);
+    let f = &done["result"]["findings"][0];
+    assert_eq!(
+        (f["code"].as_str(), f["machine"].as_str()),
+        (Some("MRL-LINK-004"), Some("laptop-a"))
+    );
+    assert!(
+        f["detail"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("port {port}")),
+        "{f}"
+    );
+    let fix = f["fix"][0].as_str().unwrap();
+    assert!(
+        fix.contains(&format!("sudo ufw allow {port}:{}/tcp", port + 2)),
+        "{fix}"
+    );
+    assert!(!passed(core.db.db(), a.as_uuid(), b.as_uuid())
+        .await
+        .unwrap());
+
+    // With the port open: the real measurement between the two (both tasks on this machine
+    // when it has the Python environment), bandwidth and a passing verdict.
+    let r = core
+        .call(
+            Method::POST,
+            "/api/v1/machines/link-checks",
+            Some(start(a, b)),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{}", r.text());
+    let id = Uuid::from_str(r.json()["id"].as_str().unwrap()).unwrap();
+    let (job_a, job_b): (Uuid, Uuid) =
+        sqlx::query_as("SELECT job_a, job_b FROM link_checks WHERE id = $1")
+            .bind(id)
+            .fetch_one(core.db.pool())
+            .await
+            .unwrap();
+    let (_, in_a, _) = link_job(&core, job_a).await;
+    let (_, in_b, _) = link_job(&core, job_b).await;
+    let (side_a, side_b) = match &python {
+        Some(py) => {
+            let listener = tokio::spawn({
+                let (py, in_a) = (py.clone(), in_a.clone());
+                async move { run_link_task(&py, &in_a).await }
+            });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let b_side = run_link_task(py, &in_b).await;
+            (listener.await.unwrap(), b_side)
+        }
+        None => {
+            let good = json!({"connected": true, "rtt_ms": {"median": 0.3, "min": 0.2},
+                "clock_offset_ms": 0.0, "send_mbps": 5000.0, "receive_mbps": 5000.0,
+                "wifi": false, "ports": [{"port": port + 1, "open": true}]});
+            (
+                side_json("listen", good.clone()),
+                side_json("connect", good),
+            )
+        }
+    };
+    register_link_outputs(&core, &store, org, prj.as_uuid(), job_a, side_a).await;
+    finish_link_job(&core, &verifier, job_a).await;
+    register_link_outputs(&core, &store, org, prj.as_uuid(), job_b, side_b).await;
+    finish_link_job(&core, &verifier, job_b).await;
+    let good = core
+        .call(
+            Method::GET,
+            &format!("/api/v1/machines/link-checks/{id}"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(good["state"], "DONE", "{good}");
+    let res = &good["result"];
+    assert!(
+        res["a_to_b_mbps"].as_f64().unwrap() > 0.0 && res["b_to_a_mbps"].as_f64().unwrap() > 0.0,
+        "{res}"
+    );
+    assert!(res["rtt_ms"].as_f64().is_some());
+    assert_eq!(res["ready"], true, "{res}");
+    assert!(
+        passed(core.db.db(), b.as_uuid(), a.as_uuid())
+            .await
+            .unwrap(),
+        "either way round"
+    );
+    let list = core
+        .call(
+            Method::GET,
+            &format!("/api/v1/machines/link-checks?node={a}"),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(list["items"].as_array().unwrap().len(), 3);
+    assert_eq!(list["items"][0]["id"], id.to_string());
 }
