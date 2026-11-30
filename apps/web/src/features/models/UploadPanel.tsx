@@ -4,6 +4,7 @@ import { Button } from '@mrl/ui';
 import { ProblemError, toProblemError } from '@mrl/api-client';
 import { getSession, mrl } from '../../app/session';
 import { API_URL, MOCK_TOKEN, mocksEnabled } from '../../lib/api';
+import { submitOnce } from './submission';
 import { Failure } from './registry-ui';
 
 async function sendPart(id: string, n: number, bytes: Blob) {
@@ -49,10 +50,14 @@ export async function uploadFile(
       if (!(error instanceof ProblemError && error.status === 404)) throw error;
     }
   }
-  if (!upload || ['ABORTED', 'EXPIRED'].includes(upload.state))
-    upload = await mrl().POST('/api/v1/uploads', {
-      body: { project_id: project, filename: file.name, size: file.size, sha256: hash },
+  if (!upload || ['ABORTED', 'EXPIRED'].includes(upload.state)) {
+    const body = { project_id: project, filename: file.name, size: file.size, sha256: hash };
+    upload = await submitOnce('upload', body, async (headers) => {
+      const opened = await mrl().POST('/api/v1/uploads', { body, headers });
+      localStorage.setItem(key, JSON.stringify({ id: opened.id, parts: opened.parts_received }));
+      return opened;
     });
+  }
   if (upload.project_id !== project || upload.sha256 !== hash || upload.filename !== file.name)
     throw new Error('The saved upload belongs to another file or project.');
   if (upload.state === 'COMPLETED') return upload.id;
