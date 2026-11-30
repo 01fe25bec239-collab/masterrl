@@ -161,15 +161,7 @@ impl TransferClient {
         }
         let http = builder.build().map_err(|e| AgentError::Config {
             path: PathBuf::from("<transfer settings>"),
-            reason: {
-                let mut source = std::error::Error::source(&e);
-                let mut detail = e.to_string();
-                while let Some(cause) = source {
-                    detail.push_str(&format!(": {cause}"));
-                    source = cause.source();
-                }
-                format!("the HTTP client could not start. On Linux, check that ca-certificates is installed and up to date. ({detail})")
-            },
+            reason: format!("the HTTP client could not start ({e})"),
         })?;
         Ok(Self {
             http,
