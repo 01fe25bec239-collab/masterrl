@@ -1,3 +1,4 @@
+import { WorkReport, useWorkReport } from './WorkReport';
 import { useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { PageHeader, Button } from '@mrl/ui';
@@ -44,6 +45,7 @@ function Version({ dsv }: { dsv: string }) {
         body: { tokenizer_artifact_id: artifact },
       }),
   });
+  const report = useWorkReport(dsv, tokenize.data?.job_id);
   return (
     <>
       <PageHeader
@@ -107,9 +109,7 @@ function Version({ dsv }: { dsv: string }) {
                   Preview tokens
                 </Button>
                 <Failure error={tokenize.error} />
-                {tokenize.data && (
-                  <pre className="overflow-auto">{JSON.stringify(tokenize.data, null, 2)}</pre>
-                )}
+                {tokenize.data && <WorkReport query={report} />}
               </form>
             )}
           </section>

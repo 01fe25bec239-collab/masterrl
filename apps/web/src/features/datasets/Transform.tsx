@@ -1,3 +1,4 @@
+import { WorkReport, useWorkReport } from './WorkReport';
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Button } from '@mrl/ui';
@@ -44,6 +45,7 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
     },
   });
   const ready = preview.data?.key === JSON.stringify(spec);
+  const report = useWorkReport(id, ready ? preview.data?.result.job_id : undefined);
   return (
     <div className="grid gap-3">
       <label>
@@ -101,10 +103,10 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
       <Failure error={preview.error ?? commit.error} />
       {ready && (
         <>
-          <pre className="overflow-auto">{JSON.stringify(preview.data?.result, null, 2)}</pre>
+          <WorkReport query={report} />
           <Button
             variant="primary"
-            disabled={commit.isPending}
+            disabled={commit.isPending || !report.data?.report || !!report.data.failure}
             onClick={() => {
               commit.mutate();
             }}
