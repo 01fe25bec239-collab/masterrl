@@ -4759,6 +4759,20 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "NODE_LOST/LEASE_EXPIRED",
+      "title": "The app lost contact with the machine running this run.",
+      "why": "The machine stopped answering until the run's time to check in ran out. The network may have dropped, or the machine went to sleep or shut down.",
+      "what_to_do": {
+        "steps": [
+          "Check that the machine is on, awake and connected to the network.",
+          "The run tries again on its own when it has retries left. Otherwise, resume it from the last checkpoint."
+        ],
+        "windows": [
+          "Turn off sleep while long runs train (Settings > System > Power)."
+        ]
+      }
+    },
+    {
       "code": "NODE_LOST/NODE_REBOOTED",
       "title": "A machine in this run restarted.",
       "why": "The machine rebooted, maybe after an update or a power cut.",
