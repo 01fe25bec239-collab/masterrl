@@ -939,17 +939,20 @@ async fn every_route_answers_by_role_in_team_mode() {
         ))
         .await;
     // A second machine for the Link Doctor, and a finished check between the two.
-    let (p33_node, p33_check) = (NodeId::new(), uuid::Uuid::now_v7());
+    // A removed machine, whose live readings end after one sample.
+    let (p33_node, p33_check, p33_gone) = (NodeId::new(), uuid::Uuid::now_v7(), NodeId::new());
     core.db
         .seed(&format!(
             "INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
-             VALUES ('{b}', '{p}', 'rbac-host-b', 'STATIC', 'ONLINE');
+             VALUES ('{b}', '{p}', 'rbac-host-b', 'STATIC', 'ONLINE'),
+                    ('{gone}', '{p}', 'rbac-host-gone', 'STATIC', 'DECOMMISSIONED');
              INSERT INTO link_checks (id, project_id, node_a, node_b, address, port, state,
                 created_by, finished_at)
              VALUES ('{p33_check}', '{prj}', '{a}', '{b}', 'rbac-host', 29500, 'REFUSED',
                 'seed', now());",
             a = node.as_uuid(),
             b = p33_node.as_uuid(),
+            gone = p33_gone.as_uuid(),
             prj = prj.as_uuid(),
             p = PoolId::from_str(&pool).unwrap().as_uuid()
         ))
@@ -1724,6 +1727,12 @@ async fn every_route_answers_by_role_in_team_mode() {
         row(
             Method::GET,
             format!("/api/v1/machines/link-checks/{p33_check}"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{p33_gone}/live"),
             Action::ComputeRead,
             None,
         ),

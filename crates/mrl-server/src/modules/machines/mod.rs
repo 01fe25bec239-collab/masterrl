@@ -14,6 +14,7 @@
 //! Register with `Box::new(crate::modules::machines::MachinesModule::new(db.clone(), config)),`.
 
 pub mod api;
+pub mod live;
 pub mod wizard;
 
 use crate::app::{AppState, ServerModule, Task};
@@ -344,6 +345,7 @@ pub async fn audit(
         crate::modules::doctor::link_api::get_link_check,
         crate::modules::doctor::link_api::list_link_checks,
         crate::modules::doctor::wsl::wsl_networking,
+        live::live,
     ),
     components(schemas(
         wizard::MachinesTransportAnswers,
@@ -380,6 +382,8 @@ pub async fn audit(
         crate::modules::doctor::wsl::WslNetworkingRequest,
         crate::modules::doctor::wsl::WslNetworkingStep,
         crate::modules::doctor::wsl::WslNetworkingResult,
+        live::MachineLiveSample,
+        live::MachineLiveGpu,
     )),
     tags((name = "machines", description = "Adding machines, installing the agent, and the Environment and Link Doctors."))
 )]
@@ -415,6 +419,7 @@ impl ServerModule for MachinesModule {
                 get(crate::modules::doctor::link_api::get_link_check),
             )
             .route("/machines/{node}/attempts", get(api::machine_attempts))
+            .route("/machines/{node}/live", get(live::live))
             .route("/machines/{node}/update-agent", post(api::update_agent))
             .route(
                 "/machines/{node}/doctor",

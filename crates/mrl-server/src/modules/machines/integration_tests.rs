@@ -1416,3 +1416,123 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
     assert_eq!(list["items"].as_array().unwrap().len(), 3);
     assert_eq!(list["items"][0]["id"], id.to_string());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn live_readings_stream_as_they_arrive_and_end_when_the_machine_is_removed() {
+    let core = Core::start(Mode::Solo, OrgId::new(), |_, _| {}).await;
+    let (node, gpu) = (NodeId::new(), Uuid::now_v7());
+    core.db
+        .seed(&format!(
+            "INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status, inventory,
+                telemetry, telemetry_at)
+               VALUES ('{n}', '{pool}', 'laptop-a', 'STATIC', 'ONLINE',
+                '{{\"ram_bytes\": 17179869184}}',
+                '{{\"ram_used_bytes\": 4294967296, \"memory_pressure\": \"\"}}', now());
+             INSERT INTO gpu_devices (id, node_id, vendor, device_uuid, index_on_node, model, arch,
+                vram_total_bytes)
+               VALUES ('{gpu}', '{n}', 'nvidia', 'GPU-1', 0, 'RTX 4060', 'sm_89', 8589934592);
+             INSERT INTO node_telemetry_latest (gpu_device_id, util_pct, mem_used_bytes, temp_c,
+                thermal_throttling, observed_at)
+               VALUES ('{gpu}', 87, 6442450944, 71, false, now());",
+            n = node.as_uuid(),
+            pool = core.pool_uuid(),
+        ))
+        .await;
+    let (send, mut events) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let addr = core.server.api();
+    let (header, secret) = (core.auth.0, core.auth.1.clone());
+    let reader = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tcp.write_all(
+            format!(
+                "GET /api/v1/machines/{node}/live HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n{header}: {secret}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut buf = vec![0u8; 16 << 10];
+        loop {
+            let n = tcp.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            send.send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                .unwrap();
+        }
+    });
+    let mut seen = String::new();
+    let sample = |seen: &str, nth: usize| -> Option<Value> {
+        seen.split("event: sample\n")
+            .nth(nth)
+            .and_then(|rest| rest.lines().next())
+            .and_then(|l| l.strip_prefix("data: "))
+            .and_then(|d| serde_json::from_str(d).ok())
+    };
+    let first = loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        seen.push_str(&chunk);
+        if let Some(s) = sample(&seen, 1) {
+            break s;
+        }
+    };
+    assert!(seen.starts_with("HTTP/1.1 200"), "{seen}");
+    assert!(seen.contains("text/event-stream"));
+    assert_eq!(first["status"], "ONLINE");
+    assert_eq!(first["ram_total_bytes"], 17179869184u64);
+    assert_eq!(first["ram_used_bytes"], 4294967296u64);
+    assert_eq!(first["unified_memory"], false);
+    assert!(first["memory_pressure"].is_null());
+    let g = &first["gpus"][0];
+    assert_eq!(
+        (
+            g["model"].as_str(),
+            g["utilization_percent"].as_i64(),
+            g["temperature_c"].as_i64()
+        ),
+        (Some("RTX 4060"), Some(87), Some(71))
+    );
+    assert_eq!(g["memory_total_bytes"], 8589934592u64);
+
+    // New readings make a new sample; removing the machine ends the stream.
+    core.db
+        .seed(&format!(
+            "UPDATE node_telemetry_latest SET util_pct = 12, observed_at = now() + interval '1 second'
+              WHERE gpu_device_id = '{gpu}';"
+        ))
+        .await;
+    let second = loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        seen.push_str(&chunk);
+        if let Some(s) = sample(&seen, 2) {
+            break s;
+        }
+    };
+    assert_eq!(second["gpus"][0]["utilization_percent"], 12);
+    core.db
+        .seed(&format!(
+            "UPDATE compute_nodes SET status = 'DECOMMISSIONED' WHERE id = '{}';",
+            node.as_uuid()
+        ))
+        .await;
+    tokio::time::timeout(Duration::from_secs(15), reader)
+        .await
+        .expect("the stream ends after the machine is removed")
+        .unwrap();
+    let other = core
+        .call(
+            Method::GET,
+            &format!("/api/v1/machines/{}/live", NodeId::new()),
+            None,
+        )
+        .await;
+    assert_eq!(other.status, 404);
+}

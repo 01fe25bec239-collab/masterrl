@@ -1022,6 +1022,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "machines_live": Operation(
+        "GET",
+        "/api/v1/machines/{node}/live",
+        ("node",),
+        (),
+        (),
+        False,
+    ),
     "machines_run_doctor": Operation(
         "POST",
         "/api/v1/machines/{node}/doctor/run",

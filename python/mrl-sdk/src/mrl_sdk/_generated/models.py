@@ -2091,6 +2091,59 @@ class MachineList(TypedDict):
     """Machines in pools the caller can see, removed ones left out."""
 
 
+class MachineLiveGpu(TypedDict):
+    """One GPU's readings."""
+
+    index: int
+    """Index on the machine."""
+
+    memory_total_bytes: int
+    """Memory in all."""
+
+    memory_used_bytes: NotRequired[int | None]
+    """Memory in use."""
+
+    model: str
+    """Model."""
+
+    temperature_c: NotRequired[int | None]
+    """Temperature (°C)."""
+
+    thermal_throttling: NotRequired[bool | None]
+    """Slowed down to cool off."""
+
+    utilization_percent: NotRequired[int | None]
+    """Busy (%)."""
+
+
+class MachineLiveSample(TypedDict):
+    """A `sample` event."""
+
+    at: NotRequired[str | None]
+    """When the readings were taken."""
+
+    gpus: list[MachineLiveGpu]
+    """Its GPUs."""
+
+    memory_pressure: NotRequired[str | None]
+    """The system's memory pressure, when it reports one."""
+
+    ram_total_bytes: NotRequired[int | None]
+    """Memory in all."""
+
+    ram_used_bytes: NotRequired[int | None]
+    """Memory in use (on Apple silicon, the unified memory the GPU shares)."""
+
+    running_attempts: int
+    """Attempts running there."""
+
+    status: str
+    """`ONLINE`, `DEGRADED`, `OFFLINE`, …."""
+
+    unified_memory: bool
+    """True on Apple silicon: the GPU uses this same memory."""
+
+
 class MachineSummary(TypedDict):
     """One machine in the list."""
 
@@ -4574,6 +4627,8 @@ __all__ = [
     "MachineInstallStep",
     "MachineInstallView",
     "MachineList",
+    "MachineLiveGpu",
+    "MachineLiveSample",
     "MachineSummary",
     "MachinesConnectionTest",
     "MachinesSshCheck",

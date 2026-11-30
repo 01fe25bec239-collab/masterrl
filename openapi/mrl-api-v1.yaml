@@ -1866,6 +1866,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/live:
+    get:
+      tags:
+      - machines
+      summary: A machine's GPU and memory readings, live (server-sent events).
+      operationId: machines_live
+      parameters:
+      - name: node
+        in: path
+        description: '`node_…`'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: '`sample` events (MachineLiveSample) as new readings arrive'
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/MachineLiveSample'
+        '404':
+          description: No such machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/machines/{node}/update-agent:
     post:
       tags:
@@ -7830,6 +7856,95 @@ components:
           items:
             $ref: '#/components/schemas/MachineSummary'
           description: Machines in pools the caller can see, removed ones left out.
+    MachineLiveGpu:
+      type: object
+      description: One GPU's readings.
+      required:
+      - index
+      - model
+      - memory_total_bytes
+      properties:
+        index:
+          type: integer
+          format: int32
+          description: Index on the machine.
+        memory_total_bytes:
+          type: integer
+          format: int64
+          description: Memory in all.
+        memory_used_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Memory in use.
+        model:
+          type: string
+          description: Model.
+        temperature_c:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Temperature (°C).
+        thermal_throttling:
+          type:
+          - boolean
+          - 'null'
+          description: Slowed down to cool off.
+        utilization_percent:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Busy (%).
+    MachineLiveSample:
+      type: object
+      description: A `sample` event.
+      required:
+      - status
+      - running_attempts
+      - unified_memory
+      - gpus
+      properties:
+        at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the readings were taken.
+        gpus:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineLiveGpu'
+          description: Its GPUs.
+        memory_pressure:
+          type:
+          - string
+          - 'null'
+          description: The system's memory pressure, when it reports one.
+        ram_total_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Memory in all.
+        ram_used_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Memory in use (on Apple silicon, the unified memory the GPU shares).
+        running_attempts:
+          type: integer
+          format: int32
+          description: Attempts running there.
+        status:
+          type: string
+          description: '`ONLINE`, `DEGRADED`, `OFFLINE`, ….'
+        unified_memory:
+          type: boolean
+          description: 'True on Apple silicon: the GPU uses this same memory.'
     MachineSummary:
       type: object
       description: One machine in the list.

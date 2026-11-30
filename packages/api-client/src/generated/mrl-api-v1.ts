@@ -857,6 +857,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/machines/{node}/live': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** A machine's GPU and memory readings, live (server-sent events). */
+    get: operations['machines_live'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/machines/{node}/update-agent': {
     parameters: {
       query?: never;
@@ -4090,6 +4107,69 @@ export interface components {
     MachineList: {
       /** @description Machines in pools the caller can see, removed ones left out. */
       items: components['schemas']['MachineSummary'][];
+    };
+    /** @description One GPU's readings. */
+    MachineLiveGpu: {
+      /**
+       * Format: int32
+       * @description Index on the machine.
+       */
+      index: number;
+      /**
+       * Format: int64
+       * @description Memory in all.
+       */
+      memory_total_bytes: number;
+      /**
+       * Format: int64
+       * @description Memory in use.
+       */
+      memory_used_bytes?: number | null;
+      /** @description Model. */
+      model: string;
+      /**
+       * Format: int32
+       * @description Temperature (°C).
+       */
+      temperature_c?: number | null;
+      /** @description Slowed down to cool off. */
+      thermal_throttling?: boolean | null;
+      /**
+       * Format: int32
+       * @description Busy (%).
+       */
+      utilization_percent?: number | null;
+    };
+    /** @description A `sample` event. */
+    MachineLiveSample: {
+      /**
+       * Format: date-time
+       * @description When the readings were taken.
+       */
+      at?: string | null;
+      /** @description Its GPUs. */
+      gpus: components['schemas']['MachineLiveGpu'][];
+      /** @description The system's memory pressure, when it reports one. */
+      memory_pressure?: string | null;
+      /**
+       * Format: int64
+       * @description Memory in all.
+       */
+      ram_total_bytes?: number | null;
+      /**
+       * Format: int64
+       * @description Memory in use (on Apple silicon, the unified memory the GPU shares).
+       */
+      ram_used_bytes?: number | null;
+      /**
+       * Format: int32
+       * @description Attempts running there.
+       */
+      running_attempts: number;
+      /** @description `ONLINE`, `DEGRADED`, `OFFLINE`, …. */
+      status: string;
+      /** @description True on Apple silicon: the GPU uses this same memory. */
+      unified_memory: boolean;
     };
     /** @description `POST /machines/connection-test`. */
     MachinesConnectionTest: {
@@ -8704,6 +8784,38 @@ export interface operations {
       };
       /** @description The doctor couldn't run there (MRL-ENV-332) */
       503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_live: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description `sample` events (MachineLiveSample) as new readings arrive */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'text/event-stream': components['schemas']['MachineLiveSample'];
+        };
+      };
+      /** @description No such machine */
+      404: {
         headers: {
           [name: string]: unknown;
         };
