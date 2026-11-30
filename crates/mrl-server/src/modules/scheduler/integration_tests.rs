@@ -1717,6 +1717,81 @@ async fn a_pause_is_delivered_only_when_the_engine_can_pause() {
     }
 }
 
+/// P35 (A1): two roles share one GPU only when the request opts in (held once, each role
+/// gets its own device list); roles pinned to different machines wait for the Link Doctor.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn roles_share_a_gpu_only_when_asked_and_cross_machine_roles_need_the_link_doctor() {
+    let w = World::start(false).await;
+    let m = w.agent(1).await;
+    let other = w.agent(1).await;
+    let role = |name: &str, shared: bool, node: Option<Uuid>| {
+        let mut r = json!({"role": name, "replicas": 1, "gpu_count": 1,
+            "gpu": {"shared": shared}, "cpu_millis": 100, "mem_bytes": 1 << 20});
+        if let Some(n) = node {
+            r["node_ids"] = json!([mrl_domain::ids::NodeId::from_uuid(n).to_string()]);
+        }
+        r
+    };
+    let pinned = |shared| json!({"roles": [role("trainer", shared, Some(m.node)), role("rollout", shared, Some(m.node))]});
+    let job = w.queue_with(pinned(true), Some(w.run().await)).await;
+    w.running(job).await;
+    let devices: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM reservation_devices d JOIN resource_reservations r ON r.id = d.reservation_id
+         WHERE r.job_id = $1 AND d.active",
+    )
+    .bind(job)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(devices, 1, "the shared GPU is held once");
+    let l = m.script.launches();
+    let l = l.last().unwrap();
+    let mut masks: Vec<(String, Vec<u32>)> = l
+        .roles
+        .iter()
+        .map(|r| (r.role_id.clone(), r.gpu_indices.clone()))
+        .collect();
+    masks.sort();
+    assert_eq!(
+        masks,
+        [
+            ("rollout".to_owned(), vec![0]),
+            ("trainer".to_owned(), vec![0])
+        ]
+    );
+    assert_eq!(l.allocation.as_ref().unwrap().gpu_indices, vec![0]);
+    w.invariants().await;
+
+    // Unshared, both on the 1-GPU machine: never fits.
+    let apart = w.queue_with(pinned(false), Some(w.run().await)).await;
+    w.until("a reason", || async {
+        w.job(apart).await.state_reason.is_some()
+    })
+    .await;
+    assert_eq!(
+        w.job(apart).await.state_reason.unwrap()["code"],
+        "MRL-CAP-210"
+    );
+
+    let across = w
+        .queue_with(
+            json!({"roles": [role("trainer", false, Some(m.node)), role("rollout", false, Some(other.node))]}),
+            Some(w.run().await),
+        )
+        .await;
+    w.until("a reason", || async {
+        w.job(across).await.state_reason.is_some()
+    })
+    .await;
+    let r = w.job(across).await.state_reason.unwrap();
+    assert!(
+        r["message"].as_str().unwrap().contains("Link Doctor"),
+        "{r}"
+    );
+    assert!(other.script.launches().is_empty());
+}
+
 /// A job no machine can run stays QUEUED with a plain reason; GET /queue shows its position.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]

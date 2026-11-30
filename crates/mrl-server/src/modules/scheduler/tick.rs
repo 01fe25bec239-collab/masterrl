@@ -765,7 +765,12 @@ async fn place_one(
             .get(&pool.id)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        match strategy.place(&demand, nodes, &hints) {
+        let fit = match topology(&job.resource_request, &demand) {
+            Topology::Packed => strategy.place(&demand, nodes, &hints),
+            Topology::SharedGpu => shared_fit(&demand, nodes, &hints),
+            Topology::AcrossNodes => across_fit(&demand, nodes, &hints),
+        };
+        match fit {
             Fit::Placed(p) => match hold_and_launch(core, job, pool, &p).await? {
                 Some((j, a)) => {
                     if let Some(nodes) = capacity.get_mut(&pool.id) {
@@ -800,6 +805,67 @@ async fn place_one(
     ));
     set_reason(core, job, &code, &msg).await?;
     Ok(false)
+}
+
+/// How a job's roles are laid out (P35). Roles share GPUs only when the request opts in
+/// (`gpu.shared` on a role). They go to different machines only when every role is pinned to
+/// one machine and the pins differ (an explicit topology).
+#[derive(Debug, PartialEq)]
+enum Topology {
+    Packed,
+    SharedGpu,
+    AcrossNodes,
+}
+
+fn topology(request: &serde_json::Value, demand: &Demand) -> Topology {
+    let pins: Option<std::collections::HashSet<Uuid>> = demand
+        .roles
+        .iter()
+        .map(|r| match r.node_ids.as_slice() {
+            [n] => Some(*n),
+            _ => None,
+        })
+        .collect();
+    if pins.is_some_and(|p| p.len() > 1) {
+        return Topology::AcrossNodes;
+    }
+    let shared = request["roles"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|r| r["gpu"]["shared"] == true));
+    if shared {
+        Topology::SharedGpu
+    } else {
+        Topology::Packed
+    }
+}
+
+/// The first machine the roles fit on while sharing GPUs. Machines to avoid go last.
+fn shared_fit(demand: &Demand, nodes: &[NodeCapacity], hints: &PlacementHints) -> Fit {
+    let mut order: Vec<&NodeCapacity> = nodes.iter().collect();
+    order.sort_by_key(|n| hints.avoid_nodes.contains(&n.node_id));
+    let mut best =
+        Fit::Never("No machine in the pool can hold these roles, even sharing GPUs.".into());
+    for node in order {
+        match super::roles::shared_on_node(demand, node) {
+            Fit::Placed(p) => return Fit::Placed(p),
+            Fit::Busy(m) => best = Fit::Busy(m),
+            Fit::Never(m) if matches!(best, Fit::Never(_)) => best = Fit::Never(m),
+            Fit::Never(_) => {}
+        }
+    }
+    best
+}
+
+/// Roles pinned to different machines. Needs a passing Link Doctor result between them.
+fn across_fit(demand: &Demand, nodes: &[NodeCapacity], hints: &PlacementHints) -> Fit {
+    // ponytail: the core stores no trusted Link Doctor result yet (P33), so every cross-machine
+    // plan is refused. When P33 lands, read its latest passing result for the pinned machines
+    // here, then hold every machine and launch each its roles (handoffs/A1.md item 1c).
+    let link_doctor_passed = false;
+    match super::roles::across_nodes(demand, nodes, hints, link_doctor_passed) {
+        Ok(_) => Fit::Never("Roles on different machines can't be launched yet.".into()),
+        Err(refused) => refused,
+    }
 }
 
 /// One transaction: QUEUED → ALLOCATING (pool set), the hold, ALLOCATING → PREPARING with a
