@@ -168,6 +168,9 @@ class Attempt(TypedDict):
     failure_class: NotRequired[str | None]
     """Failure class of an error exit."""
 
+    failure_sub_code: NotRequired[str | None]
+    """The worker's own failure sub-code as it reported it (like `OOM_GPU`), if any."""
+
     id: str
     """`att_…`."""
 

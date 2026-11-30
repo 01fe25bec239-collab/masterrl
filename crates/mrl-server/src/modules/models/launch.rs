@@ -90,7 +90,8 @@ impl LaunchContributor for ModelInputs {
             None
         };
         if let Some(base) = &base {
-            if plan.launch.engine_name != "trl" {
+            // TRL trains on the adapter; lm-eval evaluates it.
+            if !matches!(plan.launch.engine_name.as_str(), "trl" | "lmeval") {
                 return Err(gone(
                     "This engine cannot continue training a staged adapter.",
                 ));
