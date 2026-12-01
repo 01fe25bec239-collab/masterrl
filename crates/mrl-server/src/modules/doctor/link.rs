@@ -804,8 +804,8 @@ pub async fn has_live_jobs(tx: &mut Tx, id: Uuid) -> Result<bool, sqlx::Error> {
     .await
 }
 
-/// Cancels work left in the queue or running after the check's deadline.
-pub async fn cancel_expired(db: &Db) -> Result<(), crate::modules::jobs::JobsError> {
+/// Cancels expired work and settles checks whose jobs stopped without a report.
+pub async fn settle_checks(db: &Db) -> Result<(), crate::modules::jobs::JobsError> {
     use crate::modules::jobs::JobTransitions;
     const ACTIVE: &[&str] = &[
         "QUEUED",
@@ -833,6 +833,20 @@ pub async fn cancel_expired(db: &Db) -> Result<(), crate::modules::jobs::JobsErr
                 JobTransitions::request_cancel(&mut tx, &row, &actor).await?;
             }
         }
+        tx.commit().await.map_err(crate::db::DbError::from)?;
+    }
+    let stopped: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT c.id FROM link_checks c
+          WHERE c.state = 'RUNNING' AND EXISTS (
+              SELECT 1 FROM jobs j WHERE j.state IN ('COMPLETED', 'FAILED', 'CANCELLED', 'REJECTED')
+                AND ((j.id = c.job_a AND c.side_a IS NULL) OR (j.id = c.job_b AND c.side_b IS NULL))
+          ) ORDER BY c.created_at LIMIT 50",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    for check in stopped {
+        let mut tx = db.begin().await?;
+        reconcile(&mut tx, check).await?;
         tx.commit().await.map_err(crate::db::DbError::from)?;
     }
     Ok(())
