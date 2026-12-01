@@ -13,4 +13,5 @@ engineStrict: true
 
 # monaco-editor 0.57.0 pins dompurify 3.4.15 (GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr); 3.4.17 fixes both.
 overrides:
+  cross-spawn: 7.1.0 # GHSA-ghv9-86vm-4v8m
   dompurify: 3.4.17

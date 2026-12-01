@@ -264,6 +264,8 @@ class PreviewSample:
     trained_tokens: int | None
     over_context: bool
     segments: tuple[Segment, ...]
+    # Half-open Unicode code point offsets, in token order. Added special tokens have no span.
+    token_offsets: tuple[tuple[int, int] | None, ...]
 
 
 @dataclass(frozen=True)
@@ -401,6 +403,7 @@ def preview_tokens(
                         sum(mask) if mask is not None else None,
                         context is not None and len(enc.ids) > context,
                         _segments(seq.text, offsets, mask or [False] * len(offsets)),
+                        tuple((start, end) if end > start else None for start, end in offsets),
                     )
                 )
     over = sum(1 for n in lengths if context is not None and n > context)

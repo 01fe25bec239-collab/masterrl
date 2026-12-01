@@ -807,7 +807,10 @@ class DatasetTokenizeRequest(TypedDict):
     max_records: NotRequired[int | None]
     """Maximum records to inspect, capped at 2000."""
 
-    tokenizer_artifact_id: str
+    model_version_id: NotRequired[str | None]
+    """Alternatively, use the tokenizer of a READY model version in this project."""
+
+    tokenizer_artifact_id: NotRequired[str | None]
     """Committed tokenizer artifact in this project."""
 
 
@@ -1499,6 +1502,19 @@ class Health(TypedDict):
     """`ok`."""
 
 
+class HubRevision(TypedDict):
+    """Links to the source files at the resolved commit, when present."""
+
+    card_url: NotRequired[str | None]
+    """Pinned model card link."""
+
+    commit: str
+    """Full immutable Git commit SHA. Pass this as the import revision."""
+
+    license_url: NotRequired[str | None]
+    """Pinned license file link, in the same priority order as import."""
+
+
 class ImportModel(TypedDict):
     """`POST /projects/{prj}/models:import` body."""
 
@@ -1872,6 +1888,16 @@ class ModelLicense(TypedDict):
     """SPDX id, like `apache-2.0`."""
 
 
+class ModelSourceDocs(TypedDict):
+    """Pinned source documentation kept with a model version."""
+
+    card: NotRequired[str | None]
+    """Stored README text, if present and readable."""
+
+    license: NotRequired[str | None]
+    """Exact stored license text whose hash the approval names, if present and readable."""
+
+
 class ModelVersionAction(TypedDict):
     """Body of the `/model-versions/{mv}:…` actions."""
 
@@ -1960,6 +1986,8 @@ class ModelVersionInfo(TypedDict):
     revision: NotRequired[str | None]
     """The revision approvals name."""
 
+    scope: NotRequired[dict[str, Any]]
+
     seq: int
     """1, 2, … within the model."""
 
@@ -1987,6 +2015,22 @@ class ModelVersionInfoPage(TypedDict):
 
     next_cursor: NotRequired[str | None]
     """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class ModelVersionScope(TypedDict):
+    """Scope and capability for the actual owning model, independent of shell selection."""
+
+    can_approve_remote_code: bool
+    """The caller has both permissions required by the remote-code approval action."""
+
+    org_id: NotRequired[str | None]
+    """Owning organization, when it has an explicit id."""
+
+    project_id: str
+    """Owning project."""
+
+    workspace_id: NotRequired[str | None]
+    """Owning workspace, when the project is registered."""
 
 
 class NewArtifact(TypedDict):
@@ -3468,6 +3512,32 @@ class SchedulerQueueEntry(TypedDict):
     """`run_…`, for training and evaluation jobs."""
 
 
+class ScopeOrg(TypedDict):
+    id: str
+
+    name: str
+
+    workspaces: list[ScopeWorkspace]
+
+
+class ScopeProject(TypedDict):
+    id: str
+
+    name: str
+
+
+class ScopeTree(TypedDict):
+    orgs: list[ScopeOrg]
+
+
+class ScopeWorkspace(TypedDict):
+    id: str
+
+    name: str
+
+    projects: list[ScopeProject]
+
+
 class SecretMeta(TypedDict):
     """A secret reference. Never has the value."""
 
@@ -3914,6 +3984,7 @@ __all__ = [
     "GpuView",
     "Graph",
     "Health",
+    "HubRevision",
     "ImportModel",
     "ImportSource",
     "IssueSeverity",
@@ -3938,9 +4009,11 @@ __all__ = [
     "ModelInfo",
     "ModelInfoPage",
     "ModelLicense",
+    "ModelSourceDocs",
     "ModelVersionAction",
     "ModelVersionInfo",
     "ModelVersionInfoPage",
+    "ModelVersionScope",
     "NewArtifact",
     "NewExperiment",
     "NewItem",
@@ -4017,6 +4090,10 @@ __all__ = [
     "SampleView",
     "SchedulerQueue",
     "SchedulerQueueEntry",
+    "ScopeOrg",
+    "ScopeProject",
+    "ScopeTree",
+    "ScopeWorkspace",
     "SecretMeta",
     "SessionStarted",
     "SetupDone",
