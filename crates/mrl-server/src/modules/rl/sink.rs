@@ -225,7 +225,7 @@ impl RolloutSink {
 
         let mut tx = self.0.begin().await?;
         let owner = sqlx::query(
-            "SELECT r.id, r.org_id, r.project_id FROM job_attempts a
+            "SELECT r.id, r.org_id, r.project_id, j.current_attempt_id FROM job_attempts a
           JOIN jobs j ON j.id=a.job_id JOIN runs r ON r.id=j.run_id
           WHERE a.id=$1 AND j.id=$2 AND a.epoch=$3
           AND ($5 OR j.epoch=$3 AND EXISTS(SELECT 1 FROM attempt_placements p
@@ -275,6 +275,10 @@ impl RolloutSink {
                 (result.rows_affected() != 0, "worker.rollout_batch")
             }
         };
+        let current: Option<Uuid> = row.try_get("current_attempt_id")?;
+        if let Some(current) = current.filter(|current| *current != attempt.as_uuid()) {
+            super::policy::orphan(&mut tx, run, current).await?;
+        }
         if written {
             PgAuditSink::new(self.0.clone())
                 .record_in(
@@ -346,11 +350,33 @@ impl LaneSink for RolloutSink {
         .bind(node)
         .fetch_optional(&mut **tx)
         .await?;
-        Ok(if live.is_some() {
-            Admission::Fenced
-        } else {
-            Admission::Refused
-        })
+        if live.is_none() {
+            return Ok(Admission::Refused);
+        }
+        let body = relay.message.as_ref().and_then(|m| m.body.as_ref());
+        if body.and_then(record).is_none() {
+            return Ok(Admission::Refused);
+        }
+        let bounds = match body {
+            Some(WorkerBody::PolicyVersion(v)) => Some((v.policy_version, v.policy_version, false)),
+            Some(WorkerBody::RolloutBatch(b)) => {
+                Some((b.policy_version_min, b.policy_version_max, true))
+            }
+            _ => None,
+        };
+        let Some((min, max, batch)) = bounds else {
+            return Ok(Admission::Refused);
+        };
+        let (Ok(min), Ok(max)) = (i64::try_from(min), i64::try_from(max)) else {
+            return Ok(Admission::Refused);
+        };
+        Ok(
+            if super::policy::admitted(tx, attempt.as_uuid(), min, max, batch).await? {
+                Admission::Fenced
+            } else {
+                Admission::Refused
+            },
+        )
     }
 
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {

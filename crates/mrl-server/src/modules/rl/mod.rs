@@ -4,6 +4,8 @@
 //! Its single Parquet file uses `rollouts/{policy_version}/{batch_no}.parquet`.
 //! The sink keeps the batch summary when the archive cannot be indexed.
 mod api;
+/// Run-wide policy numbering and recovery.
+pub mod policy;
 mod sink;
 
 use crate::app::{AppState, ServerModule};

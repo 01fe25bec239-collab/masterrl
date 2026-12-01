@@ -352,6 +352,19 @@ impl LaunchContributor for RunConfigSpec {
                 json!(rwd.map(|r| RewardVersionId::from_uuid(r).to_string())),
             );
             spec.insert("seeds".into(), get("seeds")?);
+            if job.kind == "TRAIN" {
+                let policy: Option<(i64, Option<i64>)> = sqlx::query_as(
+                    "SELECT base, parent FROM rollout_attempt_policy WHERE attempt_id=$1",
+                )
+                .bind(attempt.id)
+                .fetch_optional(self.db.pool())
+                .await
+                .map_err(transient)?;
+                if let Some((base, parent)) = policy {
+                    spec.insert("policy_version_base".into(), json!(base));
+                    spec.insert("parent_policy_version".into(), json!(parent));
+                }
+            }
         } else {
             // A job without a run may carry its spec in `subject_ref.launch_spec` (P28's
             // dry-run probe: model and dataset ids), so every later contributor sees it,

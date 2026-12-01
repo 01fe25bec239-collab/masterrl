@@ -1011,6 +1011,11 @@ async fn hold_and_launch(
         None => None,
     };
     let (job, attempt) = JobTransitions::launch(&mut tx, &placed, resume).await?;
+    if job.kind == "TRAIN" {
+        if let Some(run) = job.run_id {
+            crate::modules::rl::policy::assign(&mut tx, run, &attempt).await?;
+        }
+    }
     for r in &held {
         reservations::activate(&mut tx, r, attempt.id, attempt.epoch).await?;
     }

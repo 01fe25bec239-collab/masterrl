@@ -117,11 +117,88 @@ async fn p35_durable_rollout_admission_survives_retry() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    sqlx::query("UPDATE jobs SET epoch=2 WHERE id=$1")
+    let version = |seq, s: &crate::p22_telemetry::Seeded, policy_version| {
+        let mut msg = relay(
+            s,
+            seq,
+            Body::PolicyVersion(PolicyVersionEvent {
+                policy_version,
+                state: 4,
+                ..Default::default()
+            }),
+        );
+        msg.seq = seq;
+        msg
+    };
+    for (seq, number) in [(3, 7), (4, 8)] {
+        let mut tx = w.db.db().begin().await.unwrap();
+        let msg = version(seq, &s, number);
+        let accepted = control.admit(&mut tx, s.node, &msg).await.unwrap();
+        assert_eq!(accepted, Admission::Fenced);
+        store::inbox(&mut tx, s.node, 1, Lane::Control, &msg, accepted)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let checkpoint = Uuid::now_v7();
+    sqlx::query("INSERT INTO checkpoints
+        (id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,policy_version,kind,layout,state)
+        VALUES ($1,$2,'local',$3,$4,$5,1,10,7,'full_resume','hf-trainer-v1','COMMITTED')")
+        .bind(checkpoint).bind(s.org).bind(s.run).bind(s.job).bind(s.attempt)
+        .execute(w.db.pool()).await.unwrap();
+    let next = crate::p22_telemetry::next_attempt(&w.db, &s).await;
+    let mut tx = w.db.db().begin().await.unwrap();
+    sqlx::query("UPDATE jobs SET epoch=2, current_attempt_id=$2 WHERE id=$1")
         .bind(s.job)
-        .execute(w.db.pool())
+        .bind(next.attempt)
+        .execute(&mut *tx)
         .await
         .unwrap();
+    sqlx::query("UPDATE job_attempts SET resume_from_checkpoint_id=$2 WHERE id=$1")
+        .bind(next.attempt)
+        .bind(checkpoint)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let attempt =
+        mrl_server::modules::jobs::JobTransitions::lock_attempt(&mut tx, s.org, next.attempt)
+            .await
+            .unwrap()
+            .unwrap();
+    mrl_server::modules::rl::policy::assign(&mut tx, s.run, &attempt)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE resource_reservations SET epoch=2, attempt_id=$2 WHERE attempt_id=$1")
+        .bind(s.attempt)
+        .bind(next.attempt)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let assigned: (i64, i64) =
+        sqlx::query_as("SELECT base, parent FROM rollout_attempt_policy WHERE attempt_id=$1")
+            .bind(next.attempt)
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(assigned, (9, 7));
+
+    let mut tx = w.db.db().begin().await.unwrap();
+    assert_eq!(
+        control
+            .admit(&mut tx, next.node, &version(5, &next, 8))
+            .await
+            .unwrap(),
+        Admission::Refused
+    );
+    let new = version(6, &next, 9);
+    let accepted = control.admit(&mut tx, next.node, &new).await.unwrap();
+    assert_eq!(accepted, Admission::Fenced);
+    store::inbox(&mut tx, next.node, 1, Lane::Control, &new, accepted)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
 
     let newer = make(2);
     let mut tx = w.db.db().begin().await.unwrap();
@@ -137,6 +214,12 @@ async fn p35_durable_rollout_admission_survives_retry() {
         .await
         .unwrap();
     assert_eq!(batches, [1]);
+    let versions: Vec<(i64, i16)> =
+        sqlx::query_as("SELECT version, state FROM policy_versions ORDER BY version")
+            .fetch_all(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(versions, [(7, 4), (8, 7), (9, 4)]);
 }
 
 #[tokio::test]
