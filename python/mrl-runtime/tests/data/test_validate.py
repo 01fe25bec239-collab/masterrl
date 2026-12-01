@@ -206,6 +206,9 @@ def test_stats() -> None:
     assert stats.turns.min >= 2
     lengths = stats.field_lengths["messages.content"]
     assert lengths.min <= lengths.p50 <= lengths.p95 <= lengths.max
+    assert (
+        sum(b["count"] for b in stats.field_length_histograms["messages.content"]) == lengths.count
+    )
 
 
 def test_schema_dir_is_found_or_named(tmp_path: Path) -> None:
