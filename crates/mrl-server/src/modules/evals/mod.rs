@@ -337,6 +337,10 @@ impl ServerModule for EvalsModule {
         "evals"
     }
 
+    fn handler_idempotency_paths(&self) -> &'static [&'static str] {
+        &["/projects/{prj}/evaluations"]
+    }
+
     fn routes(&self) -> Router<AppState> {
         api::routes(self.db.clone(), self.config.clone(), self.chains.clone())
     }

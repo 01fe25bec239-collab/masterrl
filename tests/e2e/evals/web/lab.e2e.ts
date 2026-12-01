@@ -59,6 +59,7 @@ function core() {
     approvals: 0,
     calls: [] as string[],
     started: null as Json | null,
+    benchmarkSpec: null as Json | null,
   };
   const evaluations = [
     evaluation('evr_after', {
@@ -187,7 +188,15 @@ function core() {
           },
         },
       ];
+    if (p === '/api/v1/uploads' && method === 'POST') {
+      expect(body).toMatchObject({ filename: 'score.py', project_id: 'prj_support' });
+      return [201, { id: 'up_script', state: 'OPEN', part_size: 2097152, parts_received: [] }];
+    }
+    if (p === '/api/v1/uploads/up_script/parts/0') return [200, { part: 0, sha256: 'aa' }];
+    if (p === '/api/v1/uploads/up_script:complete')
+      return [200, { id: 'up_script', state: 'COMPLETED' }];
     if (p === '/api/v1/benchmarks/bm_arith/versions') {
+      state.benchmarkSpec = body;
       benchmark.versions.unshift({
         ...benchmark.versions[0]!,
         id: 'bmv_arith2',
@@ -307,7 +316,10 @@ test('evaluation lab flow', async () => {
         return;
       }
       const u = new URL(req.url());
-      const body = req.postData() ? (JSON.parse(req.postData() ?? '{}') as Json) : null;
+      const body =
+        req.method() !== 'PUT' && req.postData()
+          ? (JSON.parse(req.postData() ?? '{}') as Json)
+          : null;
       const [status, json] = api.answer(req.method(), decodeURIComponent(u.pathname), body);
       await route.fulfill({
         status,
@@ -368,8 +380,20 @@ test('evaluation lab flow', async () => {
     await page.getByRole('button', { name: 'Use it' }).click();
     expect(await axe(page)).toEqual([]);
     await page.getByRole('button', { name: 'Next' }).click();
+    await page.getByRole('checkbox', { name: /Your own scoring script/ }).check();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Upload score.py' }).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: 'score.py',
+      mimeType: 'text/x-python',
+      buffer: Buffer.from('def score(prediction, reference, item): return 1.0'),
+    });
+    await expect(page.getByText('Uploaded', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Import and check' }).click();
     await expect(page.getByText('Version 2')).toBeVisible();
+    expect(api.state.benchmarkSpec).toMatchObject({ scoring: { script_upload_id: 'up_script' } });
 
     // Promotion: ask, the requester can't approve, someone else does.
     await page.goto(`${WEB}/#/promotion/${MV}`);

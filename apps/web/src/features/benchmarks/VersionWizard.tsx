@@ -99,7 +99,7 @@ export function VersionWizard({
   const [choices, setChoices] = useState('');
   const [meta, setMeta] = useState('');
   const [metrics, setMetrics] = useState<string[]>(['exact_match']);
-  const [script, setScript] = useState('');
+  const [script, setScript] = useState<{ file: File; id?: string }>();
   const [reward, setReward] = useState('');
   const [previewJob, setPreviewJob] = useState<string | undefined>();
   const ids = {
@@ -112,7 +112,6 @@ export function VersionWizard({
     reference: useId(),
     choices: useId(),
     meta: useId(),
-    script: useId(),
     reward: useId(),
   };
   const start = useStartPreview(prj);
@@ -188,8 +187,8 @@ export function VersionWizard({
       : {
           scoring: {
             metrics: scoringMetrics(),
-            ...(metrics.includes('script') && script.trim()
-              ? { script_upload_id: script.trim() }
+            ...(kind !== 'folder' && metrics.includes('script') && script?.id
+              ? { script_upload_id: script.id }
               : {}),
           },
         }),
@@ -427,14 +426,15 @@ export function VersionWizard({
         {
           id: 'scoring',
           title: 'How answers are scored',
+          keepMounted: true,
           validate: () => {
             const problem = uploadProblem();
             if (problem) return problem;
             if (!brings && metrics.length === 0) return 'Pick at least one way to score.';
             if (metrics.includes('reward') && !reward.trim().startsWith('rwdv_'))
               return 'Give the reward version, rwdv_….';
-            if (metrics.includes('script') && kind !== 'folder' && !script.trim())
-              return 'Give the upload id of your score.py.';
+            if (metrics.includes('script') && kind !== 'folder' && !script?.id)
+              return 'Upload and finish your score.py.';
             return null;
           },
           render: () => (
@@ -481,17 +481,27 @@ export function VersionWizard({
                   Judge metrics need a connected model provider, which isn&apos;t available yet.
                 </span>
               </fieldset>
-              {metrics.includes('script') && kind !== 'folder' && (
-                <Field
-                  id={ids.script}
-                  label="Upload id of score.py"
-                  value={script}
-                  onChange={setScript}
-                  placeholder="upl_…"
+              <div hidden={!metrics.includes('script') || kind === 'folder'}>
+                <FileUploader
+                  transport={projectUploadTransport(prj)}
+                  accept=".py"
+                  multiple={false}
+                  label="Upload score.py"
                   hint="It defines score(prediction, reference, item) and returns a number from 0 to 1."
-                  error={fields['/scoring/script_upload_id']}
+                  onAdded={(file) => {
+                    setScript({ file });
+                  }}
+                  onUploaded={(file, id) => {
+                    setScript((current) => (current?.file === file ? { file, id } : current));
+                  }}
+                  onRemoved={(file) => {
+                    setScript((current) => (current?.file === file ? undefined : current));
+                  }}
                 />
-              )}
+                {fields['/scoring/script_upload_id'] && (
+                  <p role="alert">{fields['/scoring/script_upload_id']}</p>
+                )}
+              </div>
               {metrics.includes('reward') && (
                 <Field
                   id={ids.reward}
