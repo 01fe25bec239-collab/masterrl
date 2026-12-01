@@ -1117,6 +1117,40 @@ mod runner_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_colocated_trainer_waits_for_the_rollout_role_to_prepare() {
+        let rt = format!("uv:sha256:{SHA}");
+        let roles = serde_json::json!({"roles":[
+            {"role_id":"trainer", "primary":true, "runtime_ref":rt},
+            {"role_id":"rollout", "kind":"rollout", "runtime_ref":rt}
+        ]});
+        let fx = RunnerFixture::readopt(spec("att_local_rollout", roles), |r| {
+            r.phase = AttemptPhase::Preparing as i32;
+        })
+        .await;
+        let (mut trainer, _) = fx.worker("trainer").await;
+        let (mut rollout, _) = fx.worker("rollout").await;
+        let prepared = || {
+            Body::Prepared(Prepared {
+                ok: true,
+                ..Default::default()
+            })
+        };
+        let seq = trainer.send(prepared()).await;
+        let responses = trainer.wait_ack(seq).await.unwrap();
+        assert!(!responses
+            .iter()
+            .any(|r| matches!(r.body, Some(AgentBody::Start(_)))));
+        let seq = rollout.send(prepared()).await;
+        let replies = rollout.wait_ack(seq).await.unwrap();
+        assert!(replies
+            .iter()
+            .any(|r| matches!(r.body, Some(AgentBody::Start(_)))));
+        read_until(&mut trainer, |b| matches!(b, AgentBody::Start(_)))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn the_barrier_waits_for_every_good_prepared() {
         let rt = format!("uv:sha256:{SHA}");
         let extra = serde_json::json!({

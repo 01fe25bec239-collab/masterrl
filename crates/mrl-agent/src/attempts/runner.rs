@@ -1404,6 +1404,31 @@ impl Runner {
         })
     }
 
+    /// Write the start decision before sending it to any prepared role.
+    async fn start_prepared(&mut self) -> bool {
+        let waiting: Vec<_> = self
+            .rec
+            .prepared
+            .iter()
+            .filter(|role| !self.rec.started.contains(role))
+            .cloned()
+            .collect();
+        let old_len = self.rec.started.len();
+        let previous = self.rec.phase;
+        self.rec.started.extend(waiting.iter().cloned());
+        self.rec.phase = AttemptPhase::Running as i32;
+        if !self.save() {
+            self.rec.started.truncate(old_len);
+            self.rec.phase = previous;
+            return false;
+        }
+        for role in waiting {
+            self.send(&role, AgentBody::Start(Start {})).await;
+        }
+        self.status(None).await;
+        true
+    }
+
     /// Handles one sequenced worker message. False when what it changed could not be saved.
     async fn on_message(&mut self, role_id: &str, msg: &WorkerMessage) -> bool {
         let primary = self.workers.get(role_id).is_some_and(|w| w.primary);
@@ -1415,12 +1440,21 @@ impl Runner {
                 if !self.rec.prepared.iter().any(|r| r == role_id) {
                     self.rec.prepared.push(role_id.to_owned());
                 }
-                if self.rec.spec.barrier && !self.rec.started.iter().any(|r| r == role_id) {
-                    // The barrier opens only when every worker reported a good Prepared.
-                    if self.rec.prepared.len() == self.rec.spec.workers().len() {
-                        self.set_phase(AttemptPhase::Prepared).await;
+                let local_rollout = self.rec.spec.roles.len() > 1
+                    && self.rec.spec.roles.iter().any(|r| r.role_id == "rollout");
+                if self.rec.spec.barrier || local_rollout {
+                    if self.rec.started.iter().any(|r| r == role_id) {
+                        self.send(role_id, AgentBody::Start(Start {})).await;
+                        return true;
                     }
-                    return self.save();
+                    if self.rec.prepared.len() != self.rec.spec.workers().len() {
+                        return self.save();
+                    }
+                    if self.rec.spec.barrier {
+                        self.set_phase(AttemptPhase::Prepared).await;
+                        return self.save();
+                    }
+                    return self.start_prepared().await;
                 }
                 if !self.rec.started.iter().any(|r| r == role_id) {
                     self.rec.started.push(role_id.to_owned());
@@ -1890,25 +1924,9 @@ impl Runner {
                     && self.rec.phase == AttemptPhase::Prepared as i32
                     && all_prepared
                 {
-                    let waiting: Vec<String> = self
-                        .rec
-                        .prepared
-                        .iter()
-                        .filter(|r| !self.rec.started.contains(r))
-                        .cloned()
-                        .collect();
-                    let old_len = self.rec.started.len();
-                    self.rec.started.extend(waiting.iter().cloned());
-                    self.rec.phase = AttemptPhase::Running as i32;
-                    if self.save() {
-                        for role in waiting {
-                            self.send(&role, AgentBody::Start(Start {})).await;
-                        }
-                        self.status(None).await;
+                    if self.start_prepared().await {
                         Ok(())
                     } else {
-                        self.rec.started.truncate(old_len);
-                        self.rec.phase = AttemptPhase::Prepared as i32;
                         Err(AttemptError::state(self.id(), "could not save the start"))
                     }
                 } else {
