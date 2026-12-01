@@ -1067,6 +1067,29 @@ async fn every_route_answers_by_role_in_team_mode() {
         .await;
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
+    let hidden = crate::p22_telemetry::seed_run_in(
+        &core.db,
+        crate::p22_telemetry::Seeded {
+            org: foreign_org.as_uuid(),
+            project: foreign_project.as_uuid(),
+            run: uuid::Uuid::now_v7(),
+            job: uuid::Uuid::now_v7(),
+            attempt: uuid::Uuid::now_v7(),
+            attempt_no: 1,
+            node: uuid::Uuid::now_v7(),
+        },
+        json!({}),
+    )
+    .await
+    .run_id();
+    for route in ["policy-versions", "rollout-batches"] {
+        let path = format!("/api/v1/runs/{hidden}/{route}");
+        let response = core
+            .call(Method::GET, &path, &Auth::Bearer(seed_jwt.clone()), None)
+            .await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
+
     let mut routes: Vec<(Method, String, Action, Option<Value>)> = base
         .iter()
         .map(|(m, p, a, b)| (m.clone(), (*p).to_owned(), *a, b.clone()))
@@ -2051,6 +2074,18 @@ async fn every_route_answers_by_role_in_team_mode() {
         ),
         // <mrl:roles-routes P34> P34 role-table rows go right below this line.
         // <mrl:roles-routes P35> P35 role-table rows go right below this line.
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/policy-versions"),
+            Action::MetricsLogsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/rollout-batches"),
+            Action::MetricsLogsRead,
+            None,
+        ),
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
     let key_for = |method: &Method, path: &str| -> &'static [(&'static str, &'static str)] {

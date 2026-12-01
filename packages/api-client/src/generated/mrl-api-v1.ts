@@ -2298,6 +2298,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/runs/{run}/policy-versions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_run_policy_versions'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/runs/{run}/resources': {
     parameters: {
       query?: never;
@@ -2307,6 +2323,22 @@ export interface paths {
     };
     /** `GET /runs/{run}/resources`: the estimate next to the measured peaks, per phase. */
     get: operations['get_run_resources'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}/rollout-batches': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_run_rollout_batches'];
     put?: never;
     post?: never;
     delete?: never;
@@ -7544,6 +7576,17 @@ export interface components {
        * @description 1, 2, …
        */
       version_no: number;
+    };
+    RlHistoryPage: {
+      items: components['schemas']['RlHistoryRecord'][];
+      /** Format: int64 */
+      next_after?: number | null;
+    };
+    RlHistoryRecord: {
+      attempt_id: string;
+      /** Format: int64 */
+      id: number;
+      summary: unknown;
     };
     /** @description One role a person holds. */
     RoleInfo: {
@@ -14137,6 +14180,46 @@ export interface operations {
       };
     };
   };
+  list_run_policy_versions: {
+    parameters: {
+      query?: {
+        /** @description Last returned record id. Omit for the first page. */
+        after?: number;
+      };
+      header?: never;
+      path: {
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RlHistoryPage'];
+        };
+      };
+      /** @description You cannot read this run's history */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   get_run_resources: {
     parameters: {
       query?: never;
@@ -14166,6 +14249,46 @@ export interface operations {
         content: {
           'application/json': components['schemas']['Problem'];
         };
+      };
+    };
+  };
+  list_run_rollout_batches: {
+    parameters: {
+      query?: {
+        /** @description Last returned record id. Omit for the first page. */
+        after?: number;
+      };
+      header?: never;
+      path: {
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RlHistoryPage'];
+        };
+      };
+      /** @description You cannot read this run's history */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

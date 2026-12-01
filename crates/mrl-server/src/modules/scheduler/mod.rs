@@ -22,6 +22,7 @@ pub mod placement;
 pub mod reservations;
 pub mod tick;
 // <mrl:scheduler-modules P35> P35 `pub mod` lines go right below this line.
+pub mod roles;
 
 #[path = "pipeline.registry.rs"]
 pub mod registry;
@@ -276,6 +277,7 @@ impl SchedulerConfig {
 /// The command kinds this part sends.
 pub static KINDS: &[CommandKind] = &[
     CommandKind::LaunchAttempt,
+    CommandKind::StartAttempt,
     CommandKind::StageArtifacts,
     CommandKind::UpdateCredentials,
     CommandKind::CancelAttempt,

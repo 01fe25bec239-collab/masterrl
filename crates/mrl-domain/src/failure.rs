@@ -295,11 +295,13 @@ pub enum SubCode {
     /// `NODE_LOST/LEASE_EXPIRED`: the core heard nothing from the attempt until its lease ran
     /// out (set by the scheduler, not the worker).
     LeaseExpired,
+    /// `HARNESS_ERROR/REQUIRED_ROLE_EXITED`: a companion worker stopped before the primary.
+    RequiredRoleExited,
 }
 
 impl SubCode {
     /// Every sub-code.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::OomGpu,
         Self::OomHost,
         Self::ShmExhausted,
@@ -307,6 +309,7 @@ impl SubCode {
         Self::GpuContended,
         Self::NodeRebooted,
         Self::LeaseExpired,
+        Self::RequiredRoleExited,
     ];
 
     /// The class this sub-code belongs to.
@@ -316,6 +319,7 @@ impl SubCode {
             Self::ShmExhausted | Self::DiskFull => FailureClass::InfraTransient,
             Self::GpuContended => FailureClass::Hardware,
             Self::NodeRebooted | Self::LeaseExpired => FailureClass::NodeLost,
+            Self::RequiredRoleExited => FailureClass::HarnessError,
         }
     }
 
@@ -329,6 +333,7 @@ impl SubCode {
             Self::GpuContended => "GPU_CONTENDED",
             Self::NodeRebooted => "NODE_REBOOTED",
             Self::LeaseExpired => "LEASE_EXPIRED",
+            Self::RequiredRoleExited => "REQUIRED_ROLE_EXITED",
         }
     }
 }

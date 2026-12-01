@@ -10,7 +10,7 @@
 //! use mrl_testkit::agent::attempts::{hello, FakeWorker, ServerFixture};
 //! use mrl_proto::worker::v1::{worker_message::Body, Progress};
 //! let fx = ServerFixture::start("att_1", "nonce").await;
-//! let (mut w, ack) = FakeWorker::connect(fx.target(), hello("att_1", "nonce", "trainer")).await.unwrap();
+//! let (mut w, ack) = FakeWorker::connect(fx.target(), fx.hello("trainer")).await.unwrap();
 //! assert_eq!(ack.resume_from_seq, 1);
 //! let seq = w.send(Body::Progress(Progress { step: 1, ..Default::default() })).await;
 //! w.wait_ack(seq).await.unwrap();
@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mrl_agent::attempts::spec::Secret;
-use mrl_agent::worker_server::{Inbound, WorkerServer};
+use mrl_agent::worker_server::{role_nonce, Inbound, WorkerServer};
 use mrl_proto::worker::v1::agent_message::Body as AgentBody;
 use mrl_proto::worker::v1::worker_control_service_client::WorkerControlServiceClient;
 use mrl_proto::worker::v1::worker_message::Body;
@@ -237,6 +237,11 @@ impl ServerFixture {
         self.server = Some(server);
     }
 
+    /// The Hello a fixture role sends with its own credential.
+    pub fn hello(&self, role: &str) -> Hello {
+        hello(&self.attempt_id, &role_nonce(&self.nonce, role, 3), role)
+    }
+
     /// What workers pass as `--socket`.
     pub fn target(&self) -> &str {
         self.server.as_ref().map_or("", |s| s.target())
@@ -449,7 +454,11 @@ impl RunnerFixture {
         for _ in 0..100 {
             let h = hello(
                 &self.record.spec.attempt.attempt_id,
-                &self.record.nonce,
+                &role_nonce(
+                    &self.record.nonce,
+                    role_id,
+                    self.record.spec.workers().len(),
+                ),
                 role_id,
             );
             match FakeWorker::connect(&target, h).await {
@@ -568,6 +577,25 @@ mod tests {
         assert!(matches!(fx.received()[0], Received::Refused(_, false)));
     }
 
+    #[tokio::test]
+    async fn a_worker_credential_is_bound_to_its_assigned_role() {
+        let fx = ServerFixture::start("att_1", "seed").await;
+        let member = fx.hello("a");
+        let denied = FakeWorker::connect(
+            fx.target(),
+            Hello {
+                role_id: "trainer".into(),
+                ..member.clone()
+            },
+        )
+        .await;
+        assert!(matches!(denied, Err(ref e) if e.code() == tonic::Code::PermissionDenied));
+        assert!(FakeWorker::connect(fx.target(), member).await.is_ok());
+        assert!(FakeWorker::connect(fx.target(), fx.hello("trainer"))
+            .await
+            .is_ok());
+    }
+
     /// Admission checks the role, and unnumbered messages other than heartbeats end the
     /// stream instead of skipping dedup.
     #[tokio::test]
@@ -578,7 +606,7 @@ mod tests {
             .err()
             .expect("an unknown role is refused");
         assert_eq!(e.code(), tonic::Code::PermissionDenied);
-        let (mut w, _) = FakeWorker::connect(fx.target(), hello("att_1", "n", "trainer"))
+        let (mut w, _) = FakeWorker::connect(fx.target(), fx.hello("trainer"))
             .await
             .unwrap();
         w.send_raw(WorkerMessage {
@@ -605,7 +633,7 @@ mod tests {
     #[tokio::test]
     async fn no_common_version_answers_then_closes() {
         let fx = ServerFixture::start("att_1", "n").await;
-        let mut h = hello("att_1", "n", "trainer");
+        let mut h = fx.hello("trainer");
         h.protocol_versions = vec!["2.0".into()];
         let (mut w, ack) = FakeWorker::connect(fx.target(), h).await.unwrap();
         assert_eq!(ack.protocol_version, "1.0");
@@ -617,7 +645,7 @@ mod tests {
     #[tokio::test]
     async fn acks_dedups_and_resumes_after_restart() {
         let mut fx = ServerFixture::start("att_1", "n").await;
-        let (mut w, ack) = FakeWorker::connect(fx.target(), hello("att_1", "n", "trainer"))
+        let (mut w, ack) = FakeWorker::connect(fx.target(), fx.hello("trainer"))
             .await
             .unwrap();
         assert_eq!(
@@ -663,7 +691,7 @@ mod tests {
 
         // A restarted agent asks for a replay from the first message it did not finish.
         fx.restart().await;
-        let (mut w2, ack) = FakeWorker::connect(fx.target(), hello("att_1", "n", "trainer"))
+        let (mut w2, ack) = FakeWorker::connect(fx.target(), fx.hello("trainer"))
             .await
             .unwrap();
         assert_eq!(ack.resume_from_seq, 4);
@@ -684,7 +712,7 @@ mod tests {
     async fn a_worker_that_stops_reading_is_disconnected() {
         use mrl_agent::worker_server::SEND_TIMEOUT;
         let fx = ServerFixture::start("att_full", "n0nce").await;
-        let (_w, _) = FakeWorker::connect(fx.target(), hello("att_full", "n0nce", "trainer"))
+        let (_w, _) = FakeWorker::connect(fx.target(), fx.hello("trainer"))
             .await
             .unwrap();
         let server = fx.server.as_ref().unwrap();
@@ -719,10 +747,10 @@ mod tests {
     #[tokio::test]
     async fn a_replaced_session_handles_nothing_more() {
         let fx = ServerFixture::start("att_1", "n").await;
-        let (mut old, _) = FakeWorker::connect(fx.target(), hello("att_1", "n", "trainer"))
+        let (mut old, _) = FakeWorker::connect(fx.target(), fx.hello("trainer"))
             .await
             .unwrap();
-        let (mut new, _) = FakeWorker::connect(fx.target(), hello("att_1", "n", "trainer"))
+        let (mut new, _) = FakeWorker::connect(fx.target(), fx.hello("trainer"))
             .await
             .unwrap();
         // Both send seq 1: only the current session's copy is handled.
@@ -754,7 +782,7 @@ mod tests {
         let mut fx = ServerFixture::start("att_1", "n").await;
         // A folder where seq.json should go makes every save fail.
         std::fs::create_dir(fx.dir().join("seq.json")).unwrap();
-        let (mut w, _) = FakeWorker::connect(fx.target(), hello("att_1", "n", "trainer"))
+        let (mut w, _) = FakeWorker::connect(fx.target(), fx.hello("trainer"))
             .await
             .unwrap();
         w.send(progress(1)).await;
@@ -763,7 +791,7 @@ mod tests {
             "no ack; the stream ends"
         );
         std::fs::remove_dir(fx.dir().join("seq.json")).unwrap();
-        let (_, ack) = FakeWorker::connect(fx.target(), hello("att_1", "n", "trainer"))
+        let (_, ack) = FakeWorker::connect(fx.target(), fx.hello("trainer"))
             .await
             .unwrap();
         assert_eq!(ack.resume_from_seq, 1, "the unsaved seq is asked for again");
@@ -771,7 +799,7 @@ mod tests {
         let mut ws = Vec::new();
         for role in ["a", "b"] {
             ws.push(
-                FakeWorker::connect(fx.target(), hello("att_1", "n", role))
+                FakeWorker::connect(fx.target(), fx.hello(role))
                     .await
                     .unwrap()
                     .0,
@@ -781,7 +809,7 @@ mod tests {
         tokio::join!(twenty_steps(&mut a), twenty_steps(&mut b));
         fx.restart().await;
         for role in ["a", "b"] {
-            let (_, ack) = FakeWorker::connect(fx.target(), hello("att_1", "n", role))
+            let (_, ack) = FakeWorker::connect(fx.target(), fx.hello(role))
                 .await
                 .unwrap();
             assert_eq!(ack.resume_from_seq, 21, "{role}");
@@ -1062,6 +1090,64 @@ mod runner_tests {
             .await;
         assert!(done.failure.is_some());
         assert!(got.lock().unwrap().is_empty(), "nothing was uploaded");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_required_role_exit_stops_the_trainer() {
+        let rt = format!("uv:sha256:{SHA}");
+        let roles = serde_json::json!({"roles": [
+            {"role_id": "trainer", "primary": true, "runtime_ref": rt},
+            {"role_id": "rollout", "kind": "rollout", "runtime_ref": rt},
+        ]});
+        let mut fx = RunnerFixture::readopt(spec("att_sidecar", roles), |_| {}).await;
+        fx.stand_ins[1].kill().unwrap();
+        fx.stand_ins[1].wait().unwrap();
+        let exit = tokio::time::timeout(Duration::from_secs(8), &mut fx.task)
+            .await
+            .expect("the trainer must stop when its rollout role exits")
+            .unwrap()
+            .unwrap();
+        assert_eq!(exit.exit_kind, ExitKind::Failed as i32);
+        let failure = exit.failure.unwrap();
+        assert_eq!(
+            failure.sub_code,
+            mrl_domain::failure::SubCode::RequiredRoleExited.as_str()
+        );
+        assert!(failure.message.contains("rollout"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_colocated_trainer_waits_for_the_rollout_role_to_prepare() {
+        let rt = format!("uv:sha256:{SHA}");
+        let roles = serde_json::json!({"roles":[
+            {"role_id":"trainer", "primary":true, "runtime_ref":rt},
+            {"role_id":"rollout", "kind":"rollout", "runtime_ref":rt}
+        ]});
+        let fx = RunnerFixture::readopt(spec("att_local_rollout", roles), |r| {
+            r.phase = AttemptPhase::Preparing as i32;
+        })
+        .await;
+        let (mut trainer, _) = fx.worker("trainer").await;
+        let (mut rollout, _) = fx.worker("rollout").await;
+        let prepared = || {
+            Body::Prepared(Prepared {
+                ok: true,
+                ..Default::default()
+            })
+        };
+        let seq = trainer.send(prepared()).await;
+        let responses = trainer.wait_ack(seq).await.unwrap();
+        assert!(!responses
+            .iter()
+            .any(|r| matches!(r.body, Some(AgentBody::Start(_)))));
+        let seq = rollout.send(prepared()).await;
+        let replies = rollout.wait_ack(seq).await.unwrap();
+        assert!(replies
+            .iter()
+            .any(|r| matches!(r.body, Some(AgentBody::Start(_)))));
+        read_until(&mut trainer, |b| matches!(b, AgentBody::Start(_)))
+            .await
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

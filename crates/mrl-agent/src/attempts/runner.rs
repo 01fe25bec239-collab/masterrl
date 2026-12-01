@@ -29,7 +29,7 @@ use super::{AttemptError, AttemptEvent, AttemptEventSender};
 use crate::envs::{Envs, Materialized, ProgressFn, WorkerCommand};
 use crate::exec::{ExecSpec, Execution};
 use crate::hw::{HwEvent, HwEventKind};
-use crate::worker_server::{Inbound, WorkerServer, HEARTBEAT_INTERVAL_S};
+use crate::worker_server::{role_nonce, Inbound, WorkerServer, HEARTBEAT_INTERVAL_S};
 use crate::{AgentContext, AgentError};
 
 /// No message at all from the workers for this long (12 heartbeats) means they stalled.
@@ -241,6 +241,7 @@ pub struct Runner {
     report: Option<ExitReport>,
     primary_exit: Option<WorkerExit>,
     secondary_oom: bool,
+    required_role_exit: Option<String>,
     env_mismatch: Option<String>,
     protocol_error: Option<String>,
     stalled: bool,
@@ -376,6 +377,7 @@ impl Runner {
             report: None,
             primary_exit: None,
             secondary_oom: false,
+            required_role_exit: None,
             env_mismatch: None,
             protocol_error: None,
             stalled: false,
@@ -825,7 +827,10 @@ impl Runner {
             worker_args.push("--secondary".into());
         }
         let mut env = BTreeMap::new();
-        env.insert("MRL_WORKER_NONCE".to_owned(), self.rec.nonce.clone());
+        env.insert(
+            "MRL_WORKER_NONCE".to_owned(),
+            role_nonce(&self.rec.nonce, role_id, self.rec.spec.workers().len()),
+        );
         env.insert(
             "MRL_ENVIRONMENT_DIGEST".to_owned(),
             role.runtime_ref.clone(),
@@ -1399,6 +1404,31 @@ impl Runner {
         })
     }
 
+    /// Write the start decision before sending it to any prepared role.
+    async fn start_prepared(&mut self) -> bool {
+        let waiting: Vec<_> = self
+            .rec
+            .prepared
+            .iter()
+            .filter(|role| !self.rec.started.contains(role))
+            .cloned()
+            .collect();
+        let old_len = self.rec.started.len();
+        let previous = self.rec.phase;
+        self.rec.started.extend(waiting.iter().cloned());
+        self.rec.phase = AttemptPhase::Running as i32;
+        if !self.save() {
+            self.rec.started.truncate(old_len);
+            self.rec.phase = previous;
+            return false;
+        }
+        for role in waiting {
+            self.send(&role, AgentBody::Start(Start {})).await;
+        }
+        self.status(None).await;
+        true
+    }
+
     /// Handles one sequenced worker message. False when what it changed could not be saved.
     async fn on_message(&mut self, role_id: &str, msg: &WorkerMessage) -> bool {
         let primary = self.workers.get(role_id).is_some_and(|w| w.primary);
@@ -1410,12 +1440,21 @@ impl Runner {
                 if !self.rec.prepared.iter().any(|r| r == role_id) {
                     self.rec.prepared.push(role_id.to_owned());
                 }
-                if self.rec.spec.barrier && !self.rec.started.iter().any(|r| r == role_id) {
-                    // The barrier opens only when every worker reported a good Prepared.
-                    if self.rec.prepared.len() == self.rec.spec.workers().len() {
-                        self.set_phase(AttemptPhase::Prepared).await;
+                let local_rollout = self.rec.spec.roles.len() > 1
+                    && self.rec.spec.roles.iter().any(|r| r.role_id == "rollout");
+                if self.rec.spec.barrier || local_rollout {
+                    if self.rec.started.iter().any(|r| r == role_id) {
+                        self.send(role_id, AgentBody::Start(Start {})).await;
+                        return true;
                     }
-                    return self.save();
+                    if self.rec.prepared.len() != self.rec.spec.workers().len() {
+                        return self.save();
+                    }
+                    if self.rec.spec.barrier {
+                        self.set_phase(AttemptPhase::Prepared).await;
+                        return self.save();
+                    }
+                    return self.start_prepared().await;
                 }
                 if !self.rec.started.iter().any(|r| r == role_id) {
                     self.rec.started.push(role_id.to_owned());
@@ -1885,25 +1924,9 @@ impl Runner {
                     && self.rec.phase == AttemptPhase::Prepared as i32
                     && all_prepared
                 {
-                    let waiting: Vec<String> = self
-                        .rec
-                        .prepared
-                        .iter()
-                        .filter(|r| !self.rec.started.contains(r))
-                        .cloned()
-                        .collect();
-                    let old_len = self.rec.started.len();
-                    self.rec.started.extend(waiting.iter().cloned());
-                    self.rec.phase = AttemptPhase::Running as i32;
-                    if self.save() {
-                        for role in waiting {
-                            self.send(&role, AgentBody::Start(Start {})).await;
-                        }
-                        self.status(None).await;
+                    if self.start_prepared().await {
                         Ok(())
                     } else {
-                        self.rec.started.truncate(old_len);
-                        self.rec.phase = AttemptPhase::Prepared as i32;
                         Err(AttemptError::state(self.id(), "could not save the start"))
                     }
                 } else {
@@ -2125,6 +2148,20 @@ impl Runner {
                 self.primary_exit = Some(exit);
             } else {
                 self.secondary_oom |= exit.oom;
+                let companion = self
+                    .rec
+                    .spec
+                    .workers()
+                    .iter()
+                    .any(|(id, role, _)| id == &exit.role_id && !role.primary);
+                if companion
+                    && self.primary_exit.is_none()
+                    && !self.rec.cancel_requested
+                    && !self.agent_stopped
+                {
+                    self.required_role_exit = Some(exit.role_id);
+                    self.stop_all().await;
+                }
             }
         }
         self.workers.is_empty()
@@ -2143,6 +2180,7 @@ impl Runner {
             env_mismatch: self.env_mismatch.clone(),
             cancel_requested: self.rec.cancel_requested,
             protocol_error: self.protocol_error.clone(),
+            required_role_exit: self.required_role_exit.clone(),
             final_committed: self.rec.final_committed(),
             needs_final_checkpoint: self.rec.needs_final_checkpoint(),
             readopted: p.as_ref().is_some_and(|p| p.readopted),

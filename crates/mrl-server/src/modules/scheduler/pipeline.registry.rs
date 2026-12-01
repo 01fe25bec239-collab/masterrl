@@ -29,6 +29,7 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
             // <mrl:placement-strategies P33> P33 entries go right below this line.
             // <mrl:placement-strategies P34> P34 entries go right below this line.
             // <mrl:placement-strategies P35> P35 entries go right below this line.
+            std::sync::Arc::new(crate::modules::scheduler::roles::MultiRolePlacement),
         ],
         vec![
             Arc::new(RunConfigSpec::new(db.clone())),
