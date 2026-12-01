@@ -152,7 +152,13 @@ impl AgentError {
 
     /// The code and the message, for logs and the command line.
     pub fn explain(&self) -> String {
-        format!("{} {self}", self.code())
+        let mut explanation = format!("{} {self}", self.code());
+        if cfg!(target_os = "linux")
+            && matches!(self, Self::Config { path, .. } if path.as_os_str() == "<transfer settings>")
+        {
+            explanation.push_str(". Check that ca-certificates is installed and up to date.");
+        }
+        explanation
     }
 
     pub(crate) fn state(path: impl Into<PathBuf>, source: std::io::Error) -> Self {

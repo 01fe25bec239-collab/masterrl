@@ -572,6 +572,8 @@ message ProbeResult {
   string request_id = 1;
   repeated ProbeCheckResult checks = 2;
   Inventory inventory = 3;
+  // The Environment Doctor's JSON report for a request id beginning with "doctor:".
+  optional string doctor_report_json = 4;
 }
 
 message ProbeCheckResult {

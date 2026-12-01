@@ -2,5 +2,6 @@
   "records": 0,
   "field_lengths": {},
   "roles": {},
-  "turns": null
+  "turns": null,
+  "field_length_histograms": {}
 }
