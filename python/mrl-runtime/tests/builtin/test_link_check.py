@@ -10,7 +10,6 @@ from typing import Any
 
 import pytest
 
-from mrl_runtime.builtin import link_check
 from mrl_runtime.builtin.link_check import FORMAT, LINK_CHECK, MAGIC, REPORT, Network, network_for
 from mrl_runtime.builtin.tasks import TaskContext, TaskOutput
 
@@ -79,7 +78,7 @@ def test_nvidia_check_records_both_ranks_and_keeps_tcp_on_timeout(
 ) -> None:
     def child(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         assert kwargs["timeout"] == 25
-        if args[4] == "1":
+        if args[5] == "1":
             raise subprocess.TimeoutExpired(args, 25)
         return subprocess.CompletedProcess(args, 0, stdout=b'{"mbps": 530.4}\n')
 
@@ -90,8 +89,8 @@ def test_nvidia_check_records_both_ranks_and_keeps_tcp_on_timeout(
             return child(args, **kwargs)
         return original(args, **kwargs)
 
-    monkeypatch.setattr(link_check.subprocess, "run", run_child)
-    monkeypatch.setattr(link_check.sys, "platform", "linux")
+    monkeypatch.setattr(subprocess, "run", run_child)
+    monkeypatch.setattr(sys, "platform", "linux")
     a, b = both(tmp_path, free_port(), [], nccl=True)
     assert a["nccl_mbps"] == 530.4
     assert a["method"] == "nccl"

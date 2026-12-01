@@ -146,6 +146,8 @@ pub struct LinkSide {
     pub connected: bool,
     /// Source IP observed by the authenticated listener.
     pub peer: Option<String>,
+    /// The listener's actual interface address, measured on the same socket.
+    pub local_ip: Option<String>,
     /// `refused`, `timeout`, `unreachable`, `unknown_host`, `closed`, `no_peer`,
     /// `port_in_use` or `cancelled`.
     pub error: Option<String>,
@@ -221,6 +223,9 @@ impl LinkSide {
             return None;
         }
         side.peer = side.peer.filter(|p| p.parse::<std::net::IpAddr>().is_ok());
+        side.local_ip = side
+            .local_ip
+            .filter(|p| p.parse::<std::net::IpAddr>().is_ok());
         side.ports.truncate(16);
         Some(side)
     }
@@ -1012,6 +1017,8 @@ pub struct MeasuredLink {
     pub port: u16,
     /// Numeric source IP observed by the listener.
     pub peer_ip: std::net::IpAddr,
+    /// The numeric listener address when the checking agent reported it.
+    pub listener_ip: Option<std::net::IpAddr>,
 }
 
 /// Reads the latest finished check for this pair in either order. A newer failed or
@@ -1055,6 +1062,7 @@ pub async fn passed(
             address: row.address,
             port: row.port.try_into().ok()?,
             peer_ip: side.peer?.parse().ok()?,
+            listener_ip: side.local_ip.and_then(|ip| ip.parse().ok()),
         })
     }))
 }

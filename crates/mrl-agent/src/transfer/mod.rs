@@ -24,6 +24,43 @@ use tokio::time::Instant;
 use crate::config::TransferConfig;
 use crate::{AgentError, Result};
 
+/// Exercises both directions with the exact transfer client used by jobs.
+pub(crate) async fn probe(
+    ctx: &crate::AgentContext,
+    request: &mrl_proto::agent::v1::TransferProbe,
+) -> std::result::Result<(), crate::attempts::AttemptError> {
+    use crate::attempts::AttemptError;
+    let invalid = || AttemptError::Spec("The transfer test received invalid tickets.".into());
+    let get: TransferTicket =
+        serde_json::from_slice(&request.download_ticket_json).map_err(|_| invalid())?;
+    let put: TransferTicket =
+        serde_json::from_slice(&request.upload_ticket_json).map_err(|_| invalid())?;
+    if get.method != TicketMethod::Get
+        || put.method != TicketMethod::Put
+        || get.max_size != put.max_size
+        || get.max_size > 17 << 20
+        || !crate::attempts::spec::is_sha256(&request.sha256)
+    {
+        return Err(invalid());
+    }
+    let scratch = tempfile::tempdir_in(ctx.state.root())
+        .map_err(|e| AgentError::state(ctx.state.root(), e))?;
+    let path = scratch.path().join("transfer-test.bin");
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let read = ctx
+            .transfer
+            .download(&get, &path, Some(&request.sha256))
+            .await?;
+        if read.bytes != get.max_size {
+            return Err(invalid());
+        }
+        ctx.transfer.upload(&put, &path).await?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| AttemptError::Spec("The file transfer test timed out.".into()))?
+}
+
 /// Header that carries the upload's sha256 (lowercase hex).
 pub const SHA256_HEADER: &str = "x-mrl-content-sha256";
 

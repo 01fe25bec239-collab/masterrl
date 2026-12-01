@@ -1050,6 +1050,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/machines/{node}/transfer-check': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['machine_transfer_check'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/machines/{node}/update-agent': {
     parameters: {
       query?: never;
@@ -8172,6 +8188,11 @@ export interface components {
       /** @description Scopes. */
       scopes: string[];
     };
+    /** @description A verified upload and download, including the multipart path. */
+    TransferCheck: {
+      /** Format: int64 */
+      bytes: number;
+    };
     /**
      * @description How the app reaches a machine. Only these typed settings: keys and passwords stay in the
      *     keychain, named by `key_ref`; free-form options are refused (unknown fields).
@@ -10800,6 +10821,36 @@ export interface operations {
       };
       /** @description No such machine */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machine_transfer_check: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Machine id. */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TransferCheck'];
+        };
+      };
+      422: {
         headers: {
           [name: string]: unknown;
         };

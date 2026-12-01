@@ -170,15 +170,10 @@ async fn archived(
         "SELECT a.manifest->'files'->0->>'path'
            FROM artifacts a
            JOIN lineage_edges l ON l.org_id=a.org_id AND l.to_kind='art' AND l.to_id=a.id
-           JOIN run_configs c ON c.run_id=l.from_id AND c.org_id=$5
           WHERE a.id=$1 AND a.org_id=$2 AND a.project_id=$3 AND a.kind='other'
             AND a.state='COMMITTED' AND a.files_checked AND a.manifest->'files'->1 IS NULL
             AND l.from_kind='run' AND l.from_id=$4 AND l.relation='produced'
-            AND NOT EXISTS (
-                SELECT 1 FROM unnest(c.dataset_version_ids) AS dataset(id)
-                LEFT JOIN dataset_versions v ON v.id=dataset.id AND v.org_id=c.org_id
-                WHERE v.id IS NULL OR dataset_version_is_restricted(v.id)
-            )",
+            AND rollout_archive_allowed($5, $4)",
     )
     .bind(archive.id.as_uuid())
     .bind(crate::modules::telemetry::storage_org(org))

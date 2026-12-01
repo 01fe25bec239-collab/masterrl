@@ -1090,9 +1090,9 @@ async fn hold_and_launch(
         }
     }
     if let Some(link) = link {
-        let endpoint = match link.address.parse::<std::net::IpAddr>() {
-            Ok(ip) => std::net::SocketAddr::new(ip, link.port).to_string(),
-            Err(_) => format!("{}:{}", link.address, link.port),
+        let endpoint = match link.listener_ip.or_else(|| link.address.parse().ok()) {
+            Some(ip) => std::net::SocketAddr::new(ip, link.port).to_string(),
+            None => format!("{}:{}", link.address, link.port),
         };
         sqlx::query(
             "INSERT INTO rollout_attempt_links (attempt_id, trainer, rollout, endpoint, peer_ip)

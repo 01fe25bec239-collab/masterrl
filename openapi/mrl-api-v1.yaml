@@ -2282,6 +2282,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/transfer-check:
+    post:
+      tags:
+      - machines
+      operationId: machine_transfer_check
+      parameters:
+      - name: node
+        in: path
+        description: Machine id.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferCheck'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/machines/{node}/update-agent:
     post:
       tags:
@@ -15526,6 +15549,16 @@ components:
           items:
             type: string
           description: Scopes.
+    TransferCheck:
+      type: object
+      description: A verified upload and download, including the multipart path.
+      required:
+      - bytes
+      properties:
+        bytes:
+          type: integer
+          format: int64
+          minimum: 0
     Transport:
       type: object
       description: |-

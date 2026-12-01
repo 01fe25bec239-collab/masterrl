@@ -5288,6 +5288,12 @@ class TokenInfoPage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class TransferCheck(TypedDict):
+    """A verified upload and download, including the multipart path."""
+
+    bytes: int
+
+
 class Transport(TypedDict):
     """How the app reaches a machine. Only these typed settings: keys and passwords stay in the"""
 
@@ -5775,6 +5781,7 @@ __all__ = [
     "TokenCreated",
     "TokenInfo",
     "TokenInfoPage",
+    "TransferCheck",
     "Transport",
     "TransportKind",
     "Upload",

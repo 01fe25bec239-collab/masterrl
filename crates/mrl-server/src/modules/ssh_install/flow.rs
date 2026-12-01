@@ -7,9 +7,11 @@ use super::{
     codes, parse_uname, sh_word, this_computer, Builds, InstallError, LocalShell, Os, Platform,
     Shell, SshShell, Wrap,
 };
+use crate::app::AppState;
 use crate::db::Db;
+use crate::modules::machines::Machines;
 use crate::modules::nodes::store::Lifecycle;
-use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
+use crate::seams::{AuditEvent, AuditOutcome, AuditSink, RequestContext};
 use crate::transports::ssh::SshTarget;
 use crate::transports::Endpoint;
 use std::path::PathBuf;
@@ -83,6 +85,7 @@ struct Run<'a> {
     row: &'a InstallRow,
     audit: &'a dyn AuditSink,
     trace_id: &'a str,
+    transfer: Option<(&'a AppState, &'a Machines, &'a RequestContext)>,
 }
 
 impl Run<'_> {
@@ -184,13 +187,14 @@ fn new_token(ca: &str) -> Result<String, InstallError> {
 }
 
 /// Runs the install of `row` and records its outcome. Never fails: problems are in the row.
-pub async fn install(
-    inst: &Installer,
+pub(crate) async fn install(
+    machines: &Machines,
     row: &InstallRow,
     creds: Credentials,
-    audit: &dyn AuditSink,
-    trace_id: &str,
+    state: &AppState,
+    ctx: &RequestContext,
 ) {
+    let inst = &machines.installer;
     // Keeps `alive_at` moving while a long step runs, so other replicas see it running.
     let beat = {
         let (db, id) = (inst.db.clone(), row.id);
@@ -206,8 +210,14 @@ pub async fn install(
     let run = Run {
         inst,
         row,
-        audit,
-        trace_id,
+        audit: state.seams.audit.as_ref(),
+        trace_id: &ctx.trace_id,
+        transfer: state
+            .config
+            .server
+            .solo_transfer
+            .is_some()
+            .then_some((state, machines, ctx)),
     };
     let result = match Target::of(row) {
         Target::ThisComputer => install_here(&run).await,
@@ -238,6 +248,7 @@ pub async fn install_on(
         row,
         audit: &audit,
         trace_id: &trace_id,
+        transfer: None,
     };
     let result = finish_install(&run, shell, platform, "", endpoint).await;
     if let Err(e) = store::finish(&inst.db, row.id, result.as_ref().err()).await {
@@ -507,6 +518,26 @@ async fn finish_install(
         Ok(verified)
     })
     .await?;
+    if endpoint.is_some() {
+        if let Some((state, machines, ctx)) = run.transfer {
+            run.step("transfer", async {
+                crate::modules::machines::transfer::verify(
+                    state,
+                    machines,
+                    ctx,
+                    known.node,
+                    run.row.org_id,
+                )
+                .await
+                .map_err(|e| InstallError::new(codes::COMMAND_FAILED, e.to_string()))?;
+                Ok((
+                    (),
+                    "Verified both directions with a 17 MiB file.".to_owned(),
+                ))
+            })
+            .await?;
+        }
+    }
     // The doctor is a report, not a gate: a failure is recorded, the install still worked.
     let doctor = shell
         .run(&format!("{BIN} {config}doctor --json"), None, limit)

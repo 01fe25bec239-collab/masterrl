@@ -345,6 +345,7 @@ impl Attempts {
             spec,
             phase: AttemptPhase::Unspecified as i32,
             workers: Vec::new(),
+            peer_network: None,
             prepared: Vec::new(),
             started: Vec::new(),
             last_step: 0,
@@ -1052,6 +1053,10 @@ impl Attempts {
                     }
                     Ok(())
                 })
+            }
+            Kind::Probe(p) if p.transfer.is_some() => {
+                crate::transfer::probe(&self.shared.ctx, p.transfer.as_ref().expect("matched"))
+                    .await
             }
             Kind::Probe(p) => {
                 let facts = crate::doctor::Facts::gather(&self.shared.ctx, &self.shared.envs).await;

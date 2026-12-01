@@ -266,6 +266,7 @@ class Result:
     role: str
     port: int
     peer: str | None = None
+    local_ip: str | None = None
     connected: bool = False
     error: str | None = None  # refused | timeout | unreachable | unknown_host | closed | no_peer
     problem: str | None = None
@@ -372,7 +373,8 @@ def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
             conn.sendall(b"OK\n")
             r.connected = True
             r.peer = _plain(conn.getpeername()[0])
-            net = network_for(_plain(conn.getsockname()[0]))
+            r.local_ip = _plain(conn.getsockname()[0])
+            net = network_for(r.local_ip)
             r.interface, r.wifi = net.interface, net.wifi
             yield Progress(step=2, total_steps=5, phase="latency")
             for _ in range(ROUNDS):
@@ -485,7 +487,8 @@ def _connect_side(
             if _recv_line(conn, 16) != b"OK":
                 raise _ClosedError
             r.connected = True
-            net = network_for(_plain(conn.getsockname()[0]))
+            r.local_ip = _plain(conn.getsockname()[0])
+            net = network_for(r.local_ip)
             r.interface, r.wifi = net.interface, net.wifi
             yield Progress(step=2, total_steps=5, phase="latency")
             samples: list[tuple[int, float]] = []

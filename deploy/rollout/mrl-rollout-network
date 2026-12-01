@@ -1,0 +1,123 @@
+#!/usr/bin/python3 -I
+"""Manage one peer-only rollout port without giving the agent general firewall access."""
+
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tomllib
+
+CONFIG = Path("/etc/masterrl/rollout-network.toml")
+LOCK = "/run/lock/masterrl-rollout-network"
+NFT = "/usr/sbin/nft"
+
+
+def address(text):
+    value = ipaddress.ip_address(text)
+    if value.is_loopback or value.is_unspecified or value.is_multicast or value.is_link_local:
+        raise ValueError("Use the measured unicast address on the rollout link.")
+    if getattr(value, "scope_id", None) is not None:
+        raise ValueError("Use a measured address without an interface suffix.")
+    return value
+
+
+def rule_set(table, mark, bridge, action, local, port, peer):
+    family = "ip" if local.version == 4 else "ip6"
+    base = f"""add table inet {table} {{ comment "{mark}"; }}
+add chain inet {table} gate_in {{ type filter hook prerouting priority -150; policy accept; }}
+add chain inet {table} gate_local {{ type filter hook output priority -150; policy accept; }}
+add chain inet {table} gate_forward {{ type filter hook forward priority -150; policy accept; }}
+add rule inet {table} gate_in iifname "{bridge}" ct state established,related accept
+add rule inet {table} gate_forward oifname "{bridge}" ct state established,related accept
+"""
+    if action == "listen":
+        base += f"""add rule inet {table} gate_in {family} daddr {local} tcp dport {port} {family} saddr != {peer} drop
+add rule inet {table} gate_local {family} daddr {local} tcp dport {port} drop
+add rule inet {table} gate_forward oifname "{bridge}" {family} saddr {peer} tcp dport 8000 accept
+"""
+    else:
+        base += f"""add rule inet {table} gate_in iifname "{bridge}" {family} daddr {peer} tcp dport {port} accept
+"""
+    return base + f"""add rule inet {table} gate_in iifname "{bridge}" drop
+add rule inet {table} gate_forward oifname "{bridge}" drop
+"""
+
+
+def nft(*args, script=None):
+    return subprocess.run(
+        [NFT, *args], input=script, text=True, capture_output=True, timeout=4, check=False
+    )
+
+
+def require(result):
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "The firewall command did not finish.")
+
+
+def marker(table):
+    result = nft("-j", "list", "table", "inet", table)
+    if result.returncode and "No such file or directory" in result.stderr:
+        return None
+    require(result)
+    for item in json.loads(result.stdout)["nftables"]:
+        if item.get("table", {}).get("name") == table:
+            return item["table"].get("comment", "")
+    raise RuntimeError("The firewall table could not be verified.")
+
+
+def allow(uid, local, port, peer):
+    with CONFIG.open("rb") as config:
+        meta = os.fstat(config.fileno())
+        if meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) & 0o022:
+            raise ValueError("The rollout network policy must be owned by root and read-only for agents.")
+        entries = tomllib.load(config).get("allow", [])
+    if not any(
+        entry["uid"] == uid and address(entry["local"]) == local
+        and address(entry["peer"]) == peer and port in entry["ports"]
+        for entry in entries
+    ):
+        raise ValueError("This peer and port are outside the local rollout network policy.")
+
+
+def main(args):
+    if os.geteuid() != 0:
+        raise ValueError("Run the installed helper through its sudo rule.")
+    if len(args) not in (2, 5) or not re.fullmatch("[a-f0-9]{16}", args[1]):
+        raise ValueError("Use listen, dial or close with the recorded rollout network id.")
+    action, token, *route = args
+    uid = int(os.environ.get("SUDO_UID", "0"))
+    table = "mrl_role_" + token
+    owner = f"masterrl:{uid}:"
+    with open(LOCK, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = marker(table)
+        if action == "close" and not route:
+            if current is not None:
+                if not current.startswith(owner):
+                    raise ValueError("This rollout firewall belongs to another owner.")
+                require(nft("delete", "table", "inet", table))
+            return
+        if action not in ("listen", "dial") or len(route) != 3:
+            raise ValueError("Opening a rollout needs its local address, port and peer address.")
+        local, port, peer = address(route[0]), int(route[1]), address(route[2])
+        if local.version != peer.version or local == peer or not 1024 <= port <= 65535:
+            raise ValueError("The measured addresses or high port cannot be used together.")
+        allow(uid, local, port, peer)
+        mark = f"{owner}{action}/{local}/{port}/{peer}"
+        if current is None:
+            bridge = "mrlb_" + token[:10]
+            require(nft("-f", "-", script=rule_set(table, mark, bridge, action, local, port, peer)))
+        elif current != mark:
+            raise ValueError("This firewall id is already assigned to another route.")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(f"Rollout network: {error}")

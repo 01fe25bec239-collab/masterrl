@@ -1180,6 +1180,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "machine_transfer_check": Operation(
+        "POST",
+        "/api/v1/machines/{node}/transfer-check",
+        ("node",),
+        (),
+        (),
+        False,
+    ),
     "machines_attempts": Operation(
         "GET",
         "/api/v1/machines/{node}/attempts",

@@ -95,6 +95,11 @@ pub async fn release(
             _ => {}
         }
     }
+    if let Some(network) = &rec.peer_network {
+        if let Err(error) = network.cleanup().await {
+            report.errors.push(error.to_string());
+        }
+    }
     for cg in rec.workers.iter().filter_map(|w| w.cgroup.as_deref()) {
         match kill_cgroup(cg, &token) {
             Some(n) => report.killed += n,

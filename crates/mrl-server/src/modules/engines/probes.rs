@@ -205,6 +205,7 @@ impl Prober {
             request_id: evidence.to_string(),
             checks,
             peer_node_id: String::new(),
+            transfer: None,
         });
         let command =
             NewCommand::new(probe).deadline(Duration::from_secs(self.config.probe_timeout_seconds));

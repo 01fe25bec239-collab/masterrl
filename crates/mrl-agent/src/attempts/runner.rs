@@ -29,6 +29,7 @@ use super::{AttemptError, AttemptEvent, AttemptEventSender};
 use crate::envs::{Envs, Materialized, ProgressFn, WorkerCommand};
 use crate::exec::{ExecSpec, Execution};
 use crate::hw::{HwEvent, HwEventKind};
+use crate::roles::network::PeerNetwork;
 use crate::worker_server::{role_nonce, Inbound, WorkerServer, HEARTBEAT_INTERVAL_S};
 use crate::{AgentContext, AgentError};
 
@@ -451,6 +452,16 @@ impl Runner {
     /// Re-attaches to live workers after an agent restart.
     pub async fn readopt(mut self, mut control: mpsc::Receiver<Control>) -> Option<ExitDecision> {
         self.gpu_uuids = self.lookup_gpus();
+        if self.rec.workers.len() != self.rec.spec.workers().len() {
+            let error =
+                AttemptError::state(self.id(), "the agent stopped before all roles launched");
+            return Some(self.fail_early(error, &mut control).await);
+        }
+        if let Some(network) = &self.rec.peer_network {
+            if let Err(e) = network.prepare().await {
+                return Some(self.fail_early(e, &mut control).await);
+            }
+        }
         if let Err(e) = self.start_server().await {
             return Some(self.fail_early(e, &mut control).await);
         }
@@ -737,7 +748,75 @@ impl Runner {
         }
         self.start_server().await.map_err(Early::Failed)?;
         let spec = self.rec.spec.clone();
-        for (role_id, role, primary) in spec.workers() {
+        let mut workers = spec.workers();
+        let oci_rollout = workers.iter().find_map(|(id, role, _)| {
+            (is_rollout(role)
+                && matches!(
+                    envs.get(&role.runtime_ref).map(|m| &m.worker),
+                    Some(WorkerCommand::Container { .. })
+                ))
+            .then(|| id.clone())
+        });
+        let route = &spec.placement.role_endpoints;
+        let mut network = None;
+        if let Some(peer_ip) = route.get("rollout_peer_ip") {
+            let uses_oci = workers.iter().all(|(_, role, _)| {
+                matches!(
+                    envs.get(&role.runtime_ref).map(|m| &m.worker),
+                    Some(WorkerCommand::Container { .. }),
+                )
+            });
+            if uses_oci {
+                let bad_route = || {
+                    Early::Failed(AttemptError::Spec(
+                    "Run Link Doctor again to measure the numeric rollout and trainer addresses.".into(),
+                ))
+                };
+                let rollout = route
+                    .get("rollout")
+                    .and_then(|ip| ip.parse().ok())
+                    .ok_or_else(bad_route)?;
+                let trainer = peer_ip.parse().map_err(|_| bad_route())?;
+                let guard = PeerNetwork::new(
+                    &attempt_token(&self.rec.nonce),
+                    rollout,
+                    trainer,
+                    oci_rollout.is_some(),
+                )
+                .map_err(Early::Failed)?;
+                network = Some(guard.name());
+                self.rec.peer_network = Some(guard.clone());
+                if !self.save() {
+                    return Err(Early::Failed(AttemptError::state(
+                        self.id(),
+                        "could not record the peer network",
+                    )));
+                }
+                guard.prepare().await.map_err(Early::Failed)?;
+            } else if spec.engine == "trl" || oci_rollout.is_some() {
+                return Err(Early::Failed(AttemptError::Spec(
+                    "Direct rollout needs digest-pinned container runtimes on both machines."
+                        .into(),
+                )));
+            }
+        } else if let Some(rollout) = &oci_rollout {
+            if workers.len() != 2
+                || workers.iter().any(|(id, role, primary)| {
+                    id != rollout
+                        && (!primary
+                            || !matches!(
+                                envs.get(&role.runtime_ref).map(|m| &m.worker),
+                                Some(WorkerCommand::Container { .. })
+                            ))
+                })
+            {
+                return Err(Early::Failed(AttemptError::Spec(
+                    "A colocated OCI rollout needs one containerized trainer to share its private loopback.".into(),
+                )));
+            }
+            workers.sort_by_key(|(id, _, _)| id != rollout);
+        }
+        for (role_id, role, primary) in workers {
             if self.lease_over() {
                 self.self_fenced = true;
                 return Err(Early::Fenced);
@@ -748,11 +827,108 @@ impl Runner {
                     role.runtime_ref
                 )))
             })?;
-            self.start_worker(&role_id, role, primary, mat)
+            self.start_worker(&role_id, role, primary, mat, network.as_deref())
                 .await
                 .map_err(Early::Failed)?;
+            if oci_rollout.as_ref() == Some(&role_id) {
+                let owned = self.wait_rollout(&role_id, control).await?;
+                self.rec.prepared.push(role_id);
+                if self.rec.peer_network.is_none() {
+                    self.rec
+                        .spec
+                        .placement
+                        .role_endpoints
+                        .insert("rollout".into(), "127.0.0.1:8000".into());
+                    network = Some(format!("container:{owned}"));
+                }
+                if !self.save() {
+                    return Err(Early::Failed(AttemptError::state(
+                        self.id(),
+                        "could not save rollout readiness",
+                    )));
+                }
+                if self.rec.spec.barrier && self.rec.prepared.len() == self.rec.spec.workers().len()
+                {
+                    self.set_phase(AttemptPhase::Prepared).await;
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Probe the pinned image's model health check while continuing to process lease updates.
+    async fn wait_rollout(
+        &mut self,
+        role: &str,
+        control: &mut mpsc::Receiver<Control>,
+    ) -> Result<String, Early> {
+        let name = format!("mrl-{}", self.exec_name(role));
+        let token = attempt_token(&self.rec.nonce);
+        let deadline = Instant::now() + Duration::from_secs(150);
+        let probe = async {
+            loop {
+                if let Ok(Some(id)) = super::record::owned_container(&name, &token).await {
+                    if super::record::docker_output(
+                        &[
+                            "container",
+                            "inspect",
+                            "--format",
+                            "{{.State.Health.Status}}",
+                            &id,
+                        ],
+                        Duration::from_secs(3),
+                    )
+                    .await
+                    .is_some_and(|out| {
+                        out.status.success()
+                            && String::from_utf8_lossy(&out.stdout).trim() == "healthy"
+                    }) {
+                        return id;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        };
+        tokio::pin!(probe);
+        loop {
+            let limit = self.next_deadline().map_or(deadline, |at| at.min(deadline));
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(limit) => {
+                    if self.lease_over() {
+                        self.self_fenced = true;
+                        return Err(Early::Fenced);
+                    }
+                    if self.stop_at.is_some_and(|at| at <= Instant::now()) {
+                        return Err(Early::Cancelled);
+                    }
+                    return Err(Early::Failed(AttemptError::Spec(
+                        "The rollout server did not load its model before the startup deadline.".into(),
+                    )));
+                }
+                Some(exit) = self.exits_rx.recv() => {
+                    return Err(Early::Failed(AttemptError::Spec(format!(
+                        "Rollout role {} exited before its model was ready.", exit.role_id,
+                    ))));
+                }
+                cmd = control.recv() => match cmd {
+                    Some(Control::Detach(done)) => {
+                        let _ = done.send(());
+                        return Err(Early::Detached);
+                    }
+                    Some(cmd) => {
+                        let (cmd, ack) = split_ack(Some(cmd));
+                        let handled = match cmd {
+                            Some(cmd) => self.on_control(cmd).await,
+                            None => true,
+                        };
+                        ack_with(ack, handled && self.save());
+                    }
+                    None => return Err(Early::Cancelled),
+                },
+                id = &mut probe => return Ok(id),
+            }
+        }
     }
 
     async fn start_server(&mut self) -> Result<(), AttemptError> {
@@ -809,6 +985,7 @@ impl Runner {
         role: &RoleSpec,
         primary: bool,
         mat: &Materialized,
+        network: Option<&str>,
     ) -> Result<(), AttemptError> {
         let target = self.worker_target()?;
         let mut worker_args: Vec<String> = [
@@ -917,16 +1094,32 @@ impl Runner {
             }
             WorkerCommand::Container { image } => {
                 let name = format!("mrl-{}", self.exec_name(role_id));
-                let args = docker_run_args(
-                    &name,
-                    image,
-                    &self.job_dir,
-                    self.rec.socket.parent(),
-                    role,
-                    &self.rec.spec.limits,
-                    env.keys().map(String::as_str),
-                    &worker_args,
-                );
+                let args = if is_rollout(role) {
+                    env.retain(|key, _| key == TOKEN_ENV);
+                    let model = self.rec.staged_paths.get("model").ok_or_else(|| {
+                        AttemptError::Spec("The rollout server has no staged model.".into())
+                    })?;
+                    docker_rollout_args(
+                        &name,
+                        image,
+                        model,
+                        role,
+                        &self.rec.spec.limits,
+                        self.rec.peer_network.as_ref(),
+                    )?
+                } else {
+                    docker_run_args(
+                        &name,
+                        image,
+                        &self.job_dir,
+                        self.rec.socket.parent(),
+                        role,
+                        &self.rec.spec.limits,
+                        env.keys().map(String::as_str),
+                        &worker_args,
+                        network,
+                    )
+                };
                 let docker = crate::envs::which("docker")
                     .ok_or_else(|| AttemptError::DockerMissing("no `docker` on PATH".into()))?;
                 let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1044,6 +1237,9 @@ impl Runner {
                     if !self.stalled
                         && self.rec.phase == AttemptPhase::Running as i32
                         && self.last_seen.elapsed() > STALL_TIMEOUT
+                        && self.rec.spec.workers().iter().any(|(_, role, _)|
+                            !is_rollout(role) || !role.runtime_ref.starts_with("oci:")
+                        )
                     {
                         self.stalled = true;
                         self.stop_all().await;
@@ -1441,7 +1637,12 @@ impl Runner {
                     self.rec.prepared.push(role_id.to_owned());
                 }
                 let local_rollout = self.rec.spec.roles.len() > 1
-                    && self.rec.spec.roles.iter().any(|r| r.role_id == "rollout");
+                    && self
+                        .rec
+                        .spec
+                        .roles
+                        .iter()
+                        .any(|r| r.role_id == "rollout" || is_rollout(r));
                 if self.rec.spec.barrier || local_rollout {
                     if self.rec.started.iter().any(|r| r == role_id) {
                         self.send(role_id, AgentBody::Start(Start {})).await;
@@ -2364,6 +2565,77 @@ fn commit_ack(id: &str, state: CommitState, reason: &str) -> AgentBody {
     })
 }
 
+fn is_rollout(role: &RoleSpec) -> bool {
+    matches!(role.kind.as_str(), "rollout" | "rollout_server")
+}
+
+fn docker_rollout_args(
+    name: &str,
+    image: &str,
+    model: &str,
+    role: &RoleSpec,
+    limits: &crate::exec::Limits,
+    peer: Option<&PeerNetwork>,
+) -> Result<Vec<String>, AttemptError> {
+    if !Path::new(model).is_dir() || model.contains([',', '\n']) {
+        return Err(AttemptError::Spec(
+            "The staged rollout model folder cannot be mounted.".into(),
+        ));
+    }
+    let mut args = vec![
+        "run".into(),
+        "--name".into(),
+        name.into(),
+        "--network".into(),
+        peer.map_or_else(|| "none".to_owned(), PeerNetwork::name),
+        "--init".into(),
+        "-e".into(),
+        TOKEN_ENV.into(),
+        "--mount".into(),
+        format!("type=bind,source={model},target=/model,readonly"),
+    ];
+    if !role.gpus.is_empty() {
+        let devices = role
+            .gpus
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        args.extend(["--gpus".into(), format!("\"device={devices}\"")]);
+    }
+    docker_limits(&mut args, limits);
+    let publish = peer.and_then(PeerNetwork::publish);
+    if let Some(bind) = &publish {
+        args.extend(["--publish".into(), bind.clone()]);
+    }
+    // The digest-selected image owns ENTRYPOINT and its health/model-loaded check.
+    args.push(image.into());
+    if publish.is_some() {
+        let host = if publish.as_deref().is_some_and(|addr| addr.starts_with('[')) {
+            "::"
+        } else {
+            "0.0.0.0"
+        };
+        args.extend(
+            [
+                "--model",
+                "/model",
+                "--host",
+                host,
+                "--port",
+                "8000",
+                "--enforce-eager",
+                "--max-model-len",
+                "512",
+                "--gpu-memory-utilization",
+                "0.45",
+            ]
+            .map(String::from),
+        );
+    }
+    Ok(args)
+}
+
 /// `docker run` arguments for a container worker. Secrets are passed by name only (`-e NAME`),
 /// so their values never appear on a command line.
 #[allow(clippy::too_many_arguments)]
@@ -2376,12 +2648,20 @@ pub fn docker_run_args<'a>(
     limits: &crate::exec::Limits,
     env_names: impl Iterator<Item = &'a str>,
     worker_args: &[String],
+    network: Option<&str>,
 ) -> Vec<String> {
     let staging = staging_dir(job_dir).display().to_string();
     let inputs = inputs_dir(job_dir).display().to_string();
-    let mut a: Vec<String> = ["run", "--name", name, "--network", "none", "--init"]
-        .map(String::from)
-        .into();
+    let mut a: Vec<String> = [
+        "run",
+        "--name",
+        name,
+        "--network",
+        network.unwrap_or("none"),
+        "--init",
+    ]
+    .map(String::from)
+    .into();
     #[cfg(unix)]
     {
         let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
@@ -2409,6 +2689,14 @@ pub fn docker_run_args<'a>(
         let ids: Vec<String> = role.gpus.iter().map(u32::to_string).collect();
         a.extend(["--gpus".into(), format!("\"device={}\"", ids.join(","))]);
     }
+    docker_limits(&mut a, limits);
+    a.push(image.to_owned());
+    a.push("mrl-worker".to_owned());
+    a.extend(worker_args.iter().cloned());
+    a
+}
+
+fn docker_limits(a: &mut Vec<String>, limits: &crate::exec::Limits) {
     if let Some(m) = limits.memory_bytes {
         a.extend([
             "--memory".into(),
@@ -2423,10 +2711,6 @@ pub fn docker_run_args<'a>(
     if let Some(p) = limits.pids {
         a.extend(["--pids-limit".into(), p.to_string()]);
     }
-    a.push(image.to_owned());
-    a.push("mrl-worker".to_owned());
-    a.extend(worker_args.iter().cloned());
-    a
 }
 
 /// Container exit code and OOM flag (`docker inspect`).
@@ -2745,6 +3029,33 @@ mod tests {
     }
 
     #[test]
+    fn rollout_uses_the_image_entrypoint_and_only_its_assigned_devices() {
+        let model = tempfile::tempdir().unwrap();
+        let role = RoleSpec {
+            role_id: "rollout".into(),
+            kind: "rollout_server".into(),
+            primary: false,
+            count: 1,
+            gpus: vec![3],
+            runtime_ref: "oci:rollout@sha256:ab".into(),
+        };
+        let args = docker_rollout_args(
+            "mrl-attempt-rollout",
+            "rollout@sha256:ab",
+            model.path().to_str().unwrap(),
+            &role,
+            &crate::exec::Limits::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(args.last().map(String::as_str), Some("rollout@sha256:ab"));
+        assert!(args.windows(2).any(|a| a == ["--network", "none"]));
+        assert!(args.windows(2).any(|a| a == ["--gpus", "\"device=3\""]));
+        assert_eq!(args.iter().filter(|a| a.as_str() == "-e").count(), 1);
+        assert!(args.iter().any(|a| a.ends_with("target=/model,readonly")));
+    }
+
+    #[test]
     fn docker_args_keep_secrets_off_the_command_line() {
         let role = RoleSpec {
             role_id: "trainer".into(),
@@ -2769,6 +3080,7 @@ mod tests {
             &limits,
             ["MRL_WORKER_NONCE", "MRL_CREDENTIAL_HF"].into_iter(),
             &["--engine".into(), "fake".into()],
+            None,
         );
         let s = a.join(" ");
         let inputs = job.join("inputs").display().to_string();

@@ -15,6 +15,7 @@
 
 pub mod api;
 pub mod live;
+pub(crate) mod transfer;
 pub mod wizard;
 
 use crate::app::{AppState, ServerModule, Task};
@@ -357,6 +358,7 @@ pub(crate) async fn audit_outcome(
         api::get_install,
         api::update_agent,
         api::install_command,
+        transfer::route,
         crate::modules::doctor::api::get_doctor,
         crate::modules::doctor::api::run_doctor,
         crate::modules::doctor::link_api::start_link_check,
@@ -438,6 +440,7 @@ impl ServerModule for MachinesModule {
             )
             .route("/machines/{node}/attempts", get(api::machine_attempts))
             .route("/machines/{node}/live", get(live::live))
+            .route("/machines/{node}/transfer-check", post(transfer::route))
             .route("/machines/{node}/update-agent", post(api::update_agent))
             .route(
                 "/machines/{node}/doctor",

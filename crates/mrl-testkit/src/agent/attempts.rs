@@ -382,6 +382,7 @@ impl RunnerFixture {
             uploads: Default::default(),
             results: Default::default(),
             adhoc_uploads: Default::default(),
+            peer_network: None,
             hw_events: Vec::new(),
         };
         edit(&mut record);

@@ -535,6 +535,29 @@ pub(crate) async fn plan(
             "No training engine or environment is chosen for this job yet, so it can't start. Submit it again once its method has an installed engine.".into(),
         )));
     }
+    if let Some(run) = job.run_id.filter(|_| {
+        plan.launch.barrier
+            || plan
+                .launch
+                .roles
+                .iter()
+                .any(|r| matches!(r.kind.as_str(), "rollout" | "rollout_server"))
+    }) {
+        let allowed: bool = sqlx::query_scalar("SELECT rollout_archive_allowed($1, $2)")
+            .bind(job.org_id)
+            .bind(run)
+            .fetch_one(core.db.pool())
+            .await?;
+        let Ok(mut spec) = serde_json::from_str::<Map<String, Value>>(&plan.launch.job_spec_json)
+        else {
+            return Ok(Err(LaunchError::Fail(
+                FailureClass::UserConfig,
+                "The rollout launch settings could not be read.".into(),
+            )));
+        };
+        spec.insert("rollout_archive_allowed".into(), Value::Bool(allowed));
+        plan.launch.job_spec_json = Value::Object(spec).to_string();
+    }
     let done = (
         latest_command(&core.db, "StageArtifacts", attempt, res.node_id)
             .await?

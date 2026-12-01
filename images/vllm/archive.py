@@ -43,6 +43,11 @@ class RolloutArchive:
     run_id: str
     restricted_pii: bool
 
+    @classmethod
+    def from_launch(cls, staging, run_id, job_spec):
+        """Honor the server's resolved dataset privacy before staging any sample text."""
+        return cls(staging, run_id, job_spec.get("rollout_archive_allowed") is not True)
+
     def stage(self, rows, *, policy_version, batch_no):
         """Stage an immutable archive and return its relative path for upload."""
         if (

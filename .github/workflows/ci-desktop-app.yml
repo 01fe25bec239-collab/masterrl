@@ -68,7 +68,7 @@ jobs:
       - name: Build the renderer, Electron main and the dev package
         run: |
           pnpm --filter web build
-          pnpm --filter desktop package
+          pnpm --filter desktop package:local
       - name: Desktop e2e (Linux)
         if: runner.os == 'Linux'
         run: |
