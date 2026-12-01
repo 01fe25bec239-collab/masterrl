@@ -12,6 +12,7 @@ export interface UploadedPart {
 }
 
 export interface UploadFileInfo {
+  file: File;
   name: string;
   size: number;
   type: string;
@@ -84,6 +85,10 @@ export class FileUpload {
     this.state = { status: 'waiting', sentBytes: 0, totalBytes: file.size };
   }
 
+  get uploadId() {
+    return this.ticket?.uploadId;
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -116,6 +121,7 @@ export class FileUpload {
     this.set({ status: 'uploading', errorCode: undefined, errorDetail: undefined });
     try {
       this.ticket ??= await this.transport.open({
+        file: this.file,
         name: this.file.name,
         size: this.file.size,
         type: this.file.type,

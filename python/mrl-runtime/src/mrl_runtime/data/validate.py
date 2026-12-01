@@ -344,6 +344,18 @@ class Stats:
     field_lengths: dict[str, LengthStats]
     roles: dict[str, int]
     turns: LengthStats | None
+    field_length_histograms: dict[str, list[dict[str, int]]]
+
+
+def _field_histogram(values: list[int]) -> list[dict[str, int]]:
+    # Inclusive character counts in up to ten bins of equal width.
+    top = max(values)
+    width = top // 10 + 1
+    counts = Counter(value // width for value in values)
+    return [
+        {"low": n * width, "high": min((n + 1) * width - 1, top), "count": counts[n]}
+        for n in range(top // width + 1)
+    ]
 
 
 class _StatsBuilder:
@@ -390,7 +402,11 @@ class _StatsBuilder:
     def build(self) -> Stats:
         fields = {k: s for k, v in sorted(self.lengths.items()) if (s := LengthStats.of(v))}
         return Stats(
-            self.records, fields, dict(self.roles.most_common()), LengthStats.of(self.turns)
+            self.records,
+            fields,
+            dict(self.roles.most_common()),
+            LengthStats.of(self.turns),
+            {k: _field_histogram(self.lengths[k]) for k in fields},
         )
 
 
@@ -432,6 +448,8 @@ class ValidationReport:
     leakage: dict[str, Leak]
     stats: Stats
     checks: dict[str, str]
+    # True means no findings for this check. None means it did not run.
+    check_passed: dict[str, bool | None]
     passed: bool
     error_code: str | None
     record_hashes: frozenset[str] = field(default=frozenset(), repr=False)
@@ -477,7 +495,7 @@ def validate_records(
     duplicates: list[tuple[int, int]] = []
     leaks: dict[str, list[int]] = {name: [] for name in protected}
     stats = _StatsBuilder()
-    total = valid = 0
+    total = valid = parse_defects = schema_defects = rule_defects = 0
     for raw in records:
         total += 1
         found = (
@@ -486,6 +504,12 @@ def validate_records(
             else validator.defects(raw.value)
         )
         if found:
+            if raw.defect:
+                parse_defects += 1
+            elif all(d.code in RULES for d in found):
+                rule_defects += 1
+            else:
+                schema_defects += 1
             counts.update({d.code for d in found})
             examples.extend(
                 InvalidExample(raw.number, d.code, d.path, d.message)
@@ -532,6 +556,17 @@ def validate_records(
         stats=stats.build(),
         checks=dict.fromkeys(("parse", "schema", "rules", "duplicates", "stats"), "full")
         | {"leakage": "full" if protected else "skipped"},
+        check_passed={
+            "parse": parse_defects == 0 if total else None,
+            "schema": schema_defects == 0 if total > parse_defects else None,
+            "rules": (
+                rule_defects == 0
+                if validator.rules and total > parse_defects + schema_defects
+                else None
+            ),
+            "duplicates": not duplicates if valid else None,
+            "stats": True if valid else None,
+        },
         passed=passed,
         error_code=None if passed else DATASET_INVALID,
         record_hashes=frozenset(first_seen),

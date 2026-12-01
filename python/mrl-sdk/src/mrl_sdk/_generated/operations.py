@@ -594,11 +594,11 @@ OPERATIONS: dict[str, Operation] = {
     "get_scheduler_queue": Operation(
         "GET",
         "/api/v1/queue",
+        (),
         (
             "pool",
             "limit",
         ),
-        (),
         (),
         False,
     ),
@@ -974,6 +974,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         True,
     ),
+    "my_scopes": Operation(
+        "GET",
+        "/api/v1/me/scopes",
+        (),
+        (),
+        (),
+        False,
+    ),
     "open_stream": Operation(
         "GET",
         "/api/v1/streams",
@@ -1116,6 +1124,18 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "resolve_hub": Operation(
+        "GET",
+        "/api/v1/projects/{prj}/models:resolve-hub",
+        ("prj",),
+        (
+            "repo",
+            "revision",
+            "secret_id",
+        ),
+        (),
+        False,
+    ),
     "restore": Operation(
         "POST",
         "/api/v1/sync/restore",
@@ -1147,6 +1167,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         (),
         True,
+    ),
+    "source_docs": Operation(
+        "GET",
+        "/api/v1/model-versions/{mv}/source-docs",
+        ("mv",),
+        (),
+        (),
+        False,
     ),
     "start_session": Operation(
         "POST",
