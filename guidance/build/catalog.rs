@@ -4207,6 +4207,29 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-STATE-310")),
+            ("title", Value::Str("Only a paused, failed or cancelled run can resume.")),
+            ("why", Value::Str("Resume picks up a run that stopped. A queued or running run continues by itself, and a completed or rejected one has nothing left.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Refresh to see the run's state."),
+                    Value::Str("To try other settings from one of its checkpoints, branch the run instead."),
+                    Value::Str("To start over, submit a new run."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-311")),
+            ("title", Value::Str("This run has no committed checkpoint to start from.")),
+            ("why", Value::Str("Branching and resuming continue from a saved checkpoint. This run stopped before it saved one, or its checkpoints were damaged or deleted.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the run's checkpoints to see what was saved."),
+                    Value::Str("Submit a new run with the same settings to start from the beginning."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-STORE-001")),
             ("title", Value::Str("The app refused a storage path.")),
             ("why", Value::Str("The path points outside your workspace's storage area, or it has a part the app doesn't allow, like `..`.")),

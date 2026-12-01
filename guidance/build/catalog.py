@@ -2282,6 +2282,21 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                                       'these.',
                                       'Ask whoever runs the team server about its backups and '
                                       'updates.']}},
+            {'code': 'MRL-STATE-310',
+             'title': 'Only a paused, failed or cancelled run can resume.',
+             'why': 'Resume picks up a run that stopped. A queued or running run continues by '
+                    'itself, and a completed or rejected one has nothing left.',
+             'what_to_do': {'steps': ["Refresh to see the run's state.",
+                                      'To try other settings from one of its checkpoints, branch '
+                                      'the run instead.',
+                                      'To start over, submit a new run.']}},
+            {'code': 'MRL-STATE-311',
+             'title': 'This run has no committed checkpoint to start from.',
+             'why': 'Branching and resuming continue from a saved checkpoint. This run stopped '
+                    'before it saved one, or its checkpoints were damaged or deleted.',
+             'what_to_do': {'steps': ["Open the run's checkpoints to see what was saved.",
+                                      'Submit a new run with the same settings to start from the '
+                                      'beginning.']}},
             {'code': 'MRL-STORE-001',
              'title': 'The app refused a storage path.',
              'why': "The path points outside your workspace's storage area, or it has a part the "

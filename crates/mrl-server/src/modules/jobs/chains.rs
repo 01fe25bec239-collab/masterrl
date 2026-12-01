@@ -11,11 +11,13 @@
 //! Each part adds one line inside its block in [`Chains::registered`], like
 //! `Arc::new(crate::modules::engines::CapabilityValidator::new(db.clone())),`.
 
-use super::error::codes;
+use super::error::{codes, JobsError};
 use super::model::{JobRow, Rejection};
+use crate::app::AppState;
 use crate::db::Db;
 use crate::error::FieldError;
-use crate::seams::SeamError;
+use crate::modules::runs::api::RunSubmission;
+use crate::seams::{RequestContext, SeamError};
 use async_trait::async_trait;
 use mrl_domain::failure::{FailureClass, FailureCode};
 use mrl_domain::resources::ResourceRequest;
@@ -151,6 +153,16 @@ pub struct SubmitScope {
 pub trait SubmissionResolver: Send + Sync {
     /// Short name for logs.
     fn name(&self) -> &'static str;
+    /// Checks the caller's current permission on every submission, including replays.
+    async fn authorize(
+        &self,
+        _state: &AppState,
+        _ctx: &RequestContext,
+        _scope: (Uuid, Uuid),
+        _submission: &RunSubmission,
+    ) -> Result<(), JobsError> {
+        Ok(())
+    }
     /// Returns the config after this step; `resolved` is the output of the previous member.
     async fn resolve(
         &self,
@@ -324,6 +336,7 @@ impl Chains {
                     db.clone(),
                 )),
                 // <mrl:submission-resolvers P31> P31 resolvers go right below this line.
+                Arc::new(crate::modules::runs::branch::BranchLineage),
                 // <mrl:submission-resolvers P32> P32 resolvers go right below this line.
                 // <mrl:submission-resolvers P33> P33 resolvers go right below this line.
                 // <mrl:submission-resolvers P34> P34 resolvers go right below this line.
@@ -423,6 +436,20 @@ impl Chains {
             completion.writes = writes;
         }
         Ok(completion)
+    }
+
+    /// Checks each resolver's submission permissions before looking up the replay key.
+    pub async fn authorize_submission(
+        &self,
+        state: &AppState,
+        ctx: &RequestContext,
+        scope: (Uuid, Uuid),
+        submission: &RunSubmission,
+    ) -> Result<(), JobsError> {
+        for resolver in self.resolvers.iter() {
+            resolver.authorize(state, ctx, scope, submission).await?;
+        }
+        Ok(())
     }
 
     /// Runs every resolver in order, starting from the submitted config.
