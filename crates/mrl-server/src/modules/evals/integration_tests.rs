@@ -704,6 +704,42 @@ async fn p32_sealed_suites_hide_items_and_other_orgs_see_nothing() {
     assert_eq!(s, 404);
 }
 
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_start_schedules_and_reuses_a_model_baseline() {
+    let env = env().await;
+    let suite = env.suite("with-baseline", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (_, candidate) = env.trained_model(env.data).await;
+    let path = format!("/api/v1/projects/{}/evaluations", env.prj);
+    let body = json!({
+        "suite_version_id": version,
+        "model_version_id": candidate,
+        "baseline_model_version_id": env.model,
+    });
+    let (status, first) = env
+        .call(Method::POST, &path, &env.owner, Some(body.clone()))
+        .await;
+    assert_eq!(status, 201, "{first}");
+    let baseline = first["baseline_evaluation_id"].as_str().unwrap();
+    let (status, view) = env
+        .call(
+            Method::GET,
+            &format!("/api/v1/evaluations/{baseline}"),
+            &env.owner,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["subject"]["model_version_id"], env.model.to_string());
+    assert_eq!(view["suite_version_id"], version);
+
+    let (status, second) = env.call(Method::POST, &path, &env.owner, Some(body)).await;
+    assert_eq!(status, 201, "{second}");
+    assert_ne!(second["id"], first["id"]);
+    assert_eq!(second["baseline_evaluation_id"], baseline);
+}
+
 // ---- M2: benchmarks, sandboxed scoring, promotion ----
 
 impl Env {

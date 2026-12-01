@@ -144,6 +144,15 @@ jobs:
             exit 1
           fi
 
+      - name: import a CSV, evaluate a model and score its answers in the jail
+        run: |
+          set -euo pipefail
+          uv run --locked python tools/fixtures/make_fixtures.py
+          filter="$(ls /tmp/rwe*/run/job/sandbox/esc-0/seccomp.bpf | head -1)"
+          cd python/adapters/mrl-adapter-lmeval
+          MRL_JAIL_SECCOMP="$filter" uv run --locked pytest -v tests/test_engine.py::test_csv_benchmark_scores_real_model_answers_in_the_jail 2>&1 | tee "$RUNNER_TEMP/eval-jail.log"
+          grep -q '1 passed' "$RUNNER_TEMP/eval-jail.log"
+
   web:
     name: evals (Evaluation Lab web flow + axe)
     runs-on: ubuntu-24.04

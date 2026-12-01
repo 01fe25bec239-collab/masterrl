@@ -367,6 +367,13 @@ def _builtin_scores(
         yield a, value, "OK", ""
 
 
+def _code_answer(prediction: str) -> str:
+    code = prediction.strip()
+    if code.startswith("```") and code.endswith("```"):
+        return code.partition("\n")[2][:-3]
+    return code
+
+
 def _pass_scores(
     answers: Sequence[Answer],
     k: int,
@@ -400,9 +407,7 @@ def _pass_scores(
         passed = False
         error = ""
         for prediction in predictions:
-            code = prediction.strip()
-            if code.startswith("```") and code.endswith("```"):
-                code = code.partition("\n")[2][:-3]
+            code = _code_answer(prediction)
             result = component.score_one(
                 RewardSample(
                     a.sample_id,
@@ -420,9 +425,12 @@ def _pass_scores(
                 passed |= result.value == 1.0
             elif result.status != Status.TIMEOUT or trial:
                 error = str(result.diagnostics.get("reason", "The code checks did not finish."))
-        if trial and not passed and not error:
-            error = "The reference solution did not pass its tests."
-        yield (a, None, "ERROR", error) if error else (a, float(passed), "OK", "")
+        if error:
+            yield a, None, "ERROR", error
+        elif trial and not passed:
+            yield a, None, "ERROR", "The reference solution did not pass its tests."
+        else:
+            yield a, float(passed), "OK", ""
 
 
 def _write_report(out: Path, doc: dict[str, Any]) -> None:

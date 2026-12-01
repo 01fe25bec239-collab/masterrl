@@ -58,6 +58,7 @@ function core() {
     promotions: [] as Json[],
     approvals: 0,
     calls: [] as string[],
+    started: null as Json | null,
   };
   const evaluations = [
     evaluation('evr_after', {
@@ -117,7 +118,14 @@ function core() {
         },
       ];
     if (p.endsWith('/evaluations') && method === 'GET') return page(evaluations);
-    if (p.endsWith('/eval-suites')) return page([]);
+    if (p.endsWith('/evaluations') && method === 'POST') {
+      state.started = body;
+      return [201, evaluation('evr_started', { state: 'PENDING' })];
+    }
+    if (p.endsWith('/eval-suites'))
+      return page([
+        { id: 'evs_qa', name: 'domain-qa', reuse_count: 0, versions: [{ id: 'evsv_qa1', seq: 1 }] },
+      ]);
     if (p.startsWith('/api/v1/evaluations/') && p.endsWith('/samples'))
       return page(
         Array.from({ length: 5 }, (_, i) => ({
@@ -325,6 +333,23 @@ test('evaluation lab flow', async () => {
     await page.getByRole('button', { name: "Show each item's answer and scores" }).click();
     await expect(page.getByRole('list', { name: 'Items' }).getByRole('listitem')).toHaveCount(5);
     expect(await axe(page)).toEqual([]);
+
+    await page.goto(`${WEB}/#/evals`);
+    await page.getByRole('tab', { name: 'Suites' }).click();
+    const form = page.getByRole('form', { name: 'Evaluate with domain-qa' });
+    await form.getByRole('textbox', { name: 'Model version or checkpoint', exact: true }).fill(MV);
+    const baseline = 'ckpt_01JD8X3F4G5H6J7K8M9N0PQRTP';
+    await form
+      .getByRole('textbox', { name: 'Baseline evaluation or subject (optional)' })
+      .fill(baseline);
+    await form.getByRole('button', { name: 'Evaluate', exact: true }).click();
+    await expect(form.getByRole('link', { name: 'Open the evaluation' })).toBeVisible();
+    expect(api.state.started).toEqual({
+      suite_version_id: 'evsv_qa1',
+      model_version_id: MV,
+      baseline_checkpoint_id: baseline,
+      use_gpu: false,
+    });
 
     // A benchmark: contamination on its version, and a new version with the preview.
     await page.goto(`${WEB}/#/benchmarks/bm_arith`);

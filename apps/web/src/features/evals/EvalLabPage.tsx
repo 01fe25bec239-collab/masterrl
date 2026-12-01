@@ -195,9 +195,15 @@ function StartEvaluation({ prj, suite }: { prj: string; suite: Suite }) {
       onSubmit={(e) => {
         e.preventDefault();
         const subject = model.trim();
+        const baselineSubjectId = baseline.trim();
+        const baselineSubject = baselineSubjectId.startsWith('mv_')
+          ? { baseline_model_version_id: baselineSubjectId }
+          : baselineSubjectId.startsWith('ckpt_')
+            ? { baseline_checkpoint_id: baselineSubjectId }
+            : { baseline_evaluation_id: baselineSubjectId || null };
         const body = {
           suite_version_id: version.id,
-          baseline_evaluation_id: baseline.trim() || null,
+          ...baselineSubject,
           use_gpu: useGpu,
           ...(subject.startsWith('ckpt_')
             ? { checkpoint_id: subject }
@@ -226,10 +232,10 @@ function StartEvaluation({ prj, suite }: { prj: string; suite: Suite }) {
       />
       <Field
         id={baselineId}
-        label="Baseline evaluation (optional)"
+        label="Baseline evaluation or subject (optional)"
         value={baseline}
         onChange={setBaseline}
-        placeholder="evr_…"
+        placeholder="evr_…, mv_… or ckpt_…"
       />
       <label className="flex items-center gap-2">
         <input

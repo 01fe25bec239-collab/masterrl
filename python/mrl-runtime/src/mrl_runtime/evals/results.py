@@ -29,7 +29,7 @@ class Scored:
     reference: str | None
     prediction: str
     scores: Mapping[str, float]
-    meta: Mapping[str, Any] = field(default_factory=dict)
+    meta: Mapping[str, Any] = field(default_factory=dict[str, Any])
     predictions: tuple[str, ...] = ()
 
 
