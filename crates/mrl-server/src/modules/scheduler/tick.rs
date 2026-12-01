@@ -23,6 +23,7 @@ use super::reservations::{self, NewReservation};
 use super::{codes, pools, Core, SchedError, WAKE_CHANNEL};
 use crate::db::LeaderElection;
 use crate::modules::compute::NodeCapacity;
+use crate::modules::doctor::link::MeasuredLink;
 use crate::modules::jobs::{JobChange, JobRow, JobTransitions};
 use crate::modules::nodes::commands::NewCommand;
 use mrl_domain::failure::FailureClass;
@@ -820,19 +821,36 @@ async fn place_one(
             .get(&pool.id)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let fit = match topology(&job.resource_request, &demand) {
-            Topology::Packed => strategy.place(&demand, nodes, &hints),
-            Topology::SharedGpu => shared_fit(&demand, nodes, &hints),
-            Topology::AcrossNodes => across_fit(&demand, nodes, &hints),
+        let topology = topology(&job.resource_request, &demand);
+        let (fit, link) = if topology == Topology::AcrossNodes {
+            match across_fit(core, pool, &demand, nodes, &hints).await? {
+                Ok((placements, link)) => (Ok(placements), Some(link)),
+                Err(refused) => (Err(refused), None),
+            }
+        } else {
+            let one = if topology == Topology::SharedGpu {
+                shared_fit(&demand, nodes, &hints)
+            } else {
+                strategy.place(&demand, nodes, &hints)
+            };
+            (
+                match one {
+                    Fit::Placed(p) => Ok(vec![p]),
+                    refusal => Err(refusal),
+                },
+                None,
+            )
         };
         match fit {
-            Fit::Placed(p) => {
-                match hold_and_launch(core, job, pool, std::slice::from_ref(&p)).await? {
+            Ok(placements) => {
+                match hold_and_launch(core, job, pool, &placements, link.as_ref()).await? {
                     Some((j, a)) => {
                         if let Some(nodes) = capacity.get_mut(&pool.id) {
-                            take(nodes, &p);
+                            for p in &placements {
+                                take(nodes, p);
+                            }
                         }
-                        tracing::info!(job = %JobId::from_uuid(j.id), node = %NodeId::from_uuid(p.node_id), "job placed");
+                        tracing::info!(job = %JobId::from_uuid(j.id), machines = placements.len(), "job placed");
                         let launched = async {
                             super::failpoint("launch.after_placement", j.org_id)?;
                             launch::ensure_launched(core, &j, &a, leader_for).await
@@ -851,8 +869,9 @@ async fn place_one(
                     }
                 }
             }
-            Fit::Busy(msg) => keep(3, codes::WAITING_FOR_MACHINE.to_string(), msg),
-            Fit::Never(msg) => keep(2, codes::NEVER_FITS.to_string(), msg),
+            Err(Fit::Busy(msg)) => keep(3, codes::WAITING_FOR_MACHINE.to_string(), msg),
+            Err(Fit::Never(msg)) => keep(2, codes::NEVER_FITS.to_string(), msg),
+            Err(Fit::Placed(_)) => unreachable!("across_nodes returns only refusals on error"),
         }
     }
     let (_, code, msg) = why.unwrap_or((
@@ -913,16 +932,50 @@ fn shared_fit(demand: &Demand, nodes: &[NodeCapacity], hints: &PlacementHints) -
     best
 }
 
-/// Roles pinned to different machines. Needs a passing Link Doctor result between them.
-fn across_fit(demand: &Demand, nodes: &[NodeCapacity], hints: &PlacementHints) -> Fit {
-    // ponytail: the core stores no trusted Link Doctor result yet (P33), so every cross-machine
-    // plan is refused. When P33 lands, read its latest passing result for the pinned machines
-    // here, then hold every machine and launch each its roles (handoffs/A1.md item 1c).
-    let link_doctor_passed = false;
-    match super::roles::across_nodes(demand, nodes, hints, link_doctor_passed) {
-        Ok(_) => Fit::Never("Roles on different machines can't be launched yet.".into()),
-        Err(refused) => refused,
+/// The trainer dials the rollout on the route checked by Link Doctor.
+async fn across_fit(
+    core: &Core,
+    pool: &PoolInfo,
+    demand: &Demand,
+    nodes: &[NodeCapacity],
+    hints: &PlacementHints,
+) -> Result<Result<(Vec<Placement>, MeasuredLink), Fit>, SchedError> {
+    let pinned = |role: &str| {
+        demand
+            .roles
+            .iter()
+            .find(|r| r.role == role)
+            .and_then(|r| r.node_ids.first().copied())
+    };
+    let (Some(trainer), Some(rollout)) = (pinned("trainer"), pinned("rollout")) else {
+        return Ok(Err(Fit::Never(
+            "Pin the trainer and rollout to their machines.".into(),
+        )));
+    };
+    if trainer == rollout
+        || demand
+            .roles
+            .iter()
+            .any(|r| r.node_ids.len() != 1 || ![trainer, rollout].contains(&r.node_ids[0]))
+    {
+        return Ok(Err(Fit::Never(
+            "Cross-machine rollout uses a trainer and a rollout on two machines.".into(),
+        )));
     }
+    let link = crate::modules::doctor::link::passed(
+        &core.db,
+        pool.org_id,
+        rollout,
+        trainer,
+        Duration::from_secs(7 * 86400),
+    )
+    .await?;
+    let Some(link) = link.filter(|link| link.listener == rollout && link.dialer == trainer) else {
+        return Ok(Err(Fit::Never(
+            "Run Link Doctor with the rollout machine listening and the trainer connecting.".into(),
+        )));
+    };
+    Ok(super::roles::across_nodes(demand, nodes, hints, true).map(|placements| (placements, link)))
 }
 
 /// One transaction: QUEUED → ALLOCATING (pool set), all holds, ALLOCATING → PREPARING with a
@@ -933,6 +986,7 @@ async fn hold_and_launch(
     snapshot: &JobRow,
     pool: &PoolInfo,
     placements: &[Placement],
+    link: Option<&MeasuredLink>,
 ) -> Result<Option<(JobRow, crate::modules::jobs::AttemptRow)>, SchedError> {
     let Some(provider) = core.pipeline.providers.get(pool.provider_kind.as_str()) else {
         return Ok(None);
@@ -1034,6 +1088,23 @@ async fn hold_and_launch(
             .execute(&mut *tx)
             .await?;
         }
+    }
+    if let Some(link) = link {
+        let endpoint = match link.address.parse::<std::net::IpAddr>() {
+            Ok(ip) => std::net::SocketAddr::new(ip, link.port).to_string(),
+            Err(_) => format!("{}:{}", link.address, link.port),
+        };
+        sqlx::query(
+            "INSERT INTO rollout_attempt_links (attempt_id, trainer, rollout, endpoint, peer_ip)
+                     VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(attempt.id)
+        .bind(link.dialer)
+        .bind(link.listener)
+        .bind(endpoint)
+        .bind(link.peer_ip.to_string())
+        .execute(&mut *tx)
+        .await?;
     }
     core.audit_job(&mut tx, &job, "scheduler.place").await?;
     tx.commit().await?;

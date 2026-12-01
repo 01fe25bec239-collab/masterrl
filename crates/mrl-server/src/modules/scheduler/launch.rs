@@ -24,7 +24,8 @@ use mrl_domain::ids::{
 };
 use mrl_proto::agent::v1::command::Kind;
 use mrl_proto::agent::v1::{
-    Credential, LaunchAttempt, RoleLaunch, StageArtifacts, StageItem, UpdateCredentials,
+    Credential, LaunchAttempt, RoleLaunch, StageArtifacts, StageItem, StartAttempt,
+    UpdateCredentials,
 };
 use mrl_proto::common::v1::AttemptRef;
 use prost::Message;
@@ -500,6 +501,20 @@ pub(crate) async fn plan(
         },
         ..LaunchPlan::default()
     };
+    let link: Option<(String, String)> =
+        sqlx::query_as("SELECT endpoint, peer_ip FROM rollout_attempt_links WHERE attempt_id=$1")
+            .bind(attempt.id)
+            .fetch_optional(core.db.pool())
+            .await?;
+    if let Some((endpoint, peer_ip)) = link {
+        plan.launch.barrier = true;
+        if let Some(allocation) = &mut plan.launch.allocation {
+            allocation.role_endpoints.insert("rollout".into(), endpoint);
+            allocation
+                .role_endpoints
+                .insert("rollout_peer_ip".into(), peer_ip);
+        }
+    }
     for c in &core.pipeline.launch {
         if let Err(e) = c.contribute(job, attempt, &placement, &mut plan).await {
             tracing::info!(contributor = c.name(), error = %e, "a launch could not be built");
@@ -772,15 +787,120 @@ pub(crate) async fn ensure_launched(
     leader_for: Duration,
 ) -> Result<(), SchedError> {
     let mut tx = core.db.begin().await?;
-    let res = super::reservations::live_for_job(&mut tx, job.id)
+    let holds: Vec<_> = super::reservations::live_for_job(&mut tx, job.id)
         .await?
         .into_iter()
-        .find(|r| r.attempt_id == Some(attempt.id));
+        .filter(|r| r.attempt_id == Some(attempt.id))
+        .collect();
     tx.rollback().await?;
-    let Some(res) = res else {
+    if holds.is_empty() {
         let why = "The machine held for this attempt is no longer held.";
         return end_unstarted(core, attempt, FailureClass::InfraTransient, why.into()).await;
+    }
+    let group: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT trainer, rollout FROM rollout_attempt_links WHERE attempt_id=$1")
+            .bind(attempt.id)
+            .fetch_optional(core.db.pool())
+            .await?;
+    if let Some((trainer, rollout)) = group {
+        if ![trainer, rollout].iter().all(|id| {
+            holds
+                .iter()
+                .any(|r| r.node_id == *id && r.state == "ACTIVE")
+        }) {
+            let why = "A machine held for the rollout is no longer available.";
+            return end_unstarted(core, attempt, FailureClass::NodeLost, why.into()).await;
+        }
+    }
+    for res in &holds {
+        ensure_node_launched(core, job, attempt, res, leader_for).await?;
+    }
+    if let Some((trainer, rollout)) = group {
+        start_group(core, job, attempt, [rollout, trainer]).await?;
+    }
+    Ok(())
+}
+
+async fn start_group(
+    core: &Core,
+    job: &JobRow,
+    attempt: &AttemptRow,
+    mut nodes: [Uuid; 2],
+) -> Result<(), SchedError> {
+    nodes.sort_unstable();
+    for node in nodes {
+        if let Some(status) = latest_command(&core.db, "StartAttempt", attempt, node).await? {
+            if !status.accepted() && (!status.in_flight() || status.past_deadline) {
+                return end_unstarted(
+                    core,
+                    attempt,
+                    status.failure_class(),
+                    status.failure_message(),
+                )
+                .await;
+            }
+        }
+    }
+    let mut tx = core.db.begin().await?;
+    let Some(a) = JobTransitions::lock_attempt(&mut tx, attempt.org_id, attempt.id).await? else {
+        return Ok(());
     };
+    let Some(j) = JobTransitions::lock(&mut tx, job.org_id, job.id).await? else {
+        return Ok(());
+    };
+    if j.state != "PREPARING"
+        || j.current_attempt_id != Some(a.id)
+        || j.epoch != a.epoch
+        || a.state != "PENDING"
+    {
+        return Ok(());
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM scheduler_attempt_reports
+         WHERE attempt_id=$1 AND node_id=ANY($2) AND prepared",
+    )
+    .bind(a.id)
+    .bind(&nodes[..])
+    .fetch_one(&mut *tx)
+    .await?;
+    if count != 2 {
+        return Ok(());
+    }
+    for node in nodes {
+        let already: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM agent_commands
+             WHERE attempt_id=$1 AND epoch=$2 AND node_id=$3 AND kind='StartAttempt')",
+        )
+        .bind(a.id)
+        .bind(a.epoch)
+        .bind(node)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !already {
+            let cmd = NewCommand::new(Kind::StartAttempt(StartAttempt {
+                attempt: Some(attempt_ref(&a)),
+            }))
+            .attempt(
+                AttemptId::from_uuid(a.id),
+                u64::try_from(a.epoch).unwrap_or(0),
+            )
+            .deadline(Duration::from_secs(core.cfg.launch_deadline_seconds));
+            core.sender
+                .send_in(&mut tx, NodeId::from_uuid(node), cmd)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn ensure_node_launched(
+    core: &Core,
+    job: &JobRow,
+    attempt: &AttemptRow,
+    res: &ReservationRow,
+    leader_for: Duration,
+) -> Result<(), SchedError> {
     let pool = super::pool_info(&core.db, res.pool_id).await?;
     let lease = pool.map_or(Duration::from_secs(90), |p| p.lease_ttl);
     match latest_command(&core.db, "LaunchAttempt", attempt, res.node_id).await? {
@@ -797,7 +917,7 @@ pub(crate) async fn ensure_launched(
                     _ => {}
                 }
             }
-            launch_new(core, job, attempt, &res, lease).await
+            launch_new(core, job, attempt, res, lease).await
         }
         Some(row) if row.in_flight() && !row.past_deadline => Ok(()),
         Some(row) if row.accepted() => {

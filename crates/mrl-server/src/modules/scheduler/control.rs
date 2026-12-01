@@ -197,14 +197,16 @@ pub(crate) async fn on_status(
         return Ok(());
     }
     let fresh: Option<i32> = sqlx::query_scalar(
-        "INSERT INTO scheduler_attempt_reports (attempt_id, node_id, seq) VALUES ($1, $2, $3)
-         ON CONFLICT (attempt_id, node_id) DO UPDATE SET seq = EXCLUDED.seq
+        "INSERT INTO scheduler_attempt_reports (attempt_id, node_id, seq, prepared) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (attempt_id, node_id) DO UPDATE SET seq = EXCLUDED.seq,
+           prepared = EXCLUDED.prepared
            WHERE scheduler_attempt_reports.seq < EXCLUDED.seq
          RETURNING 1",
     )
     .bind(id)
     .bind(node)
     .bind(seq)
+    .bind(s.phase == AttemptPhase::Prepared as i32)
     .fetch_optional(&mut *tx)
     .await?;
     if fresh.is_none() {
@@ -334,6 +336,11 @@ async fn apply_live_status(
     after: &mut Vec<After>,
 ) -> Result<(), SchedError> {
     let (org, job_id) = (attempt.org_id, attempt.job_id);
+    let trainer: Option<Uuid> =
+        sqlx::query_scalar("SELECT trainer FROM rollout_attempt_links WHERE attempt_id=$1")
+            .bind(attempt.id)
+            .fetch_optional(&mut **tx)
+            .await?;
     let step = i64::try_from(s.last_step).ok().filter(|n| *n > 0);
     match AttemptPhase::try_from(s.phase).unwrap_or(AttemptPhase::Unspecified) {
         AttemptPhase::Unspecified => {}
@@ -341,9 +348,29 @@ async fn apply_live_status(
         | AttemptPhase::Preparing
         | AttemptPhase::Prepared
         | AttemptPhase::Stopping => {
-            acknowledge(tx, attempt).await?;
+            if trainer.is_none() {
+                acknowledge(tx, attempt).await?;
+            }
         }
         AttemptPhase::Running => {
+            if let Some(trainer) = trainer {
+                if trainer != node {
+                    return Ok(());
+                }
+                let released: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM agent_commands
+                     WHERE attempt_id=$1 AND epoch=$2 AND node_id=$3 AND kind='StartAttempt'
+                       AND sent_at IS NOT NULL)",
+                )
+                .bind(attempt.id)
+                .bind(attempt.epoch)
+                .bind(node)
+                .fetch_one(&mut **tx)
+                .await?;
+                if !released {
+                    return Ok(());
+                }
+            }
             let a = acknowledge(tx, attempt).await?;
             if a.attempt_state()? == JobAttemptState::Launching {
                 let change = AttemptChange {
@@ -362,6 +389,20 @@ async fn apply_live_status(
             let a = acknowledge(tx, attempt).await?;
             let job = lock_job(tx, org, job_id).await?;
             let kind = ExitKind::try_from(s.exit_kind).unwrap_or(ExitKind::Unspecified);
+            let companion_ended = trainer.is_some_and(|trainer| trainer != node)
+                && matches!(kind, ExitKind::Completed | ExitKind::DryRunOk);
+            if companion_ended {
+                lose_with_failure(
+                    core,
+                    tx,
+                    &a,
+                    FailureCode::class_only(FailureClass::HarnessError),
+                    "A required rollout role exited before the trainer finished.",
+                    Some(node),
+                )
+                .await?;
+                return Ok(());
+            }
             let report = Some(exit_report(s));
             match kind {
                 ExitKind::Completed | ExitKind::DryRunOk => {
@@ -674,6 +715,7 @@ async fn end_pending(
         a.epoch,
         &[
             CommandKind::LaunchAttempt,
+            CommandKind::StartAttempt,
             CommandKind::StageArtifacts,
             CommandKind::UpdateCredentials,
         ],

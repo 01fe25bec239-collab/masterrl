@@ -641,6 +641,7 @@ impl Script {
         });
         for kind in [
             "LaunchAttempt",
+            "StartAttempt",
             "CancelAttempt",
             "PauseAttempt",
             "StageArtifacts",
@@ -742,6 +743,18 @@ impl CommandHandler for Handler {
                     ExitKind::Unspecified,
                     None,
                 ));
+                if !l.barrier {
+                    s.send(status(
+                        &r,
+                        AttemptPhase::Running,
+                        ExitKind::Unspecified,
+                        None,
+                    ));
+                }
+                Ok(())
+            }
+            Some(Kind::StartAttempt(x)) => {
+                let r = x.attempt.unwrap_or_default();
                 s.send(status(
                     &r,
                     AttemptPhase::Running,
@@ -1956,6 +1969,108 @@ async fn roles_share_a_gpu_only_when_asked_and_cross_machine_roles_need_the_link
         "{r}"
     );
     assert!(other.script.launches().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn trusted_link_launches_each_machine_and_waits_for_both_to_prepare() {
+    let w = World::start(false).await;
+    let trainer = w.agent(1).await;
+    let rollout = w.agent(1).await;
+    let run = w.run().await;
+    let role = |name, node| {
+        json!({
+            "role": name, "replicas": 1, "gpu_count": 1, "cpu_millis": 100,
+            "mem_bytes": 1 << 20, "node_ids": [mrl_domain::ids::NodeId::from_uuid(node)]
+        })
+    };
+    let job = w
+        .queue_with(
+            json!({"roles":[role("trainer",trainer.node), role("rollout",rollout.node)]}),
+            Some(run),
+        )
+        .await;
+    w.until("waiting for a Link Doctor result", || async {
+        w.job(job).await.state_reason.as_ref().is_some_and(|r| {
+            r["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("Link Doctor"))
+        })
+    })
+    .await;
+    sqlx::query(
+        r#"INSERT INTO link_checks
+          (id,org_id,project_id,node_a,node_b,address,port,state,job_a,side_a,result,created_by,finished_at)
+         SELECT $1,org_id,$2,$3,$4,'192.0.2.10',8000,'DONE',$5,
+                '{"role":"listen","connected":true,"peer":"192.0.2.11"}',
+                '{"ready":true,"method":"tcp"}','test',now()
+           FROM compute_pools WHERE id=$6"#,
+    )
+    .bind(Uuid::now_v7()).bind(w.project).bind(rollout.node).bind(trainer.node).bind(job).bind(w.pool)
+    .execute(w.db.pool()).await.unwrap();
+    w.until("each machine receives its launch", || async {
+        !trainer.script.launches().is_empty() && !rollout.script.launches().is_empty()
+    })
+    .await;
+    let trainer_launch = trainer.script.launches().remove(0);
+    let rollout_launch = rollout.script.launches().remove(0);
+    assert_eq!(trainer_launch.attempt, rollout_launch.attempt);
+    let reference = trainer_launch.attempt.clone().unwrap();
+    for (launch, expected) in [(&trainer_launch, "trainer"), (&rollout_launch, "rollout")] {
+        assert!(launch.barrier);
+        assert_eq!(launch.roles.len(), 1);
+        assert_eq!(launch.roles[0].role_id, expected);
+        let allocation = launch.allocation.as_ref().unwrap();
+        assert_eq!(allocation.role_endpoints["rollout"], "192.0.2.10:8000");
+        assert_eq!(allocation.role_endpoints["rollout_peer_ip"], "192.0.2.11");
+    }
+    assert_eq!(w.reservations(job).await.len(), 2);
+    let attempt = AttemptId::from_str(&reference.attempt_id)
+        .unwrap()
+        .as_uuid();
+    let prepared = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM scheduler_attempt_reports WHERE attempt_id=$1 AND prepared",
+        )
+        .bind(attempt)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+    };
+    trainer.script.send(status(
+        &reference,
+        AttemptPhase::Prepared,
+        ExitKind::Unspecified,
+        None,
+    ));
+    w.until("trainer is prepared", || async { prepared().await == 1 })
+        .await;
+    assert_eq!(w.job(job).await.state, "PREPARING");
+    let start_count = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM agent_commands WHERE attempt_id=$1 AND kind='StartAttempt'",
+        )
+        .bind(attempt)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+    };
+    assert_eq!(start_count().await, 0);
+    rollout.script.send(status(
+        &reference,
+        AttemptPhase::Prepared,
+        ExitKind::Unspecified,
+        None,
+    ));
+    assert_eq!(w.running(job).await, attempt);
+    assert_eq!(start_count().await, 2);
+    rollout.script.send(status(
+        &reference,
+        AttemptPhase::Exited,
+        ExitKind::Completed,
+        None,
+    ));
+    w.wait_attempt(attempt, "LOST").await;
 }
 
 /// A job no machine can run stays QUEUED with a plain reason; GET /queue shows its position.
