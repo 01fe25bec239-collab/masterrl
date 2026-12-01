@@ -36,8 +36,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, cast
 
-from mrl_rewards.code.components import CodeUnitTests
-from mrl_rewards.types import RewardContext, RewardError, RewardSample, Status
 from mrl_runtime.adapter.events import Progress
 from mrl_runtime.adapter.types import Issue
 from mrl_runtime.builtin.reward_preview import Service
@@ -378,6 +376,10 @@ def _pass_scores(
         or os.environ.get("MRL_USER_CODE_ALLOWED") != "1"
     ):
         raise MrlError(USER_CODE_REFUSED, "Code evaluation needs the agent's code sandbox.")
+    # Built-in task discovery also runs in trainer environments without mrl-rewards.
+    from mrl_rewards.code.components import CodeUnitTests  # noqa: PLC0415
+    from mrl_rewards.types import RewardContext, RewardError, RewardSample, Status  # noqa: PLC0415
+
     component = CodeUnitTests()
     try:
         component.setup(RewardContext({"answer_extractor": "full"}))

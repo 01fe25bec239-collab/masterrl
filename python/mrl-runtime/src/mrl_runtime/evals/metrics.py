@@ -64,8 +64,10 @@ def regex(answer: str, reference: str, params: Params) -> float:
     options.case_sensitive = not params.get("ignore_case", False)
     options.log_errors = False
     try:
-        return float(re2.search(str(params.get("pattern", "")), answer, options) is not None)
-    except re2.error as exc:
+        pattern = str(params.get("pattern", ""))
+        match = re2.search(pattern, answer, options)  # pyright: ignore[reportUnknownMemberType]
+        return float(match is not None)
+    except Exception as exc:  # re2.error is untyped
         raise ValueError("The regex pattern is not supported.") from exc
 
 
