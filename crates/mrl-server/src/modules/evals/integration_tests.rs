@@ -236,7 +236,7 @@ impl Env {
     }
 
     /// Commits a final checkpoint of the evaluation's run holding `samples`.
-    async fn final_checkpoint(&self, evaluation: Uuid, samples: &str) {
+    async fn final_checkpoint(&self, evaluation: Uuid, samples: &str) -> Uuid {
         let (run, job): (Uuid, Uuid) = sqlx::query_as(
             "SELECT e.run_id, j.id FROM evaluations e JOIN jobs j ON j.run_id = e.run_id WHERE e.id = $1",
         )
@@ -278,6 +278,7 @@ impl Env {
                 len = samples.len()
             ))
             .await;
+        c
     }
 
     /// Runs the verifier on the evaluation's job and applies its write, as the finalize pass does.
@@ -717,13 +718,8 @@ async fn p32_record_rechecks_a_checkpoint_after_resolution() {
     let (status, source) = env.start(version, "checkpoint-source").await;
     assert_eq!(status, 201, "{source}");
     let source_eval = env.finishing(source["id"].as_str().unwrap()).await;
-    env.final_checkpoint(source_eval, "sample").await;
+    let checkpoint = env.final_checkpoint(source_eval, "sample").await;
     let source_run: RunId = source["run_id"].as_str().unwrap().parse().unwrap();
-    let checkpoint: Uuid = sqlx::query_scalar("SELECT id FROM checkpoints WHERE run_id=$1")
-        .bind(source_run.as_uuid())
-        .fetch_one(env.core.db.pool())
-        .await
-        .unwrap();
 
     let resolver = EvalSuites::new(env.core.db.db().clone());
     let mut scope = SubmitScope {
@@ -758,6 +754,100 @@ async fn p32_record_rechecks_a_checkpoint_after_resolution() {
         "{outcome:?}"
     );
     tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_scoped_tokens_are_checked_before_submitting_or_replaying_evaluations() {
+    use mrl_domain::ids::{CheckpointId, TokenId};
+
+    let env = env().await;
+    let suite = env.suite("checkpoint-permissions", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (status, source) = env.start(version, "checkpoint-source").await;
+    assert_eq!(status, 201, "{source}");
+    let eval = env.finishing(source["id"].as_str().unwrap()).await;
+    let checkpoint = CheckpointId::from_uuid(env.final_checkpoint(eval, "sample").await);
+    let (status, token) = env
+        .call(
+            Method::POST,
+            "/api/v1/auth/tokens",
+            &env.owner,
+            Some(json!({
+                "name": "scoped evaluation",
+                "project_id": env.prj,
+                "scopes": ["runs:write", "evaluations:write", "checkpoints:read"]
+            })),
+        )
+        .await;
+    assert_eq!(status, 201, "{token}");
+    let auth = Auth::Bearer(token["token"].as_str().unwrap().to_string());
+    let token: TokenId = token["id"].as_str().unwrap().parse().unwrap();
+    let requests = [
+        (
+            "runs",
+            json!({"name":"eval", "kind":"EVAL", "algorithm_id":"eval",
+            "base_model_version_id":env.model, "config":{"eval":{
+                "suite_version_id":version, "checkpoint_id":checkpoint}}}),
+        ),
+        (
+            "evaluations",
+            json!({"suite_version_id":version, "checkpoint_id":checkpoint}),
+        ),
+    ];
+    for (route, body) in &requests {
+        let path = format!("/api/v1/projects/{}/{route}", env.prj);
+        let first = env
+            .core
+            .call_with(
+                Method::POST,
+                &path,
+                &auth,
+                Some(body.clone()),
+                &[("idempotency-key", route)],
+            )
+            .await;
+        assert!((200..300).contains(&first.status), "{}", first.text());
+        let again = env
+            .core
+            .call_with(
+                Method::POST,
+                &path,
+                &auth,
+                Some(body.clone()),
+                &[("idempotency-key", route)],
+            )
+            .await;
+        assert_eq!(again.json()["id"], first.json()["id"]);
+    }
+    for scopes in [
+        vec!["runs:write", "evaluations:write"],
+        vec!["runs:write", "checkpoints:read"],
+    ] {
+        sqlx::query("UPDATE api_tokens SET scopes=$1 WHERE id=$2")
+            .bind(scopes)
+            .bind(token.as_uuid())
+            .execute(env.core.db.pool())
+            .await
+            .unwrap();
+        for (route, body) in &requests {
+            let path = format!("/api/v1/projects/{}/{route}", env.prj);
+            for key in [*route, "new-evaluation"] {
+                let r = env
+                    .core
+                    .call_with(
+                        Method::POST,
+                        &path,
+                        &auth,
+                        Some(body.clone()),
+                        &[("idempotency-key", key)],
+                    )
+                    .await;
+                assert_eq!(r.status, 403, "{route} {key}: {}", r.text());
+            }
+        }
+    }
+    env.core.stop().await;
 }
 
 #[tokio::test]
