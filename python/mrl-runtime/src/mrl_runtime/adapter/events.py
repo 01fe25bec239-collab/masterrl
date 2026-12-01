@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
+
 CheckpointKind = Literal["full_resume", "weights_only", "adapter_only"]
 
 
@@ -81,4 +83,11 @@ class CheckpointReady:
     policy_version: int | None = None
 
 
-EngineEvent = Progress | Metrics | Log | EngineWarning | Samples | CheckpointReady
+@dataclass(frozen=True)
+class RolloutBatch:
+    """Batch metadata, plus an optional privacy-checked file in the staging directory."""
+
+    summary: pb.RolloutBatchSummary
+
+
+EngineEvent = Progress | Metrics | Log | EngineWarning | Samples | CheckpointReady | RolloutBatch

@@ -390,3 +390,171 @@ async fn p35_control_indexes_only_committed_run_archives_allowed_by_dataset_poli
     deliver(6, 8, artifact.id.clone()).await;
     assert_eq!(reference(8).await, Some(artifact.id));
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
+    use axum::{body::Body as HttpBody, http::Method};
+    use mrl_proto::agent::v1::{command::Kind, CommandResult, Lane};
+    use mrl_proto::worker::v1::RolloutArchiveStaged;
+    use mrl_server::modules::nodes::{lanes::Admission, store, NodesModule};
+    use mrl_server::modules::rl::archive::Publisher;
+    use prost::Message;
+
+    let w = World::solo().await;
+    let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
+    ensure_partitions(w.db.db()).await.unwrap();
+    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let pool = Uuid::now_v7();
+    sqlx::query("INSERT INTO compute_pools (id, name) VALUES ($1, 'archive fixture')")
+        .bind(pool)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO compute_nodes (id,pool_id,hostname,lifecycle,status)
+        VALUES ($1,$2,'trainer','STATIC','ONLINE')",
+    )
+    .bind(s.node)
+    .bind(pool)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE jobs SET current_attempt_id=$1 WHERE id=$2")
+        .bind(s.attempt)
+        .bind(s.job)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO resource_reservations
+        (id,org_id,owner_kind,job_id,attempt_id,pool_id,node_id,state,epoch,lease_expires_at)
+        VALUES ($1,$2,'job',$3,$4,$5,$6,'ACTIVE',1,now()+interval '2 minutes')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(s.org)
+    .bind(s.job)
+    .bind(s.attempt)
+    .bind(pool)
+    .bind(s.node)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    let bytes =
+        include_bytes!("../../../../../tests/fixtures/p27/filtered/shards/train-00000.parquet");
+    let sha256 = mrl_storage::sha256_hex(bytes);
+    let mut msg = relay(
+        &s,
+        1,
+        Body::RolloutBatch(RolloutBatchSummary {
+            batch_no: 1,
+            policy_version_min: 7,
+            policy_version_max: 7,
+            staged_archive: Some(RolloutArchiveStaged {
+                policy_version: 7,
+                size: bytes.len() as u64,
+                sha256,
+            }),
+            ..Default::default()
+        }),
+    );
+    msg.seq = 1;
+    let sink = w.lanes.control_sink("worker.rollout_batch").unwrap();
+    let mut tx = w.db.db().begin().await.unwrap();
+    let admission = sink.admit(&mut tx, s.node, &msg).await.unwrap();
+    assert_eq!(admission, Admission::Fenced);
+    store::inbox(&mut tx, s.node, 1, Lane::Control, &msg, admission)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
+    store::dispatch(w.db.db(), dispatch.as_ref(), s.node)
+        .await
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let module = ArtifactsModule::with_backend(
+        w.db.db().clone(),
+        mrl_storage::BackendConfig::Local {
+            root: dir.path().join("objects"),
+        },
+        Mode::Solo,
+        dir.path().join("scratch"),
+    );
+    let artifacts = module.store();
+    let config = mrl_server::Config::default();
+    let gateway = NodesModule::from_config(w.db.db().clone(), &config).gateway();
+    let publisher = Publisher::new(w.db.db().clone(), artifacts.clone(), &gateway);
+    let seams = crate::seams::build(crate::seams::solo(crate::server::TEST_SECRET), Mode::Solo);
+    let srv = crate::server::TestServer::start(config, seams.clone(), vec![Box::new(module)])
+        .await
+        .unwrap();
+    publisher.pass(&seams).await.unwrap();
+    let (id, payload): (Uuid, Vec<u8>) = sqlx::query_as(
+        "SELECT c.id,c.payload FROM rollout_archive_uploads u JOIN agent_commands c ON c.id=u.command_id",
+    ).fetch_one(w.db.pool()).await.unwrap();
+    let command = mrl_proto::agent::v1::Command::decode(payload.as_slice()).unwrap();
+    let Some(Kind::UploadArtifacts(upload)) = command.kind else {
+        panic!("upload command")
+    };
+    assert_eq!(upload.attempt.unwrap().attempt_id, s.attempt_id());
+    assert_eq!(upload.items[0].local_path, "rollouts/7/1.parquet");
+    sqlx::query("UPDATE agent_commands SET state='SENT' WHERE id=$1")
+        .bind(id)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    let ack = CommandResult {
+        command_id: id.to_string(),
+        accepted: true,
+        failure: None,
+    };
+    let mut tx = w.db.db().begin().await.unwrap();
+    store::command_result(&mut tx, s.node, &ack).await.unwrap();
+    tx.commit().await.unwrap();
+    publisher.pass(&seams).await.unwrap();
+    let receipt: Option<String> =
+        sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert!(
+        receipt.is_none(),
+        "command acceptance alone is not the upload outcome"
+    );
+
+    let response = srv
+        .request(
+            Method::PUT,
+            &upload.items[0].url,
+            &[("x-mrl-launch-secret", srv.secret.as_str())],
+            HttpBody::from(bytes.as_slice()),
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let mut tx = w.db.db().begin().await.unwrap();
+    store::command_result(&mut tx, s.node, &ack).await.unwrap();
+    tx.commit().await.unwrap();
+    publisher.pass(&seams).await.unwrap();
+    publisher.pass(&seams).await.unwrap();
+    let receipt: String = sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    let id = receipt.parse::<ArtifactId>().unwrap();
+    assert_eq!(
+        artifacts
+            .get("local", id.as_uuid())
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "COMMITTED"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts")
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    srv.shutdown().await.unwrap();
+}

@@ -48,6 +48,18 @@ class RolloutArchive:
         """Honor the server's resolved dataset privacy before staging any sample text."""
         return cls(staging, run_id, job_spec.get("rollout_archive_allowed") is not True)
 
+    def stage_batch(self, rows, *, policy_version, batch_no):
+        """Return the bounded file descriptor for RolloutBatchSummary.staged_archive."""
+        relative = self.stage(rows, policy_version=policy_version, batch_no=batch_no)
+        if relative is None:
+            return None
+        with (self.staging / relative).open("rb") as file:
+            size = (self.staging / relative).stat().st_size
+            if not 1 <= size <= 64 << 20:
+                raise ValueError("A rollout archive must fit in 64 MiB")
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        return {"policy_version": policy_version, "size": size, "sha256": digest}
+
     def stage(self, rows, *, policy_version, batch_no):
         """Stage an immutable archive and return its relative path for upload."""
         if (

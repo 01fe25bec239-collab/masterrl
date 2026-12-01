@@ -17,7 +17,7 @@ use uuid::Uuid;
 pub(super) const WAIT: Duration = Duration::from_secs(20);
 const SOURCE: &str = "agent";
 
-pub(super) async fn connected(db: &Db, node: Uuid) -> Result<bool, sqlx::Error> {
+pub(crate) async fn connected(db: &Db, node: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT session_holder IS NOT NULL AND status IN ('ONLINE', 'DEGRADED', 'DRAINING')
          FROM compute_nodes WHERE id = $1",

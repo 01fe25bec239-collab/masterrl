@@ -2035,6 +2035,12 @@ async fn every_route_answers_by_role_in_team_mode() {
         ),
         row(
             Method::POST,
+            format!("/api/v1/machines/{node}/transfer-check"),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::POST,
             format!("/api/v1/machines/{node}/doctor/run"),
             Action::ComputeManage,
             None,
@@ -2209,6 +2215,9 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("POST", "/api/v1/machines/install-command") => &[201],
             ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/update-agent") => {
                 &[409, 404]
+            }
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/transfer-check") => {
+                &[422]
             }
             ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/doctor/run") => {
                 &[503]

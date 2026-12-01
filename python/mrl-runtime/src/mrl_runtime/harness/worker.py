@@ -46,6 +46,7 @@ from mrl_runtime.adapter.events import (
     Log,
     Metrics,
     Progress,
+    RolloutBatch,
     Samples,
 )
 from mrl_runtime.adapter.manifest import EngineManifest
@@ -605,6 +606,8 @@ class Harness:
             case Samples():
                 if primary:
                     self.session.send(samples.batch(event))
+            case RolloutBatch():
+                self._send_rollout_batch(event)
             case CheckpointReady():
                 if not primary:
                     self._harness_line("[warning] a non-primary role yielded a checkpoint; ignored")
@@ -622,6 +625,16 @@ class Harness:
                 self._harness_line(f"[{event.level}] {event.message}")
             case EngineWarning():
                 self._harness_line(f"[warning] {event.message}")
+
+    def _send_rollout_batch(self, event: RolloutBatch) -> None:
+        if not self.options.primary or self.session is None:
+            return
+        batch = pb.RolloutBatchSummary()
+        batch.CopyFrom(event.summary)
+        if self._ctx is None or self._ctx.config.raw.get("rollout_archive_allowed") is not True:
+            batch.ClearField("staged_archive")
+            batch.ClearField("archive_ref")
+        _send(self.session, batch)
 
     def _early_sample(self, event: Progress) -> None:
         """Memory peaks on each of the first steps, whatever the engine's log cadence, so the

@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as temp:
         encoding="utf-8",
     )
     main.__globals__["CONFIG"] = policy
-    main.__globals__["LOCK"] = str(Path(temp) / "lock")
+    main.__globals__["LOCK"] = Path(temp) / "lock"
     if sys.argv[2] == "listen":
         try:
             main(["listen", "a" * 16, "192.0.2.1", "8000", "192.0.2.3"])

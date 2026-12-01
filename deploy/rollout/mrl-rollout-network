@@ -13,7 +13,7 @@ import sys
 import tomllib
 
 CONFIG = Path("/etc/masterrl/rollout-network.toml")
-LOCK = "/run/lock/masterrl-rollout-network"
+LOCK = Path("/run/masterrl/rollout-network.lock")
 NFT = "/usr/sbin/nft"
 
 
@@ -50,7 +50,8 @@ add rule inet {table} gate_forward oifname "{bridge}" drop
 
 def nft(*args, script=None):
     return subprocess.run(
-        [NFT, *args], input=script, text=True, capture_output=True, timeout=4, check=False
+        [NFT, *args], input=script, text=True, capture_output=True, timeout=4, check=False,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"}
     )
 
 
@@ -70,10 +71,18 @@ def marker(table):
     raise RuntimeError("The firewall table could not be verified.")
 
 
+def root_directory(path):
+    meta = path.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+        raise ValueError(f"{path} must be a root-owned directory read-only for agents.")
+
+
 def allow(uid, local, port, peer):
-    with CONFIG.open("rb") as config:
+    root_directory(CONFIG.parent)
+    fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as config:
         meta = os.fstat(config.fileno())
-        if meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) & 0o022:
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
             raise ValueError("The rollout network policy must be owned by root and read-only for agents.")
         entries = tomllib.load(config).get("allow", [])
     if not any(
@@ -93,7 +102,10 @@ def main(args):
     uid = int(os.environ.get("SUDO_UID", "0"))
     table = "mrl_role_" + token
     owner = f"masterrl:{uid}:"
-    with open(LOCK, "a", encoding="utf-8") as lock:
+    LOCK.parent.mkdir(mode=0o755, exist_ok=True)
+    root_directory(LOCK.parent)
+    fd = os.open(LOCK, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         current = marker(table)
         if action == "close" and not route:

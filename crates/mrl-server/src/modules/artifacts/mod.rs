@@ -370,6 +370,9 @@ impl ArtifactStore {
         // <mrl:download-guards P33> P33 guards go right below this line.
         // <mrl:download-guards P34> P34 guards go right below this line.
         // <mrl:download-guards P35> P35 guards go right below this line.
+        self.add_download_guard(Arc::new(crate::modules::rl::archive::RolloutDownloadGuard(
+            self.db.clone(),
+        )));
         self
     }
 
@@ -574,7 +577,8 @@ impl ArtifactStore {
             .collect::<Result<Vec<_>, _>>()?;
         for (i, (from, _, to)) in links.iter().enumerate() {
             if let Some(n) = from.or(*to) {
-                self.check_link(seams, ctx, &org, i, n).await?;
+                self.check_link(seams, ctx, &org, i, n, new.prefix.is_some())
+                    .await?;
             }
         }
         let id = seams.ids.new_uuid();
@@ -926,8 +930,11 @@ impl ArtifactStore {
         org: &str,
         i: usize,
         node: NodeRef,
+        internal: bool,
     ) -> Result<(), Error> {
-        if !crate::modules::lineage::has_table(node.kind) {
+        // Only core modules can register from a prefix. Even their links still require
+        // the external kind's lookup to find and authorize the referenced record.
+        if !(crate::modules::lineage::has_table(node.kind) || internal && node.kind == "run") {
             return Err(field(
                 &format!("/links/{i}"),
                 &format!(

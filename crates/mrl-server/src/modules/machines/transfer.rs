@@ -56,6 +56,14 @@ pub(crate) async fn verify(
     node: Uuid,
     org: Option<Uuid>,
 ) -> Result<(), JobsError> {
+    if !crate::modules::doctor::remote::connected(&machines.db, node)
+        .await
+        .map_err(super::unavailable)?
+    {
+        return Err(failure(
+            "Connect the machine before checking its file transfers.",
+        ));
+    }
     let namespace = org
         .and_then(scope::org_text)
         .unwrap_or_else(|| artifacts::LOCAL_ORG.to_owned());

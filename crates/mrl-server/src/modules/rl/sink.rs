@@ -5,7 +5,9 @@ use crate::modules::nodes::lanes::{Admission, LaneItem, LaneKind, LaneSink, Sink
 use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
 use mrl_domain::ids::{ArtifactId, AttemptId, JobId, ProjectId};
 use mrl_proto::agent::v1::agent_message::Body;
-use mrl_proto::worker::v1::{worker_message::Body as WorkerBody, PolicyVersionState};
+use mrl_proto::worker::v1::{
+    worker_message::Body as WorkerBody, PolicyVersionState, RolloutArchiveStaged,
+};
 use prost::Message;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -21,7 +23,7 @@ struct ArchiveRef {
 
 enum Record {
     Version(i64, PolicyVersionState, Value),
-    Batch(i64, Option<ArchiveRef>, Value),
+    Batch(i64, Option<ArchiveRef>, Option<RolloutArchiveStaged>, Value),
 }
 
 fn record(body: &WorkerBody) -> Option<Record> {
@@ -55,6 +57,18 @@ fn record(body: &WorkerBody) -> Option<Record> {
                     id,
                     versions: b.policy_version_min..=b.policy_version_max,
                 }),
+                b.staged_archive
+                    .as_ref()
+                    .filter(|a| {
+                        (b.policy_version_min..=b.policy_version_max).contains(&a.policy_version)
+                            && a.policy_version <= i64::MAX as u64
+                            && (1..=64 << 20).contains(&a.size)
+                            && a.sha256.len() == 64
+                            && a.sha256
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    .cloned(),
                 json!({
                     "batch_no":b.batch_no,"trainer_step":b.trainer_step,"policy_version_min":b.policy_version_min,
                     "policy_version_max":b.policy_version_max,"lag_histogram":b.lag_histogram,
@@ -212,7 +226,7 @@ impl RolloutSink {
             return Ok(());
         };
         let summary = match &record {
-            Record::Version(_, _, s) | Record::Batch(_, _, s) => s,
+            Record::Version(_, _, s) | Record::Batch(_, _, _, s) => s,
         };
         if crate::modules::jobs::scope::no_nul(summary).is_err() {
             return Ok(());
@@ -243,7 +257,7 @@ impl RolloutSink {
                 store_version(&mut tx, run, attempt, version, state, summary).await?,
                 "worker.policy_version",
             ),
-            Record::Batch(batch, archive, mut summary) => {
+            Record::Batch(batch, archive, staged, mut summary) => {
                 summary["archive_ref"] = match archive {
                     Some(archive)
                         if archived(&mut tx, run, org, project, &archive, batch).await? =>
@@ -264,9 +278,30 @@ impl RolloutSink {
                 .bind(run)
                 .bind(attempt.as_uuid())
                 .bind(batch)
-                .bind(summary)
+                .bind(&summary)
                 .execute(&mut *tx)
                 .await?;
+                if let Some(staged) = staged.filter(|_| fenced && summary["archive_ref"].is_null())
+                {
+                    sqlx::query(
+                        "INSERT INTO rollout_archive_uploads(attempt_id,batch_no,node_id,policy_version,size_bytes,sha256)
+                         SELECT $1,$2,$3,$4,$5,$6
+                         FROM rollout_batches b
+                         WHERE b.attempt_id=$1 AND b.batch_no=$2 AND b.summary=$7
+                           AND rollout_archive_allowed($8, b.run_id)
+                         ON CONFLICT (attempt_id,batch_no) DO NOTHING",
+                    )
+                    .bind(attempt.as_uuid())
+                    .bind(batch)
+                    .bind(item.node_id)
+                    .bind(staged.policy_version as i64)
+                    .bind(staged.size as i64)
+                    .bind(&staged.sha256)
+                    .bind(&summary)
+                    .bind(org)
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 (result.rows_affected() != 0, "worker.rollout_batch")
             }
         };
