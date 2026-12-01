@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Evaluation settings",
+  "description": "Set by the server from the evaluation's suite version (the eval-suites resolver); not edited by hand.",
+  "type": "object",
+  "properties": {
+    "suite": {
+      "description": "The suite spec (eval-suite/v1) with each task's staged dataset folder as `input`.",
+      "type": "object",
+      "required": ["schema_version", "tasks", "generation", "limits"],
+      "x-mrl-level": "advanced"
+    },
+    "evaluation_id": { "description": "The evaluation, `evr_…`.", "type": "string", "pattern": "^evr_[0-9A-Za-z]{26}$" },
+    "subject": { "description": "The staged folder to evaluate: `model` (a model version) or `subject` (a checkpoint).", "enum": ["model", "subject"] }
+  },
+  "required": ["suite", "evaluation_id", "subject"]
+}

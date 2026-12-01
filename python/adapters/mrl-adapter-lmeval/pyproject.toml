@@ -13,6 +13,9 @@ dependencies = [
     "torch==2.14.1",
 ]
 
+[project.entry-points."mrl_runtime.engines"]
+lmeval = "mrl_adapter_lmeval:manifest"
+
 [dependency-groups]
 dev = ["pytest==9.2.0", "import-linter==2.15"]
 
@@ -28,6 +31,8 @@ mrl-runtime = { path = "../../mrl-runtime", editable = true }
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"
+pythonpath = ["tests"]
+markers = ["slow: loads the tiny model (seconds each)"]
 
 [tool.importlinter]
 root_packages = ["mrl_adapter_lmeval"]

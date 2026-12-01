@@ -2655,6 +2655,7 @@ dependencies = [
  "prost",
  "prost-types",
  "rcgen",
+ "regex",
  "reqwest",
  "russh",
  "rustls-webpki",

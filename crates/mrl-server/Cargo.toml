@@ -86,6 +86,7 @@ jsonschema = { version = "=0.58.6", default-features = false }
 mrl-agent = { path = "../mrl-agent" }
 # <mrl:deps P31> P31 dependencies go right below this line.
 # <mrl:deps P32> P32 dependencies go right below this line.
+regex = "1.13"
 # <mrl:deps P33> P33 dependencies go right below this line.
 # <mrl:deps P34> P34 dependencies go right below this line.
 # <mrl:deps P35> P35 dependencies go right below this line.

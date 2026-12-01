@@ -2,6 +2,7 @@
 /// Every first-party engine bundle, by name.
 pub const BUNDLES: &[&str] = &[
     include_str!("fake.json"),
+    include_str!("lmeval.json"),
     include_str!("mrl-builtin.json"),
     include_str!("trl.json"),
 ];
