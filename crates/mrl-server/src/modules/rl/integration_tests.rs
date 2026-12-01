@@ -61,6 +61,86 @@ async fn p35_control_replay_reordering_and_foreign_node() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn p35_durable_rollout_admission_survives_retry() {
+    use mrl_proto::agent::v1::Lane;
+    use mrl_server::modules::nodes::{lanes::Admission, store};
+
+    let w = World::solo().await;
+    let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
+    ensure_partitions(w.db.db()).await.unwrap();
+    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let pool = Uuid::now_v7();
+    sqlx::query("INSERT INTO compute_pools (id, name) VALUES ($1, 'rollout fixture')")
+        .bind(pool)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+                 VALUES ($1, $2, 'trainer', 'STATIC', 'ONLINE')",
+    )
+    .bind(s.node)
+    .bind(pool)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE jobs SET current_attempt_id=$1 WHERE id=$2")
+        .bind(s.attempt)
+        .bind(s.job)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO resource_reservations
+                 (id, org_id, owner_kind, job_id, attempt_id, pool_id, node_id, state, epoch, lease_expires_at)
+                 VALUES ($1,$2,'job',$3,$4,$5,$6,'ACTIVE',1,now()+interval '2 minutes')")
+        .bind(Uuid::now_v7()).bind(s.org).bind(s.job).bind(s.attempt).bind(pool).bind(s.node)
+        .execute(w.db.pool()).await.unwrap();
+
+    let make = |seq| {
+        let mut msg = relay(
+            &s,
+            seq,
+            Body::RolloutBatch(RolloutBatchSummary {
+                batch_no: seq,
+                ..Default::default()
+            }),
+        );
+        msg.seq = seq;
+        msg
+    };
+    let control = w.lanes.control_sink("worker.rollout_batch").unwrap();
+    let msg = make(1);
+    let mut tx = w.db.db().begin().await.unwrap();
+    let accepted = control.admit(&mut tx, s.node, &msg).await.unwrap();
+    assert_eq!(accepted, Admission::Fenced);
+    store::inbox(&mut tx, s.node, 1, Lane::Control, &msg, accepted)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query("UPDATE jobs SET epoch=2 WHERE id=$1")
+        .bind(s.job)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+
+    let newer = make(2);
+    let mut tx = w.db.db().begin().await.unwrap();
+    let refused = control.admit(&mut tx, s.node, &newer).await.unwrap();
+    assert_eq!(refused, Admission::Refused);
+    tx.rollback().await.unwrap();
+    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
+    store::dispatch(w.db.db(), dispatch.as_ref(), s.node)
+        .await
+        .unwrap();
+    let batches: Vec<i64> = sqlx::query_scalar("SELECT batch_no FROM rollout_batches")
+        .fetch_all(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(batches, [1]);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn p35_control_keeps_policy_metadata_across_sparse_and_reordered_updates() {
     let w = World::solo().await;
     let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);

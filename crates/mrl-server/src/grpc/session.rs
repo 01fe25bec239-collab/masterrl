@@ -465,6 +465,12 @@ async fn record(
     route: Route,
     drain_offered: bool,
 ) -> Result<Accept, NodesError> {
+    let admission = (route == Route::Inbox)
+        .then(|| {
+            gw.lanes
+                .control_sink(crate::modules::nodes::lanes::control_kind(msg))
+        })
+        .flatten();
     let msg = msg.clone();
     let to_db = |e: NodesError| match e {
         NodesError::Db(d) => d,
@@ -474,7 +480,12 @@ async fn record(
         .db
         .transaction(move |tx| {
             let msg = msg.clone();
+            let sink = admission.clone();
             Box::pin(async move {
+                let admission = match sink {
+                    Some(sink) => sink.admit(tx, node, &msg).await?,
+                    None => crate::modules::nodes::lanes::Admission::Unchecked,
+                };
                 let accepted = store::accept(tx, node, epoch, msg.seq)
                     .await
                     .map_err(to_db)?;
@@ -501,9 +512,11 @@ async fn record(
                         store::command_result(tx, node, r).await.map_err(to_db)?
                     }
                     _ => match route {
-                        Route::Inbox => store::inbox(tx, node, epoch, Lane::Control, &msg)
-                            .await
-                            .map_err(to_db)?,
+                        Route::Inbox => {
+                            store::inbox(tx, node, epoch, Lane::Control, &msg, admission)
+                                .await
+                                .map_err(to_db)?
+                        }
                         Route::Journal => store::unrouted(tx, node, msg.seq, &msg)
                             .await
                             .map_err(to_db)?,
@@ -527,11 +540,21 @@ async fn record_on_data(
     route: Route,
 ) -> Result<bool, NodesError> {
     let mut tx = gw.db.begin().await?;
+    let sink = (route == Route::Inbox)
+        .then(|| {
+            gw.lanes
+                .control_sink(crate::modules::nodes::lanes::control_kind(msg))
+        })
+        .flatten();
+    let admission = match sink {
+        Some(sink) => sink.admit(&mut tx, node, msg).await?,
+        None => crate::modules::nodes::lanes::Admission::Unchecked,
+    };
     if !store::holds(&mut tx, node, epoch).await? {
         return Ok(false);
     }
     match route {
-        Route::Inbox => store::inbox(&mut tx, node, epoch, stream, msg).await?,
+        Route::Inbox => store::inbox(&mut tx, node, epoch, stream, msg, admission).await?,
         Route::Journal => store::unrouted(&mut tx, node, msg.seq, msg).await?,
         Route::None => {}
     }

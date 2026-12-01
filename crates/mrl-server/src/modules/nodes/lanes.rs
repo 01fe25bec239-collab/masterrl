@@ -114,6 +114,17 @@ pub struct SinkError {
     pub detail: String,
 }
 
+/// The result of an optional fence before a CONTROL message is acknowledged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// This sink uses its existing delivery checks.
+    Unchecked,
+    /// The fence passed inside the inbox transaction.
+    Fenced,
+    /// The message must be journaled without delivery.
+    Refused,
+}
+
 /// Where a later part takes the messages of some lanes.
 ///
 /// CONTROL items are kept in the database (only from the node's current session) before the
@@ -132,6 +143,19 @@ pub trait LaneSink: Send + Sync {
     /// Empty (the default): every CONTROL kind that no registered sink names.
     fn control_kinds(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// Fence the message before recording it. This runs before the node row is locked.
+    async fn admit(
+        &self,
+        _: &mut crate::Tx,
+        _: Uuid,
+        _: &AgentMessage,
+    ) -> Result<Admission, sqlx::Error> {
+        Ok(Admission::Unchecked)
+    }
+    /// Deliver an item whose admission fence passed in the inbox transaction.
+    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.deliver(item).await
     }
     /// Handles one item. Must be idempotent per `(node_id, stream, seq)`. Lossy delivery
     /// holds the node session fence. Keep lossy callbacks short and finish their writes before
@@ -234,12 +258,26 @@ impl LaneSink for ControlFanout {
     }
 
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.forward(item, false).await
+    }
+
+    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.forward(item, true).await
+    }
+}
+
+impl ControlFanout {
+    async fn forward(&self, item: LaneItem, fenced: bool) -> Result<(), SinkError> {
         let kind = control_kind(&item.message);
         match pick(self.0.iter(), kind) {
             Some(sink) => {
                 let metrics = self.1.as_ref().filter(|_| kind == "worker.rollout_batch");
                 let copy = metrics.map(|_| item.clone());
-                sink.deliver(item).await?;
+                if fenced {
+                    sink.deliver_fenced(item).await?;
+                } else {
+                    sink.deliver(item).await?;
+                }
                 if let Some((queue, mut copy)) = metrics.zip(copy) {
                     copy.lane = LaneKind::Metrics;
                     queue.offer(copy);
@@ -468,8 +506,15 @@ impl LossyLane {
                         Some(item) => {
                             if let Some(o) = &owner {
                                 o.deliver(&session, sink.as_ref(), item).await;
-                            } else if let Err(e) = sink.deliver(item).await {
-                                tracing::warn!(lane = lane.as_str(), error = %e, "lane sink failed; item dropped");
+                            } else {
+                                tokio::select! {
+                                    () = session.cancelled() => return,
+                                    result = sink.deliver(item) => {
+                                        if let Err(e) = result {
+                                            tracing::warn!(lane = lane.as_str(), error = %e, "lane sink failed; item dropped");
+                                        }
+                                    }
+                                }
                             }
                         }
                         None => tokio::select! {
