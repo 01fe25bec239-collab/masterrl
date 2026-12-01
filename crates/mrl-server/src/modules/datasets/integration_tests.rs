@@ -1701,7 +1701,7 @@ async fn solo_hub_grants_keep_the_secret_namespace_and_project_scope() {
     sqlx::query(
         "INSERT INTO secrets_metadata
          (id, org_id, project_id, name, backend, ref, kind, allowed_uses, created_by)
-         VALUES ($1, $2, $3, 'test-hub', 'env', 'MRL_TEST_HUB_TOKEN', 'hf', ARRAY['hub_import'], 'test')",
+         VALUES ($1, $2, $3, 'test-hub', 'env', 'MRL_TEST_HUB_TOKEN', 'hf_token', ARRAY['hub_import'], 'test')",
     )
     .bind(secret.as_uuid())
     .bind(LOCAL_ORG)

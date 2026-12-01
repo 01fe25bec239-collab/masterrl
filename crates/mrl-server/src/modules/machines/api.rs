@@ -417,8 +417,17 @@ async fn launch(
     super::audit(&mut tx, state, ctx, "machines.install", &new.target).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
     let (m2, r2) = (m.clone(), row.clone());
+    let audit = state.seams.audit.clone();
+    let trace_id = ctx.trace_id.clone();
     m.tasks.spawn(async move {
-        flow::install(&m2.installer, &r2, Credentials { password }).await;
+        flow::install(
+            &m2.installer,
+            &r2,
+            Credentials { password },
+            audit.as_ref(),
+            &trace_id,
+        )
+        .await;
     });
     Ok(view(row))
 }

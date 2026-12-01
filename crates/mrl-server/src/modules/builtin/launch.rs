@@ -65,6 +65,11 @@ impl LaunchContributor for BuiltinLaunch {
                 format!("{} is not a built-in job kind.", job.kind),
             )
         })?;
+        let sandbox = if super::gpu_link_check(&job.kind, &task, &inputs) {
+            "link_benchmark"
+        } else {
+            sandbox
+        };
         let (Some(env), Some(rt)) = (environment(), runtime_ref()) else {
             return Err(fail(
                 FailureClass::DependencyEnv,

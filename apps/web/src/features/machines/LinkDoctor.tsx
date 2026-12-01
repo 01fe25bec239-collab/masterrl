@@ -55,7 +55,13 @@ export function LinkCheckResult({ check }: { check: Check }) {
           {r.method && (
             <>
               <dt>Measurement</dt>
-              <dd>{r.method.toUpperCase()}</dd>
+              <dd>{r.method === 'nccl' ? 'TCP and NCCL' : r.method.toUpperCase()}</dd>
+            </>
+          )}
+          {r.nccl_mbps != null && (
+            <>
+              <dt>NVIDIA all-reduce</dt>
+              <dd>{mbps(r.nccl_mbps)}</dd>
             </>
           )}
           <dt>Round trip</dt>
@@ -103,6 +109,7 @@ export function LinkDoctor({ machines }: { machines: Machine[] }) {
   const [a, setA] = useState(machines[0]?.id ?? '');
   const [b, setB] = useState(machines[1]?.id ?? '');
   const [address, setAddress] = useState('');
+  const [nccl, setNccl] = useState(false);
   const [checkId, setCheckId] = useState<string | null>(null);
   const ids = { a: useId(), b: useId(), address: useId() };
   const start = useMutation({
@@ -113,6 +120,7 @@ export function LinkDoctor({ machines }: { machines: Machine[] }) {
           node_b: b,
           project_id: current.project?.id ?? null,
           address: address.trim() || null,
+          ...(mode === 'advanced' && nccl ? { nccl: true } : {}),
         },
       }),
     onSuccess: (v) => {
@@ -187,6 +195,18 @@ export function LinkDoctor({ machines }: { machines: Machine[] }) {
               }}
             />
           </div>
+        )}
+        {mode === 'advanced' && (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={nccl}
+              onChange={(e) => {
+                setNccl(e.target.checked);
+              }}
+            />
+            Measure with NVIDIA GPUs as well
+          </label>
         )}
         <Button type="submit" variant="primary" disabled={!ready || start.isPending}>
           Check the link

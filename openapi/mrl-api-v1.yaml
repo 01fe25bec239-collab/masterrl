@@ -9542,6 +9542,9 @@ components:
           - string
           - 'null'
           description: 'Advanced: how B reaches A (name or address). Default: the address the app uses for A.'
+        nccl:
+          type: boolean
+          description: Use one NVIDIA GPU per machine for an additional NCCL measurement.
         node_a:
           type: string
           description: 'Machine A (`node_…`): it waits for B.'
@@ -9677,7 +9680,14 @@ components:
           type:
           - string
           - 'null'
-          description: 'How it was measured: `tcp`.'
+          description: 'How it was measured: `tcp` or `nccl` (in addition to the directional TCP figures).'
+          default: null
+        nccl_mbps:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Slower of the two ranks' all-reduce throughput measurements in Mbit/s.
           default: null
         rating:
           type:

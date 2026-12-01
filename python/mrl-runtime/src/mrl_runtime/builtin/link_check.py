@@ -11,8 +11,8 @@ session token, then measure over that one TCP connection:
 
 It also tells whether this machine reaches the other over Wi-Fi. Network trouble is a result,
 not a failure: the task always writes `link.json` (format `mrl-link-check/1`) and the server
-turns it into findings (firewall, slow link, Wi-Fi, clocks). This measures with TCP: built-in
-jobs run without GPUs, so a GPU collective can't run here.
+turns it into findings (firewall, slow link, Wi-Fi, clocks). On NVIDIA pairs, a separately
+bounded NCCL collective can also report GPU throughput.
 
 Inputs: {"role": "listen"|"connect", "session": <hex>, "port": int, "ports": [int],
          "peer": <host, connect only>, "seconds": int, "bytes": int}
@@ -24,6 +24,7 @@ import contextlib
 import errno
 import hmac
 import json
+import math
 import os
 import re
 import shutil
@@ -98,6 +99,8 @@ def _validate(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> list[Iss
     size = inputs.get("bytes", 64 << 20)
     if not isinstance(size, int) or not MIN_BYTES <= size <= MAX_BYTES:
         issues.append(_bad("bytes must be 1 MiB to 1 GiB.", "/inputs/bytes"))
+    if not isinstance(inputs.get("nccl", False), bool):
+        issues.append(_bad("nccl must be true or false.", "/inputs/nccl"))
     return issues
 
 
@@ -276,9 +279,10 @@ class Result:
     disk_free_bytes: int | None = None
     wsl_mirrored: bool | None = None
     peer_view: dict[str, Any] | None = None
+    nccl_mbps: float | None = None
 
     def doc(self) -> dict[str, Any]:
-        out = {"format": FORMAT, "method": "tcp"}
+        out = {"format": FORMAT, "method": "nccl" if self.nccl_mbps else "tcp"}
         out.update(self.__dict__)
         return out
 
@@ -293,6 +297,35 @@ def _read_summary(s: socket.socket) -> dict[str, Any]:
     if not isinstance(doc, dict):
         raise _ClosedError
     return cast(dict[str, Any], doc)
+
+
+def _measure_nccl(conn: socket.socket, r: Result, rank: int) -> None:
+    if sys.platform != "linux":
+        return
+    try:
+        # A runtime or driver fault cannot keep the TCP result or lease waiting indefinitely.
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-m",
+                "mrl_runtime.builtin.link_nccl",
+                str(conn.fileno()),
+                str(rank),
+                r.interface or "",
+                _plain(conn.getsockname()[0]),
+            ],
+            pass_fds=(conn.fileno(),),
+            capture_output=True,
+            timeout=25,
+            check=True,
+        )
+        mbps = float(json.loads(result.stdout.splitlines()[-1])["mbps"])
+        if math.isfinite(mbps) and mbps > 0:
+            r.nccl_mbps = mbps
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError, KeyError, TypeError):
+        # Keep the separately measured TCP result if either side lacks a working collective.
+        return
 
 
 def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
@@ -375,6 +408,8 @@ def _listen_side(  # noqa: PLR0912, PLR0915 (one exchange, step by step)
             r.rtt_ms = r.peer_view.get("rtt_ms")
             offset = r.peer_view.get("clock_offset_ms")
             r.clock_offset_ms = None if offset is None else -float(offset)
+            if inputs.get("nccl", False):
+                _measure_nccl(conn, r, 0)
         except (OSError, _ClosedError, ValueError) as e:
             r.error, r.problem = (
                 "closed",
@@ -475,6 +510,8 @@ def _connect_side(
             r.peer_view = _read_summary(conn)
             r.send_mbps = r.peer_view.get("receive_mbps")
             conn.sendall(_summary(r))
+            if inputs.get("nccl", False):
+                _measure_nccl(conn, r, 1)
         except (OSError, _ClosedError, ValueError) as e:
             r.error, r.problem = (
                 "closed",

@@ -68,6 +68,16 @@ pub fn fetch() -> SandboxProfile {
     }
 }
 
+/// The trusted, bounded NVIDIA Link Doctor task can use the measured network and its GPU.
+pub fn link_benchmark() -> SandboxProfile {
+    SandboxProfile {
+        name: "link_benchmark",
+        description: "NVIDIA Link Doctor: network and the scheduled GPU",
+        network: true,
+        gpu_devices: true,
+    }
+}
+
 /// Every registered sandbox profile.
 pub fn profiles() -> Vec<SandboxProfile> {
     vec![
@@ -75,6 +85,7 @@ pub fn profiles() -> Vec<SandboxProfile> {
         worker(),
         data_prep(),
         fetch(),
+        link_benchmark(),
         profiles::reward::profile(),
         profiles::code_exec::profile(),
         profiles::command::profile(),

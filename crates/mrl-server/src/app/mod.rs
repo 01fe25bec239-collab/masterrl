@@ -276,7 +276,7 @@ impl App {
             )?;
         }
         if let Some((listener, tls)) = transfer {
-            serve(
+            addrs.transfer = serve(
                 listener,
                 crate::http::transfer_router(state.clone(), &self.modules),
                 "transfer",
@@ -367,6 +367,7 @@ struct Addrs {
     api: Option<SocketAddr>,
     grpc: Option<SocketAddr>,
     internal: Option<SocketAddr>,
+    transfer: Option<SocketAddr>,
 }
 
 /// A started server.
@@ -388,6 +389,11 @@ impl Running {
     /// gRPC address (when a module registered a gRPC service and `gateway` is on).
     pub fn grpc_addr(&self) -> Option<SocketAddr> {
         self.addrs.grpc
+    }
+
+    /// The ticket-only HTTPS listener, when configured for Solo.
+    pub fn transfer_addr(&self) -> Option<SocketAddr> {
+        self.addrs.transfer
     }
 
     /// Internal address (team mode only).

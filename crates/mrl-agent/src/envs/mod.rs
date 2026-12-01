@@ -16,6 +16,8 @@
 //! through uv's and Docker's own caches; their progress lines are passed to the caller.
 
 pub(crate) mod builtin;
+/// Prepare or check a task environment from the command line.
+pub mod cli;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

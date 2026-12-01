@@ -2374,6 +2374,9 @@ class LinkCheckRequest(TypedDict):
     address: NotRequired[str | None]
     """Advanced: how B reaches A (name or address). Default: the address the app uses for A."""
 
+    nccl: NotRequired[bool]
+    """Use one NVIDIA GPU per machine for an additional NCCL measurement."""
+
     node_a: str
     """Machine A (`node_…`): it waits for B."""
 
@@ -2456,7 +2459,10 @@ class LinkResult(TypedDict):
     """What was found, blocking first."""
 
     method: NotRequired[str | None]
-    """How it was measured: `tcp`."""
+    """How it was measured: `tcp` or `nccl` (in addition to the directional TCP figures)."""
+
+    nccl_mbps: NotRequired[float | None]
+    """Slower of the two ranks' all-reduce throughput measurements in Mbit/s."""
 
     rating: NotRequired[str | None]
     """`good`, `usable` or `poor`; none when it couldn't be measured."""

@@ -62,7 +62,10 @@ for (const agent of agents) {
     closeSync(fd);
   }
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(binary)) hash.update(chunk);
+  for await (const chunk of createReadStream(binary)) {
+    if (!Buffer.isBuffer(chunk)) throw new Error(`Could not read ${agent.name} as binary data.`);
+    hash.update(chunk);
+  }
   if (hash.digest('hex') !== expected || revision !== commit) {
     throw new Error(`${agent.name} does not match the build manifest for this commit.`);
   }

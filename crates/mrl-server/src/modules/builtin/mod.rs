@@ -30,7 +30,9 @@ use crate::modules::nodes::lanes::LaneRouter;
 use crate::seams::SeamError;
 use mrl_domain::failure::{FailureClass, FailureCode};
 use mrl_domain::ids::{NodeId, SecretId};
-use mrl_domain::resources::{GpuConstraints, ResourceRequest, RoleRequest, WorkloadRole};
+use mrl_domain::resources::{
+    GpuConstraints, GpuVendor, ResourceRequest, RoleRequest, WorkloadRole,
+};
 use mrl_domain::state::{JobEvent, Owner};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -57,6 +59,11 @@ pub fn sandbox(kind: &str) -> Option<&'static str> {
         .iter()
         .find(|k| k["kind"] == kind)?["sandbox"]
         .as_str()
+}
+
+// The request must come through the authorized, machine-pinned Link Doctor route.
+fn gpu_link_check(kind: &str, task: &str, inputs: &Value) -> bool {
+    kind == "LINK_CHECK" && task == "link_check" && inputs["nccl"] == true
 }
 
 /// A secret handed to a built-in task as a credential (the environment variable for `name`).
@@ -112,7 +119,7 @@ fn seam(detail: impl Into<String>) -> JobsError {
 }
 
 /// Creates a built-in job, QUEUED, in `tx`. The caller has checked the request (permission,
-/// inputs); the job runs CPU-only on one machine (`node_id`'s when given).
+/// inputs). The job runs on one machine, with a GPU only for a trusted Link Doctor check.
 pub async fn submit(tx: &mut Tx, job: BuiltinJob) -> Result<JobRow, JobsError> {
     if sandbox(&job.kind).is_none() {
         return Err(seam(format!(
@@ -120,12 +127,19 @@ pub async fn submit(tx: &mut Tx, job: BuiltinJob) -> Result<JobRow, JobsError> {
             job.kind
         )));
     }
+    let gpu_link = gpu_link_check(&job.kind, &job.task, &job.inputs);
+    if gpu_link && job.node_id.is_none() {
+        return Err(seam("The NVIDIA check needs an assigned machine."));
+    }
     let request = ResourceRequest {
         roles: vec![RoleRequest {
             role: WorkloadRole::Service,
             replicas: 1,
-            gpu_count: 0,
-            gpu: GpuConstraints::default(),
+            gpu_count: u32::from(gpu_link),
+            gpu: GpuConstraints {
+                vendor: gpu_link.then_some(GpuVendor::Nvidia),
+                ..GpuConstraints::default()
+            },
             node_ids: job.node_id.map(NodeId::from_uuid).into_iter().collect(),
             cpu_millis: 1000,
             mem_bytes: 2 << 30,
@@ -143,7 +157,8 @@ pub async fn submit(tx: &mut Tx, job: BuiltinJob) -> Result<JobRow, JobsError> {
             priority: 0,
             resource_request: serde_json::to_value(&request).map_err(|e| seam(e.to_string()))?,
             retry_policy: json!({}),
-            max_runtime_seconds: None,
+            max_runtime_seconds: gpu_link
+                .then(|| job.inputs["seconds"].as_i64().unwrap_or(60).clamp(5, 600) + 60),
             created_by: job.created_by,
         },
     )

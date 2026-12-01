@@ -4804,6 +4804,8 @@ export interface components {
     LinkCheckRequest: {
       /** @description Advanced: how B reaches A (name or address). Default: the address the app uses for A. */
       address?: string | null;
+      /** @description Use one NVIDIA GPU per machine for an additional NCCL measurement. */
+      nccl?: boolean;
       /** @description Machine A (`node_…`): it waits for B. */
       node_a: string;
       /** @description Machine B (`node_…`): it connects to A. */
@@ -4890,10 +4892,16 @@ export interface components {
        */
       findings: components['schemas']['LinkFinding'][];
       /**
-       * @description How it was measured: `tcp`.
+       * @description How it was measured: `tcp` or `nccl` (in addition to the directional TCP figures).
        * @default null
        */
       method: string | null;
+      /**
+       * Format: double
+       * @description Slower of the two ranks' all-reduce throughput measurements in Mbit/s.
+       * @default null
+       */
+      nccl_mbps: number | null;
       /**
        * @description `good`, `usable` or `poor`; none when it couldn't be measured.
        * @default null
