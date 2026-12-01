@@ -226,7 +226,10 @@ function Details({ e }: { e: Evaluation }) {
         />
       )}
       <p>
-        <Link to={`/promotion/${e.subject.model_version_id}`} className="text-accent underline">
+        <Link
+          to={`/model-versions/${e.subject.model_version_id}#promotion`}
+          className="text-accent underline"
+        >
           Promotion of this model version
         </Link>
       </p>

@@ -247,7 +247,7 @@ describe('benchmarks', () => {
 describe('promotion', () => {
   it('asks for promotion; a blocked request shows each gate', async () => {
     const user = userEvent.setup();
-    const { container } = await open(`/promotion/${MV}`, fakeEvals({ evaluations: [] }));
+    const { container } = await open(`/model-versions/${MV}`, fakeEvals({ evaluations: [] }));
     await user.click(await screen.findByRole('button', { name: 'Ask for promotion' }));
     expect(await screen.findByText('1 of 1 gates are not met.')).toBeDefined();
     expect(
@@ -265,7 +265,7 @@ describe('promotion', () => {
         detail: 'You asked for this promotion, so someone else approves it.',
       },
     });
-    await open(`/promotion/${MV}`, fake);
+    await open(`/model-versions/${MV}`, fake);
     await user.click(await screen.findByRole('button', { name: 'Ask for promotion' }));
     expect(await screen.findByText('Candidate (waiting for approval)')).toBeDefined();
     await user.click(screen.getByRole('button', { name: 'Approve' }));

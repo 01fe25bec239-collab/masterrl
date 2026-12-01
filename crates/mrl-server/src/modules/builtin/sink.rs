@@ -238,7 +238,7 @@ impl Outputs {
             }
             let t = self
                 .store
-                .ticket(seams, &ctx, &key, TicketMethod::Put, f.size)
+                .agent_ticket(seams, &ctx, &key, TicketMethod::Put, f.size)
                 .await
                 .map_err(seam)?;
             items.push(UploadItem {

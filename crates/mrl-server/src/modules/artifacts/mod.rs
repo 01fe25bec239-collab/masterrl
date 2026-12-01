@@ -73,6 +73,7 @@ impl ArtifactsModule {
                     config.server.mode,
                     scratch::default_root(),
                 )
+                .with_agent_transfer(config.server.solo_transfer.as_ref())
                 .with_module_lookups()
                 .with_download_guards(),
             ),
@@ -129,6 +130,10 @@ impl ServerModule for ArtifactsModule {
     }
 
     fn public_routes(&self) -> Router<AppState> {
+        self.transfer_routes()
+    }
+
+    fn transfer_routes(&self) -> Router<AppState> {
         Router::new()
             .route(
                 "/transfer/{ticket}",
@@ -236,6 +241,7 @@ pub struct ArtifactStore {
     config: Result<BackendConfig, String>,
     mode: Mode,
     scratch: std::path::PathBuf,
+    agent_transfer_origin: Option<String>,
     plain: OnceCell<Backend>,
     signing: OnceCell<(Backend, TicketKey)>,
     lookups: std::sync::RwLock<HashMap<String, Arc<dyn NodeLookup>>>,
@@ -254,11 +260,20 @@ impl ArtifactStore {
             config,
             mode,
             scratch,
+            agent_transfer_origin: None,
             plain: OnceCell::new(),
             signing: OnceCell::new(),
             lookups: std::sync::RwLock::new(HashMap::new()),
             guards: std::sync::RwLock::new(Vec::new()),
         }
+    }
+
+    fn with_agent_transfer(mut self, transfer: Option<&crate::config::SoloTransferConfig>) -> Self {
+        if self.mode == Mode::Solo {
+            self.agent_transfer_origin =
+                transfer.map(|v| v.origin.trim_end_matches('/').to_owned());
+        }
+        self
     }
 
     /// Adds the lineage lookups other modules own, so every store (the one P19 serves and
@@ -421,6 +436,24 @@ impl ArtifactStore {
     /// signing key; use [`ArtifactStore::ticket`] for those.
     pub async fn org_store(&self, org: &str) -> Result<Store, Error> {
         Ok(self.backend().await?.org(org)?)
+    }
+
+    /// Issues a worker ticket, with a reachable HTTPS URL when Solo transfer is configured.
+    pub(crate) async fn agent_ticket(
+        &self,
+        seams: &Seams,
+        ctx: &RequestContext,
+        key: &str,
+        method: TicketMethod,
+        max_size: u64,
+    ) -> Result<TransferTicket, Error> {
+        let mut ticket = self.ticket(seams, ctx, key, method, max_size).await?;
+        if let Some(origin) = &self.agent_transfer_origin {
+            if ticket.url.starts_with(crate::http::UNLIMITED_PUT_PREFIX) {
+                ticket.url = format!("{origin}{}", ticket.url);
+            }
+        }
+        Ok(ticket)
     }
 
     /// A transfer ticket for `key` in the caller's org, valid for [`TICKET_TTL`]. GET

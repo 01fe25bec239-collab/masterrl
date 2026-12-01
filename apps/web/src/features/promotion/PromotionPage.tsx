@@ -1,17 +1,10 @@
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { describeError } from '@mrl/api-client';
-import { AsyncView, Button, KeyValueList, PageHeader, PlainError, formatDateTime } from '@mrl/ui';
-import { useProjectId } from '../evals/api';
+import { Button, KeyValueList, PlainError, formatDateTime } from '@mrl/ui';
+import type { Schemas } from '../../app/session';
 import { StateBadge } from '../evals/parts';
-import {
-  stageWords,
-  useDecide,
-  useModelVersion,
-  usePromotions,
-  useRequestPromotion,
-  type Promotion,
-} from './api';
+import { stageWords, useDecide, usePromotions, useRequestPromotion, type Promotion } from './api';
 
 function Gates({ p }: { p: Promotion }) {
   return (
@@ -172,78 +165,66 @@ function Request({ prj, mv }: { prj: string | undefined; mv: string }) {
   );
 }
 
-/** Promotion of one model version: its stage, the gates and the approvals (a standalone page
- * until the model version page has a slot for it). */
-export default function PromotionPage() {
-  const mv =
-    useParams({ strict: false, select: (p: Record<string, string>) => p.modelVersionId }) ?? '';
-  const prj = useProjectId();
-  const version = useModelVersion(mv);
+/** The promotion stage, gates and approvals for the open model version. */
+export default function PromotionPage({ version: v }: { version: Schemas['ModelVersionInfo'] }) {
+  const mv = v.id;
+  const prj = v.scope?.project_id;
   const promotions = usePromotions(prj, mv);
+  if (!prj || v.state !== 'READY') return null;
+  const all = promotions.data?.items ?? [];
+  const open = all.find((p) => p.state === 'REQUESTED');
+  const latest = all[0];
+  const error = promotions.isError ? describeError(promotions.error) : null;
   return (
-    <>
-      <PageHeader
-        title="Promotion"
-        description="A model version moves to Approved only through the project's gates and someone's approval."
+    <section id="promotion" aria-labelledby="promotion-title" className="flex flex-col gap-6">
+      <h2 id="promotion-title">Promotion</h2>
+      {error && (
+        <PlainError
+          headingLevel={3}
+          code={error.code}
+          detail={error.detail}
+          traceId={error.traceId}
+        />
+      )}
+      <KeyValueList
+        items={[
+          { key: 'Model version', value: `${v.id} (version ${String(v.seq)})` },
+          { key: 'Stage', value: stageWords[v.stage] ?? v.stage },
+        ]}
       />
-      <AsyncView
-        noun="the model version"
-        status={version.status}
-        data={version.data}
-        error={describeError(version.error)}
-        onRetry={() => void version.refetch()}
-        empty={{ title: '', description: '' }}
-      >
-        {(v) => {
-          const all = promotions.data?.items ?? [];
-          const open = all.find((p) => p.state === 'REQUESTED');
-          const latest = all[0];
-          return (
-            <div className="flex flex-col gap-6">
-              <KeyValueList
-                items={[
-                  { key: 'Model version', value: `${v.id} (version ${String(v.seq)})` },
-                  { key: 'Stage', value: stageWords[v.stage] ?? v.stage },
-                ]}
-              />
-              {latest && (
-                <section aria-labelledby="latest-title" className="flex flex-col gap-3">
-                  <h2 id="latest-title" className="text-lg font-semibold">
-                    Latest request
-                  </h2>
-                  <span className="flex flex-wrap items-center gap-2">
-                    <StateBadge state={latest.state} />
-                    <span className="text-sm text-fg-muted">
-                      asked by {latest.requested_by} on{' '}
-                      {formatDateTime(new Date(latest.requested_at))}
-                      {' · '}
-                      {latest.approvals.filter((a) => a.decision === 'APPROVE').length} of{' '}
-                      {latest.approvals_needed} approvals
-                    </span>
-                  </span>
-                  {latest.reason && <p>{latest.reason}</p>}
-                  {latest.note && <p className="italic">“{latest.note}”</p>}
-                  <Gates p={latest} />
-                  {latest.approvals.length > 0 && (
-                    <ul aria-label="Decisions" className="flex flex-col gap-1 text-sm">
-                      {latest.approvals.map((a) => (
-                        <li key={a.approver}>
-                          {a.decision === 'APPROVE' ? 'Approved' : 'Rejected'} by {a.approver}
-                          {a.comment ? `: ${a.comment}` : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {open && <Decide prj={prj} mv={mv} p={open} />}
-                </section>
-              )}
-              {!open && v.stage !== 'APPROVED' && v.stage !== 'ARCHIVED' && (
-                <Request prj={prj} mv={mv} />
-              )}
-            </div>
-          );
-        }}
-      </AsyncView>
-    </>
+      {latest && (
+        <section aria-labelledby="latest-title" className="flex flex-col gap-3">
+          <h3 id="latest-title" className="text-lg font-semibold">
+            Latest request
+          </h3>
+          <span className="flex flex-wrap items-center gap-2">
+            <StateBadge state={latest.state} />
+            <span className="text-sm text-fg-muted">
+              asked by {latest.requested_by} on {formatDateTime(new Date(latest.requested_at))}
+              {' · '}
+              {latest.approvals.filter((a) => a.decision === 'APPROVE').length} of{' '}
+              {latest.approvals_needed} approvals
+            </span>
+          </span>
+          {latest.reason && <p>{latest.reason}</p>}
+          {latest.note && <p className="italic">“{latest.note}”</p>}
+          <Gates p={latest} />
+          {latest.approvals.length > 0 && (
+            <ul aria-label="Decisions" className="flex flex-col gap-1 text-sm">
+              {latest.approvals.map((a) => (
+                <li key={a.approver}>
+                  {a.decision === 'APPROVE' ? 'Approved' : 'Rejected'} by {a.approver}
+                  {a.comment ? `: ${a.comment}` : ''}
+                </li>
+              ))}
+            </ul>
+          )}
+          {open && <Decide prj={prj} mv={mv} p={open} />}
+        </section>
+      )}
+      {promotions.isSuccess && !open && v.stage !== 'APPROVED' && v.stage !== 'ARCHIVED' && (
+        <Request prj={prj} mv={mv} />
+      )}
+    </section>
   );
 }

@@ -88,6 +88,11 @@ pub trait ServerModule: Send + Sync {
         Router::new()
     }
 
+    /// Only ticket-protected artifact transfer routes, for the separate Solo listener.
+    fn transfer_routes(&self) -> Router<AppState> {
+        Router::new()
+    }
+
     /// OpenAPI fragment for `routes` and `public_routes`, with paths relative to `/api/v1`.
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         utoipa::openapi::OpenApiBuilder::new().build()

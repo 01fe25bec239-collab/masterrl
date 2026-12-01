@@ -697,8 +697,9 @@ pub async fn install_command(
         ));
     };
     let expires_at = OffsetDateTime::now_utc() + time::Duration::hours(1);
-    crate::modules::nodes::store::create_token(
-        &m.db,
+    let mut tx = m.db.begin().await?;
+    crate::modules::nodes::store::create_token_in(
+        &mut tx,
         pool,
         &token,
         &serde_json::json!({}),
@@ -709,7 +710,6 @@ pub async fn install_command(
     )
     .await
     .map_err(unavailable)?;
-    let mut tx = m.db.begin().await?;
     super::audit(
         &mut tx,
         &state,

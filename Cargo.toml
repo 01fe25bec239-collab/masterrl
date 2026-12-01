@@ -8,6 +8,7 @@ members = [
     "crates/mrl-cli",
     "crates/mrl-testkit",
     "crates/mrl-storage",
+    "tools/invariants",
 ]
 
 [workspace.package]

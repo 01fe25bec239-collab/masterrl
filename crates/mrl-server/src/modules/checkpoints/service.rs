@@ -653,7 +653,7 @@ impl CheckpointService {
             let size = u64::try_from(f.size_bytes).unwrap_or(0);
             let t = self
                 .store
-                .ticket(
+                .agent_ticket(
                     seams,
                     &ctx,
                     f.staging_key.as_deref().unwrap_or(&f.object_key),

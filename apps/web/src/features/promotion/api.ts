@@ -23,14 +23,6 @@ export function useSavePolicy(prj: string) {
   });
 }
 
-export function useModelVersion(mv: string | undefined) {
-  return useQuery({
-    queryKey: ['model-version', mv ?? ''],
-    enabled: Boolean(mv),
-    queryFn: () => mrl().GET('/api/v1/model-versions/{mv}', { path: { mv: mv ?? '' } }),
-  });
-}
-
 export function usePromotions(prj: string | undefined, mv: string | undefined) {
   return useQuery({
     queryKey: ['promotions', prj ?? '', mv ?? ''],
@@ -47,7 +39,7 @@ function useRefresh(prj: string | undefined, mv: string) {
   const qc = useQueryClient();
   return async () => {
     await qc.invalidateQueries({ queryKey: ['promotions', prj ?? '', mv] });
-    await qc.invalidateQueries({ queryKey: ['model-version', mv] });
+    await qc.invalidateQueries({ queryKey: ['model version', mv] });
   };
 }
 

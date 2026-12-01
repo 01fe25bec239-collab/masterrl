@@ -11,7 +11,8 @@
 //!
 //! The path carries the ticket, so spans, logs and problem `instance`s show
 //! `/api/v1/transfer/{ticket}` instead (`crate::http::shown_path`). In solo mode the
-//! launch-secret header is still needed, as on every path of a solo server.
+//! launch-secret header is still needed on the desktop API listener. The optional HTTPS
+//! transfer listener serves only these handlers and uses the signed ticket by itself.
 
 use super::{ArtifactStore, Error};
 use crate::app::AppState;

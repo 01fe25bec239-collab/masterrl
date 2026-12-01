@@ -2329,6 +2329,17 @@
       }
     },
     {
+      "code": "MRL-CAP-320",
+      "title": "Scoring scripts need a Linux machine with bubblewrap.",
+      "why": "Custom scoring code runs only in the locked-down sandbox, which needs Linux with bubblewrap. This machine doesn't have it.",
+      "what_to_do": {
+        "steps": [
+          "Add a Linux machine with bubblewrap installed to this project's pool.",
+          "Or score with built-in metrics or a reward version instead."
+        ]
+      }
+    },
+    {
       "code": "MRL-CONFLICT-001",
       "title": "Someone changed this item after you opened it.",
       "why": "The version you edited is older than the saved one.",
@@ -2479,6 +2490,28 @@
       }
     },
     {
+      "code": "MRL-CONFLICT-320",
+      "title": "An evaluation suite with this name already exists in this project.",
+      "why": "Suite names are unique in a project, so results never mix two different suites.",
+      "what_to_do": {
+        "steps": [
+          "Add a new version to the existing suite instead.",
+          "Or pick another name."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CONFLICT-321",
+      "title": "A benchmark with this name already exists in this project.",
+      "why": "Benchmark names are unique in a project, so its versions and reuse count stay together.",
+      "what_to_do": {
+        "steps": [
+          "Add a new version to the existing benchmark instead.",
+          "Or pick another name."
+        ]
+      }
+    },
+    {
       "code": "MRL-DATA-001",
       "title": "Your dataset did not pass its checks.",
       "why": "Some rows are empty, are missing fields, or don't match the chosen format.",
@@ -2575,6 +2608,41 @@
         "steps": [
           "Add the dataset version again.",
           "If this keeps happening, check the storage settings and free space on the machine that ran the job."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-320",
+      "title": "The evaluation's results can't be used.",
+      "why": "The saved results don't match the suite, or the file changed after it was saved. A task, metric or number may be missing, or an item listed twice.",
+      "what_to_do": {
+        "steps": [
+          "Run the evaluation again.",
+          "If it fails again, open the run's logs and report the problem with the evaluation engine."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-321",
+      "title": "The benchmark's data can't be read.",
+      "why": "A row can't be mapped to an evaluation item, or a file or template can't be read. The message names the first rows with problems.",
+      "what_to_do": {
+        "steps": [
+          "Open the preview and check how each column is mapped.",
+          "Fix or remove the rows the message names, then add a new version.",
+          "Use plain placeholders in templates, like a column name in double braces."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-322",
+      "title": "A scoring step scored none of the items.",
+      "why": "The scoring script or reward version failed on every item it tried. It may have stopped with an error or returned values out of range.",
+      "what_to_do": {
+        "steps": [
+          "Open the scoring report to see the first problem.",
+          "Make the script return a number in its range for each answer.",
+          "Try the script on a few items with the trial run before you use it."
         ]
       }
     },
@@ -2955,6 +3023,43 @@
       }
     },
     {
+      "code": "MRL-ENV-330",
+      "title": "The agent can't run on this machine's system.",
+      "why": "The agent runs on Linux and macOS with 64-bit processors, and on Windows inside WSL2. This machine has another system, or Windows without WSL2.",
+      "what_to_do": {
+        "steps": [
+          "Use a machine with Linux, macOS, or Windows with WSL2."
+        ],
+        "windows": [
+          "Open PowerShell as administrator and run `wsl --install`.",
+          "Restart the computer, then run the install again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-ENV-331",
+      "title": "This computer doesn't have the agent program for that machine.",
+      "why": "The app copies its own agent program to the machine. It has no copy built for that machine's system and processor.",
+      "what_to_do": {
+        "steps": [
+          "Get the `mrl-agent` build named in Details, for example from the release page.",
+          "Put it in the folder set as `machines.agent_builds` in the core's settings.",
+          "Run the install again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-ENV-332",
+      "title": "The app couldn't run the Environment Doctor on this machine.",
+      "why": "The app runs the doctor itself only over `ssh` or on this computer. That link failed, or the machine uses another transport.",
+      "what_to_do": {
+        "steps": [
+          "Run `mrl-agent doctor` in a terminal on that machine to see its report there.",
+          "For a machine the app reaches with `ssh`, run the connection test and fix the step it names."
+        ]
+      }
+    },
+    {
       "code": "MRL-IDEM-001",
       "title": "This request is already running.",
       "why": "A request with the same request key started earlier and has not finished.",
@@ -3326,6 +3431,40 @@
       }
     },
     {
+      "code": "MRL-LINK-330",
+      "title": "The machine refused the app's sign-in.",
+      "why": "The machine didn't accept any `ssh` key this computer offered, or the password was wrong. The app signs in with your own keys and never stores a password.",
+      "what_to_do": {
+        "steps": [
+          "Check the user name. It is the name you use with `ssh user@host`.",
+          "Add your public key to the machine with `ssh-copy-id user@host`, then try again.",
+          "Or type the password once. The app then adds your `ssh` key on the machine for later."
+        ],
+        "windows": [
+          "On a Windows machine, put your public key in `C:\\Users\\<you>\\.ssh\\authorized_keys`.",
+          "For an administrator account, use `C:\\ProgramData\\ssh\\administrators_authorized_keys` instead."
+        ]
+      }
+    },
+    {
+      "code": "MRL-LINK-331",
+      "title": "The Link Doctor couldn't measure the link between these machines.",
+      "why": "One machine could not reach the other on the test port within the time limit. Often a firewall or a sleeping machine stops it.",
+      "what_to_do": {
+        "steps": [
+          "Check that both machines are online in Machines.",
+          "Allow the port shown in Details on both machines' firewalls.",
+          "Run the Link Doctor again."
+        ],
+        "windows": [
+          "Turn on WSL2 mirrored networking, so other machines can reach the agent inside WSL2."
+        ],
+        "linux": [
+          "If you use the ufw firewall, run `sudo ufw allow PORT/tcp` with the port from Details."
+        ]
+      }
+    },
+    {
       "code": "MRL-MODEL-001",
       "title": "The app did not load this model's files, to keep your computer safe.",
       "why": "The weights use the pickle format, which can run hidden code. The app allows only safetensors files.",
@@ -3641,6 +3780,29 @@
       }
     },
     {
+      "code": "MRL-NODE-330",
+      "title": "A step of the agent install failed on the machine.",
+      "why": "A command on the machine stopped with an error. Details show the step and the machine's last message.",
+      "what_to_do": {
+        "steps": [
+          "Read the last message in Details and fix what it names, like free disk space.",
+          "Run the install again. It picks up where it stopped and skips finished steps."
+        ]
+      }
+    },
+    {
+      "code": "MRL-NODE-331",
+      "title": "The agent was installed but didn't come online.",
+      "why": "The agent runs on the machine, but this computer didn't hear from it in time. The link between them may be blocked.",
+      "what_to_do": {
+        "steps": [
+          "Run the connection test for this machine and fix the step it names.",
+          "Check that the machine is awake and connected to the network.",
+          "Run the install again."
+        ]
+      }
+    },
+    {
       "code": "MRL-PERM-001",
       "title": "Your role doesn't allow this action.",
       "why": "Each project role can do a set list of things. This action needs a different role.",
@@ -3690,6 +3852,27 @@
         "steps": [
           "Use the dataset inside the app only.",
           "If the data is not personal, an admin can change the dataset's sensitivity first."
+        ]
+      }
+    },
+    {
+      "code": "MRL-PERM-320",
+      "title": "The items of this sealed suite are hidden from you.",
+      "why": "A sealed suite shows only its scores, so its test items don't leak into training data. People who can approve promotions can see the items.",
+      "what_to_do": {
+        "steps": [
+          "Use the suite's scores and intervals; they are shown to everyone in the project.",
+          "Ask a maintainer if you need to look at individual items."
+        ]
+      }
+    },
+    {
+      "code": "MRL-PERM-321",
+      "title": "You can't approve a promotion you asked for.",
+      "why": "In a team, someone other than the requester approves, so every promotion gets a second look.",
+      "what_to_do": {
+        "steps": [
+          "Ask another person with the right to approve promotions."
         ]
       }
     },
@@ -3819,6 +4002,26 @@
         "steps": [
           "Refresh the list of backups.",
           "Pick one of the backups shown, then try again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RES-330",
+      "title": "There is no install with this id.",
+      "why": "The id is wrong, or the install belongs to a pool you can't see.",
+      "what_to_do": {
+        "steps": [
+          "Open Machines and start the install again from there."
+        ]
+      }
+    },
+    {
+      "code": "MRL-RES-331",
+      "title": "There is no link check with this id.",
+      "why": "The id is wrong, or the check is between machines you can't see.",
+      "what_to_do": {
+        "steps": [
+          "Open Machines, pick two machines and run the Link Doctor from there."
         ]
       }
     },
@@ -4178,6 +4381,108 @@
         "steps": [
           "Open the run's checkpoints to see what was saved.",
           "Submit a new run with the same settings to start from the beginning."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-320",
+      "title": "This model version or checkpoint can't be evaluated yet.",
+      "why": "Only ready model versions and saved checkpoints can be evaluated, on ready datasets. Something is still importing, failed, or was removed.",
+      "what_to_do": {
+        "steps": [
+          "Wait until the model version or dataset is ready, then try again.",
+          "Pick a saved checkpoint from the run's Checkpoints tab."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-321",
+      "title": "These evaluations can't be compared.",
+      "why": "Items pair up only between evaluations of the same suite version, and both need their results first.",
+      "what_to_do": {
+        "steps": [
+          "Wait until both evaluations have results.",
+          "Compare evaluations that ran the same suite version, or run the baseline again on that version."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-322",
+      "title": "This benchmark version isn't ready.",
+      "why": "A benchmark version is ready after its import and its 5-item trial run both pass. This one is still being checked, or a check failed.",
+      "what_to_do": {
+        "steps": [
+          "Wait for the checks, then try again.",
+          "If a check failed, open the version to see why, fix the data or script, and add a new version."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-323",
+      "title": "This model version doesn't meet the promotion gates.",
+      "why": "The project's promotion policy asks for results this model version doesn't have yet. Or one of its results is too low.",
+      "what_to_do": {
+        "steps": [
+          "Open the promotion to see each gate and its result.",
+          "Run the missing evaluations, or train a better version.",
+          "Make sure one gate scores with something other than the training reward."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-324",
+      "title": "This promotion can't be decided now.",
+      "why": "The project has no promotion policy yet, or this promotion was already approved, rejected or blocked.",
+      "what_to_do": {
+        "steps": [
+          "Ask a project admin to set up the promotion policy.",
+          "Or ask for a new promotion of the model version."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-330",
+      "title": "An install for this machine is already running.",
+      "why": "The app installs on one machine one at a time, so two installs don't change the same files.",
+      "what_to_do": {
+        "steps": [
+          "Wait until the running install finishes, then try again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-331",
+      "title": "The app can't update the agent on this machine itself.",
+      "why": "The app reaches this machine without `ssh`, so it can't copy a new agent there.",
+      "what_to_do": {
+        "steps": [
+          "Copy the new `mrl-agent` program to the machine.",
+          "Run the install command on the machine again. It keeps the machine's identity."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-332",
+      "title": "A link check is already running on one of these machines.",
+      "why": "Each machine takes part in one link check at a time, so the two checks don't measure each other.",
+      "what_to_do": {
+        "steps": [
+          "Wait for the running check to finish. It takes about a minute once both machines start it.",
+          "Then run this check again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-333",
+      "title": "This machine is running work, so WSL2 can't restart now.",
+      "why": "Restarting WSL2 stops everything running inside it, including training.",
+      "what_to_do": {
+        "steps": [
+          "Select Stop new work on the machine page and wait for all work to finish before restarting WSL2.",
+          "Or apply the change now and restart WSL2 later yourself."
+        ],
+        "windows": [
+          "After work finishes, you can run `wsl --shutdown` in PowerShell and open WSL2 again."
         ]
       }
     },
@@ -4590,6 +4895,52 @@
         "steps": [
           "Fix the test case named in the details.",
           "See the reward docs for the test case format."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-320",
+      "title": "The evaluation suite needs a change.",
+      "why": "A task, metric, dataset or setting in the suite can't be used as written. Every problem is listed with the field it is in.",
+      "what_to_do": {
+        "steps": [
+          "Fix each field the message names.",
+          "Use ready eval.v1 dataset versions of this project for every task.",
+          "Pick metrics the task's kind offers; the message lists them."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-321",
+      "title": "Judge metrics aren't available yet.",
+      "why": "A judge metric asks another model to grade each answer. That needs a connected model provider, which this version can't connect yet.",
+      "what_to_do": {
+        "steps": [
+          "Score with a built-in metric, like exact match or token F1.",
+          "Or score with a published reward version, or with the benchmark's own scoring script."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-322",
+      "title": "The benchmark needs a change.",
+      "why": "The source, the column mapping or the scoring can't be used as written. Every problem is listed with the field it is in.",
+      "what_to_do": {
+        "steps": [
+          "Fix each field the message names.",
+          "Pin a Hugging Face source to a commit, not a branch.",
+          "Map at least the input column, and use the preview to check the first rows."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-323",
+      "title": "The promotion policy needs a change.",
+      "why": "A gate names a suite, task or metric the project doesn't have, or a number can't be used.",
+      "what_to_do": {
+        "steps": [
+          "Fix each field the message names.",
+          "Keep at least one gate, and ask for 1 to 5 approvals."
         ]
       }
     },

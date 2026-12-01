@@ -1691,6 +1691,56 @@ async fn solo_dataset_lineage_uses_the_local_storage_namespace() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL (just dev)"]
+async fn solo_hub_grants_keep_the_secret_namespace_and_project_scope() {
+    use mrl_domain::ids::SecretId;
+    use mrl_server::modules::{artifacts::LOCAL_ORG, builtin};
+
+    let env = Env::start_mode(Mode::Solo).await;
+    let ds = env.dataset("local Hub secret", json!({})).await;
+    let secret = SecretId::new();
+    sqlx::query(
+        "INSERT INTO secrets_metadata
+         (id, org_id, project_id, name, backend, ref, kind, allowed_uses, created_by)
+         VALUES ($1, $2, $3, 'test-hub', 'env', 'MRL_TEST_HUB_TOKEN', 'hf', ARRAY['hub_import'], 'test')",
+    )
+    .bind(secret.as_uuid())
+    .bind(LOCAL_ORG)
+    .bind(env.side.to_string())
+    .execute(env.core.db.pool())
+    .await
+    .unwrap();
+    let create = || async {
+        env.call(
+            &env.owner,
+            Method::POST,
+            &format!("/datasets/{ds}/versions"),
+            Some(json!({
+                "source":"hub", "repo":"openai/gsm8k",
+                "schema_id":"sft.messages.v1", "secret_id":secret,
+            })),
+        )
+        .await
+    };
+    assert_eq!(create().await.0, 404);
+    sqlx::query("UPDATE secrets_metadata SET project_id=$1 WHERE id=$2")
+        .bind(env.prj.to_string())
+        .bind(secret.as_uuid())
+        .execute(env.core.db.pool())
+        .await
+        .unwrap();
+    let (status, created) = create().await;
+    assert_eq!(status, 202, "{created}");
+    let grants = builtin::grants(env.core.db.db(), uuid_job(&created))
+        .await
+        .unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].secret, secret);
+    assert_eq!(grants[0].storage_org.as_deref(), Some(LOCAL_ORG));
+    env.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (just dev)"]
 async fn solo_tokenizers_stage_in_the_job_org() {
     use mrl_domain::ids::ArtifactId;
     use mrl_server::modules::artifacts::LOCAL_ORG;

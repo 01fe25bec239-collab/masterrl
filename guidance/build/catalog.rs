@@ -2388,6 +2388,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CAP-320")),
+            ("title", Value::Str("Scoring scripts need a Linux machine with bubblewrap.")),
+            ("why", Value::Str("Custom scoring code runs only in the locked-down sandbox, which needs Linux with bubblewrap. This machine doesn't have it.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add a Linux machine with bubblewrap installed to this project's pool."),
+                    Value::Str("Or score with built-in metrics or a reward version instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CONFLICT-001")),
             ("title", Value::Str("Someone changed this item after you opened it.")),
             ("why", Value::Str("The version you edited is older than the saved one.")),
@@ -2538,6 +2549,28 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-320")),
+            ("title", Value::Str("An evaluation suite with this name already exists in this project.")),
+            ("why", Value::Str("Suite names are unique in a project, so results never mix two different suites.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add a new version to the existing suite instead."),
+                    Value::Str("Or pick another name."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-321")),
+            ("title", Value::Str("A benchmark with this name already exists in this project.")),
+            ("why", Value::Str("Benchmark names are unique in a project, so its versions and reuse count stay together.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add a new version to the existing benchmark instead."),
+                    Value::Str("Or pick another name."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-DATA-001")),
             ("title", Value::Str("Your dataset did not pass its checks.")),
             ("why", Value::Str("Some rows are empty, are missing fields, or don't match the chosen format.")),
@@ -2634,6 +2667,41 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Add the dataset version again."),
                     Value::Str("If this keeps happening, check the storage settings and free space on the machine that ran the job."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-320")),
+            ("title", Value::Str("The evaluation's results can't be used.")),
+            ("why", Value::Str("The saved results don't match the suite, or the file changed after it was saved. A task, metric or number may be missing, or an item listed twice.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the evaluation again."),
+                    Value::Str("If it fails again, open the run's logs and report the problem with the evaluation engine."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-321")),
+            ("title", Value::Str("The benchmark's data can't be read.")),
+            ("why", Value::Str("A row can't be mapped to an evaluation item, or a file or template can't be read. The message names the first rows with problems.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the preview and check how each column is mapped."),
+                    Value::Str("Fix or remove the rows the message names, then add a new version."),
+                    Value::Str("Use plain placeholders in templates, like a column name in double braces."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-322")),
+            ("title", Value::Str("A scoring step scored none of the items.")),
+            ("why", Value::Str("The scoring script or reward version failed on every item it tried. It may have stopped with an error or returned values out of range.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the scoring report to see the first problem."),
+                    Value::Str("Make the script return a number in its range for each answer."),
+                    Value::Str("Try the script on a few items with the trial run before you use it."),
                 ])),
             ])),
         ]),
@@ -3014,6 +3082,43 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-ENV-330")),
+            ("title", Value::Str("The agent can't run on this machine's system.")),
+            ("why", Value::Str("The agent runs on Linux and macOS with 64-bit processors, and on Windows inside WSL2. This machine has another system, or Windows without WSL2.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Use a machine with Linux, macOS, or Windows with WSL2."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("Open PowerShell as administrator and run `wsl --install`."),
+                    Value::Str("Restart the computer, then run the install again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-331")),
+            ("title", Value::Str("This computer doesn't have the agent program for that machine.")),
+            ("why", Value::Str("The app copies its own agent program to the machine. It has no copy built for that machine's system and processor.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Get the `mrl-agent` build named in Details, for example from the release page."),
+                    Value::Str("Put it in the folder set as `machines.agent_builds` in the core's settings."),
+                    Value::Str("Run the install again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-332")),
+            ("title", Value::Str("The app couldn't run the Environment Doctor on this machine.")),
+            ("why", Value::Str("The app runs the doctor itself only over `ssh` or on this computer. That link failed, or the machine uses another transport.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run `mrl-agent doctor` in a terminal on that machine to see its report there."),
+                    Value::Str("For a machine the app reaches with `ssh`, run the connection test and fix the step it names."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-IDEM-001")),
             ("title", Value::Str("This request is already running.")),
             ("why", Value::Str("A request with the same request key started earlier and has not finished.")),
@@ -3385,6 +3490,40 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-LINK-330")),
+            ("title", Value::Str("The machine refused the app's sign-in.")),
+            ("why", Value::Str("The machine didn't accept any `ssh` key this computer offered, or the password was wrong. The app signs in with your own keys and never stores a password.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the user name. It is the name you use with `ssh user@host`."),
+                    Value::Str("Add your public key to the machine with `ssh-copy-id user@host`, then try again."),
+                    Value::Str("Or type the password once. The app then adds your `ssh` key on the machine for later."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("On a Windows machine, put your public key in `C:\\Users\\<you>\\.ssh\\authorized_keys`."),
+                    Value::Str("For an administrator account, use `C:\\ProgramData\\ssh\\administrators_authorized_keys` instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-LINK-331")),
+            ("title", Value::Str("The Link Doctor couldn't measure the link between these machines.")),
+            ("why", Value::Str("One machine could not reach the other on the test port within the time limit. Often a firewall or a sleeping machine stops it.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check that both machines are online in Machines."),
+                    Value::Str("Allow the port shown in Details on both machines' firewalls."),
+                    Value::Str("Run the Link Doctor again."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("Turn on WSL2 mirrored networking, so other machines can reach the agent inside WSL2."),
+                ])),
+                ("linux", Value::List(&[
+                    Value::Str("If you use the ufw firewall, run `sudo ufw allow PORT/tcp` with the port from Details."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-MODEL-001")),
             ("title", Value::Str("The app did not load this model's files, to keep your computer safe.")),
             ("why", Value::Str("The weights use the pickle format, which can run hidden code. The app allows only safetensors files.")),
@@ -3700,6 +3839,29 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-NODE-330")),
+            ("title", Value::Str("A step of the agent install failed on the machine.")),
+            ("why", Value::Str("A command on the machine stopped with an error. Details show the step and the machine's last message.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Read the last message in Details and fix what it names, like free disk space."),
+                    Value::Str("Run the install again. It picks up where it stopped and skips finished steps."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-NODE-331")),
+            ("title", Value::Str("The agent was installed but didn't come online.")),
+            ("why", Value::Str("The agent runs on the machine, but this computer didn't hear from it in time. The link between them may be blocked.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the connection test for this machine and fix the step it names."),
+                    Value::Str("Check that the machine is awake and connected to the network."),
+                    Value::Str("Run the install again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-PERM-001")),
             ("title", Value::Str("Your role doesn't allow this action.")),
             ("why", Value::Str("Each project role can do a set list of things. This action needs a different role.")),
@@ -3749,6 +3911,27 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Use the dataset inside the app only."),
                     Value::Str("If the data is not personal, an admin can change the dataset's sensitivity first."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-PERM-320")),
+            ("title", Value::Str("The items of this sealed suite are hidden from you.")),
+            ("why", Value::Str("A sealed suite shows only its scores, so its test items don't leak into training data. People who can approve promotions can see the items.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Use the suite's scores and intervals; they are shown to everyone in the project."),
+                    Value::Str("Ask a maintainer if you need to look at individual items."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-PERM-321")),
+            ("title", Value::Str("You can't approve a promotion you asked for.")),
+            ("why", Value::Str("In a team, someone other than the requester approves, so every promotion gets a second look.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Ask another person with the right to approve promotions."),
                 ])),
             ])),
         ]),
@@ -3878,6 +4061,26 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Refresh the list of backups."),
                     Value::Str("Pick one of the backups shown, then try again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RES-330")),
+            ("title", Value::Str("There is no install with this id.")),
+            ("why", Value::Str("The id is wrong, or the install belongs to a pool you can't see.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open Machines and start the install again from there."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RES-331")),
+            ("title", Value::Str("There is no link check with this id.")),
+            ("why", Value::Str("The id is wrong, or the check is between machines you can't see.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open Machines, pick two machines and run the Link Doctor from there."),
                 ])),
             ])),
         ]),
@@ -4237,6 +4440,108 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Open the run's checkpoints to see what was saved."),
                     Value::Str("Submit a new run with the same settings to start from the beginning."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-320")),
+            ("title", Value::Str("This model version or checkpoint can't be evaluated yet.")),
+            ("why", Value::Str("Only ready model versions and saved checkpoints can be evaluated, on ready datasets. Something is still importing, failed, or was removed.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait until the model version or dataset is ready, then try again."),
+                    Value::Str("Pick a saved checkpoint from the run's Checkpoints tab."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-321")),
+            ("title", Value::Str("These evaluations can't be compared.")),
+            ("why", Value::Str("Items pair up only between evaluations of the same suite version, and both need their results first.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait until both evaluations have results."),
+                    Value::Str("Compare evaluations that ran the same suite version, or run the baseline again on that version."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-322")),
+            ("title", Value::Str("This benchmark version isn't ready.")),
+            ("why", Value::Str("A benchmark version is ready after its import and its 5-item trial run both pass. This one is still being checked, or a check failed.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait for the checks, then try again."),
+                    Value::Str("If a check failed, open the version to see why, fix the data or script, and add a new version."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-323")),
+            ("title", Value::Str("This model version doesn't meet the promotion gates.")),
+            ("why", Value::Str("The project's promotion policy asks for results this model version doesn't have yet. Or one of its results is too low.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the promotion to see each gate and its result."),
+                    Value::Str("Run the missing evaluations, or train a better version."),
+                    Value::Str("Make sure one gate scores with something other than the training reward."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-324")),
+            ("title", Value::Str("This promotion can't be decided now.")),
+            ("why", Value::Str("The project has no promotion policy yet, or this promotion was already approved, rejected or blocked.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Ask a project admin to set up the promotion policy."),
+                    Value::Str("Or ask for a new promotion of the model version."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-330")),
+            ("title", Value::Str("An install for this machine is already running.")),
+            ("why", Value::Str("The app installs on one machine one at a time, so two installs don't change the same files.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait until the running install finishes, then try again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-331")),
+            ("title", Value::Str("The app can't update the agent on this machine itself.")),
+            ("why", Value::Str("The app reaches this machine without `ssh`, so it can't copy a new agent there.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Copy the new `mrl-agent` program to the machine."),
+                    Value::Str("Run the install command on the machine again. It keeps the machine's identity."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-332")),
+            ("title", Value::Str("A link check is already running on one of these machines.")),
+            ("why", Value::Str("Each machine takes part in one link check at a time, so the two checks don't measure each other.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait for the running check to finish. It takes about a minute once both machines start it."),
+                    Value::Str("Then run this check again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-333")),
+            ("title", Value::Str("This machine is running work, so WSL2 can't restart now.")),
+            ("why", Value::Str("Restarting WSL2 stops everything running inside it, including training.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Select Stop new work on the machine page and wait for all work to finish before restarting WSL2."),
+                    Value::Str("Or apply the change now and restart WSL2 later yourself."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("After work finishes, you can run `wsl --shutdown` in PowerShell and open WSL2 again."),
                 ])),
             ])),
         ]),
@@ -4649,6 +4954,52 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Fix the test case named in the details."),
                     Value::Str("See the reward docs for the test case format."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-320")),
+            ("title", Value::Str("The evaluation suite needs a change.")),
+            ("why", Value::Str("A task, metric, dataset or setting in the suite can't be used as written. Every problem is listed with the field it is in.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("Use ready eval.v1 dataset versions of this project for every task."),
+                    Value::Str("Pick metrics the task's kind offers; the message lists them."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-321")),
+            ("title", Value::Str("Judge metrics aren't available yet.")),
+            ("why", Value::Str("A judge metric asks another model to grade each answer. That needs a connected model provider, which this version can't connect yet.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Score with a built-in metric, like exact match or token F1."),
+                    Value::Str("Or score with a published reward version, or with the benchmark's own scoring script."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-322")),
+            ("title", Value::Str("The benchmark needs a change.")),
+            ("why", Value::Str("The source, the column mapping or the scoring can't be used as written. Every problem is listed with the field it is in.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("Pin a Hugging Face source to a commit, not a branch."),
+                    Value::Str("Map at least the input column, and use the preview to check the first rows."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-323")),
+            ("title", Value::Str("The promotion policy needs a change.")),
+            ("why", Value::Str("A gate names a suite, task or metric the project doesn't have, or a number can't be used.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("Keep at least one gate, and ask for 1 to 5 approvals."),
                 ])),
             ])),
         ]),

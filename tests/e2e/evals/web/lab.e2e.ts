@@ -207,7 +207,19 @@ function core() {
       return [201, benchmark.versions[0]];
     }
     if (p === `/api/v1/model-versions/${MV}`)
-      return [200, { id: MV, seq: 3, stage: state.stage, state: 'READY' }];
+      return [
+        200,
+        {
+          id: MV,
+          model_id: 'mdl_qa',
+          seq: 3,
+          stage: state.stage,
+          state: 'READY',
+          license: { acknowledged: true },
+          scope: { project_id: 'prj_support' },
+        },
+      ];
+    if (p === `/api/v1/model-versions/${MV}/source-docs`) return [200, {}];
     if (p.endsWith('/promotions')) return page(state.promotions);
     if (p.endsWith(':request-promotion')) {
       const promotion = {
@@ -396,7 +408,7 @@ test('evaluation lab flow', async () => {
     expect(api.state.benchmarkSpec).toMatchObject({ scoring: { script_upload_id: 'up_script' } });
 
     // Promotion: ask, the requester can't approve, someone else does.
-    await page.goto(`${WEB}/#/promotion/${MV}`);
+    await page.goto(`${WEB}/#/model-versions/${MV}`);
     await page.getByRole('button', { name: 'Ask for promotion' }).click();
     await expect(page.getByText('Candidate (waiting for approval)')).toBeVisible();
     await page.getByRole('button', { name: 'Approve' }).click();

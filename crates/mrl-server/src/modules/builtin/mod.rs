@@ -64,6 +64,9 @@ pub fn sandbox(kind: &str) -> Option<&'static str> {
 pub struct BuiltinGrant {
     /// The secret.
     pub secret: SecretId,
+    /// The approved storage namespace, when different from the job's org.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_org: Option<String>,
     /// The use it must allow, like `hub_import`.
     pub allowed_use: String,
     /// Credential name, like `HF_TOKEN`.

@@ -14,7 +14,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  remote-agent:
+    name: Linux agent (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and verify the native agent
+        env:
+          MRL_AGENT_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$MRL_AGENT_ARCH"
+          cargo build --locked --release -p mrl-agent
+          ./target/release/mrl-agent --version
+          mkdir -p remote-agent
+          name="mrl-agent-linux-$MRL_AGENT_ARCH"
+          cp target/release/mrl-agent "remote-agent/$name"
+          digest="$(sha256sum "remote-agent/$name" | cut -d ' ' -f 1)"
+          printf '%s %s\n' "$digest" "$GITHUB_SHA" > "remote-agent/$name.manifest"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-remote-agent-${{ matrix.arch }}
+          path: remote-agent/
+          if-no-files-found: error
   desktop:
+    needs: remote-agent
     # Linux on every PR; macOS and Windows only on main and manual runs (they cost more minutes).
     strategy:
       fail-fast: false
@@ -32,8 +61,17 @@ jobs:
       - run: pnpm --filter desktop lint
       - run: pnpm --filter desktop typecheck
       - run: pnpm --filter desktop test
-      # Builds the web renderer first, then an unsigned electron-builder directory build.
-      - run: pnpm --filter 'desktop...' -r build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: desktop-remote-agent-*
+          path: remote-agent
+          merge-multiple: true
+      - run: cargo build --locked --release -p mrl-server -p mrl-agent
+      - run: pnpm --filter web build
+      # Stage the native core and verified remote agents, then build the unsigned app.
+      - run: pnpm --filter desktop package
+        env:
+          MRL_REMOTE_AGENT_DIR: ${{ github.workspace }}/remote-agent
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
         run: |

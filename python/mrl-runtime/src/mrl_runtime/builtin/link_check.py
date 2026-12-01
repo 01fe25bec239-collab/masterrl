@@ -415,11 +415,14 @@ def _dial(
 def _check_ports(conn: socket.socket, peer: str, allowed_ports: set[int]) -> list[dict[str, Any]]:
     listening = json.loads(_recv_line(conn))
     tried: dict[str, bool] = {}
-    if not isinstance(listening, list) or any(
-        not _port_ok(p) or p not in allowed_ports for p in listening
-    ):
+    if not isinstance(listening, list):
         raise _ClosedError
-    for p in dict.fromkeys(listening):
+    ports: list[int] = []
+    for port in cast(list[object], listening):
+        if not isinstance(port, int) or not _port_ok(port) or port not in allowed_ports:
+            raise _ClosedError
+        ports.append(port)
+    for p in dict.fromkeys(ports):
         try:
             socket.create_connection((peer, p), timeout=PORT_TIMEOUT_S).close()
             tried[str(p)] = True

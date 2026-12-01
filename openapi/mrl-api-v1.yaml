@@ -1880,6 +1880,486 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/machines:
+    get:
+      tags:
+      - machines
+      summary: Every machine in the pools the caller can see, with what the list shows.
+      operationId: machines_list
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineList'
+  /api/v1/machines/connection-test:
+    post:
+      tags:
+      - machines
+      summary: Tries to reach a machine's agent the way the core would, step by step, with plain fixes.
+      operationId: machines_connection_test
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachinesConnectionTest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionReport'
+        '422':
+          description: The endpoint can't be used
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/install-command:
+    post:
+      tags:
+      - machines
+      summary: |-
+        A one-line install for a machine the app can't reach by SSH: run it there and the core
+        finishes the enrollment over the chosen transport.
+      operationId: machines_install_command
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachineInstallCommandRequest'
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineInstallCommand'
+        '404':
+          description: No such pool
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: A value can't be used
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/installs:
+    post:
+      tags:
+      - machines
+      summary: |-
+        Installs (or updates) the agent on a machine over SSH, or on this computer, and joins it to
+        the pool. Runs in the background; follow it with `GET /machines/installs/{install}`.
+      operationId: machines_start_install
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachineInstallRequest'
+        required: true
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineInstallView'
+        '404':
+          description: No such pool
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: An install for this machine is running (MRL-STATE-330)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: A value can't be used
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/installs/{install}:
+    get:
+      tags:
+      - machines
+      summary: An install and its steps so far.
+      operationId: machines_get_install
+      parameters:
+      - name: install
+        in: path
+        description: Install id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineInstallView'
+        '404':
+          description: No such install (MRL-RES-330)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/link-checks:
+    get:
+      tags:
+      - machines
+      summary: The latest Link Doctor checks (50), newest first; only those whose machines you can see.
+      operationId: machines_list_link_checks
+      parameters:
+      - name: node
+        in: query
+        description: Only checks with this machine (`node_…`).
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkCheckList'
+    post:
+      tags:
+      - machines
+      summary: |-
+        Starts the Link Doctor between two machines: checks what they reported, then runs one
+        measuring job on each (A waits, B connects). Different kinds of chips are refused at once,
+        with the reason and what to do instead.
+      operationId: machines_start_link_check
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkCheckRequest'
+        required: true
+      responses:
+        '201':
+          description: Started, or refused (different chips) with the reason
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkCheckView'
+        '404':
+          description: No such machine or project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: A check is already running on one of the machines
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/link-checks/{check}:
+    get:
+      tags:
+      - machines
+      summary: 'A Link Doctor check: its state, measurements and findings with their fixes.'
+      operationId: machines_get_link_check
+      parameters:
+      - name: check
+        in: path
+        description: The check's id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkCheckView'
+        '404':
+          description: No such check
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/ssh-check:
+    post:
+      tags:
+      - machines
+      summary: 'Signs in over SSH and finds the machine''s system: the wizard''s step before the install.'
+      operationId: machines_ssh_check
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachinesSshCheck'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachinesSshCheckResult'
+        '422':
+          description: The host or user can't be used
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/ssh-hosts:
+    get:
+      tags:
+      - machines
+      summary: The hosts in this computer's `~/.ssh/config`, to pick from.
+      operationId: machines_ssh_hosts
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MachinesSshHost'
+  /api/v1/machines/ssh-trust:
+    post:
+      tags:
+      - machines
+      summary: |-
+        Trusts a host's SSH key after the person compared its fingerprint. The key compared is the
+        key saved (one handshake), so a host that shows another key is never trusted.
+      operationId: machines_trust_host_key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachinesTrustHostKey'
+        required: true
+      responses:
+        '204':
+          description: Saved; the app trusts this key for this host.
+        '422':
+          description: The host now shows another key, or the values can't be used
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/transport-advice:
+    post:
+      tags:
+      - machines
+      summary: Which way to connect a machine, from three plain questions.
+      operationId: machines_transport_advice
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachinesTransportAnswers'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachinesTransportAdvice'
+  /api/v1/machines/{node}/attempts:
+    get:
+      tags:
+      - machines
+      summary: The attempts running (or starting) on a machine.
+      operationId: machines_attempts
+      parameters:
+      - name: node
+        in: path
+        description: '`node_…`'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineAttemptList'
+        '404':
+          description: No such machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/doctor:
+    get:
+      tags:
+      - machines
+      summary: 'A machine''s latest Environment Doctor report: what it can do, can''t do, and what to install.'
+      operationId: machines_get_doctor
+      parameters:
+      - name: node
+        in: path
+        description: '`node_…`'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineDoctorState'
+        '404':
+          description: No such machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/doctor/run:
+    post:
+      tags:
+      - machines
+      summary: |-
+        Runs the Environment Doctor on the machine now and
+        saves the report.
+      operationId: machines_run_doctor
+      parameters:
+      - name: node
+        in: path
+        description: '`node_…`'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineDoctorView'
+        '404':
+          description: No such machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: The doctor couldn't run there (MRL-ENV-332)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/live:
+    get:
+      tags:
+      - machines
+      summary: A machine's GPU and memory readings, live (server-sent events).
+      operationId: machines_live
+      parameters:
+      - name: node
+        in: path
+        description: '`node_…`'
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: '`sample` events (MachineLiveSample) as new readings arrive'
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/MachineLiveSample'
+        '404':
+          description: No such machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/update-agent:
+    post:
+      tags:
+      - machines
+      summary: |-
+        Updates the agent on a machine the app reaches over SSH (or on this computer): the install
+        again, which keeps the machine's identity and its running attempts.
+      operationId: machines_update_agent
+      parameters:
+      - name: node
+        in: path
+        description: '`node_…`'
+        required: true
+        schema:
+          type: string
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineInstallView'
+        '404':
+          description: No such machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: No SSH link (MRL-STATE-331), or an install is running (MRL-STATE-330)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/wsl-networking:
+    post:
+      tags:
+      - machines
+      summary: |-
+        Turns on WSL2 mirrored networking and opens the Link Doctor's ports on a Windows machine
+        the app reaches over SSH. Without `confirm` it only shows the change.
+      operationId: machines_wsl_networking
+      parameters:
+      - name: node
+        in: path
+        description: '`node_…`'
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WslNetworkingRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WslNetworkingResult'
+        '404':
+          description: No such machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Not a Windows machine the app reaches over SSH, or it runs work
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: The machine didn't answer over SSH
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/me/scopes:
     get:
       tags:
@@ -6161,6 +6641,23 @@ components:
           items:
             $ref: '#/components/schemas/CapabilityItem'
           description: Every method of every live engine version.
+    Check:
+      type: object
+      description: One step of a connection test.
+      required:
+      - name
+      - ok
+      - detail
+      properties:
+        detail:
+          type: string
+          description: What happened, in plain words.
+        name:
+          type: string
+          description: Short step name, like `tcp`.
+        ok:
+          type: boolean
+          description: Whether the step worked.
     CheckResult:
       type: object
       description: One readiness check result.
@@ -6328,6 +6825,34 @@ components:
         why:
           type: string
           description: Why, in plain words.
+    ConnectionReport:
+      type: object
+      description: The result of [`Transport::connection_test`].
+      required:
+      - transport
+      - target
+      - ok
+      - steps
+      properties:
+        code:
+          type:
+          - string
+          - 'null'
+          description: The error code of the failing step, if any.
+        ok:
+          type: boolean
+          description: True when every step worked.
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/Check'
+          description: Steps in order; the first failing one is last.
+        target:
+          type: string
+          description: What it tried to reach.
+        transport:
+          $ref: '#/components/schemas/TransportKind'
+          description: The transport tested.
     CopyInfo:
       type: object
       description: A saved copy (metadata only).
@@ -8981,6 +9506,202 @@ components:
       enum:
       - STATIC
       - EPHEMERAL
+    LinkCheckList:
+      type: object
+      description: Recent checks.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkCheckView'
+          description: Newest first.
+    LinkCheckMachine:
+      type: object
+      description: A machine in a check.
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: string
+          description: '`node_…`.'
+        name:
+          type: string
+          description: Its name.
+    LinkCheckRequest:
+      type: object
+      description: Start a Link Doctor check.
+      required:
+      - node_a
+      - node_b
+      properties:
+        address:
+          type:
+          - string
+          - 'null'
+          description: 'Advanced: how B reaches A (name or address). Default: the address the app uses for A.'
+        node_a:
+          type: string
+          description: 'Machine A (`node_…`): it waits for B.'
+        node_b:
+          type: string
+          description: 'Machine B (`node_…`): it connects to A.'
+        project_id:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The project the two check jobs belong to (`prj_…`); none: they are machine work
+            outside any project.
+      additionalProperties: false
+    LinkCheckView:
+      type: object
+      description: A Link Doctor check.
+      required:
+      - id
+      - node_a
+      - node_b
+      - address
+      - port
+      - state
+      - result
+      - waiting_for
+      - created_at
+      properties:
+        address:
+          type: string
+          description: How B reaches A.
+        created_at:
+          type: string
+          format: date-time
+          description: Started.
+        finished_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Finished.
+        id:
+          type: string
+          description: Id.
+        node_a:
+          $ref: '#/components/schemas/LinkCheckMachine'
+          description: Waits for B.
+        node_b:
+          $ref: '#/components/schemas/LinkCheckMachine'
+          description: Connects to A.
+        port:
+          type: integer
+          format: int32
+          description: The port it measures (and the ones after it).
+          minimum: 0
+        result:
+          $ref: '#/components/schemas/LinkResult'
+          description: The verdict (findings so far while running).
+        state:
+          type: string
+          description: '`RUNNING`, `DONE`, `REFUSED` (different chips: nothing ran) or `FAILED`.'
+        waiting_for:
+          type: array
+          items:
+            type: string
+          description: Machines whose check hasn't started yet.
+    LinkFinding:
+      type: object
+      description: One thing the Link Doctor found.
+      required:
+      - code
+      - blocking
+      - detail
+      - fix
+      properties:
+        blocking:
+          type: boolean
+          description: True when the machines can't share a job until it is fixed.
+        code:
+          type: string
+          description: Catalog code, like `MRL-LINK-004`.
+        detail:
+          type: string
+          description: What was found, in plain words.
+        fix:
+          type: array
+          items:
+            type: string
+          description: What to do on that machine, step by step (its system's steps).
+        machine:
+          type:
+          - string
+          - 'null'
+          description: The machine it is about, if one.
+    LinkResult:
+      type: object
+      description: The verdict on a pair.
+      properties:
+        a_to_b_mbps:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: A to B (Mbit/s).
+          default: null
+        alternatives:
+          type: array
+          items:
+            type: string
+          description: What to do instead when they can't share a job.
+          default: []
+        b_to_a_mbps:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: B to A (Mbit/s).
+          default: null
+        clock_offset_ms:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: A's clock minus B's (ms).
+          default: null
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkFinding'
+          description: What was found, blocking first.
+          default: []
+        method:
+          type:
+          - string
+          - 'null'
+          description: 'How it was measured: `tcp`.'
+          default: null
+        rating:
+          type:
+          - string
+          - 'null'
+          description: '`good`, `usable` or `poor`; none when it couldn''t be measured.'
+          default: null
+        ready:
+          type: boolean
+          description: True when nothing blocks the two machines from sharing a job.
+          default: false
+        rtt_ms:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Median round trip (ms).
+          default: null
+        wifi:
+          type: array
+          items:
+            type: string
+          description: Machines on Wi-Fi.
+          default: []
     LogEntryView:
       type: object
       description: One log chunk.
@@ -9078,6 +9799,753 @@ components:
         transport:
           $ref: '#/components/schemas/Transport'
           description: How to reach it.
+      additionalProperties: false
+    MachineAttempt:
+      type: object
+      description: An attempt on a machine.
+      required:
+      - attempt_id
+      - job_id
+      - kind
+      - state
+      - role
+      properties:
+        attempt_id:
+          type: string
+          description: '`att_…`.'
+        job_id:
+          type: string
+          description: '`job_…`.'
+        kind:
+          type: string
+          description: Job kind, like `TRAIN`.
+        role:
+          type: string
+          description: Its role on this machine, like `trainer`.
+        run_id:
+          type:
+          - string
+          - 'null'
+          description: '`run_…` for training and evaluation jobs.'
+        started_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When it started.
+        state:
+          type: string
+          description: PENDING, LAUNCHING or RUNNING.
+    MachineAttemptList:
+      type: object
+      description: '`GET /machines/{node}/attempts`.'
+      required:
+      - items
+      - hidden
+      properties:
+        hidden:
+          type: integer
+          format: int64
+          description: Attempts in projects the caller can't see.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineAttempt'
+          description: Attempts the caller may see (their project's runs).
+    MachineDoctorCheck:
+      type: object
+      description: One check, like "NVIDIA driver".
+      required:
+      - check
+      - outcome
+      - summary
+      properties:
+        check:
+          type: string
+          description: Check name, like `nvidia_driver`.
+        code:
+          type:
+          - string
+          - 'null'
+          description: Guidance code with the fix for a warning or failure (steps per OS).
+        outcome:
+          type: string
+          description: '`ok`, `warn`, `fail` or `not_applicable`.'
+        summary:
+          type: string
+          description: One plain line.
+    MachineDoctorInstall:
+      type: object
+      description: Something to install to unlock more.
+      required:
+      - id
+      - name
+      - summary
+      - download_gb_low
+      - download_gb_high
+      - system
+      properties:
+        download_gb_high:
+          type: number
+          format: double
+          description: Download size, high estimate in GB.
+        download_gb_low:
+          type: number
+          format: double
+          description: Download size, low estimate in GB.
+        id:
+          type: string
+          description: Component id, like `pytorch`.
+        name:
+          type: string
+          description: Plain name.
+        summary:
+          type: string
+          description: What it does.
+        system:
+          type: boolean
+          description: |-
+            True for system parts the person installs (driver, CUDA, WSL2, Python); false for
+            packages the app downloads into its own environments when a task needs them.
+    MachineDoctorReport:
+      type: object
+      description: A machine's Environment Doctor report.
+      required:
+      - platform
+      - checks
+      - can
+      - cannot
+      - to_install
+      properties:
+        can:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineDoctorTask'
+          description: '"This machine can".'
+        cannot:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineDoctorTask'
+          description: '"It can''t".'
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineDoctorCheck'
+          description: Check results.
+        fits:
+          type:
+          - string
+          - 'null'
+          description: What models fit here, in plain words.
+        hardware_profile:
+          type:
+          - string
+          - 'null'
+          description: Matching hardware profile, like `nvidia-24gb`.
+        platform:
+          type: string
+          description: Platform id, like `macos-apple-silicon`.
+        to_install:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineDoctorInstall'
+          description: '"To unlock more, install".'
+    MachineDoctorState:
+      type: object
+      description: A machine's doctor state.
+      required:
+      - node_id
+      - can_run
+      properties:
+        can_run:
+          type: boolean
+          description: True when the app can run the doctor there.
+        how:
+          type:
+          - string
+          - 'null'
+          description: How to get a report when it can't, in plain words.
+        latest:
+          oneOf:
+          - $ref: '#/components/schemas/MachineDoctorView'
+            description: The latest report, if one was taken.
+          - type: 'null'
+        node_id:
+          type: string
+          description: '`node_…`.'
+    MachineDoctorTask:
+      type: object
+      description: A task the machine can or can't do.
+      required:
+      - task
+      - name
+      properties:
+        blocked_by:
+          type:
+          - string
+          - 'null'
+          description: What stops it here ("can't" only).
+        download_first_gb_high:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Download still needed first, high estimate in GB ("can" only).
+        download_first_gb_low:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Download still needed first, low estimate in GB ("can" only).
+        name:
+          type: string
+          description: Plain name.
+        note:
+          type:
+          - string
+          - 'null'
+          description: A note from the catalog.
+        task:
+          type: string
+          description: Task id, like `sft-lora`.
+    MachineDoctorView:
+      type: object
+      description: A saved report.
+      required:
+      - node_id
+      - source
+      - taken_at
+      - report
+      properties:
+        node_id:
+          type: string
+          description: '`node_…`.'
+        report:
+          $ref: '#/components/schemas/MachineDoctorReport'
+          description: The report.
+        source:
+          type: string
+          description: '`ssh`, `agent` (the agent connection), or `local` (this computer).'
+        taken_at:
+          type: string
+          format: date-time
+          description: When it was taken.
+    MachineInstallCommand:
+      type: object
+      description: The command to paste on the machine.
+      required:
+      - command
+      - expires_at
+      - before
+      properties:
+        before:
+          type: string
+          description: What to do first, in plain words.
+        command:
+          type: string
+          description: |-
+            One line for the machine's terminal (PowerShell on Windows). Holds a single-use join
+            token: shown once.
+        expires_at:
+          type: string
+          format: date-time
+          description: When the token in it stops working.
+    MachineInstallCommandRequest:
+      type: object
+      description: '`POST /machines/install-command`.'
+      required:
+      - pool
+      - endpoint
+      - system
+      properties:
+        endpoint:
+          $ref: '#/components/schemas/Endpoint'
+          description: |-
+            How the core reaches the agent: `direct`, `tailscale` or `cloudflare_tunnel` (SSH
+            installs itself instead).
+        pool:
+          type: string
+          description: '`pool_…` the machine joins.'
+        system:
+          type: string
+          description: '`linux`, `macos` or `windows` (the command for that system''s terminal).'
+      additionalProperties: false
+    MachineInstallRequest:
+      type: object
+      description: '`POST /machines/installs`.'
+      required:
+      - pool
+      - target
+      properties:
+        password:
+          type:
+          - string
+          - 'null'
+          description: |-
+            A password for this install only (never stored). Keys are tried first; when only the
+            password works, your SSH public key is added on the machine so the app can reconnect.
+        pool:
+          type: string
+          description: '`pool_…` the machine joins.'
+        port:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: 'SSH port (default: from `~/.ssh/config`, else 22).'
+          minimum: 0
+        target:
+          type: string
+          description: '`this_computer`, or the SSH host, address or `~/.ssh/config` alias.'
+        user:
+          type:
+          - string
+          - 'null'
+          description: 'SSH user (default: from `~/.ssh/config`, else this account''s name).'
+      additionalProperties: false
+    MachineInstallStep:
+      type: object
+      description: One install step.
+      required:
+      - name
+      - ok
+      - detail
+      properties:
+        detail:
+          type: string
+          description: What happened, in plain words.
+        name:
+          type: string
+          description: '`connect`, `detect`, `authorize_key`, `upload`, `enroll`, `service`, `verify` or `doctor`.'
+        ok:
+          type: boolean
+          description: Whether it worked.
+    MachineInstallView:
+      type: object
+      description: An install and its steps.
+      required:
+      - id
+      - pool_id
+      - target
+      - state
+      - steps
+      - created_at
+      properties:
+        code:
+          type:
+          - string
+          - 'null'
+          description: The failing step's code (its guidance has the fix).
+        created_at:
+          type: string
+          format: date-time
+          description: Started.
+        detail:
+          type:
+          - string
+          - 'null'
+          description: The failing step's detail.
+        fingerprint:
+          type:
+          - string
+          - 'null'
+          description: 'First SSH connection: the host key fingerprint to confirm, then run it again.'
+        finished_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Ended.
+        id:
+          type: string
+          description: Install id.
+        node_id:
+          type:
+          - string
+          - 'null'
+          description: '`node_…`, once enrolled.'
+        platform:
+          oneOf:
+          - $ref: '#/components/schemas/Platform'
+            description: The machine's system, once found.
+          - type: 'null'
+        pool_id:
+          type: string
+          description: '`pool_…`.'
+        state:
+          type: string
+          description: RUNNING, SUCCEEDED or FAILED.
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineInstallStep'
+          description: Steps so far, in order.
+        target:
+          type: string
+          description: '`this_computer` or the SSH host.'
+    MachineList:
+      type: object
+      description: '`GET /machines`.'
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineSummary'
+          description: Machines in pools the caller can see, removed ones left out.
+    MachineLiveGpu:
+      type: object
+      description: One GPU's readings.
+      required:
+      - index
+      - model
+      - memory_total_bytes
+      properties:
+        index:
+          type: integer
+          format: int32
+          description: Index on the machine.
+        memory_total_bytes:
+          type: integer
+          format: int64
+          description: Memory in all.
+        memory_used_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Memory in use.
+        model:
+          type: string
+          description: Model.
+        temperature_c:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Temperature (°C).
+        thermal_throttling:
+          type:
+          - boolean
+          - 'null'
+          description: Slowed down to cool off.
+        utilization_percent:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Busy (%).
+    MachineLiveSample:
+      type: object
+      description: A `sample` event.
+      required:
+      - status
+      - running_attempts
+      - unified_memory
+      - gpus
+      properties:
+        at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the readings were taken.
+        gpus:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineLiveGpu'
+          description: Its GPUs.
+        memory_pressure:
+          type:
+          - string
+          - 'null'
+          description: The system's memory pressure, when it reports one.
+        ram_total_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Memory in all.
+        ram_used_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Memory in use (on Apple silicon, the unified memory the GPU shares).
+        running_attempts:
+          type: integer
+          format: int32
+          description: Attempts running there.
+        status:
+          type: string
+          description: '`ONLINE`, `DEGRADED`, `OFFLINE`, ….'
+        unified_memory:
+          type: boolean
+          description: 'True on Apple silicon: the GPU uses this same memory.'
+    MachineSummary:
+      type: object
+      description: One machine in the list.
+      required:
+      - id
+      - pool_id
+      - pool_name
+      - hostname
+      - status
+      - gpu_count
+      - gpu_models
+      - running_attempts
+      - ssh
+      - this_computer
+      properties:
+        agent_version:
+          type:
+          - string
+          - 'null'
+          description: Agent version.
+        arch:
+          type:
+          - string
+          - 'null'
+          description: '`x86_64` or `aarch64`.'
+        doctor_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When its Environment Doctor report was taken, if there is one.
+        gpu_count:
+          type: integer
+          format: int64
+          description: GPUs.
+        gpu_models:
+          type: array
+          items:
+            type: string
+          description: Distinct GPU models.
+        hostname:
+          type: string
+          description: Host name the agent reported.
+        id:
+          type: string
+          description: '`node_…`.'
+        last_heartbeat_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Last heartbeat.
+        memory_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Memory (unified memory on Apple Silicon).
+        platform:
+          type:
+          - string
+          - 'null'
+          description: '`PLATFORM_LINUX`, `PLATFORM_MACOS`, `PLATFORM_WSL2`… from the inventory.'
+        pool_id:
+          type: string
+          description: '`pool_…`.'
+        pool_name:
+          type: string
+          description: The pool's name.
+        running_attempts:
+          type: integer
+          format: int32
+          description: Attempts running at the last heartbeat.
+        ssh:
+          type: boolean
+          description: True when the core reaches it over SSH (the app can update it itself).
+        status:
+          type: string
+          description: ENROLLING, ONLINE, DEGRADED, OFFLINE or DRAINING.
+        status_reason:
+          type:
+          - string
+          - 'null'
+          description: Why the status last changed.
+        this_computer:
+          type: boolean
+          description: True when the agent was installed on the computer running the core.
+        transport:
+          type:
+          - string
+          - 'null'
+          description: '`direct`, `ssh`, `tailscale` or `cloudflare_tunnel`.'
+    MachinesConnectionTest:
+      type: object
+      description: '`POST /machines/connection-test`.'
+      required:
+      - endpoint
+      properties:
+        endpoint:
+          $ref: '#/components/schemas/Endpoint'
+          description: How the core reaches the machine's agent.
+      additionalProperties: false
+    MachinesSshCheck:
+      type: object
+      description: '`POST /machines/ssh-check`: can the app sign in, and what system is it.'
+      required:
+      - host
+      properties:
+        host:
+          type: string
+          description: Host name, address or `~/.ssh/config` alias.
+        password:
+          type:
+          - string
+          - 'null'
+          description: A password, used for this check only and never stored. Keys are tried first.
+        port:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: 'SSH port (default: from `~/.ssh/config`, else 22).'
+          minimum: 0
+        user:
+          type:
+          - string
+          - 'null'
+          description: 'SSH user (default: from `~/.ssh/config`, else this account''s name).'
+      additionalProperties: false
+    MachinesSshCheckResult:
+      type: object
+      description: What the SSH check found.
+      required:
+      - ok
+      - steps
+      - password_used
+      properties:
+        code:
+          type:
+          - string
+          - 'null'
+          description: The failing step's code (its guidance has the fix).
+        fingerprint:
+          type:
+          - string
+          - 'null'
+          description: 'First connection: the host key fingerprint to confirm.'
+        ok:
+          type: boolean
+          description: True when the app signed in and the system can run the agent.
+        password_used:
+          type: boolean
+          description: True when only the password worked (the install then adds your SSH key).
+        platform:
+          oneOf:
+          - $ref: '#/components/schemas/Platform'
+            description: The machine's system, when found.
+          - type: 'null'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/Check'
+          description: Steps in order; the first failing one is last.
+    MachinesSshHost:
+      type: object
+      description: A host from `~/.ssh/config`.
+      required:
+      - alias
+      - hostname
+      - user
+      - port
+      properties:
+        alias:
+          type: string
+          description: The alias (`Host` line).
+        hostname:
+          type: string
+          description: Where it goes (`HostName`).
+        port:
+          type: integer
+          format: int32
+          description: Port.
+          minimum: 0
+        user:
+          type: string
+          description: User.
+    MachinesTransportAdvice:
+      type: object
+      description: The recommendation and every option.
+      required:
+      - recommended
+      - reason
+      - options
+      properties:
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachinesTransportOption'
+          description: Every transport, the recommended one first.
+        reason:
+          type: string
+          description: Why, in one sentence.
+        recommended:
+          $ref: '#/components/schemas/TransportKind'
+          description: The recommended transport.
+    MachinesTransportAnswers:
+      type: object
+      description: What the person says about the machine.
+      properties:
+        outbound_only:
+          type: boolean
+          description: It can only make outgoing connections (no VPN allowed, nothing reaches it).
+          default: false
+        same_network:
+          type: boolean
+          description: It is in the same home or office network as this computer.
+          default: false
+        ssh:
+          type: boolean
+          description: You can already sign in to it with SSH.
+          default: false
+      additionalProperties: false
+    MachinesTransportOption:
+      type: object
+      description: One way to connect, with when to use it.
+      required:
+      - transport
+      - label
+      - when
+      - recommended
+      properties:
+        label:
+          type: string
+          description: Plain name.
+        recommended:
+          type: boolean
+          description: True for the recommended one.
+        transport:
+          $ref: '#/components/schemas/TransportKind'
+          description: '`direct`, `ssh`, `tailscale` or `cloudflare_tunnel`.'
+        when:
+          type: string
+          description: When to use it.
+    MachinesTrustHostKey:
+      type: object
+      description: '`POST /machines/ssh-trust`: the person confirmed the host key.'
+      required:
+      - host
+      - fingerprint
+      properties:
+        fingerprint:
+          type: string
+          description: The fingerprint shown (`SHA256:…`), as the person compared it.
+        host:
+          type: string
+          description: Host name, address or `~/.ssh/config` alias.
+        port:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: SSH port.
+          minimum: 0
       additionalProperties: false
     Me:
       type: object
@@ -9899,6 +11367,12 @@ components:
         slug:
           type: string
           description: Slug, unique on this core.
+    Os:
+      type: string
+      description: Operating systems the agent runs on.
+      enum:
+      - linux
+      - macos
     Page_Attempt:
       type: object
       description: One page of results.
@@ -11753,6 +13227,23 @@ components:
           - 'null'
           format: double
           description: '`actual / expected`.'
+    Platform:
+      type: object
+      description: Where the agent goes on a machine.
+      required:
+      - os
+      - arch
+      - wsl
+      properties:
+        arch:
+          type: string
+          description: '`x86_64` or `aarch64`.'
+        os:
+          $ref: '#/components/schemas/Os'
+          description: The agent's OS.
+        wsl:
+          type: boolean
+          description: True when the machine runs Windows and the agent goes inside WSL2.
     PoolView:
       type: object
       description: A pool.
@@ -14054,6 +15545,14 @@ components:
           - 'null'
           description: Login name (SSH).
       additionalProperties: false
+    TransportKind:
+      type: string
+      description: The transports, as stored and shown.
+      enum:
+      - direct
+      - ssh
+      - tailscale
+      - cloudflare_tunnel
     Upload:
       type: object
       description: An upload and its progress.
@@ -14248,6 +15747,65 @@ components:
         slug:
           type: string
           description: Slug, unique in the org.
+    WslNetworkingRequest:
+      type: object
+      description: What to do.
+      properties:
+        confirm:
+          type: boolean
+          description: 'Make the changes (false: only show them).'
+          default: false
+        restart:
+          type: boolean
+          description: Also restart WSL2 so they take effect, then start the agent again.
+          default: false
+      additionalProperties: false
+    WslNetworkingResult:
+      type: object
+      description: The plan, and what happened when confirmed.
+      required:
+      - node_id
+      - changes
+      - applied
+      - steps
+      - restart_needed
+      properties:
+        applied:
+          type: boolean
+          description: True once the changes ran.
+        changes:
+          type: array
+          items:
+            type: string
+          description: What will change (or changed) on the machine.
+        node_id:
+          type: string
+          description: '`node_…`.'
+        restart_needed:
+          type: boolean
+          description: True when WSL2 still has to restart for the change to work.
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/WslNetworkingStep'
+          description: Each part's outcome (empty until applied).
+    WslNetworkingStep:
+      type: object
+      description: One part of the change.
+      required:
+      - name
+      - ok
+      - detail
+      properties:
+        detail:
+          type: string
+          description: What happened, in plain words.
+        name:
+          type: string
+          description: '`wslconfig`, `firewall`, `hyperv_firewall`, `restart`.'
+        ok:
+          type: boolean
+          description: It worked (or was already so).
 tags:
 - name: health
   description: Liveness and readiness.
@@ -14295,3 +15853,5 @@ tags:
   description: 'Evaluation Lab: suites, evaluations and results.'
 - name: promotions
   description: Promotion gates and approvals.
+- name: machines
+  description: Adding machines, installing the agent, and the Environment and Link Doctors.

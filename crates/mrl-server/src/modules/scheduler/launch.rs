@@ -163,7 +163,7 @@ impl Transfer {
         for f in std::mem::take(&mut plan.inputs) {
             let t = self
                 .store
-                .ticket(seams, &ctx, &f.key, mrl_storage::TicketMethod::Get, f.size)
+                .agent_ticket(seams, &ctx, &f.key, mrl_storage::TicketMethod::Get, f.size)
                 .await
                 .map_err(p19)?;
             plan.stage.push(StageItem {
@@ -202,7 +202,12 @@ impl Transfer {
         for g in builtin {
             let value = self
                 .resolver
-                .resolve(seams.secrets.as_ref(), &org, g.secret, &g.allowed_use)
+                .resolve(
+                    seams.secrets.as_ref(),
+                    g.storage_org.as_deref().unwrap_or(&org),
+                    g.secret,
+                    &g.allowed_use,
+                )
                 .await
                 .map_err(p19)?;
             plan.credentials.push(Credential {
