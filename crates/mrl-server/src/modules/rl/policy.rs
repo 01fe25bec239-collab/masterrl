@@ -3,7 +3,7 @@ use crate::modules::jobs::AttemptRow;
 use uuid::Uuid;
 
 /// Assigns the run-wide starting version before a launch becomes visible to any node.
-pub async fn assign(tx: &mut Tx, run: Uuid, attempt: &AttemptRow) -> Result<(), sqlx::Error> {
+pub async fn assign(tx: &mut Tx, run: Uuid, attempt: &AttemptRow) -> Result<bool, sqlx::Error> {
     let parent: Option<i64> = match attempt.resume_from_checkpoint_id {
         Some(checkpoint) => {
             sqlx::query_scalar("SELECT policy_version FROM checkpoints WHERE id=$1 AND org_id=$2")
@@ -15,18 +15,19 @@ pub async fn assign(tx: &mut Tx, run: Uuid, attempt: &AttemptRow) -> Result<(), 
         }
         None => None,
     };
-    // Older servers accepted a checkpoint marker outside the allocatable range.
-    let parent = parent.filter(|version| *version < i64::MAX);
-    let base: i64 = sqlx::query_scalar(
+    let high: i64 = sqlx::query_scalar(
         "SELECT COALESCE(GREATEST(
             (SELECT max(version) FROM policy_versions WHERE run_id=$1),
             (SELECT max(high) FROM rollout_attempt_policy WHERE run_id=$1),
-            $2), -1) + 1",
+            $2), -1)",
     )
     .bind(run)
     .bind(parent)
     .fetch_one(&mut **tx)
     .await?;
+    let Some(base) = high.checked_add(1).filter(|base| *base < i64::MAX) else {
+        return Ok(false);
+    };
     sqlx::query(
         "INSERT INTO rollout_attempt_policy (attempt_id, run_id, base, parent, high)
          VALUES ($1,$2,$3,$4,$3)",
@@ -37,7 +38,8 @@ pub async fn assign(tx: &mut Tx, run: Uuid, attempt: &AttemptRow) -> Result<(), 
     .bind(parent)
     .execute(&mut **tx)
     .await?;
-    orphan(tx, run, attempt.id).await
+    orphan(tx, run, attempt.id).await?;
+    Ok(true)
 }
 
 /// Records assigned versions before acknowledging the event, even if dispatch runs after retry.
@@ -85,7 +87,7 @@ pub(super) async fn admitted(
 pub(super) async fn orphan(tx: &mut Tx, run: Uuid, current: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE policy_versions p
-         SET state=7, summary=jsonb_set(p.summary,'{state}','\"POLICY_VERSION_STATE_ORPHANED\"')
+         SET state_before_recovery=p.state, state=7, summary=jsonb_set(p.summary,'{state}','\"POLICY_VERSION_STATE_ORPHANED\"')
          FROM rollout_attempt_policy h
          WHERE h.attempt_id=$2 AND h.run_id=$1 AND p.run_id=$1
            AND p.attempt_id<>h.attempt_id AND p.version<h.base

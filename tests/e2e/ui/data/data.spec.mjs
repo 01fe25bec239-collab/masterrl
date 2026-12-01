@@ -109,7 +109,10 @@ test('imports only a resolved Hub commit and honors the opened version’s appro
   await expect(page.getByRole('button', { name: 'Approve code for this revision' })).toHaveCount(0);
 });
 
-test('each Hub form submits its own pinned draft across two tabs', async ({ context, page }) => {
+test('Hub drafts stay separate across tabs and survive closing the renderer', async ({
+  context,
+  page,
+}) => {
   const sent = [];
   const commits = { 'owner/first': 'ab'.repeat(20), 'owner/second': 'cd'.repeat(20) };
   await context.route('http://127.0.0.1:7801/api/v1/**', async (route) => {
@@ -128,6 +131,7 @@ test('each Hub form submits its own pinned draft across two tabs', async ({ cont
         return route.fulfill({ json: { commit: commits[url.searchParams.get('repo')] } });
       case '/api/v1/projects/prj_a/models:import':
         sent.push({ source: req.postDataJSON().source, key: req.headers()['idempotency-key'] });
+        if (sent.length === 4) return route.fulfill({ status: 202, json: { id: 'mv_accepted' } });
         return route.abort('connectionreset');
       default:
         return route.fulfill({ status: 404, json: { title: 'Missing test route' } });
@@ -154,6 +158,28 @@ test('each Hub form submits its own pinned draft across two tabs', async ({ cont
     Object.entries(commits).map(([repo, revision]) => ({ kind: 'hub', repo, revision })),
   );
   expect(new Set(sent.map((entry) => entry.key)).size).toBe(2);
+  await page.close();
+  await other.close();
+  const replacement = await context.newPage();
+  await prepare(replacement, 'owner/second');
+  await replacement.getByRole('button', { name: 'Start import' }).click();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent[2]).toEqual(sent[1]);
+
+  const accepting = await context.newPage();
+  await prepare(accepting, 'owner/second');
+  await accepting.getByRole('button', { name: 'Start import' }).click();
+  await expect(accepting).toHaveURL(/model-versions\/mv_accepted/);
+  await expect
+    .poll(() =>
+      replacement.evaluate(
+        () => JSON.parse(localStorage.getItem('mrl.models.hub-import.prj_a')).length,
+      ),
+    )
+    .toBe(1);
+  await replacement.getByRole('button', { name: 'Retry saved Hub import' }).last().click();
+  await expect.poll(() => sent.length).toBe(5);
+  expect(sent[4]).toEqual(sent[1]);
 });
 
 test('the run detail Lineage tab has an accessible diagram and keyboard-operated table', async ({

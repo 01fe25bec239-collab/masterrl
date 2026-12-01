@@ -2101,6 +2101,42 @@ async fn trusted_link_launches_each_machine_and_waits_for_both_to_prepare() {
     w.wait_attempt(attempt, "LOST").await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn exhausted_policy_versions_end_the_attempt_before_launch() {
+    let w = World::start(false).await;
+    let _machine = w.agent(2).await;
+    let resources = json!({"roles": [{"role":"trainer","replicas":1,"gpu_count":1,
+        "cpu_millis":100,"mem_bytes":1 << 20}]});
+    let parent = w.run().await;
+    let parent_job = w.queue_with(resources.clone(), Some(parent)).await;
+    let parent_attempt = w.running(parent_job).await;
+    let checkpoint = Uuid::now_v7();
+    sqlx::query("INSERT INTO checkpoints
+        (id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,policy_version,kind,layout,state)
+        VALUES ($1,$2,'local',$3,$4,$5,1,10,$6,'full_resume','hf-trainer-v1','COMMITTED')")
+        .bind(checkpoint).bind(w.org).bind(parent).bind(parent_job).bind(parent_attempt)
+        .bind(i64::MAX - 1).execute(w.db.pool()).await.unwrap();
+    let run = w.run().await;
+    sqlx::query("UPDATE runs SET parent_checkpoint_id=$2 WHERE id=$1")
+        .bind(run)
+        .bind(checkpoint)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+
+    let job = w.queue_with(resources, Some(run)).await;
+    let failed = w.wait_state(job, "FAILED").await;
+    assert_eq!(failed.failure_class.as_deref(), Some("USER_CONFIG"));
+    let attempt: Uuid = sqlx::query_scalar("SELECT id FROM job_attempts WHERE job_id=$1")
+        .bind(job)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    assert!(w.commands(attempt, "LaunchAttempt").await.is_empty());
+    assert_eq!(w.reservations(job).await[0].0, "RELEASED");
+}
+
 /// A job no machine can run stays QUEUED with a plain reason; GET /queue shows its position.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]

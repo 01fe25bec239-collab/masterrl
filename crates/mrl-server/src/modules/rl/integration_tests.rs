@@ -124,13 +124,19 @@ async fn p35_durable_rollout_admission_survives_retry() {
             Body::PolicyVersion(PolicyVersionEvent {
                 policy_version,
                 state,
+                abort_reason: if state == 6 {
+                    "transfer stopped".into()
+                } else {
+                    String::new()
+                },
                 ..Default::default()
             }),
         );
         msg.seq = seq;
         msg
     };
-    for (seq, number, state) in [(3, 0, 4), (4, 1, 4), (5, 2, 6)] {
+    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
+    for (seq, number, state) in [(3, 0, 4), (4, 1, 4), (5, 2, 1), (6, 2, 6)] {
         let mut tx = w.db.db().begin().await.unwrap();
         let msg = version(seq, &s, number, state);
         let accepted = control.admit(&mut tx, s.node, &msg).await.unwrap();
@@ -139,6 +145,11 @@ async fn p35_durable_rollout_admission_survives_retry() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        if state == 1 {
+            store::dispatch(w.db.db(), dispatch.as_ref(), s.node)
+                .await
+                .unwrap();
+        }
     }
 
     let checkpoint = Uuid::now_v7();
@@ -166,9 +177,41 @@ async fn p35_durable_rollout_admission_survives_retry() {
             .await
             .unwrap()
             .unwrap();
-    mrl_server::modules::rl::policy::assign(&mut tx, s.run, &attempt)
+    for high in [i64::MAX - 1, i64::MAX] {
+        sqlx::query("UPDATE checkpoints SET policy_version=$2 WHERE id=$1")
+            .bind(checkpoint)
+            .bind(high)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            assert!(
+                !mrl_server::modules::rl::policy::assign(&mut tx, s.run, &attempt)
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+    sqlx::query("UPDATE checkpoints SET policy_version=0 WHERE id=$1")
+        .bind(checkpoint)
+        .execute(&mut *tx)
         .await
         .unwrap();
+    assert!(
+        mrl_server::modules::rl::policy::assign(&mut tx, s.run, &attempt)
+            .await
+            .unwrap()
+    );
+    let during: i16 =
+        sqlx::query_scalar("SELECT state FROM policy_versions WHERE run_id=$1 AND version=2")
+            .bind(s.run)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        during, 7,
+        "recovery runs before the admitted abort is dispatched"
+    );
     sqlx::query("UPDATE resource_reservations SET epoch=2, attempt_id=$2 WHERE attempt_id=$1")
         .bind(s.attempt)
         .bind(next.attempt)
@@ -205,7 +248,6 @@ async fn p35_durable_rollout_admission_survives_retry() {
     let refused = control.admit(&mut tx, s.node, &newer).await.unwrap();
     assert_eq!(refused, Admission::Refused);
     tx.rollback().await.unwrap();
-    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
     store::dispatch(w.db.db(), dispatch.as_ref(), s.node)
         .await
         .unwrap();
@@ -220,6 +262,14 @@ async fn p35_durable_rollout_admission_survives_retry() {
             .await
             .unwrap();
     assert_eq!(versions, [(0, 4), (1, 7), (2, 6), (3, 4)]);
+    let reason: String = sqlx::query_scalar(
+        "SELECT summary->>'abort_reason' FROM policy_versions WHERE run_id=$1 AND version=2",
+    )
+    .bind(s.run)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(reason, "transfer stopped");
 }
 
 #[tokio::test]
@@ -516,22 +566,50 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
         .execute(w.db.pool())
         .await
         .unwrap();
-    let ack = CommandResult {
+    let interrupted = |id: Uuid| CommandResult {
         command_id: id.to_string(),
-        accepted: true,
-        failure: None,
+        accepted: false,
+        failure: Some(mrl_proto::common::v1::Failure {
+            class: mrl_proto::common::v1::FailureClass::InfraTransient as i32,
+            sub_code: "interrupted".into(),
+            ..Default::default()
+        }),
     };
+    let mut tx = w.db.db().begin().await.unwrap();
+    store::command_result(&mut tx, s.node, &interrupted(id))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     publisher.pass(&seams).await.unwrap();
-    let receipt: Option<String> =
-        sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
+    let pending: (Option<Uuid>, Option<time::OffsetDateTime>) =
+        sqlx::query_as("SELECT command_id, finished_at FROM rollout_archive_uploads")
             .fetch_one(w.db.pool())
             .await
             .unwrap();
-    assert!(
-        receipt.is_none(),
-        "issuing the command does not publish the archive"
+    assert_eq!(
+        pending,
+        (None, None),
+        "interruption before PUT queues a retry"
     );
 
+    sqlx::query("UPDATE rollout_archive_uploads SET retry_at=now()")
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    publisher.pass(&seams).await.unwrap();
+    let (retry, payload): (Uuid, Vec<u8>) = sqlx::query_as(
+        "SELECT c.id,c.payload FROM rollout_archive_uploads u JOIN agent_commands c ON c.id=u.command_id",
+    ).fetch_one(w.db.pool()).await.unwrap();
+    assert_ne!(retry, id);
+    let command = mrl_proto::agent::v1::Command::decode(payload.as_slice()).unwrap();
+    let Some(Kind::UploadArtifacts(upload)) = command.kind else {
+        panic!("retry upload command")
+    };
+    sqlx::query("UPDATE agent_commands SET state='SENT' WHERE id=$1")
+        .bind(retry)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
     let response = srv
         .request(
             Method::PUT,
@@ -542,7 +620,9 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
         .await;
     assert_eq!(response.status, 200, "{}", response.text());
     let mut tx = w.db.db().begin().await.unwrap();
-    store::command_result(&mut tx, s.node, &ack).await.unwrap();
+    store::command_result(&mut tx, s.node, &interrupted(retry))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     publisher.pass(&seams).await.unwrap();
     publisher.pass(&seams).await.unwrap();

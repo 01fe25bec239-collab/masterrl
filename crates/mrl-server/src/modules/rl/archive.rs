@@ -34,6 +34,9 @@ struct Pending {
     size_bytes: i64,
     sha256: String,
     command_id: Option<Uuid>,
+    retained: bool,
+    retryable: bool,
+    scratch_retained: bool,
     run_id: Uuid,
     job_id: Uuid,
     org_id: Uuid,
@@ -123,17 +126,21 @@ impl Publisher {
     pub async fn pass(&self, seams: &Seams) -> Result<(), JobsError> {
         let pending: Vec<Pending> = sqlx::query_as(
             "SELECT u.attempt_id,u.batch_no,u.node_id,u.policy_version,u.size_bytes,u.sha256,u.command_id,
+                    u.retained, COALESCE(c.state='EXPIRED' OR
+                        c.result #>> '{failure,class}' IN ('FAILURE_CLASS_INFRA_TRANSIENT', 'FAILURE_CLASS_NODE_LOST'), false) AS retryable,
+                    COALESCE(a.ended_at > now() - make_interval(secs => $1), true) AS scratch_retained,
                     b.run_id,j.id AS job_id,j.org_id,j.project_id,a.epoch,u.recorded_at,CASE WHEN u.retained THEN c.result ELSE c.outcome END AS outcome,
                     rollout_archive_allowed(j.org_id,b.run_id) AS allowed
                FROM rollout_archive_uploads u
                JOIN rollout_batches b USING (attempt_id,batch_no)
                JOIN job_attempts a ON a.id=u.attempt_id JOIN jobs j ON j.id=a.job_id
                LEFT JOIN agent_commands c ON c.id=u.command_id
-              WHERE u.finished_at IS NULL
+              WHERE u.finished_at IS NULL AND u.retry_at <= now()
                 AND (u.command_id IS NULL OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')
                      OR (c.state = 'COMPLETED' AND (u.retained OR c.outcome IS NOT NULL OR u.recorded_at < now() - interval '20 minutes')))
               ORDER BY u.attempt_id,u.batch_no LIMIT 32",
         )
+        .bind(mrl_agent::janitor::KEEP_ENDED.as_secs_f64())
         .fetch_all(self.db.pool())
         .await?;
         for item in pending {
@@ -155,8 +162,20 @@ impl Publisher {
         let path = item.path();
         let key = format!("{}{}{path}", objects.keys().prefix(), item.prefix());
         if item.command_id.is_some() {
-            if !item.outcome.as_ref().is_some_and(|r| r["accepted"] == true) {
-                return self.finish(item, None).await;
+            let accepted = item.outcome.as_ref().is_some_and(|r| r["accepted"] == true);
+            let recover = item.retained && item.retryable;
+            if !accepted {
+                if !recover {
+                    return self.finish(item, None).await;
+                }
+                // An interrupted command may have completed the PUT before its result was saved.
+                match objects.head(&key).await {
+                    Ok(info) if info.size == item.size_bytes as u64 => {}
+                    Ok(_) | Err(mrl_storage::StorageError::NotFound { .. }) => {
+                        return self.retry_or_finish(item).await;
+                    }
+                    Err(error) => return Err(storage(error)),
+                }
             }
             let manifest = json!({
                 "schema_version": "artifact-manifest/v1", "kind": "other",
@@ -204,6 +223,9 @@ impl Publisher {
                 {
                     Err(storage(e))
                 }
+                Err(e) if recover && e.code() == "MRL-STORE-011" => {
+                    self.retry_or_finish(item).await
+                }
                 Err(e) => {
                     tracing::warn!(attempt=%item.attempt_id, batch=item.batch_no, code=e.code(),
                         "rollout archive failed P19 verification");
@@ -212,6 +234,9 @@ impl Publisher {
             };
         }
 
+        if item.retained && !item.scratch_retained {
+            return self.finish(item, None).await;
+        }
         let mut tx = self.db.begin().await?;
         // Admission already fenced the worker event. The retained file can outlive its trainer.
         let Some(allowed): Option<bool> = sqlx::query_scalar(
@@ -282,6 +307,19 @@ impl Publisher {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    async fn retry_or_finish(&self, item: &Pending) -> Result<(), JobsError> {
+        if !item.scratch_retained {
+            return self.finish(item, None).await;
+        }
+        sqlx::query(
+            "UPDATE rollout_archive_uploads SET command_id=NULL, retry_at=now()+interval '30 seconds'
+             WHERE attempt_id=$1 AND batch_no=$2 AND command_id=$3 AND finished_at IS NULL",
+        )
+        .bind(item.attempt_id).bind(item.batch_no).bind(item.command_id)
+        .execute(self.db.pool()).await?;
         Ok(())
     }
 

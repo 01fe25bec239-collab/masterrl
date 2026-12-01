@@ -1107,20 +1107,16 @@ async fn start(
         .finalize()
         .to_vec();
     project_scope(&state, &ctx, &c, &prj, "runs.submit").await?;
-    // A dedicated connection releases the key on every exit, including cancellation.
-    let mut guard = c.db.dedicated().await.map_err(JobsError::from)?;
-    let locked: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 32004))")
-            .bind(json!([org.to_string(), ctx.principal.id, key]).to_string())
-            .fetch_one(&mut guard)
-            .await?;
-    if !locked {
-        return Err(ApiError::new(
-            ErrorCode::IdempotencyInProgress,
-            "An evaluation with this key is still being submitted.",
-        )
-        .into());
-    }
+    let claim = crate::modules::runs::api::claim_submit_key(
+        &c.db,
+        org,
+        &ctx,
+        crate::modules::runs::api::Keyed {
+            key: key.clone(),
+            fingerprint: fingerprint.clone(),
+        },
+    )
+    .await?;
     if let Some(existing) =
         crate::modules::runs::api::find_by_key(&c.db, org, &ctx.principal.id, &key, &fingerprint)
             .await?
@@ -1133,6 +1129,14 @@ async fn start(
             super::submission::checkpoint_model(&state, &ctx, &c.db, (org, project), checkpoint)
                 .await?;
         }
+        super::submission::authorize_baseline_checkpoint(
+            &state,
+            &ctx,
+            &c.db,
+            (org, project),
+            req.baseline_evaluation_id.as_deref(),
+        )
+        .await?;
         return evaluation_response(&c, response).await;
     }
     let chains = c.chains.clone().ok_or_else(|| {
@@ -1294,14 +1298,14 @@ async fn start(
         "resources": {"roles": [{"role": "trainer", "replicas": 1, "gpu_count": gpus,
             "cpu_millis": 2000, "mem_bytes": 8u64 << 30}]},
     });
-    let res = crate::modules::runs::api::submit_keyed(
+    let res = crate::modules::runs::api::submit_claimed(
         &state,
         c.db.clone(),
         chains,
         c.projects.clone(),
         &ctx,
         &prj,
-        crate::modules::runs::api::Keyed { key, fingerprint },
+        claim,
         submission.to_string().as_bytes(),
     )
     .await?;

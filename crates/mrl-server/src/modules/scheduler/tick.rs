@@ -1065,13 +1065,23 @@ async fn hold_and_launch(
         None => None,
     };
     let (job, attempt) = JobTransitions::launch(&mut tx, &placed, resume).await?;
-    if job.kind == "TRAIN" {
-        if let Some(run) = job.run_id {
-            crate::modules::rl::policy::assign(&mut tx, run, &attempt).await?;
-        }
-    }
     for r in &held {
         reservations::activate(&mut tx, r, attempt.id, attempt.epoch).await?;
+    }
+    if let Some(run) = job.run_id.filter(|_| job.kind == "TRAIN") {
+        if !crate::modules::rl::policy::assign(&mut tx, run, &attempt).await? {
+            control::end_before_launch(
+                core,
+                &mut tx,
+                &attempt,
+                FailureClass::UserConfig,
+                "This run has used all available policy version numbers.",
+                "scheduler.launch_ended",
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(None);
+        }
     }
     for (rank, p) in placements.iter().enumerate() {
         let rank = i32::try_from(rank).map_err(|e| SchedError::internal(e.to_string()))?;

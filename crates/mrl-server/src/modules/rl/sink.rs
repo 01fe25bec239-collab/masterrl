@@ -111,16 +111,19 @@ async fn store_version(
     mut summary: Value,
 ) -> Result<bool, JobsError> {
     // The caller holds the run row lock across this read and write.
-    let current: Option<(Uuid, i16, Value)> = sqlx::query_as(
-        "SELECT attempt_id, state, summary FROM policy_versions WHERE run_id=$1 AND version=$2",
+    let current: Option<(Uuid, i16, Value, Option<i16>)> = sqlx::query_as(
+        "SELECT attempt_id, state, summary, state_before_recovery FROM policy_versions WHERE run_id=$1 AND version=$2",
     )
     .bind(run)
     .bind(version)
     .fetch_optional(&mut **tx)
     .await?;
     let mut next = state;
-    if let Some((owner, previous, mut kept)) = current {
-        let previous = PolicyVersionState::try_from(i32::from(previous)).ok();
+    let mut recovered = false;
+    if let Some((owner, previous, mut kept, before_recovery)) = current {
+        recovered = before_recovery.is_some();
+        let previous =
+            PolicyVersionState::try_from(i32::from(before_recovery.unwrap_or(previous))).ok();
         let Some(previous) = previous.filter(|_| owner == attempt.as_uuid()) else {
             return Ok(false);
         };
@@ -154,17 +157,24 @@ async fn store_version(
         }
         summary = kept;
     }
+    let before_recovery = (recovered && next != PolicyVersionState::Aborted).then_some(next as i16);
+    if before_recovery.is_some() {
+        next = PolicyVersionState::Orphaned;
+    }
+    summary["state"] = json!(next.as_str_name());
     sqlx::query(
-        "INSERT INTO policy_versions(run_id, attempt_id, version, state, summary)
-         VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO policy_versions(run_id, attempt_id, version, state, summary, state_before_recovery)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT(run_id, version) DO UPDATE
-         SET state = EXCLUDED.state, summary = EXCLUDED.summary",
+         SET state = EXCLUDED.state, summary = EXCLUDED.summary,
+             state_before_recovery = EXCLUDED.state_before_recovery",
     )
     .bind(run)
     .bind(attempt.as_uuid())
     .bind(version)
     .bind(next as i16)
     .bind(summary)
+    .bind(before_recovery)
     .execute(&mut **tx)
     .await?;
     Ok(true)

@@ -755,22 +755,34 @@ async fn end_pending(
         tx.commit().await?;
         return Ok(());
     }
-    let failure = FailureCode::class_only(class);
-    let change = AttemptChange {
-        failure: Some(failure),
-        ..AttemptChange::default()
-    };
-    JobTransitions::apply_attempt(&mut tx, &a, JobAttemptEvent::Kill, change).await?;
-    settle_holds(core, &mut tx, a.id, HoldEnd::AllStopped, &why).await?;
-    fate(&mut tx, a.org_id, a.job_id, failure, &why).await?;
-    let job = lock_job(&mut tx, a.org_id, a.job_id).await?;
     let action = if stopped_node.is_some() {
         "scheduler.launch_never_started"
     } else {
         "scheduler.launch_ended"
     };
-    core.audit_job(&mut tx, &job, action).await?;
+    end_before_launch(core, &mut tx, &a, class, &why, action).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn end_before_launch(
+    core: &Core,
+    tx: &mut Tx,
+    attempt: &AttemptRow,
+    class: FailureClass,
+    why: &str,
+    action: &str,
+) -> Result<(), SchedError> {
+    let failure = FailureCode::class_only(class);
+    let change = AttemptChange {
+        failure: Some(failure),
+        ..AttemptChange::default()
+    };
+    JobTransitions::apply_attempt(tx, attempt, JobAttemptEvent::Kill, change).await?;
+    settle_holds(core, tx, attempt.id, HoldEnd::AllStopped, why).await?;
+    fate(tx, attempt.org_id, attempt.job_id, failure, why).await?;
+    let job = lock_job(tx, attempt.org_id, attempt.job_id).await?;
+    core.audit_job(tx, &job, action).await?;
     Ok(())
 }
 
