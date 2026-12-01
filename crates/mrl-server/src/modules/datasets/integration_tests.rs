@@ -1227,11 +1227,12 @@ async fn dataset_posts_apply_current_permissions_and_create_replays_durably() {
 
 impl Env {
     async fn upload_worker_outputs(&self, job: Uuid, folder: &str, manifest: &Value) {
-        use mrl_domain::ids::{AttemptId, JobId};
-        use mrl_proto::agent::v1::{command, Command, CommandResult};
+        use mrl_domain::ids::{AttemptId, JobId, NodeId};
+        use mrl_proto::agent::v1::{command, Command, CommandResult, Probe};
         use mrl_proto::common::v1::AttemptRef;
         use mrl_proto::worker::v1::OutputsStaged;
         use mrl_server::modules::builtin::sink::Outputs as WorkerOutputs;
+        use mrl_server::modules::nodes::commands::{CommandKind, CommandSender, NewCommand};
         use mrl_server::modules::nodes::{lanes::LaneRouter, store as nodes, NodesModule};
         use mrl_server::modules::scheduler::launch::Transfer;
         use prost::Message;
@@ -1274,16 +1275,33 @@ impl Env {
         };
         outputs.on_staged(node, &at, &staged, false).await.unwrap();
         outputs.on_staged(node, &at, &staged, false).await.unwrap();
+        // The engine prober can put unrelated work on the same CONTROL stream.
+        CommandSender::new(&gateway, &[CommandKind::Probe])
+            .send(
+                NodeId::from_uuid(node),
+                NewCommand::new(command::Kind::Probe(Probe {
+                    request_id: Uuid::now_v7().to_string(),
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
         let nodes::Claim::Send(commands) = nodes::claim_commands(db, node, 1, 0).await.unwrap()
         else {
             panic!("the worker session should own its commands");
         };
-        assert_eq!(commands.len(), 1);
-        let (_, _, payload) = &commands[0];
-        let command = Command::decode(payload.as_slice()).unwrap();
-        let Some(command::Kind::UploadArtifacts(upload)) = command.kind else {
-            panic!("expected an upload command");
-        };
+        let mut uploads = commands.into_iter().filter_map(|(_, _, payload)| {
+            let command = Command::decode(payload.as_slice()).unwrap();
+            match command.kind {
+                Some(command::Kind::UploadArtifacts(upload)) => Some((command.command_id, upload)),
+                _ => None,
+            }
+        });
+        let (command_id, upload) = uploads.next().expect("expected an upload command");
+        assert!(
+            uploads.next().is_none(),
+            "the replay must not send a second upload"
+        );
         assert_eq!(
             upload.items.len(),
             manifest["files"].as_array().unwrap().len()
@@ -1299,7 +1317,7 @@ impl Env {
             assert_eq!(r.status, 200, "{}", r.text());
         }
         let accept = CommandResult {
-            command_id: command.command_id,
+            command_id,
             accepted: true,
             failure: None,
         };
