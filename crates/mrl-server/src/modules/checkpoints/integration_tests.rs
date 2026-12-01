@@ -1032,6 +1032,64 @@ async fn retention_and_gc_preserve_a_checkpoint_referenced_by_an_ended_attempt()
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
+async fn active_evaluations_prevent_checkpoint_retention_and_deletion() {
+    let env = Env::start().await;
+    let (run, job) = env
+        .running_run(json!({"checkpoint": {"retention": {"keep_last_n": 1}}}))
+        .await;
+    let used = env.engine.checkpoint(10, false, &[]);
+    env.wait_state(used, "COMMITTED").await;
+    let last = env.engine.checkpoint(20, true, &[]);
+    env.wait_state(last, "COMMITTED").await;
+    env.finish(job).await;
+    env.service.tick(&env.chains).await;
+    assert_eq!(env.job_state(job).await.0, "COMPLETED");
+
+    let eval = Uuid::now_v7();
+    sqlx::query(
+        "WITH r AS (
+           INSERT INTO runs (id, org_id, project_id, experiment_id, name, kind, algorithm_id,
+                             base_model_version_id, status_summary, submit_key, submit_fingerprint, created_by)
+           SELECT $2, org_id, project_id, experiment_id, 'fixture evaluation', 'EVAL', 'eval',
+                  base_model_version_id, 'QUEUED', 'checkpoint-fixture', submit_fingerprint, created_by
+           FROM runs WHERE id = $1 RETURNING *
+         ), s AS (
+           INSERT INTO eval_suites (id, org_id, project_id, name, created_by)
+           SELECT $3, org_id, project_id, 'retention-test', created_by FROM r RETURNING *
+         ), v AS (
+           INSERT INTO eval_suite_versions (id, suite_id, org_id, project_id, seq, spec,
+                                            spec_sha256, dataset_version_ids, created_by)
+           SELECT $3, s.id, s.org_id, s.project_id, 1, '{}', repeat('a', 64), ARRAY[]::uuid[],
+                  s.created_by FROM s RETURNING id
+         )
+         INSERT INTO evaluations (id, org_id, project_id, run_id, suite_version_id, subject_kind,
+                                  model_version_id, checkpoint_id, created_by)
+         SELECT $3, r.org_id, r.project_id, r.id, v.id, 'checkpoint', r.base_model_version_id,
+                $4, r.created_by FROM r CROSS JOIN v",
+    )
+    .bind(run)
+    .bind(Uuid::now_v7())
+    .bind(eval)
+    .bind(used)
+    .execute(env.db.pool())
+    .await
+    .unwrap();
+    let path = format!("/api/v1/checkpoints/{}", CheckpointId::from_uuid(used));
+    assert_eq!(env.send(Method::DELETE, &path, None).await.status, 409);
+    cleanup::retention(&env.service).await.unwrap();
+    assert_eq!(env.state(used).await, "COMMITTED");
+
+    sqlx::query("UPDATE evaluations SET state = 'FAILED' WHERE id = $1")
+        .bind(eval)
+        .execute(env.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(env.send(Method::DELETE, &path, None).await.status, 204);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
 async fn missing_short_and_changed_files_make_checkpoints_corrupt_and_resume_falls_back() {
     let env = Env::start().await;
     let (run, _) = env.running_run(json!({})).await;
