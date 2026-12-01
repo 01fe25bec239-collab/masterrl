@@ -243,17 +243,25 @@ pub(crate) async fn finished_for_project(
     project: &str,
     up: &str,
 ) -> Result<UploadBlob, Error> {
-    let source = org_of(ctx)?;
-    let row = load(store, &source, up).await?;
-    if row.project_id.as_deref().is_some_and(|p| p != project)
-        || (source != org
-            && (ctx.principal.kind != crate::seams::PrincipalKind::LocalOwner
-                || source != crate::modules::artifacts::LOCAL_ORG
-                || row.project_id.as_deref() != Some(project)))
+    let (source, row) = match load(store, org, up).await {
+        Ok(row) => (org, row),
+        Err(e)
+            if e.status() == StatusCode::NOT_FOUND
+                && org != crate::modules::artifacts::LOCAL_ORG
+                && ctx.principal.kind == crate::seams::PrincipalKind::LocalOwner =>
+        {
+            let local = crate::modules::artifacts::LOCAL_ORG;
+            (local, load(store, local, up).await?)
+        }
+        Err(e) => return Err(e),
+    };
+    let project_on_upload = row.project_id.as_deref();
+    if project_on_upload.is_some_and(|p| p != project)
+        || (source != org && project_on_upload != Some(project))
     {
         return Err(not_found("upload"));
     }
-    let mut blob = finish_row(seams, ctx, &source, up, row).await?;
+    let mut blob = finish_row(seams, ctx, source, up, row).await?;
     if source == org {
         return Ok(blob);
     }
@@ -262,7 +270,7 @@ pub(crate) async fn finished_for_project(
     let key = target.keys().blob(&blob.sha256)?;
     store.intend(org, &key, Some(&blob.sha256)).await?;
     if !blob_intact(&target, &key, blob.size, &blob.sha256).await? {
-        let from = store.org_store(&source).await?;
+        let from = store.org_store(source).await?;
         let scratch = store.scratch_dir()?;
         let path = scratch.path().join("model-upload");
         let downloaded = from
