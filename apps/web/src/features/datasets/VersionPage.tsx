@@ -41,15 +41,20 @@ function Version({ dsv }: { dsv: string }) {
     enabled: tab === 'Statistics',
     queryFn: () => mrl().GET('/api/v1/dataset-versions/{dsv}/stats', { path: { dsv } }),
   });
-  const tokenize = useRegistrySubmission((body: Schemas['DatasetTokenizeRequest']) => {
-    return submitOnce('tokenize:' + dsv, body, (headers) =>
-      mrl().POST('/api/v1/dataset-versions/{dsv}:tokenize-preview', {
-        path: { dsv },
+  const tokenize = useRegistrySubmission(
+    ({ body, fresh }: { body: Schemas['DatasetTokenizeRequest']; fresh: boolean }) =>
+      submitOnce(
+        'tokenize:' + dsv,
         body,
-        headers,
-      }),
-    );
-  });
+        (headers) =>
+          mrl().POST('/api/v1/dataset-versions/{dsv}:tokenize-preview', {
+            path: { dsv },
+            body,
+            headers,
+          }),
+        fresh ? 'new' : 'reuse',
+      ),
+  );
   const report = useWorkReport(dsv, tokenize.data?.job_id);
   return (
     <>
@@ -113,11 +118,14 @@ function Version({ dsv }: { dsv: string }) {
                   e.preventDefault();
                   const id = formValue(new FormData(e.currentTarget), 'tokenizer');
                   if (!id) return;
-                  tokenize.mutate(
-                    tokenizerSource === 'model'
-                      ? { model_version_id: id }
-                      : { tokenizer_artifact_id: id },
-                  );
+                  const submitter = e.nativeEvent.submitter;
+                  tokenize.mutate({
+                    body:
+                      tokenizerSource === 'model'
+                        ? { model_version_id: id }
+                        : { tokenizer_artifact_id: id },
+                    fresh: submitter instanceof HTMLButtonElement && submitter.value === 'new',
+                  });
                 }}
               >
                 <label>
@@ -142,6 +150,11 @@ function Version({ dsv }: { dsv: string }) {
                 <Button type="submit" disabled={tokenize.isPending}>
                   Preview tokens
                 </Button>
+                {tokenize.data && (
+                  <Button type="submit" value="new" disabled={tokenize.isPending}>
+                    Queue another token preview
+                  </Button>
+                )}
                 <Failure error={tokenize.error} />
                 {tokenize.data && <WorkReport query={report} />}
               </form>

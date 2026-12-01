@@ -26,3 +26,16 @@ it('replays an interrupted submission and gives a later submission a fresh key',
   await submitOnce('import', body, save);
   expect(ids[3]).not.toEqual(ids[0]);
 });
+
+it('reuses the accepted job until the user asks to queue another', async () => {
+  const { submitOnce } = await import('./submission');
+  const body = { transform_spec: { name: 'same' } };
+  const send = (headers: Record<string, string>) => Promise.resolve(headers['Idempotency-Key']);
+  const accepted = await submitOnce('transform preview', body, send, 'reuse');
+  await accepted.acknowledge?.();
+  const repeated = await submitOnce('transform preview', body, send, 'reuse');
+  expect(repeated.value).toBe(accepted.value);
+  const another = await submitOnce('transform preview', body, send, 'new');
+  expect(another.value).not.toBe(accepted.value);
+  expect((await submitOnce('transform preview', body, send, 'reuse')).value).toBe(another.value);
+});

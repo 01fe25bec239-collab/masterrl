@@ -4,7 +4,7 @@ import { getPrefs } from '../../app/prefs';
 
 type Receipt<T> = { value: T; acknowledge?: () => Promise<void> };
 
-function withStorageLock<T>(key: string, action: () => T): Promise<T> {
+export function withStorageLock<T>(key: string, action: () => T): Promise<T> {
   return 'locks' in navigator ? navigator.locks.request(key, action) : Promise.resolve(action());
 }
 
@@ -13,6 +13,7 @@ export async function submitOnce<T>(
   scope: string,
   body: unknown,
   send: (headers: Record<string, string>) => Promise<T>,
+  work?: 'reuse' | 'new',
 ): Promise<Receipt<T>> {
   const serialized = JSON.stringify([scope, body], (_, value: unknown) =>
     value && typeof value === 'object' && !Array.isArray(value)
@@ -24,16 +25,18 @@ export async function submitOnce<T>(
   );
   const key = 'mrl.pending.' + Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
   const id = await withStorageLock(key, () => {
-    const pending = localStorage.getItem(key) ?? crypto.randomUUID();
+    const pending = (work !== 'new' && localStorage.getItem(key)) || crypto.randomUUID();
     localStorage.setItem(key, pending);
     return pending;
   });
   return {
     value: await send({ 'Idempotency-Key': id }),
-    acknowledge: () =>
-      withStorageLock(key, () => {
-        if (localStorage.getItem(key) === id) localStorage.removeItem(key);
-      }),
+    acknowledge: work
+      ? undefined
+      : () =>
+          withStorageLock(key, () => {
+            if (localStorage.getItem(key) === id) localStorage.removeItem(key);
+          }),
   };
 }
 

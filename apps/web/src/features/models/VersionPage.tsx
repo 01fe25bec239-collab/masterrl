@@ -45,10 +45,14 @@ function Version({ mv }: { mv: string }) {
         );
         return { ...receipt, value: { message: 'Merge started.', next: receipt.value.id } };
       }
-      if (kind === 'export') {
+      if (kind === 'export' || kind === 'export-new') {
         const body = { target: { kind: 'artifact' } };
-        const receipt = await submitOnce('export:' + mv, body, (headers) =>
-          mrl().POST('/api/v1/model-versions/{mv}:export', { path: { mv }, body, headers }),
+        const receipt = await submitOnce(
+          'export:' + mv,
+          body,
+          (headers) =>
+            mrl().POST('/api/v1/model-versions/{mv}:export', { path: { mv }, body, headers }),
+          kind === 'export-new' ? 'new' : 'reuse',
         );
         return { ...receipt, value: { message: 'Export started · ' + receipt.value.job_id } };
       }
@@ -167,6 +171,16 @@ function Version({ mv }: { mv: string }) {
               >
                 Export to artifact
               </Button>
+              {action.data?.message.startsWith('Export started') && (
+                <Button
+                  disabled={action.isPending}
+                  onClick={() => {
+                    action.mutate('export-new');
+                  }}
+                >
+                  Queue another export
+                </Button>
+              )}
               {v.kind === 'adapter' && (
                 <Button
                   disabled={action.isPending}

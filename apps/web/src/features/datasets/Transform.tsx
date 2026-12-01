@@ -29,19 +29,28 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
   const spec = transformSpec(target, columns, share);
   // OpenAPI describes this free-form JSON object as Record<string, never>.
   const body = { transform_spec: spec as unknown as Record<string, never> };
-  const preview = useRegistrySubmission(async (body: { transform_spec: Record<string, never> }) => {
-    const receipt = await submitOnce('transform preview:' + id, body, (headers) =>
-      mrl().POST('/api/v1/dataset-versions/{dsv}:transform-preview', {
-        path: { dsv: id },
+  const preview = useRegistrySubmission(
+    async ({
+      body,
+      fresh,
+    }: {
+      body: { transform_spec: Record<string, never> };
+      fresh?: boolean;
+    }) => {
+      const receipt = await submitOnce(
+        'transform preview:' + id,
         body,
-        headers,
-      }),
-    );
-    return {
-      ...receipt,
-      value: { key: JSON.stringify(body.transform_spec), result: receipt.value },
-    };
-  });
+        (headers) =>
+          mrl().POST('/api/v1/dataset-versions/{dsv}:transform-preview', {
+            path: { dsv: id },
+            body,
+            headers,
+          }),
+        fresh ? 'new' : 'reuse',
+      );
+      return { value: { key: JSON.stringify(body.transform_spec), result: receipt.value } };
+    },
+  );
   const commit = useRegistrySubmission(
     (body: { transform_spec: Record<string, never> }) =>
       submitOnce('transform:' + id, body, (headers) =>
@@ -94,7 +103,7 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
             .size !== (schemaFields.get(target) ?? []).length
         }
         onClick={() => {
-          preview.mutate(body);
+          preview.mutate({ body });
         }}
       >
         Preview transform
@@ -103,6 +112,14 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
       {ready && (
         <>
           <WorkReport query={report} />
+          <Button
+            disabled={preview.isPending}
+            onClick={() => {
+              preview.mutate({ body, fresh: true });
+            }}
+          >
+            Queue another transform preview
+          </Button>
           <Button
             variant="primary"
             disabled={commit.isPending || !report.data?.report || !!report.data.failure}

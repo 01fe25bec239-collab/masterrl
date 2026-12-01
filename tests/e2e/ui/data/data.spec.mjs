@@ -32,6 +32,8 @@ test('imports only a resolved Hub commit and honors the opened version’s appro
     revision: commit,
     scope: { project_id: 'prj_other', can_approve_remote_code: false },
   };
+  let firstImport;
+  let branchAdvanced = false;
   await page.route('http://127.0.0.1:7801/api/v1/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -47,10 +49,24 @@ test('imports only a resolved Hub commit and honors the opened version’s appro
         expect(url.searchParams.get('repo')).toBe(repo);
         if (url.searchParams.get('revision') === 'main') return json({ commit: first });
         expect(url.searchParams.get('revision')).toBe('release');
-        return json({ commit, card_url: card, license_url: license });
-      case '/api/v1/projects/prj_a/models:import':
-        expect(request.postDataJSON().source).toEqual({ kind: 'hub', repo, revision: commit });
+        return json({
+          commit: branchAdvanced ? first : commit,
+          card_url: card,
+          license_url: license,
+        });
+      case '/api/v1/projects/prj_a/models:import': {
+        const body = request.postDataJSON();
+        expect(body.source).toEqual({ kind: 'hub', repo, revision: commit });
+        const key = request.headers()['idempotency-key'];
+        expect(key).toBeTruthy();
+        if (!firstImport) {
+          firstImport = { body, key };
+          branchAdvanced = true;
+          return route.abort('connectionreset');
+        }
+        expect({ body, key }).toEqual(firstImport);
         return json(version, 202);
+      }
       case '/api/v1/model-versions/mv_hub':
         return json(version);
       case '/api/v1/model-versions/mv_hub/source-docs':
@@ -82,6 +98,13 @@ test('imports only a resolved Hub commit and honors the opened version’s appro
   );
   await page.getByLabel('Model name').fill('Hub model');
   await start.click();
+  await expect.poll(() => branchAdvanced).toBe(true);
+  await page.reload();
+  await page.getByLabel('Project ID', { exact: true }).fill('prj_a');
+  await page.getByRole('button', { name: 'Open project' }).click();
+  await page.getByText('Import model', { exact: true }).click();
+  await expect(page.getByText(`Hub model · ${repo} · Pinned commit ${commit}`)).toBeVisible();
+  await page.getByRole('button', { name: 'Retry saved Hub import' }).click();
   await expect(page.getByText(/files can run hidden code/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Approve code for this revision' })).toHaveCount(0);
 });

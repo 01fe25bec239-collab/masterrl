@@ -10,6 +10,7 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
   expect(core.hostname).toBe('127.0.0.1');
   test.setTimeout(420000);
   const name = 'browser-' + Date.now();
+  const transformJobs = [];
   let drop = false,
     countWrites = false,
     firstWrites = 0;
@@ -32,6 +33,10 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
       },
       maxRedirects: 0,
     });
+    if (req.method() === 'POST' && path.pathname.endsWith(':transform-preview')) {
+      expect(response.status()).toBe(202);
+      transformJobs.push((await response.json()).job_id);
+    }
     await route.fulfill({ response });
   });
   await page.goto('/#/models');
@@ -45,9 +50,6 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
   await page.getByLabel('Choose files').setInputFiles(files);
   await page.getByRole('button', { name: 'Upload or resume' }).click();
   await expect(page.getByText('Files uploaded.')).toBeVisible({ timeout: 30_000 });
-  // P26's Solo import cannot resolve P19's local upload namespace yet.
-  await page.getByLabel('Import from').selectOption('node_path');
-  await page.getByLabel('Folder on the machine').fill(fixture);
   await page.getByRole('button', { name: 'Start import' }).click();
   await expect(page.getByText('READY · EXPERIMENTAL')).toBeVisible({ timeout: 180000 });
   const mv = page.url().split('/').pop();
@@ -91,7 +93,12 @@ test('import and transform with a running Solo core and CPU worker', async ({ pa
     timeout: 120000,
   });
   await page.getByRole('button', { name: 'Transform', exact: true }).click();
-  await page.getByRole('button', { name: 'Preview transform' }).click();
+  const preview = page.getByRole('button', { name: 'Preview transform', exact: true });
+  await preview.click();
+  await expect.poll(() => transformJobs.length).toBe(1);
+  await preview.click();
+  await expect.poll(() => transformJobs.length).toBe(2);
+  expect(transformJobs[1]).toBe(transformJobs[0]);
   const commit = page.getByRole('button', { name: 'Create transformed version' });
   await expect(commit).toBeEnabled({ timeout: 120000 });
   await commit.click();
