@@ -37,6 +37,7 @@ struct Pending {
     retained: bool,
     retryable: bool,
     scratch_retained: bool,
+    node_removed: bool,
     run_id: Uuid,
     job_id: Uuid,
     org_id: Uuid,
@@ -128,17 +129,19 @@ impl Publisher {
             "SELECT u.attempt_id,u.batch_no,u.node_id,u.policy_version,u.size_bytes,u.sha256,u.command_id,
                     u.retained, COALESCE(c.state='EXPIRED' OR
                         c.result #>> '{failure,class}' IN ('FAILURE_CLASS_INFRA_TRANSIENT', 'FAILURE_CLASS_NODE_LOST'), false) AS retryable,
+                    (n.id IS NULL OR n.status='DECOMMISSIONED') AS node_removed,
                     COALESCE(a.ended_at > now() - make_interval(secs => $1), true) AS scratch_retained,
                     b.run_id,j.id AS job_id,j.org_id,j.project_id,a.epoch,u.recorded_at,CASE WHEN u.retained THEN c.result ELSE c.outcome END AS outcome,
                     rollout_archive_allowed(j.org_id,b.run_id) AS allowed
                FROM rollout_archive_uploads u
                JOIN rollout_batches b USING (attempt_id,batch_no)
                JOIN job_attempts a ON a.id=u.attempt_id JOIN jobs j ON j.id=a.job_id
+               LEFT JOIN compute_nodes n ON n.id=u.node_id
                LEFT JOIN agent_commands c ON c.id=u.command_id
               WHERE u.finished_at IS NULL AND u.retry_at <= now()
-                AND (u.command_id IS NULL OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')
+                AND (u.command_id IS NULL OR n.id IS NULL OR n.status='DECOMMISSIONED' OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')
                      OR (c.state = 'COMPLETED' AND (u.retained OR c.outcome IS NOT NULL OR u.recorded_at < now() - interval '20 minutes')))
-              ORDER BY u.attempt_id,u.batch_no LIMIT 32",
+              ORDER BY u.retry_at,u.attempt_id,u.batch_no LIMIT 32",
         )
         .bind(mrl_agent::janitor::KEEP_ENDED.as_secs_f64())
         .fetch_all(self.db.pool())
@@ -147,13 +150,14 @@ impl Publisher {
             if let Err(error) = self.advance(seams, &item).await {
                 tracing::warn!(attempt=%item.attempt_id, batch=item.batch_no, error=%error,
                     "rollout archive publication will retry");
+                self.defer(&item, false).await?;
             }
         }
         Ok(())
     }
 
     async fn advance(&self, seams: &Seams, item: &Pending) -> Result<(), JobsError> {
-        if !item.allowed {
+        if !item.allowed || (item.command_id.is_none() && item.node_removed) {
             return self.finish(item, None).await;
         }
         let namespace = crate::modules::checkpoints::service::storage_org(item.org_id);
@@ -163,7 +167,7 @@ impl Publisher {
         let key = format!("{}{}{path}", objects.keys().prefix(), item.prefix());
         if item.command_id.is_some() {
             let accepted = item.outcome.as_ref().is_some_and(|r| r["accepted"] == true);
-            let recover = item.retained && item.retryable;
+            let recover = item.retained && (item.retryable || item.node_removed);
             if !accepted {
                 if !recover {
                     return self.finish(item, None).await;
@@ -268,6 +272,16 @@ impl Publisher {
             .map_err(storage)?;
         let epoch = u64::try_from(item.epoch).map_err(storage)?;
         let attempt = AttemptId::from_uuid(item.attempt_id);
+        // Serialize with removal and with the sender's node status check.
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM compute_nodes WHERE id=$1 FOR UPDATE")
+                .bind(item.node_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if status.is_none_or(|status| status == "DECOMMISSIONED") {
+            drop(tx);
+            return self.finish(item, None).await;
+        }
         let sent = self
             .commands
             .send_in(
@@ -311,15 +325,26 @@ impl Publisher {
     }
 
     async fn retry_or_finish(&self, item: &Pending) -> Result<(), JobsError> {
-        if !item.scratch_retained {
+        if item.node_removed || !item.scratch_retained {
             return self.finish(item, None).await;
         }
+        self.defer(item, true).await
+    }
+
+    async fn defer(&self, item: &Pending, upload_again: bool) -> Result<(), JobsError> {
         sqlx::query(
-            "UPDATE rollout_archive_uploads SET command_id=NULL, retry_at=now()+interval '30 seconds'
-             WHERE attempt_id=$1 AND batch_no=$2 AND command_id=$3 AND finished_at IS NULL",
+            "UPDATE rollout_archive_uploads
+             SET command_id=CASE WHEN $4 THEN NULL ELSE command_id END,
+                 retry_at=now()+interval '30 seconds'
+             WHERE attempt_id=$1 AND batch_no=$2 AND command_id IS NOT DISTINCT FROM $3
+               AND finished_at IS NULL",
         )
-        .bind(item.attempt_id).bind(item.batch_no).bind(item.command_id)
-        .execute(self.db.pool()).await?;
+        .bind(item.attempt_id)
+        .bind(item.batch_no)
+        .bind(item.command_id)
+        .bind(upload_again)
+        .execute(self.db.pool())
+        .await?;
         Ok(())
     }
 

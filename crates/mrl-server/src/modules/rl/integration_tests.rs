@@ -624,6 +624,11 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    sqlx::query("UPDATE compute_nodes SET status='DECOMMISSIONED' WHERE id=$1")
+        .bind(s.node)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
     publisher.pass(&seams).await.unwrap();
     publisher.pass(&seams).await.unwrap();
     let receipt: String = sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
@@ -649,4 +654,120 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
         .unwrap();
     assert_eq!(count, 1);
     srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_archive_dispatch_failures_cannot_starve_other_machines() {
+    use mrl_server::modules::nodes::NodesModule;
+    use mrl_server::modules::rl::archive::Publisher;
+
+    let w = World::solo().await;
+    let removed = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let blocked = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let healthy = seed_run(&w.db, Uuid::nil(), json!({})).await;
+
+    let pool = Uuid::now_v7();
+    sqlx::query("INSERT INTO compute_pools (id, name) VALUES ($1, 'archive retries')")
+        .bind(pool)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    for (source, host, status, count) in [
+        (&removed, "removed", "DECOMMISSIONED", 32_i64),
+        (&blocked, "dispatch-error", "ONLINE", 32),
+        (&healthy, "healthy", "ONLINE", 1),
+    ] {
+        sqlx::query(
+            "INSERT INTO compute_nodes (id,pool_id,hostname,lifecycle,status)
+             VALUES ($1,$2,$3,'STATIC',$4)",
+        )
+        .bind(source.node)
+        .bind(pool)
+        .bind(host)
+        .bind(status)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO rollout_batches(run_id,attempt_id,batch_no,summary)
+             SELECT $1,$2,n,'{}' FROM generate_series(1,$3) n",
+        )
+        .bind(source.run)
+        .bind(source.attempt)
+        .bind(count)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO rollout_archive_uploads
+             (attempt_id,batch_no,node_id,policy_version,size_bytes,sha256,retained)
+             SELECT attempt_id,batch_no,$2,0,1,repeat('0',64),true
+             FROM rollout_batches WHERE attempt_id=$1",
+        )
+        .bind(source.attempt)
+        .bind(source.node)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    }
+    w.db.seed(
+        "CREATE FUNCTION test_archive_dispatch_error() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF EXISTS (SELECT FROM compute_nodes WHERE id=NEW.node_id AND hostname='dispatch-error')
+             THEN RAISE EXCEPTION 'test dispatch failure'; END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER test_archive_dispatch_error BEFORE INSERT ON agent_commands
+         FOR EACH ROW EXECUTE FUNCTION test_archive_dispatch_error();",
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let module = ArtifactsModule::with_backend(
+        w.db.db().clone(),
+        mrl_storage::BackendConfig::Local {
+            root: dir.path().join("objects"),
+        },
+        Mode::Solo,
+        dir.path().join("scratch"),
+    );
+    let config = mrl_server::Config::default();
+    let gateway = NodesModule::from_config(w.db.db().clone(), &config).gateway();
+    let publisher = Publisher::new(w.db.db().clone(), module.store(), &gateway);
+    let seams = crate::seams::build(crate::seams::solo(crate::server::TEST_SECRET), Mode::Solo);
+
+    for _ in 0..3 {
+        publisher.pass(&seams).await.unwrap();
+    }
+    let finished: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rollout_archive_uploads WHERE node_id=$1 AND finished_at IS NOT NULL",
+    )
+    .bind(removed.node)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(finished, 32, "end retries for a removed trainer");
+    let deferred: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rollout_archive_uploads
+         WHERE node_id=$1 AND retry_at>now() AND finished_at IS NULL AND command_id IS NULL",
+    )
+    .bind(blocked.node)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        deferred, 32,
+        "defer the full batch of transient dispatch errors"
+    );
+    let sent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rollout_archive_uploads WHERE node_id=$1 AND command_id IS NOT NULL",
+    )
+    .bind(healthy.node)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        sent, 1,
+        "the healthy trainer gets its upload on the next pass"
+    );
 }
