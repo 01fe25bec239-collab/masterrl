@@ -204,7 +204,12 @@ impl WorkerControlService for Svc {
             return Err(Status::invalid_argument("the first message must be Hello"));
         };
         let role_id = hello.role_id.clone();
-        if hello.attempt_id != shared.attempt_id || !same(&hello.nonce, shared.nonce.expose()) {
+        if hello.attempt_id != shared.attempt_id
+            || !same(
+                &hello.nonce,
+                &role_nonce(shared.nonce.expose(), &role_id, shared.roles.len()),
+            )
+        {
             let _ = shared
                 .inbound
                 .send(Inbound::Refused {
@@ -388,6 +393,16 @@ pub struct WorkerServer {
     target: String,
     socket: Option<PathBuf>,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// The worker credential for a role. Single-worker launches keep their existing credential
+/// so workers already running can reconnect after an agent upgrade.
+pub fn role_nonce(nonce: &str, role: &str, worker_count: usize) -> String {
+    if worker_count <= 1 {
+        nonce.to_owned()
+    } else {
+        mrl_storage::sha256_hex(format!("mrl-worker-role\0{role}\0{nonce}").as_bytes())
+    }
 }
 
 impl WorkerServer {

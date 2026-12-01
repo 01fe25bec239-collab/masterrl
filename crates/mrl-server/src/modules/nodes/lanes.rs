@@ -169,24 +169,30 @@ impl LaneRouter {
     /// The sink for `lane`, if any. For CONTROL this hands each item to the sink that takes its
     /// kind ([`LaneRouter::control_sink`]).
     pub fn sink_for(&self, lane: LaneKind) -> Option<Arc<dyn LaneSink>> {
-        let sinks: Vec<Arc<dyn LaneSink>> = self
+        if lane == LaneKind::Control {
+            return self.control_dispatch(None);
+        }
+        self.sinks
+            .read()
+            .ok()?
+            .iter()
+            .find(|s| s.lanes().contains(&lane))
+            .cloned()
+    }
+
+    pub(crate) fn control_dispatch(
+        &self,
+        metrics: Option<Arc<LossyLane>>,
+    ) -> Option<Arc<dyn LaneSink>> {
+        let sinks: Vec<_> = self
             .sinks
             .read()
             .ok()?
             .iter()
-            .filter(|s| s.lanes().contains(&lane))
+            .filter(|s| s.lanes().contains(&LaneKind::Control))
             .cloned()
             .collect();
-        if lane != LaneKind::Control {
-            return sinks.into_iter().next();
-        }
-        if sinks.is_empty() {
-            return None;
-        }
-        Some(Arc::new(ControlFanout(
-            sinks,
-            self.sink_for(LaneKind::Metrics),
-        )))
+        (!sinks.is_empty()).then(|| Arc::new(ControlFanout(sinks, metrics)) as Arc<dyn LaneSink>)
     }
 
     /// The CONTROL sink that takes messages of this kind (a [`control_kind`]), if any.
@@ -214,8 +220,8 @@ fn pick<'a>(
 }
 
 /// The CONTROL sinks, as one: each item goes to the sink that takes its kind. A delivered
-/// rollout batch also goes to the METRICS sink (P22 summary metrics; lossy, errors logged).
-struct ControlFanout(Vec<Arc<dyn LaneSink>>, Option<Arc<dyn LaneSink>>);
+/// rollout batch also goes to the bounded METRICS queue.
+struct ControlFanout(Vec<Arc<dyn LaneSink>>, Option<Arc<LossyLane>>);
 
 #[async_trait::async_trait]
 impl LaneSink for ControlFanout {
@@ -231,16 +237,12 @@ impl LaneSink for ControlFanout {
         let kind = control_kind(&item.message);
         match pick(self.0.iter(), kind) {
             Some(sink) => {
-                let metrics = (kind == "worker.rollout_batch")
-                    .then_some(self.1.as_ref())
-                    .flatten()
-                    .map(|m| (m.clone(), item.clone()));
+                let metrics = self.1.as_ref().filter(|_| kind == "worker.rollout_batch");
+                let copy = metrics.map(|_| item.clone());
                 sink.deliver(item).await?;
-                if let Some((m, mut copy)) = metrics {
+                if let Some((queue, mut copy)) = metrics.zip(copy) {
                     copy.lane = LaneKind::Metrics;
-                    if let Err(e) = m.deliver(copy).await {
-                        tracing::warn!(error = %e, "rollout batch metrics not stored");
-                    }
+                    queue.offer(copy);
                 }
                 Ok(())
             }
@@ -804,6 +806,57 @@ mod tests {
             },
             ..item(seq, LaneKind::Control)
         }
+    }
+
+    #[tokio::test]
+    async fn stalled_rollout_metrics_do_not_hold_control_delivery() {
+        struct Stalled(tokio::sync::Notify);
+        #[async_trait::async_trait]
+        impl LaneSink for Stalled {
+            fn name(&self) -> &'static str {
+                "metrics"
+            }
+            fn lanes(&self) -> &'static [LaneKind] {
+                &[LaneKind::Metrics]
+            }
+            async fn deliver(&self, _: LaneItem) -> Result<(), SinkError> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let router = LaneRouter::new();
+        let metrics = Arc::new(Stalled(tokio::sync::Notify::new()));
+        router.register(metrics.clone());
+        router.register(Arc::new(Taker("control", &[], got.clone())));
+        let stop = tokio_util::sync::CancellationToken::new();
+        let queue = Arc::new(LossyLane::start(
+            &router,
+            LaneKind::Metrics,
+            2,
+            stop.clone(),
+            None,
+        ));
+        let sink = router.control_dispatch(Some(queue)).unwrap();
+        let batch = Body::Worker(mrl_proto::agent::v1::WorkerRelay {
+            message: Some(mrl_proto::worker::v1::WorkerMessage {
+                body: Some(WorkerBody::RolloutBatch(Default::default())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            sink.deliver(control(1, batch)).await.unwrap();
+            metrics.0.notified().await;
+            sink.deliver(control(2, Body::AttemptStatus(Default::default())))
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("CONTROL must finish with metrics stalled");
+        assert_eq!(*got.lock().unwrap(), [("control", 1), ("control", 2)]);
+        stop.cancel();
     }
 
     #[tokio::test]

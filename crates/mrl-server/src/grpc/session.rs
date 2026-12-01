@@ -543,7 +543,16 @@ async fn record_on_data(
 /// (or health pass) that kept them never waits for the sink. A sink error is logged; the messages
 /// stay kept and are retried (next message, or the health pass).
 pub fn deliver_kept(gw: &Gateway, node: Uuid) {
-    let Some(sink) = gw.lanes.sink_for(LaneKind::Control) else {
+    let metrics = gw.rollout_metrics.get_or_init(|| {
+        Arc::new(LossyLane::start(
+            &gw.lanes,
+            LaneKind::Metrics,
+            gw.config.lane_buffer,
+            gw.stop.clone(),
+            None,
+        ))
+    });
+    let Some(sink) = gw.lanes.control_dispatch(Some(metrics.clone())) else {
         return;
     };
     let db = gw.db.clone();

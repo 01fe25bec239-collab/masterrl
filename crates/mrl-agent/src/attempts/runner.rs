@@ -29,7 +29,7 @@ use super::{AttemptError, AttemptEvent, AttemptEventSender};
 use crate::envs::{Envs, Materialized, ProgressFn, WorkerCommand};
 use crate::exec::{ExecSpec, Execution};
 use crate::hw::{HwEvent, HwEventKind};
-use crate::worker_server::{Inbound, WorkerServer, HEARTBEAT_INTERVAL_S};
+use crate::worker_server::{role_nonce, Inbound, WorkerServer, HEARTBEAT_INTERVAL_S};
 use crate::{AgentContext, AgentError};
 
 /// No message at all from the workers for this long (12 heartbeats) means they stalled.
@@ -827,7 +827,10 @@ impl Runner {
             worker_args.push("--secondary".into());
         }
         let mut env = BTreeMap::new();
-        env.insert("MRL_WORKER_NONCE".to_owned(), self.rec.nonce.clone());
+        env.insert(
+            "MRL_WORKER_NONCE".to_owned(),
+            role_nonce(&self.rec.nonce, role_id, self.rec.spec.workers().len()),
+        );
         env.insert(
             "MRL_ENVIRONMENT_DIGEST".to_owned(),
             role.runtime_ref.clone(),
