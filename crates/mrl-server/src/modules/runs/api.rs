@@ -754,6 +754,9 @@ pub async fn submit_keyed(
     scope::no_nul(&submitted)?;
     let sub: RunSubmission = serde_json::from_value(submitted.clone())
         .map_err(|e| bad_body(format!("The run could not be read: {e}.")))?;
+    chains
+        .authorize_submission(&state, &ctx, (org, project), &sub)
+        .await?;
     let who = ctx.principal.id.clone();
     if let Some(existing) = find_by_key(&db, org, &who, &key, &fingerprint).await? {
         return replay(&existing, &fingerprint);
