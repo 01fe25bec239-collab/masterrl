@@ -706,6 +706,62 @@ async fn p32_sealed_suites_hide_items_and_other_orgs_see_nothing() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn p32_record_rechecks_a_checkpoint_after_resolution() {
+    use mrl_domain::resources::ResourceRequest;
+    use mrl_server::modules::evals::submission::EvalSuites;
+    use mrl_server::modules::jobs::{ResolveError, SubmissionResolver, SubmitScope};
+
+    let env = env().await;
+    let suite = env.suite("checkpoint-race", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (status, source) = env.start(version, "checkpoint-source").await;
+    assert_eq!(status, 201, "{source}");
+    let source_eval = env.finishing(source["id"].as_str().unwrap()).await;
+    env.final_checkpoint(source_eval, "sample").await;
+    let source_run: RunId = source["run_id"].as_str().unwrap().parse().unwrap();
+    let checkpoint: Uuid = sqlx::query_scalar("SELECT id FROM checkpoints WHERE run_id=$1")
+        .bind(source_run.as_uuid())
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+
+    let resolver = EvalSuites::new(env.core.db.db().clone());
+    let mut scope = SubmitScope {
+        org_id: env.org.as_uuid(),
+        project_id: env.prj.as_uuid(),
+        kind: "EVAL".into(),
+        algorithm_id: "eval".into(),
+        base_model_version_id: env.model.as_uuid(),
+        dataset_version_ids: Vec::new(),
+        reward_version_id: None,
+        parent_checkpoint_id: None,
+        resources: ResourceRequest { roles: Vec::new() },
+        estimate_id: None,
+        notes: Default::default(),
+    };
+    let config = json!({"eval": {"suite_version_id": version,
+        "checkpoint_id": mrl_domain::ids::CheckpointId::from_uuid(checkpoint)}});
+    resolver
+        .resolve(&mut scope, &config, config.clone())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE checkpoints SET state='TOMBSTONED' WHERE id=$1")
+        .bind(checkpoint)
+        .execute(env.core.db.pool())
+        .await
+        .unwrap();
+
+    let mut tx = env.core.db.db().begin().await.unwrap();
+    let outcome = resolver.record(&mut tx, source_run.as_uuid(), &scope).await;
+    assert!(
+        matches!(outcome, Err(ResolveError::Invalid(_))),
+        "{outcome:?}"
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn p32_start_schedules_and_reuses_a_model_baseline() {
     let env = env().await;
     let suite = env.suite("with-baseline", false).await;

@@ -13,6 +13,7 @@ use super::{codes, ids, store};
 use crate::db::{Db, Tx};
 use crate::error::{ErrorCode, FieldError};
 use crate::modules::artifacts::LOCAL_ORG;
+use crate::modules::checkpoints::service::{lock_row, lock_run};
 use crate::modules::jobs::{scope, ResolveError, SubmissionResolver, SubmitScope};
 use crate::modules::lineage::{LineageWriter, NodeRef, Relation};
 use crate::seams::SeamError;
@@ -81,6 +82,7 @@ struct Decided {
     evaluation: Uuid,
     suite_version: Uuid,
     checkpoint: Option<Uuid>,
+    checkpoint_run: Option<Uuid>,
     baseline: Option<Uuid>,
     warnings: Value,
 }
@@ -91,6 +93,7 @@ impl Decided {
             "evaluation_id": self.evaluation.to_string(),
             "suite_version_id": self.suite_version.to_string(),
             "checkpoint_id": self.checkpoint.map(|c| c.to_string()),
+            "checkpoint_run_id": self.checkpoint_run.map(|r| r.to_string()),
             "baseline_evaluation_id": self.baseline.map(|b| b.to_string()),
             "warnings": self.warnings,
         })
@@ -106,6 +109,7 @@ impl Decided {
             evaluation: id("evaluation_id")?,
             suite_version: id("suite_version_id")?,
             checkpoint: id("checkpoint_id"),
+            checkpoint_run: id("checkpoint_run_id"),
             baseline: id("baseline_evaluation_id"),
             warnings: v.get("warnings").cloned().unwrap_or_else(|| json!([])),
         })
@@ -508,6 +512,7 @@ impl SubmissionResolver for EvalSuites {
             evaluation: Uuid::now_v7(),
             suite_version: version.id,
             checkpoint,
+            checkpoint_run: subject_run,
             baseline,
             warnings,
         };
@@ -571,7 +576,24 @@ impl SubmissionResolver for EvalSuites {
             )]));
         }
         let (subject_kind, subject) = match decided.checkpoint {
-            Some(c) => ("checkpoint", NodeRef::new("ckpt", c)),
+            Some(c) => {
+                let run = decided
+                    .checkpoint_run
+                    .ok_or_else(|| seam("the checkpoint's run was not resolved"))?;
+                // P23 locks the source run before the checkpoint when deleting either.
+                lock_run(tx, run).await.map_err(seam)?;
+                let current = lock_row(tx, c).await.map_err(seam)?;
+                if !current.is_some_and(|row| {
+                    row.org_id == scope.org_id && row.run_id == run && row.state == "COMMITTED"
+                }) {
+                    return Err(invalid(vec![coded(
+                        "/config/eval/checkpoint_id",
+                        codes::SUBJECT_UNUSABLE,
+                        "The checkpoint is no longer committed.",
+                    )]));
+                }
+                ("checkpoint", NodeRef::new("ckpt", c))
+            }
             None => (
                 "model_version",
                 NodeRef::new("mv", scope.base_model_version_id),
