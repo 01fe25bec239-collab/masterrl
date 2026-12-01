@@ -18,6 +18,7 @@
 pub(crate) mod builtin;
 /// Prepare or check a task environment from the command line.
 pub mod cli;
+pub(crate) mod doctor;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

@@ -2046,6 +2046,18 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         row(
+            Method::GET,
+            format!("/api/v1/machines/{node}/doctor/environment"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/doctor/environment"),
+            Action::ComputeManage,
+            Some(json!({"operation": "list"})),
+        ),
+        row(
             Method::POST,
             "/api/v1/machines/link-checks".into(),
             Action::ComputeManage,
@@ -2217,6 +2229,11 @@ async fn every_route_answers_by_role_in_team_mode() {
                 &[409, 404]
             }
             ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/transfer-check") => {
+                &[422]
+            }
+            ("POST", p)
+                if p.starts_with("/api/v1/machines/") && p.ends_with("/doctor/environment") =>
+            {
                 &[422]
             }
             ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/doctor/run") => {

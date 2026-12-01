@@ -59,6 +59,13 @@ pub struct AgentConfig {
     // <mrl:config P18> P18 settings fields go right below this line.
     /// Link to the core (`[gateway]`).
     pub gateway: crate::session::GatewaySettings,
+    /// Named task environments selected by this machine's operator.
+    ///
+    /// Under `[task_environments.<task>]`, set `runtime_ref` to a pinned lock or image.
+    /// Put process-mode projects in `<state_dir>/runtimes/uv-sha256-<lock hash>`.
+    /// To check an existing Python, set its full path in `python` and its required
+    /// adapter distribution in `package`. Restart the agent after editing.
+    pub task_environments: BTreeMap<String, TaskEnvironment>,
     // <mrl:config P20> P20 settings fields go right below this line.
     /// The file these settings were loaded from (`None`: built in code). A running agent
     /// follows its link settings there ([`live`]).
@@ -78,10 +85,23 @@ impl Default for AgentConfig {
             transfer: TransferConfig::default(),
             // <mrl:config-default P18> P18 defaults go right below this line.
             gateway: crate::session::GatewaySettings::default(),
+            task_environments: BTreeMap::new(),
             // <mrl:config-default P20> P20 defaults go right below this line.
             source: None,
         }
     }
+}
+
+/// An operator-selected environment for a task offered by the Doctor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskEnvironment {
+    /// Pinned runtime shared with the attempt runner.
+    pub runtime_ref: String,
+    /// Optional existing Python to check for this task, selected locally.
+    pub python: Option<PathBuf>,
+    /// Package that the existing Python must provide.
+    pub package: Option<String>,
 }
 
 /// Hints the server uses to place this node in a pool.
@@ -280,6 +300,29 @@ impl AgentConfig {
             return Err(bad(format!(
                 "allowed_paths entries must be full paths, not {p:?}"
             )));
+        }
+        for (task, environment) in &self.task_environments {
+            if task.len() > 80
+                || !crate::attempts::spec::safe_name(task)
+                || !task.as_bytes()[0].is_ascii_alphanumeric()
+            {
+                return Err(bad(
+                    "Use letters, digits, dots, dashes or underscores in environment task names."
+                        .into(),
+                ));
+            }
+            if environment
+                .python
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
+            {
+                return Err(bad(
+                    "Choose a full path for the task's Python interpreter.".into()
+                ));
+            }
+        }
+        if self.task_environments.len() > 64 {
+            return Err(bad("Choose up to 64 task environments.".into()));
         }
         if self.pool.labels.keys().any(|k| k.trim().is_empty()) {
             return Err(bad("pool label names can't be empty".into()));

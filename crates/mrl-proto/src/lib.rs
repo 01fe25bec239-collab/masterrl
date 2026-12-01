@@ -50,6 +50,9 @@ package!(
 /// Probe request ids carrying the Environment Doctor report rather than engine evidence.
 pub const DOCTOR_PROBE_PREFIX: &str = "doctor:";
 
+/// Environment Doctor action replies, separate from engine and inventory probes.
+pub const ENVIRONMENT_PROBE_PREFIX: &str = "doctor-env:";
+
 /// `MRL_CREDENTIAL_<NAME>` for a credential name.
 pub fn credential_env(name: &str) -> String {
     let up: String = name

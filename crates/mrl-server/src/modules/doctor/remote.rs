@@ -7,7 +7,7 @@ use crate::modules::nodes::lanes::{LaneItem, LaneKind, LaneSink, SinkError};
 use crate::modules::nodes::{Gateway, NodesError};
 use mrl_domain::ids::NodeId;
 use mrl_proto::agent::v1::{agent_message::Body, command::Kind, Probe};
-use mrl_proto::DOCTOR_PROBE_PREFIX;
+use mrl_proto::{DOCTOR_PROBE_PREFIX, ENVIRONMENT_PROBE_PREFIX};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use time::OffsetDateTime;
@@ -89,6 +89,19 @@ impl DoctorSink {
         let Some(Body::ProbeResult(probe)) = item.message.body else {
             return Ok(());
         };
+        if let Some(id) = probe
+            .request_id
+            .strip_prefix(ENVIRONMENT_PROBE_PREFIX)
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            return super::environment::update(
+                &self.0,
+                item.node_id,
+                id,
+                probe.doctor_report_json.as_deref(),
+            )
+            .await;
+        }
         let Some(id) = probe
             .request_id
             .strip_prefix(DOCTOR_PROBE_PREFIX)

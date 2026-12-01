@@ -386,6 +386,14 @@ message Probe {
   string peer_node_id = 3;
   // Optional byte-for-byte preflight on the agent's HTTPS transfer path.
   TransferProbe transfer = 4;
+  // Run a locally configured Environment Doctor operation.
+  EnvironmentProbe environment = 5;
+}
+
+message EnvironmentProbe {
+  // Empty lists the task profiles on this machine.
+  string task = 1;
+  bool check_python = 2;
 }
 
 message TransferProbe {

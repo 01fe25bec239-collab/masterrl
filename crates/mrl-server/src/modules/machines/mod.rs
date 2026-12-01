@@ -56,6 +56,8 @@ pub mod codes {
     pub const NO_BUILD: ErrorCode = code(ErrorFamily::Env, 331);
     /// The core can't run this machine's doctor itself.
     pub const DOCTOR_UNREACHABLE: ErrorCode = code(ErrorFamily::Env, 332);
+    /// A task environment action could not start.
+    pub const ENVIRONMENT_REQUEST: ErrorCode = code(ErrorFamily::Env, 333);
     /// A step on the machine failed.
     pub const COMMAND_FAILED: ErrorCode = code(ErrorFamily::Node, 330);
     /// The agent didn't come online after the install.
@@ -361,6 +363,8 @@ pub(crate) async fn audit_outcome(
         transfer::route,
         crate::modules::doctor::api::get_doctor,
         crate::modules::doctor::api::run_doctor,
+        crate::modules::doctor::environment::status,
+        crate::modules::doctor::environment::start,
         crate::modules::doctor::link_api::start_link_check,
         crate::modules::doctor::link_api::get_link_check,
         crate::modules::doctor::link_api::list_link_checks,
@@ -450,6 +454,11 @@ impl ServerModule for MachinesModule {
                 "/machines/{node}/doctor/run",
                 post(crate::modules::doctor::api::run_doctor),
             )
+            .route(
+                "/machines/{node}/doctor/environment",
+                get(crate::modules::doctor::environment::status)
+                    .post(crate::modules::doctor::environment::start),
+            )
             .route_layer(axum::middleware::from_fn(
                 crate::modules::jobs::error::render,
             ))
@@ -523,6 +532,7 @@ mod tests {
             codes::UNSUPPORTED,
             codes::NO_BUILD,
             codes::DOCTOR_UNREACHABLE,
+            codes::ENVIRONMENT_REQUEST,
             codes::COMMAND_FAILED,
             codes::NOT_ONLINE,
             codes::BUSY,

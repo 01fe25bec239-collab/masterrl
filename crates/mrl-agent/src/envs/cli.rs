@@ -30,7 +30,9 @@ pub enum EnvCommand {
 pub async fn cli(config: Option<&Path>, cmd: EnvCommand) -> ExitCode {
     let result = match cmd {
         EnvCommand::Prepare { spec } => prepare(config, &spec).await,
-        EnvCommand::Check { python, package } => check(&python, &package).await,
+        EnvCommand::Check { python, package } => check(&python, &package)
+            .await
+            .map(|report| print!("{report}")),
     };
     if let Err(e) = result {
         eprintln!("mrl-agent: {}", e.explain());
@@ -75,7 +77,7 @@ async fn prepare(config: Option<&Path>, spec: &Path) -> Result<(), AttemptError>
     Ok(())
 }
 
-async fn check(python: &Path, package: &str) -> Result<(), AttemptError> {
+pub(super) async fn check(python: &Path, package: &str) -> Result<String, AttemptError> {
     if !python.is_absolute() || !python.is_file() {
         return Err(AttemptError::Spec(
             "choose the absolute path to an existing Python interpreter".into(),
@@ -142,6 +144,5 @@ print(json.dumps({"python": sys.version.split()[0], "adapter": adapter.version, 
         )
         .into());
     }
-    print!("{}", String::from_utf8_lossy(&checked.stdout));
-    Ok(())
+    Ok(String::from_utf8_lossy(&checked.stdout).into_owned())
 }

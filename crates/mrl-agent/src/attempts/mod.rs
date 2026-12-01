@@ -197,6 +197,7 @@ pub struct Attempts {
     epochs: Mutex<HashMap<String, u64>>,
     draining: AtomicBool,
     launching: Mutex<()>,
+    preparing_environment: tokio::sync::Mutex<()>,
 }
 
 /// What the core sent for an attempt before launching it (`StageArtifacts`,
@@ -243,6 +244,7 @@ impl Attempts {
             epochs: Mutex::default(),
             draining: AtomicBool::new(false),
             launching: Mutex::new(()),
+            preparing_environment: tokio::sync::Mutex::new(()),
         };
         // Inputs staged before a restart, for launches still to come.
         if let Ok(rd) = std::fs::read_dir(me.shared.ctx.state.root().join("pending")) {
@@ -1053,6 +1055,19 @@ impl Attempts {
                     }
                     Ok(())
                 })
+            }
+            Kind::Probe(p) if p.environment.is_some() => {
+                let _one = self.preparing_environment.lock().await;
+                let update = crate::envs::doctor::run(
+                    &self.shared,
+                    &p.request_id,
+                    p.environment.as_ref().expect("matched"),
+                )
+                .await;
+                self.save_probe(
+                    &cmd.command_id,
+                    crate::envs::doctor::reply(&p.request_id, update),
+                )
             }
             Kind::Probe(p) if p.transfer.is_some() => {
                 crate::transfer::probe(&self.shared.ctx, p.transfer.as_ref().expect("matched"))

@@ -5,6 +5,7 @@ import { usePrefs } from '../../../app/prefs';
 import { mrl, type Schemas } from '../../../app/session';
 import type { MachinePanelProps } from '../machine-panels.registry';
 import { gbRange, platformWords, RequestError } from '../shared';
+import TaskEnvironments from './TaskEnvironments';
 
 type Report = Schemas['MachineDoctorReport'];
 
@@ -131,6 +132,14 @@ export default function DoctorPanel({ machineId }: MachinePanelProps) {
             state.how && <p>{state.how}</p>
           )}
           {run.isError && <RequestError error={run.error} />}
+          {state.can_run && (
+            <TaskEnvironments
+              key={machineId}
+              machineId={machineId}
+              advanced={mode === 'advanced'}
+              tasks={state.latest?.report.can ?? []}
+            />
+          )}
         </div>
       )}
     </AsyncView>

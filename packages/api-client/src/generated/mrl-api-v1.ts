@@ -1013,6 +1013,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/machines/{node}/doctor/environment': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['machines_get_environment'];
+    put?: never;
+    post: operations['machines_start_environment'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/machines/{node}/doctor/run': {
     parameters: {
       query?: never;
@@ -4097,6 +4113,29 @@ export interface components {
       status: string;
       /** @description Adapter version. */
       version: string;
+    };
+    EnvironmentAction: {
+      operation: components['schemas']['EnvironmentOperation'];
+      /** @description Task name from a locally configured profile. Omit it to list profiles. */
+      task?: string | null;
+    };
+    /** @enum {string} */
+    EnvironmentOperation: 'list' | 'prepare' | 'check';
+    /** @enum {string} */
+    EnvironmentPhase: 'queued' | 'checking' | 'installing' | 'verifying' | 'ready' | 'failed';
+    EnvironmentProfile: {
+      can_check_python: boolean;
+      task: string;
+    };
+    EnvironmentRequest: {
+      operation: components['schemas']['EnvironmentOperation'];
+      task: string;
+      update: components['schemas']['EnvironmentUpdate'];
+    };
+    EnvironmentUpdate: {
+      detail?: string | null;
+      phase: components['schemas']['EnvironmentPhase'];
+      profiles?: components['schemas']['EnvironmentProfile'][] | null;
     };
     /** @description A low–expected–high range. */
     EstimateRange: {
@@ -10749,6 +10788,61 @@ export interface operations {
       };
       /** @description No such machine */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_get_environment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Machine id. */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EnvironmentRequest'][];
+        };
+      };
+    };
+  };
+  machines_start_environment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Machine id. */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EnvironmentAction'];
+      };
+    };
+    responses: {
+      /** @description The agent action was queued. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      422: {
         headers: {
           [name: string]: unknown;
         };

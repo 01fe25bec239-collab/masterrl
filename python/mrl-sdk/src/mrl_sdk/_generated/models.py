@@ -1558,6 +1558,40 @@ class EngineVersionSummary(TypedDict):
     """Adapter version."""
 
 
+class EnvironmentAction(TypedDict):
+    operation: EnvironmentOperation
+
+    task: NotRequired[str | None]
+    """Task name from a locally configured profile. Omit it to list profiles."""
+
+
+EnvironmentOperation = Literal["list", "prepare", "check"]
+
+EnvironmentPhase = Literal["queued", "checking", "installing", "verifying", "ready", "failed"]
+
+
+class EnvironmentProfile(TypedDict):
+    can_check_python: bool
+
+    task: str
+
+
+class EnvironmentRequest(TypedDict):
+    operation: EnvironmentOperation
+
+    task: str
+
+    update: EnvironmentUpdate
+
+
+class EnvironmentUpdate(TypedDict):
+    detail: NotRequired[str | None]
+
+    phase: EnvironmentPhase
+
+    profiles: NotRequired[list[EnvironmentProfile] | None]
+
+
 class EstimateRange(TypedDict):
     """A low-expected-high range."""
 
@@ -5577,6 +5611,12 @@ __all__ = [
     "EngineSummary",
     "EngineVersionDetail",
     "EngineVersionSummary",
+    "EnvironmentAction",
+    "EnvironmentOperation",
+    "EnvironmentPhase",
+    "EnvironmentProfile",
+    "EnvironmentRequest",
+    "EnvironmentUpdate",
     "EstimateRange",
     "EvalContamination",
     "EvalGeneration",

@@ -1197,7 +1197,25 @@ async fn the_doctor_uses_the_agent_connection_without_ssh() {
         )
         .await;
     assert_eq!(token.status, 201, "{}", token.text());
-    let agent = TestAgent::new(1, |_| {});
+    let digest = mrl_storage::sha256_hex(b"pinned lock");
+    let agent = TestAgent::new(1, |config| {
+        config.task_environments.insert(
+            "sft-lora".into(),
+            mrl_agent::config::TaskEnvironment {
+                runtime_ref: format!("uv:sha256:{digest}"),
+                python: None,
+                package: None,
+            },
+        );
+    });
+    let project = agent
+        .ctx
+        .state
+        .root()
+        .join("runtimes")
+        .join(format!("uv-sha256-{digest}"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("uv.lock"), b"wrong lock").unwrap();
     let enrolled = mrl_agent::enroll::enroll_dial(
         &agent.ctx,
         &core.server.running().grpc_addr().unwrap().to_string(),
@@ -1243,6 +1261,63 @@ async fn the_doctor_uses_the_agent_connection_without_ssh() {
         core.call(Method::GET, &path, None).await.json()["latest"],
         report
     );
+
+    let environments = format!("{path}/environment");
+    let wait = |operation: &'static str| {
+        let core = &core;
+        let environments = &environments;
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let response = core.call(Method::GET, environments, None).await;
+                    assert_eq!(response.status, 200, "{}", response.text());
+                    if let Some(update) = response.json().as_array().unwrap().iter().find(|x| {
+                        x["operation"] == operation
+                            && matches!(x["update"]["phase"].as_str(), Some("ready" | "failed"))
+                    }) {
+                        break update["update"].clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("the agent should report its environment result")
+        }
+    };
+    for (operation, task) in [
+        ("list", None),
+        ("prepare", Some("sft-lora")),
+        ("check", Some("sft-lora")),
+    ] {
+        let response = core
+            .call(
+                Method::POST,
+                &environments,
+                Some(json!({"operation": operation, "task": task})),
+            )
+            .await;
+        assert_eq!(response.status, 202, "{}", response.text());
+        let update = wait(operation).await;
+        match operation {
+            "list" => assert_eq!(
+                update["profiles"],
+                json!([
+                    {"task": "sft-lora", "can_check_python": false}
+                ])
+            ),
+            "prepare" => {
+                assert_eq!(update["phase"], "failed");
+                assert!(update["detail"].as_str().unwrap().contains("pinned lock"));
+            }
+            _ => {
+                assert_eq!(update["phase"], "failed");
+                assert!(update["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("existing Python"));
+            }
+        }
+    }
 
     stop.cancel();
     attempts.await.unwrap().unwrap();

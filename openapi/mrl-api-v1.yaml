@@ -2223,6 +2223,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/doctor/environment:
+    get:
+      tags:
+      - machines
+      operationId: machines_get_environment
+      parameters:
+      - name: node
+        in: path
+        description: Machine id.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EnvironmentRequest'
+    post:
+      tags:
+      - machines
+      operationId: machines_start_environment
+      parameters:
+      - name: node
+        in: path
+        description: Machine id.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvironmentAction'
+        required: true
+      responses:
+        '202':
+          description: The agent action was queued.
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/machines/{node}/doctor/run:
     post:
       tags:
@@ -8350,6 +8395,74 @@ components:
         version:
           type: string
           description: Adapter version.
+    EnvironmentAction:
+      type: object
+      required:
+      - operation
+      properties:
+        operation:
+          $ref: '#/components/schemas/EnvironmentOperation'
+        task:
+          type:
+          - string
+          - 'null'
+          description: Task name from a locally configured profile. Omit it to list profiles.
+      additionalProperties: false
+    EnvironmentOperation:
+      type: string
+      enum:
+      - list
+      - prepare
+      - check
+    EnvironmentPhase:
+      type: string
+      enum:
+      - queued
+      - checking
+      - installing
+      - verifying
+      - ready
+      - failed
+    EnvironmentProfile:
+      type: object
+      required:
+      - task
+      - can_check_python
+      properties:
+        can_check_python:
+          type: boolean
+        task:
+          type: string
+    EnvironmentRequest:
+      type: object
+      required:
+      - operation
+      - task
+      - update
+      properties:
+        operation:
+          $ref: '#/components/schemas/EnvironmentOperation'
+        task:
+          type: string
+        update:
+          $ref: '#/components/schemas/EnvironmentUpdate'
+    EnvironmentUpdate:
+      type: object
+      required:
+      - phase
+      properties:
+        detail:
+          type:
+          - string
+          - 'null'
+        phase:
+          $ref: '#/components/schemas/EnvironmentPhase'
+        profiles:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/EnvironmentProfile'
     EstimateRange:
       type: object
       description: A low–expected–high range.
