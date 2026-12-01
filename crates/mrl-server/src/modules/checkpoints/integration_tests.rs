@@ -1046,6 +1046,7 @@ async fn active_evaluations_prevent_checkpoint_retention_and_deletion() {
     assert_eq!(env.job_state(job).await.0, "COMPLETED");
 
     let eval = Uuid::now_v7();
+    let eval_job = Uuid::now_v7();
     sqlx::query(
         "WITH r AS (
            INSERT INTO runs (id, org_id, project_id, experiment_id, name, kind, algorithm_id,
@@ -1053,6 +1054,10 @@ async fn active_evaluations_prevent_checkpoint_retention_and_deletion() {
            SELECT $2, org_id, project_id, experiment_id, 'fixture evaluation', 'EVAL', 'eval',
                   base_model_version_id, 'QUEUED', 'checkpoint-fixture', submit_fingerprint, created_by
            FROM runs WHERE id = $1 RETURNING *
+         ), j AS (
+           INSERT INTO jobs (id, org_id, project_id, kind, run_id, state, resource_request,
+                             retry_policy, created_by)
+           SELECT $5, org_id, project_id, 'EVAL', id, 'QUEUED', '{}', '{}', created_by FROM r
          ), s AS (
            INSERT INTO eval_suites (id, org_id, project_id, name, created_by)
            SELECT $3, org_id, project_id, 'retention-test', created_by FROM r RETURNING *
@@ -1071,19 +1076,50 @@ async fn active_evaluations_prevent_checkpoint_retention_and_deletion() {
     .bind(Uuid::now_v7())
     .bind(eval)
     .bind(used)
+    .bind(eval_job)
     .execute(env.db.pool())
     .await
     .unwrap();
     let path = format!("/api/v1/checkpoints/{}", CheckpointId::from_uuid(used));
-    assert_eq!(env.send(Method::DELETE, &path, None).await.status, 409);
-    cleanup::retention(&env.service).await.unwrap();
-    assert_eq!(env.state(used).await, "COMMITTED");
-
-    sqlx::query("UPDATE evaluations SET state = 'FAILED' WHERE id = $1")
+    for (job_state, eval_state) in [
+        ("QUEUED", "PENDING"),
+        ("RUNNING", "PENDING"),
+        ("RETRY_WAIT", "PENDING"),
+        ("COMPLETED", "SCORING"),
+    ] {
+        sqlx::query("UPDATE jobs SET state=$1 WHERE id=$2")
+            .bind(job_state)
+            .bind(eval_job)
+            .execute(env.db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE evaluations SET state=$1, results_checkpoint_id=$3, scoring_job_id=$4
+               WHERE id=$2",
+        )
+        .bind(eval_state)
         .bind(eval)
+        .bind((eval_state == "SCORING").then_some(last))
+        .bind((eval_state == "SCORING").then_some(eval_job))
         .execute(env.db.pool())
         .await
         .unwrap();
+        assert_eq!(
+            env.send(Method::DELETE, &path, None).await.status,
+            409,
+            "{job_state}"
+        );
+        cleanup::retention(&env.service).await.unwrap();
+        assert_eq!(env.state(used).await, "COMMITTED", "{job_state}");
+    }
+
+    sqlx::query(
+        "UPDATE evaluations SET state = 'FAILED', results_checkpoint_id = NULL WHERE id = $1",
+    )
+    .bind(eval)
+    .execute(env.db.pool())
+    .await
+    .unwrap();
     assert_eq!(env.send(Method::DELETE, &path, None).await.status, 204);
     env.stop().await;
 }
