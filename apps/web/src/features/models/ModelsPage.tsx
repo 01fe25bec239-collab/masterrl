@@ -1,4 +1,4 @@
-import { submitOnce, useRegistrySubmission, withStorageLock } from './submission';
+import { submitOnce, useRegistrySubmission } from './submission';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button, PageHeader } from '@mrl/ui';
@@ -24,13 +24,13 @@ function Models({ prj }: { prj: string }) {
     mrl().GET('/api/v1/projects/{prj}/models', { path: { prj }, query: { cursor } }),
   );
   const draftKey = 'mrl.models.hub-import.' + prj;
-  const readDraft = () => JSON.parse(localStorage.getItem(draftKey) ?? 'null') as HubDraft | null;
+  const readDraft = () => JSON.parse(sessionStorage.getItem(draftKey) ?? 'null') as HubDraft | null;
   const [draft, setDraft] = useState(readDraft);
-  const discard = (id: string) =>
-    withStorageLock(draftKey, () => {
-      if (readDraft()?.id === id) localStorage.removeItem(draftKey);
-      setDraft(readDraft());
-    });
+  const discard = (id: string) => {
+    if (readDraft()?.id === id) sessionStorage.removeItem(draftKey);
+    setDraft(readDraft());
+    return Promise.resolve();
+  };
   const [source, setSource] = useState('hub');
   const [files, setFiles] = useState<Record<string, string> | null>(null);
   const hub = useMutation({
@@ -43,14 +43,12 @@ function Models({ prj }: { prj: string }) {
         mrl().POST('/api/v1/projects/{prj}/models:import', { path: { prj }, body: input, headers });
       if (body.source.kind !== 'hub')
         return submitOnce('import:' + prj, body, (headers) => send(body, headers));
-      const hubSource = body.source;
-      const saved = await withStorageLock(draftKey, () => {
-        const current = readDraft();
-        if (current) return current;
-        const next = { id: crypto.randomUUID(), body: { ...body, source: hubSource } };
-        localStorage.setItem(draftKey, JSON.stringify(next));
-        return next;
-      });
+      const current = readDraft();
+      const saved =
+        current && JSON.stringify(current.body) === JSON.stringify(body)
+          ? current
+          : { id: crypto.randomUUID(), body: { ...body, source: body.source } };
+      sessionStorage.setItem(draftKey, JSON.stringify(saved));
       setDraft(saved);
       return {
         value: await send(saved.body, { 'Idempotency-Key': saved.id }),

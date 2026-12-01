@@ -117,22 +117,22 @@ async fn p35_durable_rollout_admission_survives_retry() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let version = |seq, s: &crate::p22_telemetry::Seeded, policy_version| {
+    let version = |seq, s: &crate::p22_telemetry::Seeded, policy_version, state| {
         let mut msg = relay(
             s,
             seq,
             Body::PolicyVersion(PolicyVersionEvent {
                 policy_version,
-                state: 4,
+                state,
                 ..Default::default()
             }),
         );
         msg.seq = seq;
         msg
     };
-    for (seq, number) in [(3, 7), (4, 8)] {
+    for (seq, number, state) in [(3, 0, 4), (4, 1, 4), (5, 2, 6)] {
         let mut tx = w.db.db().begin().await.unwrap();
-        let msg = version(seq, &s, number);
+        let msg = version(seq, &s, number, state);
         let accepted = control.admit(&mut tx, s.node, &msg).await.unwrap();
         assert_eq!(accepted, Admission::Fenced);
         store::inbox(&mut tx, s.node, 1, Lane::Control, &msg, accepted)
@@ -144,7 +144,7 @@ async fn p35_durable_rollout_admission_survives_retry() {
     let checkpoint = Uuid::now_v7();
     sqlx::query("INSERT INTO checkpoints
         (id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,policy_version,kind,layout,state)
-        VALUES ($1,$2,'local',$3,$4,$5,1,10,7,'full_resume','hf-trainer-v1','COMMITTED')")
+        VALUES ($1,$2,'local',$3,$4,$5,1,10,0,'full_resume','hf-trainer-v1','COMMITTED')")
         .bind(checkpoint).bind(s.org).bind(s.run).bind(s.job).bind(s.attempt)
         .execute(w.db.pool()).await.unwrap();
     let next = crate::p22_telemetry::next_attempt(&w.db, &s).await;
@@ -182,17 +182,17 @@ async fn p35_durable_rollout_admission_survives_retry() {
             .fetch_one(w.db.pool())
             .await
             .unwrap();
-    assert_eq!(assigned, (9, 7));
+    assert_eq!(assigned, (3, 0));
 
     let mut tx = w.db.db().begin().await.unwrap();
     assert_eq!(
         control
-            .admit(&mut tx, next.node, &version(5, &next, 8))
+            .admit(&mut tx, next.node, &version(6, &next, 2, 4))
             .await
             .unwrap(),
         Admission::Refused
     );
-    let new = version(6, &next, 9);
+    let new = version(7, &next, 3, 4);
     let accepted = control.admit(&mut tx, next.node, &new).await.unwrap();
     assert_eq!(accepted, Admission::Fenced);
     store::inbox(&mut tx, next.node, 1, Lane::Control, &new, accepted)
@@ -219,7 +219,7 @@ async fn p35_durable_rollout_admission_survives_retry() {
             .fetch_all(w.db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, [(7, 4), (8, 7), (9, 4)]);
+    assert_eq!(versions, [(0, 4), (1, 7), (2, 6), (3, 4)]);
 }
 
 #[tokio::test]
@@ -401,13 +401,14 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
     use mrl_server::modules::rl::archive::Publisher;
     use prost::Message;
 
-    let w = World::solo().await;
+    let w = World::team().await;
     let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
     ensure_partitions(w.db.db()).await.unwrap();
-    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let s = seed_run(&w.db, w.orgs[0], json!({})).await;
     let pool = Uuid::now_v7();
-    sqlx::query("INSERT INTO compute_pools (id, name) VALUES ($1, 'archive fixture')")
+    sqlx::query("INSERT INTO compute_pools (id, org_id, name) VALUES ($1,$2,'archive fixture')")
         .bind(pool)
+        .bind(s.org)
         .execute(w.db.pool())
         .await
         .unwrap();
@@ -472,6 +473,11 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
         .await
         .unwrap();
 
+    sqlx::query("UPDATE jobs SET state='FINALIZING' WHERE id=$1")
+        .bind(s.job)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let module = ArtifactsModule::with_backend(
         w.db.db().clone(),
@@ -485,8 +491,13 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
     let config = mrl_server::Config::default();
     let gateway = NodesModule::from_config(w.db.db().clone(), &config).gateway();
     let publisher = Publisher::new(w.db.db().clone(), artifacts.clone(), &gateway);
-    let seams = crate::seams::build(crate::seams::solo(crate::server::TEST_SECRET), Mode::Solo);
-    let srv = crate::server::TestServer::start(config, seams.clone(), vec![Box::new(module)])
+    let http = crate::seams::build(crate::seams::solo(crate::server::TEST_SECRET), Mode::Solo);
+    let mut seams = http.clone();
+    seams.authorizer = std::sync::Arc::new(mrl_server::modules::tenancy::Rbac::new(
+        w.db.db().clone(),
+        Mode::Team,
+    ));
+    let srv = crate::server::TestServer::start(config, http, vec![Box::new(module)])
         .await
         .unwrap();
     publisher.pass(&seams).await.unwrap();
@@ -497,6 +508,7 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
     let Some(Kind::UploadArtifacts(upload)) = command.kind else {
         panic!("upload command")
     };
+    assert!(upload.retained_rollout_archive);
     assert_eq!(upload.attempt.unwrap().attempt_id, s.attempt_id());
     assert_eq!(upload.items[0].local_path, "rollouts/7/1.parquet");
     sqlx::query("UPDATE agent_commands SET state='SENT' WHERE id=$1")
@@ -509,9 +521,6 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
         accepted: true,
         failure: None,
     };
-    let mut tx = w.db.db().begin().await.unwrap();
-    store::command_result(&mut tx, s.node, &ack).await.unwrap();
-    tx.commit().await.unwrap();
     publisher.pass(&seams).await.unwrap();
     let receipt: Option<String> =
         sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
@@ -520,7 +529,7 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
             .unwrap();
     assert!(
         receipt.is_none(),
-        "command acceptance alone is not the upload outcome"
+        "issuing the command does not publish the archive"
     );
 
     let response = srv
@@ -544,7 +553,10 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
     let id = receipt.parse::<ArtifactId>().unwrap();
     assert_eq!(
         artifacts
-            .get("local", id.as_uuid())
+            .get(
+                &mrl_domain::ids::OrgId::from_uuid(s.org).to_string(),
+                id.as_uuid()
+            )
             .await
             .unwrap()
             .unwrap()

@@ -886,6 +886,47 @@ async fn p32_start_schedules_and_reuses_a_model_baseline() {
     assert_eq!(second["baseline_evaluation_id"], baseline);
 }
 
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_replay_precedes_baseline_side_effects_and_suite_archival() {
+    let env = env().await;
+    let suite = env.suite("replay-archive", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (_, candidate) = env.trained_model(env.data).await;
+    let path = format!("/api/v1/projects/{}/evaluations", env.prj);
+    let body = json!({"suite_version_id": version, "model_version_id": candidate});
+    let call = |body| {
+        env.core.call_with(
+            Method::POST,
+            &path,
+            &env.owner,
+            Some(body),
+            &[("idempotency-key", "baseline-replay")],
+        )
+    };
+    let first = call(body.clone()).await;
+    assert_eq!(first.status, 201, "{}", first.text());
+    let mut changed = body.clone();
+    changed["baseline_model_version_id"] = json!(env.model);
+    let mismatch = call(changed).await;
+    assert_eq!(mismatch.status, 422, "{}", mismatch.text());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluations")
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    let suite_path = format!("/api/v1/eval-suites/{}", suite["id"].as_str().unwrap());
+    assert_eq!(
+        env.call(Method::DELETE, &suite_path, &env.owner, None)
+            .await
+            .0,
+        204
+    );
+    let replay = call(body).await;
+    assert_eq!(replay.status, 201, "{}", replay.text());
+    assert_eq!(replay.json()["id"], first.json()["id"]);
+}
+
 // ---- M2: benchmarks, sandboxed scoring, promotion ----
 
 impl Env {

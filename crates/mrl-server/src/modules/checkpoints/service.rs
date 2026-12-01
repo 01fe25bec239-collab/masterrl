@@ -278,7 +278,7 @@ fn check_files(s: &CheckpointStaged) -> Result<(), String> {
     if s.metrics_at_step.keys().any(|name| name.contains('\0')) {
         return Err("a metric name contains a NUL character".into());
     }
-    if i64::try_from(s.step).is_err() || i64::try_from(s.policy_version).is_err() {
+    if i64::try_from(s.step).is_err() || s.policy_version.is_some_and(|v| v >= i64::MAX as u64) {
         return Err("its step or policy version is too large".into());
     }
     let mut seen = HashSet::new();
@@ -542,7 +542,7 @@ impl CheckpointService {
         .bind(attempt)
         .bind(epoch)
         .bind(i64::try_from(s.step).unwrap_or(i64::MAX))
-        .bind((s.policy_version > 0).then(|| i64::try_from(s.policy_version).unwrap_or(i64::MAX)))
+        .bind(s.policy_version.and_then(|v| i64::try_from(v).ok()))
         .bind(kind.unwrap_or("full_resume"))
         .bind(s.format.replace('\0', ""))
         .bind(s.is_final)
@@ -692,6 +692,7 @@ impl CheckpointService {
             }),
             checkpoint_id: CheckpointId::from_uuid(row.id).to_string(),
             items,
+            retained_rollout_archive: false,
         };
         let kind = Kind::UploadArtifacts(upload);
         if envelope_len(&Command {
@@ -1936,6 +1937,15 @@ mod tests {
         assert_eq!(hex(&b), SHA);
         assert!(sha_bytes("E3B0").is_none());
         assert!(sha_bytes(&SHA.to_uppercase()).is_none());
+    }
+
+    #[test]
+    fn staged_policy_version_leaves_room_for_recovery() {
+        let mut checkpoint = staged(vec![file("m.json", "manifest"), file("w", "weights")]);
+        checkpoint.policy_version = Some(0);
+        assert!(check_files(&checkpoint).is_ok());
+        checkpoint.policy_version = Some(i64::MAX as u64);
+        assert!(check_files(&checkpoint).is_err());
     }
 
     #[test]

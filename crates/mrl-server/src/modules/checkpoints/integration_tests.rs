@@ -188,7 +188,7 @@ impl FakeEngine {
             files,
             manifest_sha256: msha.clone(),
             metrics_at_step: metrics.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
-            policy_version: 0,
+            policy_version: None,
             request_ids: std::mem::take(&mut *self.requests.lock().unwrap()),
         }));
         (id.as_uuid(), msha)

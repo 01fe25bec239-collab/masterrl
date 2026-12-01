@@ -15,6 +15,8 @@ pub async fn assign(tx: &mut Tx, run: Uuid, attempt: &AttemptRow) -> Result<(), 
         }
         None => None,
     };
+    // Older servers accepted a checkpoint marker outside the allocatable range.
+    let parent = parent.filter(|version| *version < i64::MAX);
     let base: i64 = sqlx::query_scalar(
         "SELECT COALESCE(GREATEST(
             (SELECT max(version) FROM policy_versions WHERE run_id=$1),
@@ -87,7 +89,7 @@ pub(super) async fn orphan(tx: &mut Tx, run: Uuid, current: Uuid) -> Result<(), 
          FROM rollout_attempt_policy h
          WHERE h.attempt_id=$2 AND h.run_id=$1 AND p.run_id=$1
            AND p.attempt_id<>h.attempt_id AND p.version<h.base
-           AND (h.parent IS NULL OR p.version>h.parent) AND p.state<>7",
+           AND (h.parent IS NULL OR p.version>h.parent) AND p.state NOT IN (6,7)",
     )
     .bind(run)
     .bind(current)

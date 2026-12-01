@@ -1977,7 +1977,17 @@ async fn trusted_link_launches_each_machine_and_waits_for_both_to_prepare() {
     let w = World::start(false).await;
     let trainer = w.agent(1).await;
     let rollout = w.agent(1).await;
+    let delayed = Arc::new(DelayedCommand {
+        entered: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+        handler: Handler(rollout.script.clone()),
+    });
+    rollout
+        .script
+        .link
+        .register("StartAttempt", delayed.clone());
     let run = w.run().await;
+    seed_grant(&w, run, "hf_hub", "env").await;
     let role = |name, node| {
         json!({
             "role": name, "replicas": 1, "gpu_count": 1, "cpu_millis": 100,
@@ -2028,6 +2038,14 @@ async fn trusted_link_launches_each_machine_and_waits_for_both_to_prepare() {
     let attempt = AttemptId::from_str(&reference.attempt_id)
         .unwrap()
         .as_uuid();
+    let credential_nodes: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT node_id FROM agent_commands WHERE attempt_id=$1 AND kind='UpdateCredentials'",
+    )
+    .bind(attempt)
+    .fetch_all(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(credential_nodes, [trainer.node]);
     let prepared = || async {
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM scheduler_attempt_reports WHERE attempt_id=$1 AND prepared",
@@ -2062,6 +2080,16 @@ async fn trusted_link_launches_each_machine_and_waits_for_both_to_prepare() {
         ExitKind::Unspecified,
         None,
     ));
+    tokio::time::timeout(WAIT, delayed.entered.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        start_count().await,
+        1,
+        "trainer release waits for rollout acceptance"
+    );
+    assert_eq!(w.job(job).await.state, "PREPARING");
+    delayed.resume.notify_one();
     assert_eq!(w.running(job).await, attempt);
     assert_eq!(start_count().await, 2);
     rollout.script.send(status(

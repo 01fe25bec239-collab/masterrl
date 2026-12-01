@@ -199,7 +199,7 @@ pub(crate) async fn on_status(
     let fresh: Option<i32> = sqlx::query_scalar(
         "INSERT INTO scheduler_attempt_reports (attempt_id, node_id, seq, prepared) VALUES ($1, $2, $3, $4)
          ON CONFLICT (attempt_id, node_id) DO UPDATE SET seq = EXCLUDED.seq,
-           prepared = EXCLUDED.prepared
+           prepared = scheduler_attempt_reports.prepared OR EXCLUDED.prepared
            WHERE scheduler_attempt_reports.seq < EXCLUDED.seq
          RETURNING 1",
     )
@@ -360,7 +360,11 @@ async fn apply_live_status(
                 let released: bool = sqlx::query_scalar(
                     "SELECT EXISTS (SELECT FROM agent_commands
                      WHERE attempt_id=$1 AND epoch=$2 AND node_id=$3 AND kind='StartAttempt'
-                       AND sent_at IS NOT NULL)",
+                       AND sent_at IS NOT NULL)
+                     AND EXISTS (SELECT FROM agent_commands c
+                     JOIN rollout_attempt_links l ON l.attempt_id=c.attempt_id AND c.node_id=l.rollout
+                     WHERE c.attempt_id=$1 AND c.epoch=$2 AND c.kind='StartAttempt'
+                       AND c.state='COMPLETED' AND c.result->>'accepted'='true')",
                 )
                 .bind(attempt.id)
                 .bind(attempt.epoch)

@@ -70,14 +70,22 @@ def test_ids_and_roles() -> None:
     ] == ["weights", "optimizer", "rng", "tokenizer", "config", "adapter", "other"]
 
 
-async def _stage_and_commit(tmp_path: Path) -> None:
+async def _stage_and_commit(tmp_path: Path, policy_version: int | None) -> None:
     sent: list[object] = []
-    provider = CheckpointProvider(sent.append, _settings(tmp_path, max_pending=1))
+    commit_requested = asyncio.Event()
+
+    def send(message: object) -> None:
+        sent.append(message)
+        if isinstance(message, pb.CheckpointCommitRequest):
+            commit_requested.set()
+
+    provider = CheckpointProvider(send, _settings(tmp_path, max_pending=1))
     ready = CheckpointReady(
         10,
         _engine_dir(tmp_path, 10),
         kind="adapter_only",
         is_final=True,
+        policy_version=policy_version,
         adapter=AdapterInfo("lora", 8, 16.0, ("q_proj",)),
     )
     staged = await provider.stage(
@@ -87,6 +95,10 @@ async def _stage_and_commit(tmp_path: Path) -> None:
     doc = json.loads((staged.directory / MANIFEST_FILE).read_text())
     assert schema_errors(doc, "checkpoint-manifest/v1") == []
     assert doc["kind"] == "adapter_only"
+    assert doc.get("policy_version") == policy_version
+    assert staged.message.HasField("policy_version") == (policy_version is not None)
+    if policy_version is not None:
+        assert staged.message.policy_version == policy_version
     assert doc["metrics"] == {"train/loss": 0.5}
     assert dict(staged.message.metrics_at_step) == doc["metrics"]
     assert {f["path"] for f in doc["files"]} == {
@@ -113,7 +125,7 @@ async def _stage_and_commit(tmp_path: Path) -> None:
             targets={f.path: f"upload/{f.path}" for f in staged.message.files},
         )
     )
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(commit_requested.wait(), 5)
     assert isinstance(sent[1], pb.CheckpointCommitRequest)
     assert (tmp_path / "upload" / staged.message.files[0].path).is_file()  # placed per the grant
     provider.on_ack(
@@ -130,8 +142,9 @@ async def _stage_and_commit(tmp_path: Path) -> None:
     )
 
 
-def test_stage_commit_and_max_pending(tmp_path: Path) -> None:
-    asyncio.run(_stage_and_commit(tmp_path))
+@pytest.mark.parametrize("policy_version", [None, 0])
+def test_stage_commit_and_max_pending(tmp_path: Path, policy_version: int | None) -> None:
+    asyncio.run(_stage_and_commit(tmp_path, policy_version))
 
 
 def test_older_ack_does_not_replace_newer_committed_checkpoint(tmp_path: Path) -> None:

@@ -558,13 +558,20 @@ pub(crate) async fn plan(
         spec.insert("rollout_archive_allowed".into(), Value::Bool(allowed));
         plan.launch.job_spec_json = Value::Object(spec).to_string();
     }
+    // The rollout companion only serves the model. It never needs run credentials.
+    let needs_credentials = plan
+        .launch
+        .roles
+        .iter()
+        .any(|role| !matches!(role.kind.as_str(), "rollout" | "rollout_server"));
     let done = (
         latest_command(&core.db, "StageArtifacts", attempt, res.node_id)
             .await?
             .is_some(),
-        latest_command(&core.db, "UpdateCredentials", attempt, res.node_id)
-            .await?
-            .is_some(),
+        !needs_credentials
+            || latest_command(&core.db, "UpdateCredentials", attempt, res.node_id)
+                .await?
+                .is_some(),
     );
     if let Err(e) = core
         .transfer
@@ -853,9 +860,8 @@ async fn start_group(
     core: &Core,
     job: &JobRow,
     attempt: &AttemptRow,
-    mut nodes: [Uuid; 2],
+    nodes: [Uuid; 2],
 ) -> Result<(), SchedError> {
-    nodes.sort_unstable();
     for node in nodes {
         if let Some(status) = latest_command(&core.db, "StartAttempt", attempt, node).await? {
             if !status.accepted() && (!status.in_flight() || status.past_deadline) {
@@ -867,6 +873,11 @@ async fn start_group(
                 )
                 .await;
             }
+            if !status.accepted() {
+                return Ok(());
+            }
+        } else {
+            break;
         }
     }
     let mut tx = core.db.begin().await?;
@@ -895,16 +906,20 @@ async fn start_group(
         return Ok(());
     }
     for node in nodes {
-        let already: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM agent_commands
-             WHERE attempt_id=$1 AND epoch=$2 AND node_id=$3 AND kind='StartAttempt')",
+        let accepted: Option<bool> = sqlx::query_scalar(
+            "SELECT COALESCE(state='COMPLETED' AND result->>'accepted'='true',false)
+             FROM agent_commands WHERE attempt_id=$1 AND epoch=$2 AND node_id=$3 AND kind='StartAttempt'
+             ORDER BY seq DESC LIMIT 1",
         )
         .bind(a.id)
         .bind(a.epoch)
         .bind(node)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if !already {
+        if accepted == Some(false) {
+            break;
+        }
+        if accepted.is_none() {
             let cmd = NewCommand::new(Kind::StartAttempt(StartAttempt {
                 attempt: Some(attempt_ref(&a)),
             }))
@@ -916,6 +931,7 @@ async fn start_group(
             core.sender
                 .send_in(&mut tx, NodeId::from_uuid(node), cmd)
                 .await?;
+            break;
         }
     }
     tx.commit().await?;

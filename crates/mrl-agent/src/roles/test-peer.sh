@@ -47,20 +47,28 @@ with tempfile.TemporaryDirectory() as temp:
     policy = Path(temp) / "rollout-network.toml"
     policy.write_text(
         f'[[allow]]\nuid = {int(os.environ.get("SUDO_UID", "0"))}\n'
-        'local = "192.0.2.1"\npeer = "192.0.2.2"\nports = [8000]\n',
+        'local = "192.0.2.1"\npeer = "192.0.2.2"\nports = [8000]\n'
+        f'[[allow]]\nuid = {int(os.environ.get("SUDO_UID", "0"))}\n'
+        'local = "192.0.2.1"\npeer = "192.0.2.3"\nports = [8000]\n',
         encoding="utf-8",
     )
     main.__globals__["CONFIG"] = policy
     main.__globals__["LOCK"] = Path(temp) / "lock"
     if sys.argv[2] == "listen":
         try:
-            main(["listen", "a" * 16, "192.0.2.1", "8000", "192.0.2.3"])
+            main(["listen", "a" * 16, "192.0.2.1", "8000", "192.0.2.4"])
         except ValueError as error:
             assert "outside" in str(error)
         else:
             raise AssertionError("an unapproved peer was accepted")
         main(["listen", "a" * 16, "192.0.2.1", "8000", "192.0.2.2"])
         main(["listen", "a" * 16, "192.0.2.1", "8000", "192.0.2.2"])
+        try:
+            main(["listen", "b" * 16, "192.0.2.1", "8000", "192.0.2.3"])
+        except ValueError as error:
+            assert "Another rollout owns" in str(error)
+        else:
+            raise AssertionError("two attempts own the same listening address and port")
     else:
         main(["close", "a" * 16])
         main(["close", "a" * 16])

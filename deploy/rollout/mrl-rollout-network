@@ -71,6 +71,19 @@ def marker(table):
     raise RuntimeError("The firewall table could not be verified.")
 
 
+def check_listener(local, port):
+    result = nft("-j", "list", "tables")
+    require(result)
+    for item in json.loads(result.stdout)["nftables"]:
+        entry = item.get("table", {})
+        name = entry.get("name", "")
+        if entry.get("family") != "inet" or not re.fullmatch("mrl_role_[a-f0-9]{16}", name):
+            continue
+        owner = marker(name)
+        if owner and owner.split(":", 2)[-1].split("/")[:3] == ["listen", str(local), str(port)]:
+            raise ValueError("Another rollout owns this listen address and port.")
+
+
 def root_directory(path):
     meta = path.lstat()
     if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
@@ -122,6 +135,8 @@ def main(args):
         allow(uid, local, port, peer)
         mark = f"{owner}{action}/{local}/{port}/{peer}"
         if current is None:
+            if action == "listen":
+                check_listener(local, port)
             bridge = "mrlb_" + token[:10]
             require(nft("-f", "-", script=rule_set(table, mark, bridge, action, local, port, peer)))
         elif current != mark:

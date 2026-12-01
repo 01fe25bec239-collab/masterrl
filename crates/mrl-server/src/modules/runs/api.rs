@@ -474,7 +474,7 @@ fn created(row: &RunRow) -> Response {
 
 /// The same principal sent the same key again: the same request gets its run back,
 /// another request is refused.
-fn replay(row: &RunRow, fingerprint: &[u8]) -> Result<Response, JobsError> {
+pub(crate) fn replay(row: &RunRow, fingerprint: &[u8]) -> Result<Response, JobsError> {
     if row.submit_fingerprint != fingerprint {
         return Err(ApiError::new(
             ErrorCode::IdempotencyMismatch,

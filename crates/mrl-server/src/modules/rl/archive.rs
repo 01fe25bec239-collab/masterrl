@@ -5,11 +5,14 @@ use crate::db::Db;
 use crate::modules::artifacts::{
     Artifact, ArtifactStore, DownloadGuard, Error, Idempotency, NewArtifact, NewLink,
 };
-use crate::modules::jobs::{JobTransitions, JobsError};
+use crate::modules::jobs::JobsError;
 use crate::modules::lineage::Relation;
 use crate::modules::nodes::commands::{CommandKind, CommandSender, NewCommand};
 use crate::modules::nodes::Gateway;
-use crate::seams::{Principal, RequestContext, RequestMeta, SeamError, Seams};
+use crate::seams::{
+    Authorizer, Decision, Principal, PrincipalKind, RequestContext, RequestMeta, Resource,
+    SeamError, Seams,
+};
 use axum::http::StatusCode;
 use mrl_domain::ids::{AttemptId, JobId, NodeId, ProjectId, RunId};
 use mrl_proto::agent::v1::{command::Kind, UploadArtifacts, UploadItem};
@@ -51,9 +54,11 @@ impl Pending {
     }
 
     fn context(&self, namespace: &str) -> RequestContext {
-        let mut principal = Principal::local_owner();
-        principal.id = ACTOR.into();
-        principal.org = Some(namespace.to_owned());
+        let principal = Principal {
+            id: ACTOR.into(),
+            kind: PrincipalKind::Service,
+            org: Some(namespace.to_owned()),
+        };
         RequestContext::new(
             principal,
             &RequestMeta {
@@ -62,6 +67,38 @@ impl Pending {
             },
         )
         .with_project(ProjectId::from_uuid(self.project_id).to_string())
+    }
+}
+
+// This authorizer is used only for P19 registration of one archive selected by the publisher.
+struct ArchiveScope {
+    project: String,
+    org: Option<String>,
+    run: String,
+}
+
+#[async_trait::async_trait]
+impl Authorizer for ArchiveScope {
+    async fn authorize(
+        &self,
+        ctx: &RequestContext,
+        action: &str,
+        res: &Resource,
+    ) -> Result<Decision, SeamError> {
+        let admitted = ctx.principal.id == ACTOR
+            && res.org == self.org
+            && res.project.as_ref() == Some(&self.project)
+            && match (action, res.kind.as_str()) {
+                ("uploads.write", "artifact") => res.id.is_none(),
+                ("lineage.read", "artifact") => true,
+                ("runs.read", "run") => res.id.as_ref() == Some(&self.run),
+                _ => false,
+            };
+        Ok(if admitted {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        })
     }
 }
 
@@ -86,7 +123,7 @@ impl Publisher {
     pub async fn pass(&self, seams: &Seams) -> Result<(), JobsError> {
         let pending: Vec<Pending> = sqlx::query_as(
             "SELECT u.attempt_id,u.batch_no,u.node_id,u.policy_version,u.size_bytes,u.sha256,u.command_id,
-                    b.run_id,j.id AS job_id,j.org_id,j.project_id,a.epoch,u.recorded_at,c.outcome,
+                    b.run_id,j.id AS job_id,j.org_id,j.project_id,a.epoch,u.recorded_at,CASE WHEN u.retained THEN c.result ELSE c.outcome END AS outcome,
                     rollout_archive_allowed(j.org_id,b.run_id) AS allowed
                FROM rollout_archive_uploads u
                JOIN rollout_batches b USING (attempt_id,batch_no)
@@ -94,7 +131,7 @@ impl Publisher {
                LEFT JOIN agent_commands c ON c.id=u.command_id
               WHERE u.finished_at IS NULL
                 AND (u.command_id IS NULL OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')
-                     OR (c.state = 'COMPLETED' AND (c.outcome IS NOT NULL OR u.recorded_at < now() - interval '20 minutes')))
+                     OR (c.state = 'COMPLETED' AND (u.retained OR c.outcome IS NOT NULL OR u.recorded_at < now() - interval '20 minutes')))
               ORDER BY u.attempt_id,u.batch_no LIMIT 32",
         )
         .fetch_all(self.db.pool())
@@ -132,10 +169,17 @@ impl Publisher {
                 key: key_id.clone(),
                 request_sha256: mrl_storage::sha256_hex(manifest.to_string().as_bytes()),
             };
+            let run = RunId::from_uuid(item.run_id).to_string();
+            let mut publication = seams.clone();
+            publication.authorizer = Arc::new(ArchiveScope {
+                org: crate::modules::jobs::scope::org_text(item.org_id),
+                project: ProjectId::from_uuid(item.project_id).to_string(),
+                run: run.clone(),
+            });
             let artifact = self
                 .store
                 .register(
-                    seams,
+                    &publication,
                     &ctx,
                     NewArtifact {
                         name: key_id,
@@ -144,7 +188,7 @@ impl Publisher {
                         manifest,
                         links: vec![NewLink {
                             relation: Relation::Produced,
-                            from: Some(RunId::from_uuid(item.run_id).to_string()),
+                            from: Some(run),
                             to: None,
                         }],
                         uploads: Default::default(),
@@ -168,16 +212,23 @@ impl Publisher {
             };
         }
 
-        let live = |job: crate::modules::jobs::JobRow| {
-            job.current_attempt_id == Some(item.attempt_id)
-                && job.epoch == item.epoch
-                && matches!(job.state.as_str(), "PREPARING" | "RUNNING")
-        };
         let mut tx = self.db.begin().await?;
-        if !JobTransitions::lock(&mut tx, item.org_id, item.job_id)
-            .await?
-            .is_some_and(live)
-        {
+        // Admission already fenced the worker event. The retained file can outlive its trainer.
+        let Some(allowed): Option<bool> = sqlx::query_scalar(
+            "SELECT rollout_archive_allowed($3,$4) FROM rollout_archive_uploads
+             WHERE attempt_id=$1 AND batch_no=$2 AND command_id IS NULL AND finished_at IS NULL
+             FOR UPDATE",
+        )
+        .bind(item.attempt_id)
+        .bind(item.batch_no)
+        .bind(item.org_id)
+        .bind(item.run_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(());
+        };
+        if !allowed {
             drop(tx);
             return self.finish(item, None).await;
         }
@@ -204,6 +255,7 @@ impl Publisher {
                         fencing_epoch: epoch,
                     }),
                     checkpoint_id: String::new(),
+                    retained_rollout_archive: true,
                     items: vec![UploadItem {
                         local_path: path,
                         url: ticket.url,
@@ -222,7 +274,7 @@ impl Publisher {
             .await
             .map_err(storage)?;
         sqlx::query(
-            "UPDATE rollout_archive_uploads SET command_id=$3 WHERE attempt_id=$1 AND batch_no=$2",
+            "UPDATE rollout_archive_uploads SET command_id=$3, retained=true WHERE attempt_id=$1 AND batch_no=$2",
         )
         .bind(item.attempt_id)
         .bind(item.batch_no)
