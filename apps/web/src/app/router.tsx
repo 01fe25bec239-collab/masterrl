@@ -6,6 +6,7 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router';
 import { indexRoute } from '../routes/index';
+import { runRoute } from '../routes/run';
 import { rootRoute } from '../routes/__root';
 import { crashReportRoute } from '../routes/settings/crash';
 import { welcomeRoute } from '../routes/welcome';
@@ -38,6 +39,7 @@ export function createAppRouter(
   return createRouter({
     routeTree: rootRoute.addChildren([
       indexRoute,
+      runRoute,
       settingsRoute,
       welcomeRoute,
       crashReportRoute,

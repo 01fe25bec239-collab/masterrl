@@ -534,6 +534,13 @@ pub(crate) fn body_name(msg: &AgentMessage) -> &'static str {
         Some(Body::Inventory(_)) => "inventory",
         Some(Body::Telemetry(_)) => "telemetry",
         Some(Body::Guard(_)) => "guard",
+        Some(Body::ProbeResult(result))
+            if result
+                .request_id
+                .starts_with(mrl_proto::DOCTOR_PROBE_PREFIX) =>
+        {
+            "doctor_probe_result"
+        }
         Some(Body::ProbeResult(_)) => "probe_result",
         Some(Body::DeploymentStatus(_)) => "deployment_status",
         Some(Body::Enroll(_)) => "enroll",
@@ -743,6 +750,23 @@ mod tests {
                 ..Default::default()
             },
             ..item(seq, LaneKind::Control)
+        }
+    }
+
+    #[test]
+    fn doctor_probe_results_do_not_route_to_engine_probes() {
+        for (request_id, expected) in [
+            ("engine-1", "probe_result"),
+            ("doctor:1", "doctor_probe_result"),
+        ] {
+            let item = control(
+                1,
+                Body::ProbeResult(mrl_proto::agent::v1::ProbeResult {
+                    request_id: request_id.into(),
+                    ..Default::default()
+                }),
+            );
+            assert_eq!(control_kind(&item.message), expected);
         }
     }
 

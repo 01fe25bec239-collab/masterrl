@@ -82,6 +82,8 @@ export interface TypedClient<Paths> {
     path: P,
     ...args: Args<OperationOf<Paths, P, 'delete'>>
   ): Promise<ResponseOf<OperationOf<Paths, P, 'delete'>>>;
+  /** Uploads an octet-stream body using the same auth and CSRF handling as JSON. */
+  putBytes(path: `/api/${string}`, body: Blob, signal: AbortSignal): Promise<unknown>;
   /** Untyped escape hatch with a zod check, for endpoints not yet in the spec. */
   get<T>(path: `/api/${string}`, schema: z.ZodType<T>): Promise<T>;
   /** Opens an SSE stream (`text/event-stream`) with auth and `Last-Event-ID`. */
@@ -153,6 +155,7 @@ function buildUrl(
 }
 
 interface RawOptions {
+  bytes?: Blob;
   path?: Record<string, unknown>;
   query?: unknown;
   body?: unknown;
@@ -185,7 +188,8 @@ export function createTypedClient<Paths>(options: ClientOptions): TypedClient<Pa
       const headers = new Headers(o.headers);
       headers.set('Authorization', `Bearer ${await token()}`);
       headers.set('Accept', accept);
-      if (o.body !== undefined) headers.set('Content-Type', 'application/json');
+      if (o.bytes) headers.set('Content-Type', 'application/octet-stream');
+      else if (o.body !== undefined) headers.set('Content-Type', 'application/json');
       if (method !== 'get') {
         const csrf = await options.csrfToken?.();
         if (csrf) headers.set(CSRF_HEADER, csrf);
@@ -193,7 +197,7 @@ export function createTypedClient<Paths>(options: ClientOptions): TypedClient<Pa
       const response = await doFetch(url, {
         method: method.toUpperCase(),
         headers,
-        body: o.body === undefined ? undefined : JSON.stringify(o.body),
+        body: o.bytes ?? (o.body === undefined ? undefined : JSON.stringify(o.body)),
         signal: o.signal,
       });
       if (response.ok) return response;
@@ -219,6 +223,7 @@ export function createTypedClient<Paths>(options: ClientOptions): TypedClient<Pa
     PUT: call('put'),
     PATCH: call('patch'),
     DELETE: call('delete'),
+    putBytes: (path, bytes, signal) => json('put', path, { bytes, signal }),
     async get(path, schema) {
       const body = await json('get', path);
       const parsed = schema.safeParse(body);

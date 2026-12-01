@@ -107,7 +107,9 @@ pub struct DatasetTransformPreviewRequest {
 #[serde(deny_unknown_fields)]
 pub struct DatasetTokenizeRequest {
     /// Committed tokenizer artifact in this project.
-    pub tokenizer_artifact_id: String,
+    pub tokenizer_artifact_id: Option<String>,
+    /// Alternatively, use the tokenizer of a READY model version in this project.
+    pub model_version_id: Option<String>,
     /// Context window size.
     pub context_length: Option<u32>,
     /// Maximum records to inspect, capped at 2000.
@@ -718,7 +720,124 @@ pub async fn tokenize(
 ) -> Result<Response, JobsError> {
     let v = api::authorized_version(state, &svc.db, ctx, dsv, "datasets.read").await?;
     api::ready(&v)?;
-    let id: ArtifactId = scope::parse_id(&req.tokenizer_artifact_id, "artifact")?;
+    let org = storage_org(v.org_id);
+    let mut context_length = req.context_length;
+    let (mut tokenizer, local_storage) = match (&req.tokenizer_artifact_id, &req.model_version_id) {
+        (Some(artifact), None) => artifact_tokenizer(state, svc, ctx, &v, artifact).await?,
+        (None, Some(mv)) => {
+            let models = crate::modules::models::ModelsModule::with_parts(
+                svc.db.clone(),
+                svc.store.clone(),
+                svc.projects.clone(),
+            )
+            .models();
+            let model = crate::modules::models::api::authorized_version(
+                state,
+                &models,
+                ctx,
+                mv,
+                &["models.read"],
+            )
+            .await?;
+            if (model.org_id, model.project_id) != (v.org_id, v.project_id) {
+                return Err(JobsError::not_found("model version"));
+            }
+            if model.state != "READY" {
+                return Err(bad("/model_version_id", "Choose a ready model version."));
+            }
+            context_length =
+                context_length.or(model.context_length.and_then(|n| u32::try_from(n).ok()));
+            let files = crate::modules::models::store::files(&svc.db, model.id).await?;
+            let inputs = files
+                .into_iter()
+                .map(|f| InputFile {
+                    name: "tokenizer".into(),
+                    local_path: format!("tokenizer/{}", f.path),
+                    key: f.object_key,
+                    sha256: super::store::hex(&f.sha256),
+                    size: u64::try_from(f.size_bytes).unwrap_or_default(),
+                })
+                .collect();
+            (inputs, false)
+        }
+        _ => {
+            return Err(bad(
+                "/model_version_id",
+                "Choose one model version or tokenizer artifact.",
+            ))
+        }
+    };
+    tokenizer.retain(|f| {
+        f.local_path.strip_prefix("tokenizer/").is_some_and(|path| {
+            matches!(
+                path,
+                "tokenizer.json"
+                    | "tokenizer_config.json"
+                    | "chat_template.jinja"
+                    | "tokenizer/tokenizer.json"
+                    | "tokenizer/tokenizer_config.json"
+                    | "tokenizer/chat_template.jinja"
+            )
+        })
+    });
+    for f in &mut tokenizer {
+        if let Some(path) = f.local_path.strip_prefix("tokenizer/tokenizer/") {
+            f.local_path = format!("tokenizer/{path}");
+        }
+    }
+    if !tokenizer
+        .iter()
+        .any(|f| f.local_path == "tokenizer/tokenizer.json")
+    {
+        return Err(bad(
+            "/tokenizer_artifact_id",
+            "The artifact needs a tokenizer.json file.",
+        ));
+    }
+    if req.context_length == Some(0) || req.max_records == Some(0) {
+        return Err(bad("/max_records", "Choose a positive limit."));
+    }
+    if local_storage {
+        let source_org = artifacts::LOCAL_ORG;
+        let target = svc.store.org_store(&org).await.map_err(work::seam)?;
+        for file in &mut tokenizer {
+            let key = target.keys().blob(&file.sha256).map_err(work::seam)?;
+            copy_local(
+                svc,
+                source_org,
+                &target,
+                &file.key,
+                &key,
+                &file.sha256,
+                file.size,
+            )
+            .await?;
+            file.key = key;
+        }
+    }
+    let mut files = work::dataset_inputs(&svc.db, v.id, "dataset").await?;
+    files.extend(tokenizer);
+    derive(
+        state,
+        svc,
+        ctx,
+        &v,
+        ("tokenize", "data_prep", "datasets.tokenize_preview", idem),
+        json!({"mode":"tokenize","context_length":context_length,
+            "max_records":req.max_records.unwrap_or(2000).min(2000)}),
+        files,
+    )
+    .await
+}
+
+async fn artifact_tokenizer(
+    state: &AppState,
+    svc: &Datasets,
+    ctx: &RequestContext,
+    v: &super::store::VersionRow,
+    artifact: &str,
+) -> Result<(Vec<InputFile>, bool), JobsError> {
+    let id: ArtifactId = scope::parse_id(artifact, "artifact")?;
     let org = storage_org(v.org_id);
     let project = ProjectId::from_uuid(v.project_id).to_string();
     let mut source_org = org.as_str();
@@ -744,70 +863,9 @@ pub async fn tokenize(
         .ok_or_else(|| JobsError::not_found("artifact"))?;
     scope::authorize(state, ctx, "lineage.read", &artifact.resource(source_org)).await?;
     let source = svc.store.org_store(source_org).await.map_err(work::seam)?;
-    let mut tokenizer = work::artifact_inputs(&source, &artifact.manifest, "tokenizer", "")
-        .map_err(work::seam)?
-        .into_iter()
-        .filter(|f| {
-            f.local_path.strip_prefix("tokenizer/").is_some_and(|path| {
-                matches!(
-                    path,
-                    "tokenizer.json"
-                        | "tokenizer_config.json"
-                        | "chat_template.jinja"
-                        | "tokenizer/tokenizer.json"
-                        | "tokenizer/tokenizer_config.json"
-                        | "tokenizer/chat_template.jinja"
-                )
-            })
-        })
-        .collect::<Vec<_>>();
-    for f in &mut tokenizer {
-        if let Some(path) = f.local_path.strip_prefix("tokenizer/tokenizer/") {
-            f.local_path = format!("tokenizer/{path}");
-        }
-    }
-    if !tokenizer
-        .iter()
-        .any(|f| f.local_path == "tokenizer/tokenizer.json")
-    {
-        return Err(bad(
-            "/tokenizer_artifact_id",
-            "The artifact needs a tokenizer.json file.",
-        ));
-    }
-    if req.context_length == Some(0) || req.max_records == Some(0) {
-        return Err(bad("/max_records", "Choose a positive limit."));
-    }
-    if source_org != org {
-        let target = svc.store.org_store(&org).await.map_err(work::seam)?;
-        for file in &mut tokenizer {
-            let key = target.keys().blob(&file.sha256).map_err(work::seam)?;
-            copy_local(
-                svc,
-                source_org,
-                &target,
-                &file.key,
-                &key,
-                &file.sha256,
-                file.size,
-            )
-            .await?;
-            file.key = key;
-        }
-    }
-    let mut files = work::dataset_inputs(&svc.db, v.id, "dataset").await?;
-    files.extend(tokenizer);
-    derive(
-        state,
-        svc,
-        ctx,
-        &v,
-        ("tokenize", "data_prep", "datasets.tokenize_preview", idem),
-        json!({"mode":"tokenize","context_length":req.context_length,
-            "max_records":req.max_records.unwrap_or(2000).min(2000)}),
-        files,
-    )
-    .await
+    let files =
+        work::artifact_inputs(&source, &artifact.manifest, "tokenizer", "").map_err(work::seam)?;
+    Ok((files, source_org != org))
 }
 
 pub(super) async fn jsonl(
