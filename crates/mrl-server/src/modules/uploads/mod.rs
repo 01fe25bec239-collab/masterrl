@@ -231,7 +231,69 @@ pub(crate) async fn finished(
     org: &str,
     up: &str,
 ) -> Result<UploadBlob, Error> {
-    let row = load(store, org, up).await?;
+    finish_row(seams, ctx, org, up, load(store, org, up).await?).await
+}
+
+/// Stage an upload for a project job, whose inputs all use the project's storage namespace.
+pub(crate) async fn finished_for_project(
+    store: &ArtifactStore,
+    seams: &crate::seams::Seams,
+    ctx: &RequestContext,
+    org: &str,
+    project: &str,
+    up: &str,
+) -> Result<UploadBlob, Error> {
+    let source = org_of(ctx)?;
+    let row = load(store, &source, up).await?;
+    if row.project_id.as_deref().is_some_and(|p| p != project)
+        || (source != org
+            && (ctx.principal.kind != crate::seams::PrincipalKind::LocalOwner
+                || source != crate::modules::artifacts::LOCAL_ORG
+                || row.project_id.as_deref() != Some(project)))
+    {
+        return Err(not_found("upload"));
+    }
+    let mut blob = finish_row(seams, ctx, &source, up, row).await?;
+    if source == org {
+        return Ok(blob);
+    }
+
+    let target = store.org_store(org).await?;
+    let key = target.keys().blob(&blob.sha256)?;
+    store.intend(org, &key, Some(&blob.sha256)).await?;
+    if !blob_intact(&target, &key, blob.size, &blob.sha256).await? {
+        let from = store.org_store(&source).await?;
+        let scratch = store.scratch_dir()?;
+        let path = scratch.path().join("model-upload");
+        let downloaded = from
+            .download_file(
+                &blob.key,
+                &path,
+                Some(&blob.sha256),
+                TransferOptions::default(),
+            )
+            .await?;
+        if downloaded.size != blob.size {
+            return Err(field(
+                &format!("/uploads/{up}"),
+                "The stored upload no longer has the expected size.",
+            ));
+        }
+        store
+            .put_blob(&target, &path, &key, blob.size, &blob.sha256)
+            .await?;
+    }
+    blob.key = key;
+    Ok(blob)
+}
+
+async fn finish_row(
+    seams: &crate::seams::Seams,
+    ctx: &RequestContext,
+    org: &str,
+    up: &str,
+    row: Row,
+) -> Result<UploadBlob, Error> {
     // Denied and hidden both look like a missing upload; an authorizer that fails is
     // reported as such (503), not as "not found".
     let res = owned("upload", org, row.key(), row.project_id.clone());
