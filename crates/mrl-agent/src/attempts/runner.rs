@@ -2594,6 +2594,19 @@ fn docker_rollout_args(
         "--mount".into(),
         format!("type=bind,source={model},target=/model,readonly"),
     ];
+    #[cfg(unix)]
+    {
+        let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
+        args.extend(["--user".into(), format!("{uid}:{gid}")]);
+    }
+    args.extend([
+        "--env".into(),
+        "HOME=/tmp".into(),
+        "--cap-drop".into(),
+        "ALL".into(),
+        "--security-opt".into(),
+        "no-new-privileges".into(),
+    ]);
     if !role.gpus.is_empty() {
         let devices = role
             .gpus
@@ -2662,6 +2675,14 @@ pub fn docker_run_args<'a>(
     ]
     .map(String::from)
     .into();
+    if network.is_some() {
+        a.extend([
+            "--cap-drop".into(),
+            "ALL".into(),
+            "--security-opt".into(),
+            "no-new-privileges".into(),
+        ]);
+    }
     #[cfg(unix)]
     {
         let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());

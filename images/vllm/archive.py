@@ -10,6 +10,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+MAX_ARCHIVE_BYTES = 64 << 20
+
 
 def sampled(rows, *, batch_no, restricted_pii, run_id):
     """Select the first 50 batches, reward tails, failures and a stable 2% sample."""
@@ -55,7 +57,7 @@ class RolloutArchive:
             return None
         with (self.staging / relative).open("rb") as file:
             size = (self.staging / relative).stat().st_size
-            if not 1 <= size <= 64 << 20:
+            if not 1 <= size <= MAX_ARCHIVE_BYTES:
                 raise ValueError("A rollout archive must fit in 64 MiB")
             digest = hashlib.file_digest(file, "sha256").hexdigest()
         return {"policy_version": policy_version, "size": size, "sha256": digest}
@@ -91,6 +93,8 @@ class RolloutArchive:
                 }
             )
             pq.write_table(table, path)
+            if not 1 <= path.stat().st_size <= MAX_ARCHIVE_BYTES:
+                raise ValueError("A rollout archive must fit in 64 MiB")
             try:
                 dest.hardlink_to(path)
             except FileExistsError:
