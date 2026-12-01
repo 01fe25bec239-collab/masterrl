@@ -120,6 +120,10 @@ impl Outputs {
 
 impl Env {
     async fn start() -> Self {
+        Self::with_owner(ProjectId::new(), Projects::default()).await
+    }
+
+    async fn with_owner(project: ProjectId, projects: Projects) -> Self {
         let db = TestDb::new().await;
         let dirs = tempfile::tempdir().unwrap();
         let artifacts = ArtifactsModule::with_backend(
@@ -131,7 +135,7 @@ impl Env {
             dirs.path().join("scratch"),
         );
         let store = artifacts.store();
-        let module = ModelsModule::with_parts(db.db().clone(), store.clone(), Projects::default());
+        let module = ModelsModule::with_parts(db.db().clone(), store.clone(), projects);
         let models = module.models();
         // Live engine versions, so versions get a compatibility table.
         let bundles = mrl_server::modules::engines::embedded_bundles().unwrap();
@@ -185,7 +189,7 @@ impl Env {
             models,
             store,
             audit,
-            project: ProjectId::new(),
+            project,
             _dirs: dirs,
         }
     }
@@ -871,7 +875,7 @@ impl Env {
             .call(
                 Method::POST,
                 "/uploads",
-                Some(json!({"filename": name, "size": bytes.len(), "sha256": sha256_hex(bytes)})),
+                Some(json!({"filename": name, "size": bytes.len(), "sha256": sha256_hex(bytes), "project_id": self.project.to_string()})),
             )
             .await;
         assert_eq!(r.status, 201, "{}", r.text());
@@ -1536,6 +1540,42 @@ impl ProjectDirectory for ModelProjectOwner {
     async fn owner(&self, project: ProjectId) -> Result<Option<OrgId>, SeamError> {
         Ok((self.0 == project).then_some(self.1))
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn solo_model_uploads_are_staged_in_the_project_org() {
+    let project = ProjectId::new();
+    let org = OrgId::new();
+    let env = Env::with_owner(
+        project,
+        Projects::with(Arc::new(ModelProjectOwner(project, org))),
+    )
+    .await;
+    let up = env.upload("config.json", b"{}").await;
+    let path = format!("/projects/{project}/models:import");
+    let body =
+        json!({"name": "uploaded", "source": {"kind": "upload", "files": {"config.json": up}}});
+    sqlx::query("UPDATE uploads SET project_id=$1 WHERE id=$2")
+        .bind(ProjectId::new().to_string())
+        .bind(up.parse::<mrl_domain::ids::UploadId>().unwrap().as_uuid())
+        .execute(env.db.pool())
+        .await
+        .unwrap();
+    let denied = env.call(Method::POST, &path, Some(body.clone())).await;
+    assert_eq!(denied.status, 404, "{}", denied.text());
+    sqlx::query("UPDATE uploads SET project_id=$1 WHERE id=$2")
+        .bind(project.to_string())
+        .bind(up.parse::<mrl_domain::ids::UploadId>().unwrap().as_uuid())
+        .execute(env.db.pool())
+        .await
+        .unwrap();
+    let accepted = env.started(&path, body).await;
+    let (_, _, staged, _) = env.builtin(uuid_of(&accepted, "job_id")).await;
+    let key = staged[0]["key"].as_str().unwrap();
+    let org_store = env.store.org_store(&org.to_string()).await.unwrap();
+    assert_eq!(key, org_store.keys().blob(&sha256_hex(b"{}")).unwrap());
+    assert_eq!(org_store.sha256(key).await.unwrap(), sha256_hex(b"{}"));
 }
 
 #[tokio::test]
