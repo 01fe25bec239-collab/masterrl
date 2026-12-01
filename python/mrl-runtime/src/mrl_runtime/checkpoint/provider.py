@@ -225,7 +225,8 @@ class CheckpointProvider:
             is_final=ready.is_final,
             manifest_sha256=manifest_sha,
             metrics_at_step=metrics,
-            policy_version=ready.policy_version,
+            policy_version=ready.policy_version or 0,
+            policy_version_present=ready.policy_version is not None,
         )
         for i in infos:
             message.files.add(

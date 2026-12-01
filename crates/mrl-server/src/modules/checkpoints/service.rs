@@ -278,7 +278,7 @@ fn check_files(s: &CheckpointStaged) -> Result<(), String> {
     if s.metrics_at_step.keys().any(|name| name.contains('\0')) {
         return Err("a metric name contains a NUL character".into());
     }
-    if i64::try_from(s.step).is_err() || s.policy_version.is_some_and(|v| v >= i64::MAX as u64) {
+    if i64::try_from(s.step).is_err() || s.policy_version >= i64::MAX as u64 {
         return Err("its step or policy version is too large".into());
     }
     let mut seen = HashSet::new();
@@ -542,7 +542,8 @@ impl CheckpointService {
         .bind(attempt)
         .bind(epoch)
         .bind(i64::try_from(s.step).unwrap_or(i64::MAX))
-        .bind(s.policy_version.and_then(|v| i64::try_from(v).ok()))
+        .bind(i64::try_from(s.policy_version).ok()
+            .filter(|version| s.policy_version_present || *version != 0))
         .bind(kind.unwrap_or("full_resume"))
         .bind(s.format.replace('\0', ""))
         .bind(s.is_final)
@@ -1942,9 +1943,9 @@ mod tests {
     #[test]
     fn staged_policy_version_leaves_room_for_recovery() {
         let mut checkpoint = staged(vec![file("m.json", "manifest"), file("w", "weights")]);
-        checkpoint.policy_version = Some(0);
+        checkpoint.policy_version_present = true;
         assert!(check_files(&checkpoint).is_ok());
-        checkpoint.policy_version = Some(i64::MAX as u64);
+        checkpoint.policy_version = i64::MAX as u64;
         assert!(check_files(&checkpoint).is_err());
     }
 

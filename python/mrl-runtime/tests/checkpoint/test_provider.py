@@ -96,7 +96,7 @@ async def _stage_and_commit(tmp_path: Path, policy_version: int | None) -> None:
     assert schema_errors(doc, "checkpoint-manifest/v1") == []
     assert doc["kind"] == "adapter_only"
     assert doc.get("policy_version") == policy_version
-    assert staged.message.HasField("policy_version") == (policy_version is not None)
+    assert staged.message.policy_version_present == (policy_version is not None)
     if policy_version is not None:
         assert staged.message.policy_version == policy_version
     assert doc["metrics"] == {"train/loss": 0.5}
