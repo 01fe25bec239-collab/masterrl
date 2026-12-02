@@ -75,7 +75,7 @@ guidance-check:
 
 # Check the scheduler, run and checkpoint invariants over DATABASE_URL (or MRL_DATABASE__URL)
 invariants:
-    @cargo run -q --manifest-path tools/invariants/Cargo.toml --target-dir target/invariants
+    @cargo run -q -p mrl-invariants
 
 # Print the requirement -> tests report (needs the local registry)
 traceability:
