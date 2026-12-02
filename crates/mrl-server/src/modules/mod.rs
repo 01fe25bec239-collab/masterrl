@@ -49,7 +49,13 @@ pub mod rewards;
 pub mod desktop;
 // <mrl:modules P31> P31 `pub mod` lines go right below this line.
 // <mrl:modules P32> P32 `pub mod` lines go right below this line.
+pub mod evals;
+pub mod mirror;
+pub mod promotion;
 // <mrl:modules P33> P33 `pub mod` lines go right below this line.
+pub mod doctor;
+pub mod machines;
+pub mod ssh_install;
 // <mrl:modules P34> P34 `pub mod` lines go right below this line.
 // <mrl:modules P35> P35 `pub mod` lines go right below this line.
 // </mrl:modules>

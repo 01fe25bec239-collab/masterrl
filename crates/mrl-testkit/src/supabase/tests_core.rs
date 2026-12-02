@@ -929,7 +929,142 @@ async fn every_route_answers_by_role_in_team_mode() {
         .await;
     // <mrl:roles-seed P31> P31 seed data for the role table goes right below this line.
     // <mrl:roles-seed P32> P32 seed data for the role table goes right below this line.
+    // P32 routes: a READY eval.v1 dataset version, a suite on it (made by the seeder) and one
+    // evaluation of the P26 model version (its run is rejected; the evaluation still exists).
+    let p32_dsv = mrl_domain::ids::DatasetVersionId::new();
+    {
+        let (o, p, d, v) = (
+            org.as_uuid(),
+            prj.as_uuid(),
+            uuid::Uuid::now_v7(),
+            p32_dsv.as_uuid(),
+        );
+        core.db
+            .seed(&format!(
+                "INSERT INTO datasets (id, org_id, project_id, name, eval_set, created_by)
+                 VALUES ('{d}', '{o}', '{p}', 'rbac-eval', true, 'seed');
+                 INSERT INTO dataset_versions (id, org_id, dataset_id, seq, schema_id, state,
+                   source_kind, content_sha256, ready_at, created_by)
+                 VALUES ('{v}', '{o}', '{d}', 1, 'eval.v1', 'READY', 'upload',
+                   decode(repeat('22', 32), 'hex'), now(), 'seed');"
+            ))
+            .await;
+    }
+    let p32_spec = json!({"tasks": [{"id": "t", "provider": "custom",
+        "dataset_version_id": p32_dsv.to_string(), "metrics": [{"name": "exact_match"}]}]});
+    let p32_suite = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{prj}/eval-suites"),
+            &Auth::Bearer(seed_jwt.clone()),
+            Some(json!({"name": "rbac-seed", "spec": p32_spec})),
+        )
+        .await;
+    assert_eq!(p32_suite.status, 201, "{}", p32_suite.text());
+    let p32_suite = p32_suite.json();
+    let p32_evs = p32_suite["id"].as_str().unwrap().to_owned();
+    let p32_evsv = p32_suite["versions"][0]["id"].as_str().unwrap().to_owned();
+    let p32_archive = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{prj}/eval-suites"),
+            &Auth::Bearer(seed_jwt.clone()),
+            Some(json!({"name": "rbac-archive", "spec": p32_spec})),
+        )
+        .await;
+    assert_eq!(p32_archive.status, 201, "{}", p32_archive.text());
+    let p32_archive = p32_archive.json()["id"].as_str().unwrap().to_owned();
+    let p32_start = json!({"suite_version_id": p32_evsv, "model_version_id": p26_mv.to_string(),
+        "use_gpu": false});
+    let p32_eval = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{prj}/evaluations"),
+            &Auth::Bearer(seed_jwt.clone()),
+            Some(p32_start.clone()),
+        )
+        .await;
+    assert_eq!(p32_eval.status, 201, "{}", p32_eval.text());
+    let p32_evr = p32_eval.json()["id"].as_str().unwrap().to_owned();
+    // A benchmark with one version read from a pinned Hub commit and one mapping preview
+    // (both jobs stay queued); the project's promotion policy, an open request for the P26
+    // model version (so requesting again answers it, 200) and a rejected one (deciding it is
+    // 409 MRL-STATE-324).
+    let p32_hf = json!({"source": {"kind": "hf", "repo": "org/bench", "revision": "ab".repeat(20)},
+        "mapping": {"input": "question", "reference": "answer"}});
+    let p32_post = |path: String, body: Value| {
+        let (core, jwt) = (&core, seed_jwt.clone());
+        async move {
+            let r = core
+                .call(Method::POST, &path, &Auth::Bearer(jwt), Some(body))
+                .await;
+            assert!(matches!(r.status, 200..=202), "{path}: {}", r.text());
+            r.json()["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let p32_bm = p32_post(
+        format!("/api/v1/projects/{prj}/benchmarks"),
+        json!({"name": "rbac-bench"}),
+    )
+    .await;
+    let p32_bmv = p32_post(
+        format!("/api/v1/benchmarks/{p32_bm}/versions"),
+        p32_hf.clone(),
+    )
+    .await;
+    let p32_preview = p32_post(
+        format!("/api/v1/projects/{prj}/benchmark-previews"),
+        json!({"source": p32_hf["source"]}),
+    )
+    .await;
+    let p32_policy = json!({"gates": [{"suite_id": p32_evs, "task": "t", "min_value": 0.5}]});
+    let (p32_open, p32_closed) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    core.db
+        .seed(&format!(
+            "INSERT INTO promotion_policies (org_id, project_id, policy, updated_by)
+             VALUES ('{o}', '{p}', '{pol}', 'seed');
+             INSERT INTO promotions (id, org_id, project_id, model_version_id, state, policy,
+               gates, requested_by, decided_by, decided_at)
+             VALUES ('{a}', '{o}', '{p}', '{v}', 'REQUESTED', '{pol}', '{{}}', 'seed', NULL, NULL),
+                    ('{b}', '{o}', '{p}', '{v}', 'REJECTED', '{pol}', '{{}}', 'seed', 'seed', now());",
+            o = org.as_uuid(),
+            p = prj.as_uuid(),
+            v = p26_mv.as_uuid(),
+            a = p32_open,
+            b = p32_closed,
+            pol = p32_policy,
+        ))
+        .await;
+    let p32_prm = mrl_server::modules::evals::ids::text("prm", p32_open);
+    let p32_done = mrl_server::modules::evals::ids::text("prm", p32_closed);
     // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
+    let p33_install = uuid::Uuid::now_v7();
+    core.db
+        .seed(&format!(
+            "INSERT INTO machine_installs (id, pool_id, target, created_by, state, finished_at)
+             VALUES ('{p33_install}', '{p}', 'seed-box', 'seed', 'FAILED', now());",
+            p = PoolId::from_str(&pool).unwrap().as_uuid()
+        ))
+        .await;
+    // A second machine for the Link Doctor, and a finished check between the two.
+    // A removed machine, whose live readings end after one sample.
+    let (p33_node, p33_check, p33_gone) = (NodeId::new(), uuid::Uuid::now_v7(), NodeId::new());
+    core.db
+        .seed(&format!(
+            "INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+             VALUES ('{b}', '{p}', 'rbac-host-b', 'STATIC', 'ONLINE'),
+                    ('{gone}', '{p}', 'rbac-host-gone', 'STATIC', 'DECOMMISSIONED');
+             INSERT INTO link_checks (id, project_id, node_a, node_b, address, port, state,
+                created_by, finished_at)
+             VALUES ('{p33_check}', '{prj}', '{a}', '{b}', 'rbac-host', 29500, 'REFUSED',
+                'seed', now());",
+            a = node.as_uuid(),
+            b = p33_node.as_uuid(),
+            gone = p33_gone.as_uuid(),
+            prj = prj.as_uuid(),
+            p = PoolId::from_str(&pool).unwrap().as_uuid()
+        ))
+        .await;
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
     let mut routes: Vec<(Method, String, Action, Option<Value>)> = base
@@ -1619,8 +1754,301 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         // <mrl:roles-routes P31> P31 role-table rows go right below this line.
+        row(
+            Method::POST,
+            format!("/api/v1/runs/{run}:branch"),
+            Action::RunsSubmit,
+            Some(json!({"checkpoint_id": ckpt.to_string()})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/runs/{run}:resume"),
+            Action::RunsSubmit,
+            Some(json!({})),
+        ),
         // <mrl:roles-routes P32> P32 role-table rows go right below this line.
+        // P32 routes: the first allowed role makes the suite, later ones meet its name (409);
+        // the same spec answers the existing version (200). Each start makes an evaluation
+        // (201); comparing an evaluation with itself is 422.
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/eval-suites"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/eval-suites"),
+            Action::EvaluationsRun,
+            Some(json!({"name": "rbac-new", "spec": p32_spec})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/eval-suites/{p32_evs}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::PATCH,
+            format!("/api/v1/eval-suites/{p32_evs}"),
+            Action::EvaluationsRun,
+            Some(json!({"description": "Updated"})),
+        ),
+        row(
+            Method::DELETE,
+            format!("/api/v1/eval-suites/{p32_archive}"),
+            Action::EvaluationsRun,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/evaluations/{p32_evr}/results"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/eval-suites/{p32_evs}/versions"),
+            Action::EvaluationsRun,
+            Some(json!({"spec": p32_spec})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/eval-suite-versions/{p32_evsv}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/evaluations"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/evaluations"),
+            Action::EvaluationsRun,
+            Some(p32_start.clone()),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/evaluations/{p32_evr}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/evaluations/{p32_evr}/samples"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/evaluations:compare".into(),
+            Action::EvaluationsRead,
+            Some(json!({"candidate_evaluation_id": p32_evr, "baseline_evaluation_id": p32_evr})),
+        ),
+        // Benchmarks: the first allowed role makes one, later ones meet its name (409); the
+        // same request answers the existing version (200); each preview starts a job (202).
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/benchmarks"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/benchmarks"),
+            Action::EvaluationsRun,
+            Some(json!({"name": "rbac-bench-new"})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/benchmarks/{p32_bm}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/benchmarks/{p32_bm}/versions"),
+            Action::EvaluationsRun,
+            Some(p32_hf.clone()),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/benchmark-versions/{p32_bmv}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/benchmark-previews"),
+            Action::EvaluationsRun,
+            Some(json!({"source": p32_hf["source"]})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/benchmark-previews/{p32_preview}"),
+            Action::EvaluationsRead,
+            None,
+        ),
+        // Promotion: saving the same policy answers it (200); requesting answers the open
+        // request (200); the rejected request can't be decided again (409).
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/promotion-policy"),
+            Action::PromotionsRead,
+            None,
+        ),
+        row(
+            Method::PUT,
+            format!("/api/v1/projects/{prj}/promotion-policy"),
+            Action::PromotionsApprove,
+            Some(p32_policy.clone()),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/promotions"),
+            Action::PromotionsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/promotions/{p32_prm}"),
+            Action::PromotionsRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/promotions/{p32_done}:approve"),
+            Action::PromotionsApprove,
+            Some(json!({})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/promotions/{p32_done}:reject"),
+            Action::PromotionsApprove,
+            Some(json!({})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/model-versions/{p26_mv}:request-promotion"),
+            Action::PromotionsRequest,
+            Some(json!({})),
+        ),
         // <mrl:roles-routes P33> P33 role-table rows go right below this line.
+        row(
+            Method::GET,
+            "/api/v1/machines".into(),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/transport-advice".into(),
+            Action::ComputeRead,
+            Some(json!({"ssh": true})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/ssh-check".into(),
+            Action::ComputeManage,
+            Some(json!({"host": "127.0.0.1", "port": 1})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/ssh-trust".into(),
+            Action::ComputeManage,
+            Some(json!({"host": "127.0.0.1", "port": 1, "fingerprint": "SHA256:x"})),
+        ),
+        row(
+            Method::GET,
+            "/api/v1/machines/ssh-hosts".into(),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/connection-test".into(),
+            Action::ComputeManage,
+            Some(json!({"endpoint": {"kind": "direct", "address": "127.0.0.1:1"}})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/installs".into(),
+            Action::ComputeManage,
+            Some(json!({"pool": pool, "target": "127.0.0.1", "port": 1})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/installs/{p33_install}"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/install-command".into(),
+            Action::ComputeManage,
+            Some(json!({"pool": pool, "system": "linux",
+                "endpoint": {"kind": "direct", "address": "127.0.0.1:7443"}})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{node}/attempts"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/update-agent"),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{node}/doctor"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/doctor/run"),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/link-checks".into(),
+            Action::ComputeManage,
+            Some(
+                json!({"node_a": node.to_string(), "node_b": p33_node.to_string(),
+                "project_id": prj.to_string(), "address": "rbac-host"}),
+            ),
+        ),
+        row(
+            Method::GET,
+            "/api/v1/machines/link-checks".into(),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/link-checks/{p33_check}"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{p33_gone}/live"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/wsl-networking"),
+            Action::ComputeManage,
+            Some(json!({"confirm": false})),
+        ),
         // <mrl:roles-routes P34> P34 role-table rows go right below this line.
         // <mrl:roles-routes P35> P35 role-table rows go right below this line.
     ]);
@@ -1716,8 +2144,47 @@ async fn every_route_answers_by_role_in_team_mode() {
             (_, p) if p.starts_with("/api/v1/desktop/") => &[409],
             (_, p) if p.starts_with("/api/v1/sync/") => &[409],
             // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
+            // P31 routes: a branch from the P23 checkpoint is a new (REJECTED) run, or 404 once
+            // that checkpoint is CORRUPT; the REJECTED P17 run can't resume (MRL-STATE-310).
+            ("POST", p) if p.ends_with(":branch") => &[200, 404],
+            ("POST", p) if p.ends_with(":resume") => &[409],
             // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
+            ("PATCH", p) if p.starts_with("/api/v1/eval-suites/") => &[200],
+            ("DELETE", p) if p.starts_with("/api/v1/eval-suites/") => &[204],
+            ("POST", p) if p.ends_with("/eval-suites") => &[201, 409],
+            ("POST", p) if p.starts_with("/api/v1/eval-suites/") => &[200, 201],
+            ("POST", p) if p.ends_with("/evaluations") => &[201],
+            ("POST", "/api/v1/evaluations:compare") => &[422],
+            ("POST", p) if p.ends_with("/benchmarks") => &[201, 409],
+            ("POST", p) if p.starts_with("/api/v1/benchmarks/") => &[201, 200],
+            ("POST", p) if p.ends_with("/benchmark-previews") => &[202],
+            ("PUT", p) if p.ends_with("/promotion-policy") => &[200],
+            ("POST", p) if p.starts_with("/api/v1/promotions/") => &[409],
             // <mrl:roles-expected P33> P33 expected-status arms go right below this line.
+            // P33 routes: the advice and checks answer 200 (problems are in the report); the
+            // trust of a host that doesn't answer is 422; an install starts (202) unless an
+            // earlier role's is still running (409); the seeded machine has no SSH link and the
+            // P18 rows above remove it, so updating it is 409 or 404 and its doctor can't run
+            // from here (503).
+            ("POST", "/api/v1/machines/transport-advice") => &[200],
+            ("POST", "/api/v1/machines/ssh-check") => &[200],
+            ("POST", "/api/v1/machines/ssh-trust") => &[422],
+            ("POST", "/api/v1/machines/connection-test") => &[200],
+            ("POST", "/api/v1/machines/installs") => &[202, 409],
+            ("POST", "/api/v1/machines/install-command") => &[201],
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/update-agent") => {
+                &[409, 404]
+            }
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/doctor/run") => {
+                &[503]
+            }
+            // The first allowed role starts a check on the two machines; while it runs, the
+            // next roles are told one is running.
+            ("POST", "/api/v1/machines/link-checks") => &[201, 409],
+            // The seeded machine has no SSH link into Windows.
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/wsl-networking") => {
+                &[409]
+            }
             // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
             // <mrl:roles-expected P35> P35 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],

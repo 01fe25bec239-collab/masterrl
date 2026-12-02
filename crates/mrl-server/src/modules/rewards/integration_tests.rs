@@ -1394,8 +1394,10 @@ async fn p29_a_test_run_is_a_reward_preview_job_whose_report_publishes_the_versi
 #[ignore = "needs DATABASE_URL"]
 async fn p29_checks_need_their_inputs_and_a_job_that_ends_early_fails_its_tests() {
     use mrl_domain::ids::ArtifactId;
+    use mrl_server::config::Role::{Api, Background};
     use mrl_server::modules::jobs::JobTransitions;
-    let env = env().await;
+    // This test drives verification itself and still needs terminal events dispatched.
+    let env = env_with_roles(vec![Api, Background]).await;
     let prj = env.prj;
     let call = |m: Method, path: String, body: Option<Value>| {
         let env = &env;

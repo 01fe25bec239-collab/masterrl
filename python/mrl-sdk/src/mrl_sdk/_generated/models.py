@@ -241,6 +241,220 @@ class AuditRecordPage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class Benchmark(TypedDict):
+    """A benchmark."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    description: str
+    """Description."""
+
+    id: str
+    """`bm_…`."""
+
+    name: str
+    """Name."""
+
+    project_id: str
+    """`prj_…`."""
+
+    reuse_count: int
+    """Promotion decisions that used its results; past a few, consider a fresh test set."""
+
+    versions: list[BenchmarkVersion]
+    """Versions, newest first."""
+
+
+class BenchmarkContamination(TypedDict):
+    """Training data that shares prompts with a benchmark version."""
+
+    overlap_ratio: float
+    """Their share of the benchmark (0-1)."""
+
+    overlapping_rows: int
+    """Benchmark items whose prompt is also in the training data."""
+
+    training_dataset_version_id: str
+    """The training dataset version, `dsv_…`."""
+
+
+class BenchmarkCreateRequest(TypedDict):
+    """`POST /projects/{prj}/benchmarks`."""
+
+    description: NotRequired[str]
+    """What it measures."""
+
+    name: str
+    """Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1-100)."""
+
+
+class BenchmarkMapping(TypedDict):
+    """How source columns become `eval.v1` items. Each field is a column name or a template with"""
+
+    choices: NotRequired[dict[str, Any]]
+
+    id: NotRequired[str | None]
+    """A unique item id (default: the row's position)."""
+
+    input: str
+    """The prompt."""
+
+    meta: NotRequired[list[str]]
+    """Columns kept as item metadata."""
+
+    reference: NotRequired[str | None]
+    """The expected answer (a whole number with `choices` picks that choice)."""
+
+
+BenchmarkOutput = Literal["generate", "multiple_choice"]
+"""How answers are asked for."""
+
+
+class BenchmarkPage(TypedDict):
+    """One page of results."""
+
+    items: list[Benchmark]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class BenchmarkPreview(TypedDict):
+    """A mapping preview."""
+
+    failure: NotRequired[str | None]
+    """Why it failed."""
+
+    id: str
+    """The preview job, `job_…`."""
+
+    report: NotRequired[dict[str, Any] | None]
+    """When done: `{passed, columns, rows, suggested, mapped, resolved}` or `{passed: false,"""
+
+    state: str
+    """The job's state (QUEUED … COMPLETED, FAILED)."""
+
+
+class BenchmarkPreviewRequest(TypedDict):
+    """`POST /projects/{prj}/benchmark-previews`."""
+
+    mapping: NotRequired[dict[str, Any]]
+
+    source: BenchmarkSource
+    """The source to read."""
+
+
+class BenchmarkResolved(TypedDict):
+    """What a version settled to after its import: the mapping, scoring and output in effect."""
+
+    mapping: NotRequired[dict[str, Any]]
+    """The mapping used."""
+
+    output: BenchmarkOutput
+    """How answers are asked for."""
+
+    scoring: BenchmarkScoring
+    """The scoring in effect."""
+
+
+class BenchmarkScoring(TypedDict):
+    """How answers are scored."""
+
+    higher_is_better: NotRequired[bool | None]
+    """Whether higher script scores are better (default true)."""
+
+    metrics: list[EvalMetricSpec]
+    """1-8 metrics: built-ins, `script` (the scoring script) or `reward`"""
+
+    primary_metric: NotRequired[str | None]
+    """The metric that decides comparisons (the first one when absent)."""
+
+    range: NotRequired[list[float] | None]
+    """The scores a script may return, `[low, high]` (default `[0, 1]`)."""
+
+    script: NotRequired[str | None]
+    """The script's file name in a folder source (set by `benchmark.yaml`)."""
+
+    script_upload_id: NotRequired[str | None]
+    """The scoring script: a completed `.py` upload with `def score(prediction, reference, item)`."""
+
+
+BenchmarkSource = dict[str, Any]
+"""Where the rows come from."""
+
+
+class BenchmarkSpec(TypedDict):
+    """`benchmark/v1`: what a version is built from."""
+
+    mapping: NotRequired[dict[str, Any]]
+
+    max_rows: NotRequired[int | None]
+    """Most rows to import (default and most: 100000)."""
+
+    output: NotRequired[dict[str, Any]]
+
+    scoring: NotRequired[dict[str, Any]]
+
+    source: BenchmarkSource
+    """The source."""
+
+
+class BenchmarkVersion(TypedDict):
+    """A benchmark version."""
+
+    benchmark_id: str
+    """`bm_…`."""
+
+    contamination: list[BenchmarkContamination]
+    """Training data that shares prompts with it."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    dry_run: NotRequired[dict[str, Any] | None]
+    """The trial run's summary per metric."""
+
+    has_script: bool
+    """It brings a scoring script."""
+
+    id: str
+    """`bmv_…`."""
+
+    preview: NotRequired[dict[str, Any] | None]
+    """The first mapped items."""
+
+    ready_at: NotRequired[str | None]
+    """When it became READY."""
+
+    resolved: NotRequired[dict[str, Any]]
+
+    row_count: NotRequired[int | None]
+    """Items."""
+
+    seq: int
+    """1, 2, …"""
+
+    spec: dict[str, Any]
+    """What it was built from (`benchmark/v1`)."""
+
+    spec_sha256: str
+    """Content hash of the request and its uploads."""
+
+    state: str
+    """IMPORTING, CHECKING (the 5-item trial run), READY or INVALID."""
+
+    state_reason: NotRequired[dict[str, Any] | None]
+    """Why INVALID: `{code, message, problems?}`."""
+
+
 class CalibrationView(TypedDict):
     """How the estimate was corrected."""
 
@@ -331,6 +545,19 @@ class CapabilityReport(TypedDict):
 
     items: list[CapabilityItem]
     """Every method of every live engine version."""
+
+
+class Check(TypedDict):
+    """One step of a connection test."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    name: str
+    """Short step name, like `tcp`."""
+
+    ok: bool
+    """Whether the step worked."""
 
 
 class CheckResult(TypedDict):
@@ -446,6 +673,25 @@ class ConfigChange(TypedDict):
 
     why: str
     """Why, in plain words."""
+
+
+class ConnectionReport(TypedDict):
+    """The result of [`Transport::connection_test`]."""
+
+    code: NotRequired[str | None]
+    """The error code of the failing step, if any."""
+
+    ok: bool
+    """True when every step worked."""
+
+    steps: list[Check]
+    """Steps in order; the first failing one is last."""
+
+    target: str
+    """What it tried to reach."""
+
+    transport: TransportKind
+    """The transport tested."""
 
 
 class CopyInfo(TypedDict):
@@ -1325,6 +1571,476 @@ class EstimateRange(TypedDict):
     """Low end."""
 
 
+class EvalContamination(TypedDict):
+    """Training data that overlaps a suite's data."""
+
+    eval_dataset_version_id: str
+    """The suite's dataset version, `dsv_…`."""
+
+    overlap_ratio: float
+    """Share of the suite's items that also appear in the training data (0-1)."""
+
+    training_dataset_version_id: str
+    """The training dataset version, `dsv_…`."""
+
+
+class EvalGeneration(TypedDict):
+    """Generation settings. Deterministic by default (greedy, seed 0)."""
+
+    max_new_tokens: NotRequired[int]
+    """Longest answer, in tokens (1-4096)."""
+
+    seed: NotRequired[int]
+    """Random seed for sampling and resampling."""
+
+    temperature: NotRequired[float]
+    """0 is greedy (0-2)."""
+
+    use_chat_template: NotRequired[bool]
+    """Wrap text inputs as a user message when the model has a chat template."""
+
+
+class EvalLimits(TypedDict):
+    """Size limits."""
+
+    batch_size: NotRequired[int]
+    """Items per batch (1-256)."""
+
+    checkpoint_every: NotRequired[int]
+    """Save progress after this many items (1-100000), so a stopped run continues."""
+
+    max_samples: NotRequired[int]
+    """Most items per task unless the task says fewer."""
+
+
+class EvalMetricSpec(TypedDict):
+    """One metric of a task."""
+
+    name: str
+    """A built-in metric, like `exact_match`."""
+
+    params: NotRequired[dict[str, Any]]
+    """Its options (see the metric list)."""
+
+
+class EvalSuite(TypedDict):
+    """A suite."""
+
+    archived: bool
+    """This suite is unavailable for new runs and versions."""
+
+    contamination: list[EvalContamination]
+    """This project's training data that overlaps the latest version's datasets."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    description: str
+    """Description."""
+
+    id: str
+    """`evs_…`."""
+
+    name: str
+    """Name."""
+
+    project_id: str
+    """`prj_…`."""
+
+    reuse_count: int
+    """Promotion decisions that used its results; many uses risk tuning to the test set."""
+
+    sealed: bool
+    """Aggregates only."""
+
+    versions: list[EvalSuiteVersion]
+    """Versions, newest first."""
+
+
+class EvalSuiteCreateRequest(TypedDict):
+    """`POST /projects/{prj}/eval-suites`."""
+
+    description: NotRequired[str]
+    """What it measures."""
+
+    name: str
+    """Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1-100)."""
+
+    sealed: NotRequired[bool]
+    """Show aggregates only; per-sample results need the right to approve promotions."""
+
+    spec: EvalSuiteSpec
+    """The first version's spec."""
+
+
+class EvalSuitePage(TypedDict):
+    """One page of results."""
+
+    items: list[EvalSuite]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class EvalSuiteSpec(TypedDict):
+    """A suite spec, as stored on a suite version (defaults filled in)."""
+
+    generation: NotRequired[EvalGeneration]
+    """Generation settings."""
+
+    limits: NotRequired[EvalLimits]
+    """Size limits."""
+
+    min_paired: NotRequired[int]
+    """Fewest paired items for a comparison to call a difference better or worse."""
+
+    schema_version: NotRequired[str]
+    """`eval-suite/v1`."""
+
+    tasks: list[EvalTaskSpec]
+    """1 or more tasks."""
+
+
+class EvalSuiteUpdateRequest(TypedDict):
+    """Changes to a suite's display metadata. Existing versions and results keep their identity."""
+
+    description: NotRequired[str | None]
+    """What it measures."""
+
+    name: NotRequired[str | None]
+    """A unique name within the project."""
+
+
+class EvalSuiteVersion(TypedDict):
+    """A suite version."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    dataset_version_ids: list[str]
+    """`dsv_…`, in staging order."""
+
+    id: str
+    """`evsv_…`."""
+
+    seq: int
+    """1, 2, …"""
+
+    spec: dict[str, Any]
+    """The spec."""
+
+    spec_sha256: str
+    """Its content hash."""
+
+    suite_id: str
+    """`evs_…`."""
+
+
+class EvalSuiteVersionCreateRequest(TypedDict):
+    """`POST /eval-suites/{evs}/versions`."""
+
+    spec: EvalSuiteSpec
+    """The spec."""
+
+
+EvalTaskOutput = Literal["multiple_choice", "generate_until"]
+"""How an `lmeval` task asks the model."""
+
+EvalTaskProvider = Literal["custom", "lmeval"]
+"""Who runs a task."""
+
+
+class EvalTaskSpec(TypedDict):
+    """One task."""
+
+    benchmark_version_id: NotRequired[str | None]
+    """A READY benchmark version of the project, `bmv_…` (or `dataset_version_id`)."""
+
+    dataset_version_id: NotRequired[str | None]
+    """The `eval.v1` dataset version, `dsv_…` (or `benchmark_version_id`)."""
+
+    id: str
+    """Unique in the suite: lowercase letters, digits, `.`, `_`, `-` (1-64)."""
+
+    max_samples: NotRequired[int | None]
+    """At most this many items (the first ones, in the dataset's order)."""
+
+    metrics: list[EvalMetricSpec]
+    """1-8 metrics."""
+
+    output: NotRequired[dict[str, Any]]
+
+    primary_metric: NotRequired[str | None]
+    """The metric that decides comparisons; the first metric when absent."""
+
+    provider: EvalTaskProvider
+    """`custom` or `lmeval`."""
+
+
+EvalVerdict = Literal["better", "worse", "inconclusive"]
+"""better, worse or inconclusive."""
+
+
+class Evaluation(TypedDict):
+    """An evaluation."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """`evr_…` to compare with."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    finished_at: NotRequired[str | None]
+    """Finished."""
+
+    id: str
+    """`evr_…`."""
+
+    job_id: str
+    """Its job, `job_…`."""
+
+    job_state: str
+    """The job's state (QUEUED, RUNNING, …)."""
+
+    project_id: str
+    """`prj_…`."""
+
+    results: list[EvaluationResult]
+    """Aggregates with 95% intervals (READY only)."""
+
+    run_id: str
+    """The EVAL run, `run_…`."""
+
+    sealed: bool
+    """Aggregates only (sealed suite)."""
+
+    state: str
+    """PENDING, READY or FAILED."""
+
+    state_reason: NotRequired[dict[str, Any] | None]
+    """Why it failed: `{code?, message}`."""
+
+    subject: EvaluationSubject
+    """What was evaluated."""
+
+    suite_id: str
+    """`evs_…`."""
+
+    suite_name: str
+    """The suite's name."""
+
+    suite_seq: int
+    """The version's seq."""
+
+    suite_version_id: str
+    """`evsv_…`."""
+
+    warnings: list[dict[str, Any]]
+    """Plain warnings, like `contaminated_eval` (training data overlaps the suite's data)."""
+
+
+class EvaluationCompareRequest(TypedDict):
+    """`POST /evaluations:compare`."""
+
+    baseline_evaluation_id: str
+    """The baseline, `evr_…` (same suite version)."""
+
+    candidate_evaluation_id: str
+    """The candidate, `evr_…`."""
+
+
+class EvaluationCompareRow(TypedDict):
+    """One metric's paired comparison."""
+
+    baseline: float
+    """Baseline mean over paired items."""
+
+    candidate: float
+    """Candidate mean over paired items."""
+
+    delta: float
+    """Mean change (candidate - baseline)."""
+
+    delta_ci_hi: float
+    """High end."""
+
+    delta_ci_lo: float
+    """95% bootstrap interval of the change, low end."""
+
+    higher_is_better: bool
+    """Higher is better."""
+
+    metric: str
+    """Metric."""
+
+    n_paired: int
+    """Items in both."""
+
+    primary: bool
+    """The task's primary metric."""
+
+    reason: str
+    """Why, in plain words."""
+
+    task: str
+    """Task."""
+
+    unpaired_baseline: int
+    """Items only the baseline has."""
+
+    unpaired_candidate: int
+    """Items only the candidate has."""
+
+    verdict: EvalVerdict
+    """better, worse or inconclusive."""
+
+
+class EvaluationComparison(TypedDict):
+    """A paired comparison."""
+
+    baseline_evaluation_id: str
+    """`evr_…`."""
+
+    candidate_evaluation_id: str
+    """`evr_…`."""
+
+    caution: NotRequired[str | None]
+    """`multiple_comparisons` when more than 5 metrics are compared (no correction applied)."""
+
+    rows: list[EvaluationCompareRow]
+    """Per task and metric."""
+
+    suite_version_id: str
+    """`evsv_…`."""
+
+
+class EvaluationCreateRequest(TypedDict):
+    """`POST /projects/{prj}/evaluations` (send `Idempotency-Key` to make retries safe)."""
+
+    baseline_checkpoint_id: NotRequired[str | None]
+    """Checkpoint to evaluate as the baseline if none is available yet."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """An earlier evaluation of the same suite version to compare with (`evr_…`)."""
+
+    baseline_model_version_id: NotRequired[str | None]
+    """Model version to evaluate as the baseline if none is available yet."""
+
+    checkpoint_id: NotRequired[str | None]
+    """A COMMITTED checkpoint of a run in this project (`ckpt_…`)."""
+
+    model_version_id: NotRequired[str | None]
+    """The model version to evaluate (`mv_…`); give this or `checkpoint_id`."""
+
+    name: NotRequired[str | None]
+    """The run's name; a default names the suite."""
+
+    priority: NotRequired[int]
+    """Higher runs first, -1000 to 1000."""
+
+    suite_version_id: str
+    """`evsv_…`."""
+
+    use_gpu: NotRequired[bool]
+    """Run on one GPU (default) or on CPU only."""
+
+
+class EvaluationPage(TypedDict):
+    """One page of results."""
+
+    items: list[Evaluation]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class EvaluationResult(TypedDict):
+    """One aggregate result."""
+
+    ci_hi: float
+    """95% bootstrap interval, high end."""
+
+    ci_lo: float
+    """95% bootstrap interval, low end."""
+
+    higher_is_better: bool
+    """Higher is better (false for losses)."""
+
+    metric: str
+    """Metric."""
+
+    n: int
+    """Items scored."""
+
+    primary: bool
+    """The task's primary metric."""
+
+    task: str
+    """Task id."""
+
+    value: float
+    """Mean over items."""
+
+
+class EvaluationSample(TypedDict):
+    """One item's result."""
+
+    input: str
+    """Input."""
+
+    position: int
+    """Position in the task."""
+
+    prediction: str
+    """The model's answer or chosen option."""
+
+    reference: NotRequired[str | None]
+    """Reference."""
+
+    sample_id: str
+    """Item id."""
+
+    scores: dict[str, Any]
+    """`{metric: value}`."""
+
+    task: str
+    """Task id."""
+
+
+class EvaluationSamplePage(TypedDict):
+    """One page of results."""
+
+    items: list[EvaluationSample]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class EvaluationSubject(TypedDict):
+    """What was evaluated."""
+
+    checkpoint_id: NotRequired[str | None]
+    """`ckpt_…`."""
+
+    kind: str
+    """`model_version` or `checkpoint`."""
+
+    model_version_id: str
+    """`mv_…` (the checkpoint's base for checkpoints)."""
+
+
 class Experiment(TypedDict):
     """An experiment, as the API shows it."""
 
@@ -1635,6 +2351,126 @@ Lifecycle = Literal["STATIC", "EPHEMERAL"]
 """Node lifecycle (Doc 04 PBC-04-5)."""
 
 
+class LinkCheckList(TypedDict):
+    """Recent checks."""
+
+    items: list[LinkCheckView]
+    """Newest first."""
+
+
+class LinkCheckMachine(TypedDict):
+    """A machine in a check."""
+
+    id: str
+    """`node_…`."""
+
+    name: str
+    """Its name."""
+
+
+class LinkCheckRequest(TypedDict):
+    """Start a Link Doctor check."""
+
+    address: NotRequired[str | None]
+    """Advanced: how B reaches A (name or address). Default: the address the app uses for A."""
+
+    node_a: str
+    """Machine A (`node_…`): it waits for B."""
+
+    node_b: str
+    """Machine B (`node_…`): it connects to A."""
+
+    project_id: NotRequired[str | None]
+    """The project the two check jobs belong to (`prj_…`); none: they are machine work"""
+
+
+class LinkCheckView(TypedDict):
+    """A Link Doctor check."""
+
+    address: str
+    """How B reaches A."""
+
+    created_at: str
+    """Started."""
+
+    finished_at: NotRequired[str | None]
+    """Finished."""
+
+    id: str
+    """Id."""
+
+    node_a: LinkCheckMachine
+    """Waits for B."""
+
+    node_b: LinkCheckMachine
+    """Connects to A."""
+
+    port: int
+    """The port it measures (and the ones after it)."""
+
+    result: LinkResult
+    """The verdict (findings so far while running)."""
+
+    state: str
+    """`RUNNING`, `DONE`, `REFUSED` (different chips: nothing ran) or `FAILED`."""
+
+    waiting_for: list[str]
+    """Machines whose check hasn't started yet."""
+
+
+class LinkFinding(TypedDict):
+    """One thing the Link Doctor found."""
+
+    blocking: bool
+    """True when the machines can't share a job until it is fixed."""
+
+    code: str
+    """Catalog code, like `MRL-LINK-004`."""
+
+    detail: str
+    """What was found, in plain words."""
+
+    fix: list[str]
+    """What to do on that machine, step by step (its system's steps)."""
+
+    machine: NotRequired[str | None]
+    """The machine it is about, if one."""
+
+
+class LinkResult(TypedDict):
+    """The verdict on a pair."""
+
+    a_to_b_mbps: NotRequired[float | None]
+    """A to B (Mbit/s)."""
+
+    alternatives: NotRequired[list[str]]
+    """What to do instead when they can't share a job."""
+
+    b_to_a_mbps: NotRequired[float | None]
+    """B to A (Mbit/s)."""
+
+    clock_offset_ms: NotRequired[float | None]
+    """A's clock minus B's (ms)."""
+
+    findings: NotRequired[list[LinkFinding]]
+    """What was found, blocking first."""
+
+    method: NotRequired[str | None]
+    """How it was measured: `tcp`."""
+
+    rating: NotRequired[str | None]
+    """`good`, `usable` or `poor`; none when it couldn't be measured."""
+
+    ready: NotRequired[bool]
+    """True when nothing blocks the two machines from sharing a job."""
+
+    rtt_ms: NotRequired[float | None]
+    """Median round trip (ms)."""
+
+    wifi: NotRequired[list[str]]
+    """Machines on Wi-Fi."""
+
+
 class LogEntryView(TypedDict):
     """One log chunk."""
 
@@ -1701,6 +2537,487 @@ class Machine(TypedDict):
 
     transport: Transport
     """How to reach it."""
+
+
+class MachineAttempt(TypedDict):
+    """An attempt on a machine."""
+
+    attempt_id: str
+    """`att_…`."""
+
+    job_id: str
+    """`job_…`."""
+
+    kind: str
+    """Job kind, like `TRAIN`."""
+
+    role: str
+    """Its role on this machine, like `trainer`."""
+
+    run_id: NotRequired[str | None]
+    """`run_…` for training and evaluation jobs."""
+
+    started_at: NotRequired[str | None]
+    """When it started."""
+
+    state: str
+    """PENDING, LAUNCHING or RUNNING."""
+
+
+class MachineAttemptList(TypedDict):
+    """`GET /machines/{node}/attempts`."""
+
+    hidden: int
+    """Attempts in projects the caller can't see."""
+
+    items: list[MachineAttempt]
+    """Attempts the caller may see (their project's runs)."""
+
+
+class MachineDoctorCheck(TypedDict):
+    """One check, like "NVIDIA driver"."""
+
+    check: str
+    """Check name, like `nvidia_driver`."""
+
+    code: NotRequired[str | None]
+    """Guidance code with the fix for a warning or failure (steps per OS)."""
+
+    outcome: str
+    """`ok`, `warn`, `fail` or `not_applicable`."""
+
+    summary: str
+    """One plain line."""
+
+
+class MachineDoctorInstall(TypedDict):
+    """Something to install to unlock more."""
+
+    download_gb_high: float
+    """Download size, high estimate in GB."""
+
+    download_gb_low: float
+    """Download size, low estimate in GB."""
+
+    id: str
+    """Component id, like `pytorch`."""
+
+    name: str
+    """Plain name."""
+
+    summary: str
+    """What it does."""
+
+    system: bool
+    """True for system parts the person installs (driver, CUDA, WSL2, Python); false for"""
+
+
+class MachineDoctorReport(TypedDict):
+    """A machine's Environment Doctor report."""
+
+    can: list[MachineDoctorTask]
+    """"This machine can"."""
+
+    cannot: list[MachineDoctorTask]
+    """"It can't"."""
+
+    checks: list[MachineDoctorCheck]
+    """Check results."""
+
+    fits: NotRequired[str | None]
+    """What models fit here, in plain words."""
+
+    hardware_profile: NotRequired[str | None]
+    """Matching hardware profile, like `nvidia-24gb`."""
+
+    platform: str
+    """Platform id, like `macos-apple-silicon`."""
+
+    to_install: list[MachineDoctorInstall]
+    """"To unlock more, install"."""
+
+
+class MachineDoctorState(TypedDict):
+    """A machine's doctor state."""
+
+    can_run: bool
+    """True when the app can run the doctor there."""
+
+    how: NotRequired[str | None]
+    """How to get a report when it can't, in plain words."""
+
+    latest: NotRequired[dict[str, Any]]
+
+    node_id: str
+    """`node_…`."""
+
+
+class MachineDoctorTask(TypedDict):
+    """A task the machine can or can't do."""
+
+    blocked_by: NotRequired[str | None]
+    """What stops it here ("can't" only)."""
+
+    download_first_gb_high: NotRequired[float | None]
+    """Download still needed first, high estimate in GB ("can" only)."""
+
+    download_first_gb_low: NotRequired[float | None]
+    """Download still needed first, low estimate in GB ("can" only)."""
+
+    name: str
+    """Plain name."""
+
+    note: NotRequired[str | None]
+    """A note from the catalog."""
+
+    task: str
+    """Task id, like `sft-lora`."""
+
+
+class MachineDoctorView(TypedDict):
+    """A saved report."""
+
+    node_id: str
+    """`node_…`."""
+
+    report: MachineDoctorReport
+    """The report."""
+
+    source: str
+    """`ssh`, `agent` (the agent connection), or `local` (this computer)."""
+
+    taken_at: str
+    """When it was taken."""
+
+
+class MachineInstallCommand(TypedDict):
+    """The command to paste on the machine."""
+
+    before: str
+    """What to do first, in plain words."""
+
+    command: str
+    """One line for the machine's terminal (PowerShell on Windows). Holds a single-use join"""
+
+    expires_at: str
+    """When the token in it stops working."""
+
+
+class MachineInstallCommandRequest(TypedDict):
+    """`POST /machines/install-command`."""
+
+    endpoint: Endpoint
+    """How the core reaches the agent: `direct`, `tailscale` or `cloudflare_tunnel` (SSH"""
+
+    pool: str
+    """`pool_…` the machine joins."""
+
+    system: str
+    """`linux`, `macos` or `windows` (the command for that system's terminal)."""
+
+
+class MachineInstallRequest(TypedDict):
+    """`POST /machines/installs`."""
+
+    password: NotRequired[str | None]
+    """A password for this install only (never stored). Keys are tried first; when only the"""
+
+    pool: str
+    """`pool_…` the machine joins."""
+
+    port: NotRequired[int | None]
+    """SSH port (default: from `~/.ssh/config`, else 22)."""
+
+    target: str
+    """`this_computer`, or the SSH host, address or `~/.ssh/config` alias."""
+
+    user: NotRequired[str | None]
+    """SSH user (default: from `~/.ssh/config`, else this account's name)."""
+
+
+class MachineInstallStep(TypedDict):
+    """One install step."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    name: str
+    """`connect`, `detect`, `authorize_key`, `upload`, `enroll`, `service`, `verify` or `doctor`."""
+
+    ok: bool
+    """Whether it worked."""
+
+
+class MachineInstallView(TypedDict):
+    """An install and its steps."""
+
+    code: NotRequired[str | None]
+    """The failing step's code (its guidance has the fix)."""
+
+    created_at: str
+    """Started."""
+
+    detail: NotRequired[str | None]
+    """The failing step's detail."""
+
+    fingerprint: NotRequired[str | None]
+    """First SSH connection: the host key fingerprint to confirm, then run it again."""
+
+    finished_at: NotRequired[str | None]
+    """Ended."""
+
+    id: str
+    """Install id."""
+
+    node_id: NotRequired[str | None]
+    """`node_…`, once enrolled."""
+
+    platform: NotRequired[dict[str, Any]]
+
+    pool_id: str
+    """`pool_…`."""
+
+    state: str
+    """RUNNING, SUCCEEDED or FAILED."""
+
+    steps: list[MachineInstallStep]
+    """Steps so far, in order."""
+
+    target: str
+    """`this_computer` or the SSH host."""
+
+
+class MachineList(TypedDict):
+    """`GET /machines`."""
+
+    items: list[MachineSummary]
+    """Machines in pools the caller can see, removed ones left out."""
+
+
+class MachineLiveGpu(TypedDict):
+    """One GPU's readings."""
+
+    index: int
+    """Index on the machine."""
+
+    memory_total_bytes: int
+    """Memory in all."""
+
+    memory_used_bytes: NotRequired[int | None]
+    """Memory in use."""
+
+    model: str
+    """Model."""
+
+    temperature_c: NotRequired[int | None]
+    """Temperature (°C)."""
+
+    thermal_throttling: NotRequired[bool | None]
+    """Slowed down to cool off."""
+
+    utilization_percent: NotRequired[int | None]
+    """Busy (%)."""
+
+
+class MachineLiveSample(TypedDict):
+    """A `sample` event."""
+
+    at: NotRequired[str | None]
+    """When the readings were taken."""
+
+    gpus: list[MachineLiveGpu]
+    """Its GPUs."""
+
+    memory_pressure: NotRequired[str | None]
+    """The system's memory pressure, when it reports one."""
+
+    ram_total_bytes: NotRequired[int | None]
+    """Memory in all."""
+
+    ram_used_bytes: NotRequired[int | None]
+    """Memory in use (on Apple silicon, the unified memory the GPU shares)."""
+
+    running_attempts: int
+    """Attempts running there."""
+
+    status: str
+    """`ONLINE`, `DEGRADED`, `OFFLINE`, …."""
+
+    unified_memory: bool
+    """True on Apple silicon: the GPU uses this same memory."""
+
+
+class MachineSummary(TypedDict):
+    """One machine in the list."""
+
+    agent_version: NotRequired[str | None]
+    """Agent version."""
+
+    arch: NotRequired[str | None]
+    """`x86_64` or `aarch64`."""
+
+    doctor_at: NotRequired[str | None]
+    """When its Environment Doctor report was taken, if there is one."""
+
+    gpu_count: int
+    """GPUs."""
+
+    gpu_models: list[str]
+    """Distinct GPU models."""
+
+    hostname: str
+    """Host name the agent reported."""
+
+    id: str
+    """`node_…`."""
+
+    last_heartbeat_at: NotRequired[str | None]
+    """Last heartbeat."""
+
+    memory_bytes: NotRequired[int | None]
+    """Memory (unified memory on Apple Silicon)."""
+
+    platform: NotRequired[str | None]
+    """`PLATFORM_LINUX`, `PLATFORM_MACOS`, `PLATFORM_WSL2`… from the inventory."""
+
+    pool_id: str
+    """`pool_…`."""
+
+    pool_name: str
+    """The pool's name."""
+
+    running_attempts: int
+    """Attempts running at the last heartbeat."""
+
+    ssh: bool
+    """True when the core reaches it over SSH (the app can update it itself)."""
+
+    status: str
+    """ENROLLING, ONLINE, DEGRADED, OFFLINE or DRAINING."""
+
+    status_reason: NotRequired[str | None]
+    """Why the status last changed."""
+
+    this_computer: bool
+    """True when the agent was installed on the computer running the core."""
+
+    transport: NotRequired[str | None]
+    """`direct`, `ssh`, `tailscale` or `cloudflare_tunnel`."""
+
+
+class MachinesConnectionTest(TypedDict):
+    """`POST /machines/connection-test`."""
+
+    endpoint: Endpoint
+    """How the core reaches the machine's agent."""
+
+
+class MachinesSshCheck(TypedDict):
+    """`POST /machines/ssh-check`: can the app sign in, and what system is it."""
+
+    host: str
+    """Host name, address or `~/.ssh/config` alias."""
+
+    password: NotRequired[str | None]
+    """A password, used for this check only and never stored. Keys are tried first."""
+
+    port: NotRequired[int | None]
+    """SSH port (default: from `~/.ssh/config`, else 22)."""
+
+    user: NotRequired[str | None]
+    """SSH user (default: from `~/.ssh/config`, else this account's name)."""
+
+
+class MachinesSshCheckResult(TypedDict):
+    """What the SSH check found."""
+
+    code: NotRequired[str | None]
+    """The failing step's code (its guidance has the fix)."""
+
+    fingerprint: NotRequired[str | None]
+    """First connection: the host key fingerprint to confirm."""
+
+    ok: bool
+    """True when the app signed in and the system can run the agent."""
+
+    password_used: bool
+    """True when only the password worked (the install then adds your SSH key)."""
+
+    platform: NotRequired[dict[str, Any]]
+
+    steps: list[Check]
+    """Steps in order; the first failing one is last."""
+
+
+class MachinesSshHost(TypedDict):
+    """A host from `~/.ssh/config`."""
+
+    alias: str
+    """The alias (`Host` line)."""
+
+    hostname: str
+    """Where it goes (`HostName`)."""
+
+    port: int
+    """Port."""
+
+    user: str
+    """User."""
+
+
+class MachinesTransportAdvice(TypedDict):
+    """The recommendation and every option."""
+
+    options: list[MachinesTransportOption]
+    """Every transport, the recommended one first."""
+
+    reason: str
+    """Why, in one sentence."""
+
+    recommended: TransportKind
+    """The recommended transport."""
+
+
+class MachinesTransportAnswers(TypedDict):
+    """What the person says about the machine."""
+
+    outbound_only: NotRequired[bool]
+    """It can only make outgoing connections (no VPN allowed, nothing reaches it)."""
+
+    same_network: NotRequired[bool]
+    """It is in the same home or office network as this computer."""
+
+    ssh: NotRequired[bool]
+    """You can already sign in to it with SSH."""
+
+
+class MachinesTransportOption(TypedDict):
+    """One way to connect, with when to use it."""
+
+    label: str
+    """Plain name."""
+
+    recommended: bool
+    """True for the recommended one."""
+
+    transport: TransportKind
+    """`direct`, `ssh`, `tailscale` or `cloudflare_tunnel`."""
+
+    when: str
+    """When to use it."""
+
+
+class MachinesTrustHostKey(TypedDict):
+    """`POST /machines/ssh-trust`: the person confirmed the host key."""
+
+    fingerprint: str
+    """The fingerprint shown (`SHA256:…`), as the person compared it."""
+
+    host: str
+    """Host name, address or `~/.ssh/config` alias."""
+
+    port: NotRequired[int | None]
+    """SSH port."""
 
 
 class Me(TypedDict):
@@ -2320,6 +3637,10 @@ class OrgPage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+Os = Literal["linux", "macos"]
+"""Operating systems the agent runs on."""
+
+
 class PartTicket(TypedDict):
     """One PUT ticket per part."""
 
@@ -2343,6 +3664,19 @@ class PhaseComparison(TypedDict):
 
     ratio: NotRequired[float | None]
     """`actual / expected`."""
+
+
+class Platform(TypedDict):
+    """Where the agent goes on a machine."""
+
+    arch: str
+    """`x86_64` or `aarch64`."""
+
+    os: Os
+    """The agent's OS."""
+
+    wsl: bool
+    """True when the machine runs Windows and the agent goes inside WSL2."""
 
 
 class PoolView(TypedDict):
@@ -2494,6 +3828,182 @@ class ProjectPage(TypedDict):
 
     next_cursor: NotRequired[str | None]
     """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class Promotion(TypedDict):
+    """A promotion request."""
+
+    approvals: list[PromotionApproval]
+    """Decisions so far."""
+
+    approvals_needed: int
+    """Approvals needed."""
+
+    decided_at: NotRequired[str | None]
+    """When."""
+
+    decided_by: NotRequired[str | None]
+    """Who decided (the last approver, or the rejecter)."""
+
+    gates: list[PromotionGateResult]
+    """Each gate's result when last checked."""
+
+    id: str
+    """`prm_…`."""
+
+    model_version_id: str
+    """`mv_…`."""
+
+    note: str
+    """The requester's note."""
+
+    project_id: str
+    """`prj_…`."""
+
+    reason: NotRequired[str | None]
+    """Why it's blocked, in plain words."""
+
+    requested_at: str
+    """When."""
+
+    requested_by: str
+    """Who asked."""
+
+    state: str
+    """REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or"""
+
+
+class PromotionApproval(TypedDict):
+    """One approval or rejection."""
+
+    approver: str
+    """Who."""
+
+    comment: str
+    """Their comment."""
+
+    created_at: str
+    """When."""
+
+    decision: str
+    """APPROVE or REJECT."""
+
+
+class PromotionBaselineRule(TypedDict):
+    """How a candidate compares with its baseline."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """A READY evaluation of this gate's suite version, selected by the policy author."""
+
+    max_drop: NotRequired[float]
+    """The largest drop the interval may reach (0: no significant drop at all)."""
+
+
+class PromotionDecisionRequest(TypedDict):
+    """`POST /promotions/{prm}:approve` and `:reject`."""
+
+    comment: NotRequired[str]
+    """A comment kept with the decision."""
+
+
+class PromotionGate(TypedDict):
+    """One gate."""
+
+    metric: NotRequired[str | None]
+    """The metric (the task's primary metric when absent)."""
+
+    min_value: NotRequired[float | None]
+    """The mean must be at least this (at most, for lower-is-better metrics)."""
+
+    suite_id: str
+    """The suite, `evs_…`."""
+
+    suite_version_id: NotRequired[str | None]
+    """Immutable suite version selected by the policy author (the latest at save if omitted)."""
+
+    task: str
+    """A task of the suite."""
+
+    vs_baseline: NotRequired[dict[str, Any]]
+
+
+class PromotionGateResult(TypedDict):
+    """One gate's result."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """The baseline evaluation compared with, `evr_…`."""
+
+    ci: NotRequired[list[float] | None]
+    """95% interval of the mean."""
+
+    delta: NotRequired[list[float] | None]
+    """Paired change (candidate - baseline) and its 95% interval."""
+
+    evaluation_id: NotRequired[str | None]
+    """The evaluation read, `evr_…`."""
+
+    independent: bool
+    """The gate doesn't score with a reward the model was trained on."""
+
+    metric: str
+    """Metric."""
+
+    passed: bool
+    """The gate is met."""
+
+    reason: str
+    """Why, in plain words."""
+
+    suite_id: str
+    """The suite, `evs_…`."""
+
+    task: str
+    """Task."""
+
+    value: NotRequired[float | None]
+    """Its mean."""
+
+
+class PromotionPage(TypedDict):
+    """One page of results."""
+
+    items: list[Promotion]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class PromotionPolicy(TypedDict):
+    """The project's policy."""
+
+    policy: NotRequired[dict[str, Any]]
+
+    updated_at: NotRequired[str | None]
+    """When."""
+
+    updated_by: NotRequired[str | None]
+    """Who set it."""
+
+
+class PromotionPolicySpec(TypedDict):
+    """A project's promotion policy."""
+
+    approvals: NotRequired[int]
+    """Approvals needed (1-5)."""
+
+    gates: list[PromotionGate]
+    """1-20 gates."""
+
+    schema_version: NotRequired[str]
+    """`promotion-policy/v1`."""
+
+
+class PromotionRequest(TypedDict):
+    """`POST /model-versions/{mv}:request-promotion`."""
+
+    note: NotRequired[str]
+    """Why this version should be promoted."""
 
 
 class PushRequest(TypedDict):
@@ -3141,6 +4651,19 @@ class RunArtifactInput(TypedDict):
     """File path as listed in the artifact manifest."""
 
 
+class RunBranchRequest(TypedDict):
+    """`POST /runs/{run}:branch` body."""
+
+    checkpoint_id: NotRequired[str | None]
+    """The COMMITTED checkpoint of this run to start from, `ckpt_…`; default its latest."""
+
+    config_patch: NotRequired[dict[str, Any] | None]
+    """A JSON Merge Patch over the parent's submitted `config` (lists replace, `null` removes)."""
+
+    name: NotRequired[str | None]
+    """The new run's name; default `<parent name> (branch)`."""
+
+
 class RunCompareDiff(TypedDict):
     """One config setting whose value differs between the runs."""
 
@@ -3350,6 +4873,13 @@ class RunResources(TypedDict):
 
     run_id: str
     """`run_…`."""
+
+
+class RunResumeRequest(TypedDict):
+    """`POST /runs/{run}:resume` body (may be empty)."""
+
+    checkpoint_id: NotRequired[str | None]
+    """The COMMITTED checkpoint of this run to continue from, `ckpt_…`; default its latest."""
 
 
 class RunSubmission(TypedDict):
@@ -3754,6 +5284,10 @@ class Transport(TypedDict):
     """Login name (SSH)."""
 
 
+TransportKind = Literal["direct", "ssh", "tailscale", "cloudflare_tunnel"]
+"""The transports, as stored and shown."""
+
+
 class Upload(TypedDict):
     """An upload and its progress."""
 
@@ -3889,6 +5423,48 @@ class WorkspacePage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class WslNetworkingRequest(TypedDict):
+    """What to do."""
+
+    confirm: NotRequired[bool]
+    """Make the changes (false: only show them)."""
+
+    restart: NotRequired[bool]
+    """Also restart WSL2 so they take effect, then start the agent again."""
+
+
+class WslNetworkingResult(TypedDict):
+    """The plan, and what happened when confirmed."""
+
+    applied: bool
+    """True once the changes ran."""
+
+    changes: list[str]
+    """What will change (or changed) on the machine."""
+
+    node_id: str
+    """`node_…`."""
+
+    restart_needed: bool
+    """True when WSL2 still has to restart for the change to work."""
+
+    steps: list[WslNetworkingStep]
+    """Each part's outcome (empty until applied)."""
+
+
+class WslNetworkingStep(TypedDict):
+    """One part of the change."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    name: str
+    """`wslconfig`, `firewall`, `hyperv_firewall`, `restart`."""
+
+    ok: bool
+    """It worked (or was already so)."""
+
+
 __all__ = [
     "AlertPage",
     "AlertView",
@@ -3898,17 +5474,32 @@ __all__ = [
     "AttemptPage",
     "AuditRecord",
     "AuditRecordPage",
+    "Benchmark",
+    "BenchmarkContamination",
+    "BenchmarkCreateRequest",
+    "BenchmarkMapping",
+    "BenchmarkOutput",
+    "BenchmarkPage",
+    "BenchmarkPreview",
+    "BenchmarkPreviewRequest",
+    "BenchmarkResolved",
+    "BenchmarkScoring",
+    "BenchmarkSource",
+    "BenchmarkSpec",
+    "BenchmarkVersion",
     "CalibrationView",
     "CallbackRequest",
     "CapabilityItem",
     "CapabilityProblem",
     "CapabilityReport",
+    "Check",
     "CheckResult",
     "CheckpointFileInfo",
     "CheckpointInfo",
     "CheckpointInfoPage",
     "Confidence",
     "ConfigChange",
+    "ConnectionReport",
     "CopyInfo",
     "CreateEnrollmentToken",
     "CreatePool",
@@ -3961,6 +5552,31 @@ __all__ = [
     "EngineVersionDetail",
     "EngineVersionSummary",
     "EstimateRange",
+    "EvalContamination",
+    "EvalGeneration",
+    "EvalLimits",
+    "EvalMetricSpec",
+    "EvalSuite",
+    "EvalSuiteCreateRequest",
+    "EvalSuitePage",
+    "EvalSuiteSpec",
+    "EvalSuiteUpdateRequest",
+    "EvalSuiteVersion",
+    "EvalSuiteVersionCreateRequest",
+    "EvalTaskOutput",
+    "EvalTaskProvider",
+    "EvalTaskSpec",
+    "EvalVerdict",
+    "Evaluation",
+    "EvaluationCompareRequest",
+    "EvaluationCompareRow",
+    "EvaluationComparison",
+    "EvaluationCreateRequest",
+    "EvaluationPage",
+    "EvaluationResult",
+    "EvaluationSample",
+    "EvaluationSamplePage",
+    "EvaluationSubject",
     "Experiment",
     "ExperimentPage",
     "ExperimentPatch",
@@ -3978,11 +5594,42 @@ __all__ = [
     "JobPage",
     "JobPatch",
     "Lifecycle",
+    "LinkCheckList",
+    "LinkCheckMachine",
+    "LinkCheckRequest",
+    "LinkCheckView",
+    "LinkFinding",
+    "LinkResult",
     "LogEntryView",
     "LogPage",
     "LoginRequest",
     "LoginStarted",
     "Machine",
+    "MachineAttempt",
+    "MachineAttemptList",
+    "MachineDoctorCheck",
+    "MachineDoctorInstall",
+    "MachineDoctorReport",
+    "MachineDoctorState",
+    "MachineDoctorTask",
+    "MachineDoctorView",
+    "MachineInstallCommand",
+    "MachineInstallCommandRequest",
+    "MachineInstallRequest",
+    "MachineInstallStep",
+    "MachineInstallView",
+    "MachineList",
+    "MachineLiveGpu",
+    "MachineLiveSample",
+    "MachineSummary",
+    "MachinesConnectionTest",
+    "MachinesSshCheck",
+    "MachinesSshCheckResult",
+    "MachinesSshHost",
+    "MachinesTransportAdvice",
+    "MachinesTransportAnswers",
+    "MachinesTransportOption",
+    "MachinesTrustHostKey",
     "Me",
     "MemoryKind",
     "MergeAdapter",
@@ -4014,8 +5661,10 @@ __all__ = [
     "NodeViewPage",
     "Org",
     "OrgPage",
+    "Os",
     "PartTicket",
     "PhaseComparison",
+    "Platform",
     "PoolView",
     "PoolViewPage",
     "PreflightAlternative",
@@ -4026,6 +5675,16 @@ __all__ = [
     "Problem",
     "Project",
     "ProjectPage",
+    "Promotion",
+    "PromotionApproval",
+    "PromotionBaselineRule",
+    "PromotionDecisionRequest",
+    "PromotionGate",
+    "PromotionGateResult",
+    "PromotionPage",
+    "PromotionPolicy",
+    "PromotionPolicySpec",
+    "PromotionRequest",
     "PushRequest",
     "Pushed",
     "Readiness",
@@ -4056,6 +5715,7 @@ __all__ = [
     "RoleInfo",
     "Run",
     "RunArtifactInput",
+    "RunBranchRequest",
     "RunCompareDiff",
     "RunCompareRequest",
     "RunCompareResult",
@@ -4069,6 +5729,7 @@ __all__ = [
     "RunPreflight",
     "RunProgressView",
     "RunResources",
+    "RunResumeRequest",
     "RunSubmission",
     "SamplePage",
     "SampleView",
@@ -4093,6 +5754,7 @@ __all__ = [
     "TokenInfo",
     "TokenInfoPage",
     "Transport",
+    "TransportKind",
     "Upload",
     "UserInfo",
     "ValidateIssue",
@@ -4100,4 +5762,7 @@ __all__ = [
     "Verdict",
     "Workspace",
     "WorkspacePage",
+    "WslNetworkingRequest",
+    "WslNetworkingResult",
+    "WslNetworkingStep",
 ]

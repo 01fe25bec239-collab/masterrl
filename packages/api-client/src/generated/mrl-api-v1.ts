@@ -249,6 +249,70 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/benchmark-previews/{job}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_benchmark_preview'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/benchmark-versions/{bmv}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_benchmark_version'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/benchmarks/{bm}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_benchmark'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/benchmarks/{bm}/versions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['create_benchmark_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/capabilities': {
     parameters: {
       query?: never;
@@ -699,6 +763,118 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/eval-suite-versions/{evsv}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_eval_suite_version'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/eval-suites/{evs}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_eval_suite'];
+    put?: never;
+    post?: never;
+    delete: operations['archive_eval_suite'];
+    options?: never;
+    head?: never;
+    patch: operations['update_eval_suite'];
+    trace?: never;
+  };
+  '/api/v1/eval-suites/{evs}/versions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['create_eval_suite_version'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/evaluations:compare': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['compare_evaluations'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/evaluations/{evr}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_evaluation'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/evaluations/{evr}/results': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_evaluation_results'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/evaluations/{evr}/samples': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_evaluation_samples'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/experiments/{exp}': {
     parameters: {
       query?: never;
@@ -780,6 +956,318 @@ export interface paths {
     get: operations['query'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Every machine in the pools the caller can see, with what the list shows. */
+    get: operations['machines_list'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/attempts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The attempts running (or starting) on a machine. */
+    get: operations['machines_attempts'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/doctor': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** A machine's latest Environment Doctor report: what it can do, can't do, and what to install. */
+    get: operations['machines_get_doctor'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/doctor/run': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Runs the Environment Doctor on the machine now and
+     *     saves the report.
+     */
+    post: operations['machines_run_doctor'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/live': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** A machine's GPU and memory readings, live (server-sent events). */
+    get: operations['machines_live'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/update-agent': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Updates the agent on a machine the app reaches over SSH (or on this computer): the install
+     *     again, which keeps the machine's identity and its running attempts.
+     */
+    post: operations['machines_update_agent'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/wsl-networking': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Turns on WSL2 mirrored networking and opens the Link Doctor's ports on a Windows machine
+     *     the app reaches over SSH. Without `confirm` it only shows the change.
+     */
+    post: operations['machines_wsl_networking'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/connection-test': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Tries to reach a machine's agent the way the core would, step by step, with plain fixes. */
+    post: operations['machines_connection_test'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/install-command': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * A one-line install for a machine the app can't reach by SSH: run it there and the core
+     *     finishes the enrollment over the chosen transport.
+     */
+    post: operations['machines_install_command'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/installs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Installs (or updates) the agent on a machine over SSH, or on this computer, and joins it to
+     *     the pool. Runs in the background; follow it with `GET /machines/installs/{install}`.
+     */
+    post: operations['machines_start_install'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/installs/{install}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** An install and its steps so far. */
+    get: operations['machines_get_install'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/link-checks': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The latest Link Doctor checks (50), newest first; only those whose machines you can see. */
+    get: operations['machines_list_link_checks'];
+    put?: never;
+    /**
+     * Starts the Link Doctor between two machines: checks what they reported, then runs one
+     *     measuring job on each (A waits, B connects). Different kinds of chips are refused at once,
+     *     with the reason and what to do instead.
+     */
+    post: operations['machines_start_link_check'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/link-checks/{check}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** A Link Doctor check: its state, measurements and findings with their fixes. */
+    get: operations['machines_get_link_check'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/ssh-check': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Signs in over SSH and finds the machine's system: the wizard's step before the install. */
+    post: operations['machines_ssh_check'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/ssh-hosts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The hosts in this computer's `~/.ssh/config`, to pick from. */
+    get: operations['machines_ssh_hosts'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/ssh-trust': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Trusts a host's SSH key after the person compared its fingerprint. The key compared is the
+     *     key saved (one handshake), so a host that shows another key is never trusted.
+     */
+    post: operations['machines_trust_host_key'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/transport-advice': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Which way to connect a machine, from three plain questions. */
+    post: operations['machines_transport_advice'];
     delete?: never;
     options?: never;
     head?: never;
@@ -890,6 +1378,26 @@ export interface paths {
      *     full-precision base, as a new full-weights version.
      */
     post: operations['merge_model_adapter'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/model-versions/{mv}:request-promotion': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * `POST /model-versions/{mv}:request-promotion`, called by the models router's action arm
+     *     (`db` is the models module's database).
+     */
+    post: operations['request_model_version_promotion'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1075,6 +1583,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/benchmark-previews': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['create_benchmark_preview'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/benchmarks': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_benchmarks'];
+    put?: never;
+    post: operations['create_benchmark'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/datasets': {
     parameters: {
       query?: never;
@@ -1087,6 +1627,42 @@ export interface paths {
     put?: never;
     /** `POST /projects/{prj}/datasets`. */
     post: operations['create_dataset'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/eval-suites': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_eval_suites'];
+    put?: never;
+    post: operations['create_eval_suite'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/evaluations': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_evaluations'];
+    put?: never;
+    /**
+     * `POST /projects/{prj}/evaluations`: builds an EVAL run submission and hands it to the run
+     *     submit (same checks, idempotency and audit); the evaluation is saved with the run.
+     */
+    post: operations['start_evaluation'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1169,6 +1745,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/promotion-policy': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_promotion_policy'];
+    put: operations['put_promotion_policy'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/promotions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_promotions'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/rewards': {
     parameters: {
       query?: never;
@@ -1218,6 +1826,56 @@ export interface paths {
     put?: never;
     /** `POST /projects/{prj}/runs:validate`. */
     post: operations['validate_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/promotions/{prm}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_promotion'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/promotions/{prm}:approve': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Approves a requested promotion. */
+    post: operations['approve_promotion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/promotions/{prm}:reject': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Rejects a requested promotion. */
+    post: operations['reject_promotion'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1467,6 +2125,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/runs/{run}:branch': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `POST /runs/{run}:branch` */
+    post: operations['branch_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/runs/{run}:cancel': {
     parameters: {
       query?: never;
@@ -1478,6 +2153,23 @@ export interface paths {
     put?: never;
     /** `POST /runs/{run}:cancel` (axum sees `/runs/{run}` with the action in the segment). */
     post: operations['cancel_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}:resume': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** `POST /runs/{run}:resume` */
+    post: operations['resume_run'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2181,6 +2873,217 @@ export interface components {
       /** @description Trace id. */
       trace_id: string;
     };
+    /** @description A benchmark. */
+    Benchmark: {
+      /**
+       * Format: date-time
+       * @description Created.
+       */
+      created_at: string;
+      /** @description Creator. */
+      created_by: string;
+      /** @description Description. */
+      description: string;
+      /** @description `bm_…`. */
+      id: string;
+      /** @description Name. */
+      name: string;
+      /** @description `prj_…`. */
+      project_id: string;
+      /**
+       * Format: int64
+       * @description Promotion decisions that used its results; past a few, consider a fresh test set.
+       */
+      reuse_count: number;
+      /** @description Versions, newest first. */
+      versions: components['schemas']['BenchmarkVersion'][];
+    };
+    /** @description Training data that shares prompts with a benchmark version. */
+    BenchmarkContamination: {
+      /**
+       * Format: double
+       * @description Their share of the benchmark (0–1).
+       */
+      overlap_ratio: number;
+      /**
+       * Format: int64
+       * @description Benchmark items whose prompt is also in the training data.
+       */
+      overlapping_rows: number;
+      /** @description The training dataset version, `dsv_…`. */
+      training_dataset_version_id: string;
+    };
+    /** @description `POST /projects/{prj}/benchmarks`. */
+    BenchmarkCreateRequest: {
+      /** @description What it measures. */
+      description?: string;
+      /** @description Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1–100). */
+      name: string;
+    };
+    /**
+     * @description How source columns become `eval.v1` items. Each field is a column name or a template with
+     *     `{{column}}`, `{{a.b}}` or `{{list[index]}}` placeholders.
+     */
+    BenchmarkMapping: {
+      choices?: string | string[] | null;
+      /** @description A unique item id (default: the row's position). */
+      id?: string | null;
+      /** @description The prompt. */
+      input: string;
+      /** @description Columns kept as item metadata. */
+      meta?: string[];
+      /** @description The expected answer (a whole number with `choices` picks that choice). */
+      reference?: string | null;
+    };
+    /**
+     * @description How answers are asked for.
+     * @enum {string}
+     */
+    BenchmarkOutput: 'generate' | 'multiple_choice';
+    /** @description A mapping preview. */
+    BenchmarkPreview: {
+      /** @description Why it failed. */
+      failure?: string | null;
+      /** @description The preview job, `job_…`. */
+      id: string;
+      /**
+       * @description When done: `{passed, columns, rows, suggested, mapped, resolved}` or `{passed: false,
+       *     code, message}`.
+       */
+      report?: Record<string, never> | null;
+      /** @description The job's state (QUEUED … COMPLETED, FAILED). */
+      state: string;
+    };
+    /** @description `POST /projects/{prj}/benchmark-previews`. */
+    BenchmarkPreviewRequest: {
+      mapping?: components['schemas']['BenchmarkMapping'] | null;
+      /** @description The source to read. */
+      source: components['schemas']['BenchmarkSource'];
+    };
+    /** @description What a version settled to after its import: the mapping, scoring and output in effect. */
+    BenchmarkResolved: {
+      /** @description The mapping used. */
+      mapping?: unknown;
+      /** @description How answers are asked for. */
+      output: components['schemas']['BenchmarkOutput'];
+      /** @description The scoring in effect. */
+      scoring: components['schemas']['BenchmarkScoring'];
+    };
+    /** @description How answers are scored. */
+    BenchmarkScoring: {
+      /** @description Whether higher script scores are better (default true). */
+      higher_is_better?: boolean | null;
+      /**
+       * @description 1–8 metrics: built-ins, `script` (the scoring script) or `reward`
+       *     (`params.reward_version_id`). `judge` is refused until model providers exist.
+       */
+      metrics: components['schemas']['EvalMetricSpec'][];
+      /** @description The metric that decides comparisons (the first one when absent). */
+      primary_metric?: string | null;
+      /** @description The scores a script may return, `[low, high]` (default `[0, 1]`). */
+      range?: number[] | null;
+      /** @description The script's file name in a folder source (set by `benchmark.yaml`). */
+      script?: string | null;
+      /** @description The scoring script: a completed `.py` upload with `def score(prediction, reference, item)`. */
+      script_upload_id?: string | null;
+    };
+    /** @description Where the rows come from. */
+    BenchmarkSource:
+      | {
+          /** @enum {string} */
+          kind: 'file';
+          /** @description Upload ids, `upl_…` (1–100). */
+          upload_ids: string[];
+        }
+      | {
+          /** @description Optional configuration. */
+          config?: string | null;
+          /** @enum {string} */
+          kind: 'hf';
+          /** @description `owner/name`. */
+          repo: string;
+          /** @description The commit, 40 hex characters (a branch or tag would change under you). */
+          revision: string;
+          /** @description A project or org secret allowing `hub_import`, for private datasets. */
+          secret_id?: string | null;
+          /** @description Optional split: train, validation or test. */
+          split?: string | null;
+        }
+      | {
+          /** @enum {string} */
+          kind: 'lmeval_yaml';
+          /** @description The commit of its `dataset_path`, 40 hex characters. */
+          revision: string;
+          /** @description A secret allowing `hub_import`, for private datasets. */
+          secret_id?: string | null;
+          /** @description The task file's text (plain fields only: no `!function`, no Python hooks). */
+          yaml: string;
+        }
+      | {
+          /** @enum {string} */
+          kind: 'folder';
+          /** @description Upload ids, `upl_…` (1–100). */
+          upload_ids: string[];
+        };
+    /** @description `benchmark/v1`: what a version is built from. */
+    BenchmarkSpec: {
+      mapping?: components['schemas']['BenchmarkMapping'] | null;
+      /**
+       * Format: int32
+       * @description Most rows to import (default and most: 100000).
+       */
+      max_rows?: number | null;
+      output?: components['schemas']['BenchmarkOutput'] | null;
+      scoring?: components['schemas']['BenchmarkScoring'] | null;
+      /** @description The source. */
+      source: components['schemas']['BenchmarkSource'];
+    };
+    /** @description A benchmark version. */
+    BenchmarkVersion: {
+      /** @description `bm_…`. */
+      benchmark_id: string;
+      /** @description Training data that shares prompts with it. */
+      contamination: components['schemas']['BenchmarkContamination'][];
+      /**
+       * Format: date-time
+       * @description Created.
+       */
+      created_at: string;
+      /** @description Creator. */
+      created_by: string;
+      /** @description The trial run's summary per metric. */
+      dry_run?: Record<string, never> | null;
+      /** @description It brings a scoring script. */
+      has_script: boolean;
+      /** @description `bmv_…`. */
+      id: string;
+      /** @description The first mapped items. */
+      preview?: Record<string, never> | null;
+      /**
+       * Format: date-time
+       * @description When it became READY.
+       */
+      ready_at?: string | null;
+      resolved?: components['schemas']['BenchmarkResolved'] | null;
+      /**
+       * Format: int64
+       * @description Items.
+       */
+      row_count?: number | null;
+      /**
+       * Format: int32
+       * @description 1, 2, …
+       */
+      seq: number;
+      /** @description What it was built from (`benchmark/v1`). */
+      spec: Record<string, never>;
+      /** @description Content hash of the request and its uploads. */
+      spec_sha256: string;
+      /** @description IMPORTING, CHECKING (the 5-item trial run), READY or INVALID. */
+      state: string;
+      /** @description Why INVALID: `{code, message, problems?}`. */
+      state_reason?: Record<string, never> | null;
+    };
     /** @description How the estimate was corrected. */
     CalibrationView: {
       /**
@@ -2252,6 +3155,15 @@ export interface components {
       hardware: string[];
       /** @description Every method of every live engine version. */
       items: components['schemas']['CapabilityItem'][];
+    };
+    /** @description One step of a connection test. */
+    Check: {
+      /** @description What happened, in plain words. */
+      detail: string;
+      /** @description Short step name, like `tcp`. */
+      name: string;
+      /** @description Whether the step worked. */
+      ok: boolean;
     };
     /** @description One file of a checkpoint. */
     CheckpointFileInfo: {
@@ -2349,6 +3261,19 @@ export interface components {
       path: string;
       /** @description Why, in plain words. */
       why: string;
+    };
+    /** @description The result of [`Transport::connection_test`]. */
+    ConnectionReport: {
+      /** @description The error code of the failing step, if any. */
+      code?: string | null;
+      /** @description True when every step worked. */
+      ok: boolean;
+      /** @description Steps in order; the first failing one is last. */
+      steps: components['schemas']['Check'][];
+      /** @description What it tried to reach. */
+      target: string;
+      /** @description The transport tested. */
+      transport: components['schemas']['TransportKind'];
     };
     /** @description A saved copy (metadata only). */
     CopyInfo: {
@@ -3143,6 +4068,403 @@ export interface components {
        */
       lo: number;
     };
+    /** @description Training data that overlaps a suite's data. */
+    EvalContamination: {
+      /** @description The suite's dataset version, `dsv_…`. */
+      eval_dataset_version_id: string;
+      /**
+       * Format: double
+       * @description Share of the suite's items that also appear in the training data (0–1).
+       */
+      overlap_ratio: number;
+      /** @description The training dataset version, `dsv_…`. */
+      training_dataset_version_id: string;
+    };
+    /** @description Generation settings. Deterministic by default (greedy, seed 0). */
+    EvalGeneration: {
+      /**
+       * Format: int32
+       * @description Longest answer, in tokens (1–4096).
+       * @default 64
+       */
+      max_new_tokens: number;
+      /**
+       * Format: int64
+       * @description Random seed for sampling and resampling.
+       * @default 0
+       */
+      seed: number;
+      /**
+       * Format: double
+       * @description 0 is greedy (0–2).
+       * @default 0
+       */
+      temperature: number;
+      /**
+       * @description Wrap text inputs as a user message when the model has a chat template.
+       * @default true
+       */
+      use_chat_template: boolean;
+    };
+    /** @description Size limits. */
+    EvalLimits: {
+      /**
+       * Format: int32
+       * @description Items per batch (1–256).
+       * @default 8
+       */
+      batch_size: number;
+      /**
+       * Format: int32
+       * @description Save progress after this many items (1–100000), so a stopped run continues.
+       * @default 200
+       */
+      checkpoint_every: number;
+      /**
+       * Format: int32
+       * @description Most items per task unless the task says fewer.
+       * @default 500
+       */
+      max_samples: number;
+    };
+    /** @description One metric of a task. */
+    EvalMetricSpec: {
+      /** @description A built-in metric, like `exact_match`. */
+      name: string;
+      /** @description Its options (see the metric list). */
+      params?: Record<string, never>;
+    };
+    /** @description A suite. */
+    EvalSuite: {
+      /** @description This suite is unavailable for new runs and versions. */
+      archived: boolean;
+      /** @description This project's training data that overlaps the latest version's datasets. */
+      contamination: components['schemas']['EvalContamination'][];
+      /**
+       * Format: date-time
+       * @description Created.
+       */
+      created_at: string;
+      /** @description Creator. */
+      created_by: string;
+      /** @description Description. */
+      description: string;
+      /** @description `evs_…`. */
+      id: string;
+      /** @description Name. */
+      name: string;
+      /** @description `prj_…`. */
+      project_id: string;
+      /**
+       * Format: int64
+       * @description Promotion decisions that used its results; many uses risk tuning to the test set.
+       */
+      reuse_count: number;
+      /** @description Aggregates only. */
+      sealed: boolean;
+      /** @description Versions, newest first. */
+      versions: components['schemas']['EvalSuiteVersion'][];
+    };
+    /** @description `POST /projects/{prj}/eval-suites`. */
+    EvalSuiteCreateRequest: {
+      /** @description What it measures. */
+      description?: string;
+      /** @description Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1–100). */
+      name: string;
+      /** @description Show aggregates only; per-sample results need the right to approve promotions. */
+      sealed?: boolean;
+      /** @description The first version's spec. */
+      spec: components['schemas']['EvalSuiteSpec'];
+    };
+    /** @description A suite spec, as stored on a suite version (defaults filled in). */
+    EvalSuiteSpec: {
+      /** @description Generation settings. */
+      generation?: components['schemas']['EvalGeneration'];
+      /** @description Size limits. */
+      limits?: components['schemas']['EvalLimits'];
+      /**
+       * Format: int32
+       * @description Fewest paired items for a comparison to call a difference better or worse.
+       */
+      min_paired?: number;
+      /** @description `eval-suite/v1`. */
+      schema_version?: string;
+      /** @description 1 or more tasks. */
+      tasks: components['schemas']['EvalTaskSpec'][];
+    };
+    /** @description Changes to a suite's display metadata. Existing versions and results keep their identity. */
+    EvalSuiteUpdateRequest: {
+      /** @description What it measures. */
+      description?: string | null;
+      /** @description A unique name within the project. */
+      name?: string | null;
+    };
+    /** @description A suite version. */
+    EvalSuiteVersion: {
+      /**
+       * Format: date-time
+       * @description Created.
+       */
+      created_at: string;
+      /** @description Creator. */
+      created_by: string;
+      /** @description `dsv_…`, in staging order. */
+      dataset_version_ids: string[];
+      /** @description `evsv_…`. */
+      id: string;
+      /**
+       * Format: int32
+       * @description 1, 2, …
+       */
+      seq: number;
+      /** @description The spec. */
+      spec: Record<string, never>;
+      /** @description Its content hash. */
+      spec_sha256: string;
+      /** @description `evs_…`. */
+      suite_id: string;
+    };
+    /** @description `POST /eval-suites/{evs}/versions`. */
+    EvalSuiteVersionCreateRequest: {
+      /** @description The spec. */
+      spec: components['schemas']['EvalSuiteSpec'];
+    };
+    /**
+     * @description How an `lmeval` task asks the model.
+     * @enum {string}
+     */
+    EvalTaskOutput: 'multiple_choice' | 'generate_until';
+    /**
+     * @description Who runs a task.
+     * @enum {string}
+     */
+    EvalTaskProvider: 'custom' | 'lmeval';
+    /** @description One task. */
+    EvalTaskSpec: {
+      /** @description A READY benchmark version of the project, `bmv_…` (or `dataset_version_id`). */
+      benchmark_version_id?: string | null;
+      /** @description The `eval.v1` dataset version, `dsv_…` (or `benchmark_version_id`). */
+      dataset_version_id?: string | null;
+      /** @description Unique in the suite: lowercase letters, digits, `.`, `_`, `-` (1–64). */
+      id: string;
+      /**
+       * Format: int32
+       * @description At most this many items (the first ones, in the dataset's order).
+       */
+      max_samples?: number | null;
+      /** @description 1–8 metrics. */
+      metrics: components['schemas']['EvalMetricSpec'][];
+      output?: components['schemas']['EvalTaskOutput'] | null;
+      /** @description The metric that decides comparisons; the first metric when absent. */
+      primary_metric?: string | null;
+      /** @description `custom` or `lmeval`. */
+      provider: components['schemas']['EvalTaskProvider'];
+    };
+    /** @description An evaluation. */
+    Evaluation: {
+      /** @description `evr_…` to compare with. */
+      baseline_evaluation_id?: string | null;
+      /**
+       * Format: date-time
+       * @description Created.
+       */
+      created_at: string;
+      /** @description Creator. */
+      created_by: string;
+      /**
+       * Format: date-time
+       * @description Finished.
+       */
+      finished_at?: string | null;
+      /** @description `evr_…`. */
+      id: string;
+      /** @description Its job, `job_…`. */
+      job_id: string;
+      /** @description The job's state (QUEUED, RUNNING, …). */
+      job_state: string;
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description Aggregates with 95% intervals (READY only). */
+      results: components['schemas']['EvaluationResult'][];
+      /** @description The EVAL run, `run_…`. */
+      run_id: string;
+      /** @description Aggregates only (sealed suite). */
+      sealed: boolean;
+      /** @description PENDING, READY or FAILED. */
+      state: string;
+      /** @description Why it failed: `{code?, message}`. */
+      state_reason?: Record<string, never> | null;
+      /** @description What was evaluated. */
+      subject: components['schemas']['EvaluationSubject'];
+      /** @description `evs_…`. */
+      suite_id: string;
+      /** @description The suite's name. */
+      suite_name: string;
+      /**
+       * Format: int32
+       * @description The version's seq.
+       */
+      suite_seq: number;
+      /** @description `evsv_…`. */
+      suite_version_id: string;
+      /** @description Plain warnings, like `contaminated_eval` (training data overlaps the suite's data). */
+      warnings: Record<string, never>[];
+    };
+    /** @description `POST /evaluations:compare`. */
+    EvaluationCompareRequest: {
+      /** @description The baseline, `evr_…` (same suite version). */
+      baseline_evaluation_id: string;
+      /** @description The candidate, `evr_…`. */
+      candidate_evaluation_id: string;
+    };
+    /** @description One metric's paired comparison. */
+    EvaluationCompareRow: {
+      /**
+       * Format: double
+       * @description Baseline mean over paired items.
+       */
+      baseline: number;
+      /**
+       * Format: double
+       * @description Candidate mean over paired items.
+       */
+      candidate: number;
+      /**
+       * Format: double
+       * @description Mean change (candidate − baseline).
+       */
+      delta: number;
+      /**
+       * Format: double
+       * @description High end.
+       */
+      delta_ci_hi: number;
+      /**
+       * Format: double
+       * @description 95% bootstrap interval of the change, low end.
+       */
+      delta_ci_lo: number;
+      /** @description Higher is better. */
+      higher_is_better: boolean;
+      /** @description Metric. */
+      metric: string;
+      /** @description Items in both. */
+      n_paired: number;
+      /** @description The task's primary metric. */
+      primary: boolean;
+      /** @description Why, in plain words. */
+      reason: string;
+      /** @description Task. */
+      task: string;
+      /** @description Items only the baseline has. */
+      unpaired_baseline: number;
+      /** @description Items only the candidate has. */
+      unpaired_candidate: number;
+      /** @description better, worse or inconclusive. */
+      verdict: components['schemas']['EvalVerdict'];
+    };
+    /** @description A paired comparison. */
+    EvaluationComparison: {
+      /** @description `evr_…`. */
+      baseline_evaluation_id: string;
+      /** @description `evr_…`. */
+      candidate_evaluation_id: string;
+      /** @description `multiple_comparisons` when more than 5 metrics are compared (no correction applied). */
+      caution?: string | null;
+      /** @description Per task and metric. */
+      rows: components['schemas']['EvaluationCompareRow'][];
+      /** @description `evsv_…`. */
+      suite_version_id: string;
+    };
+    /** @description `POST /projects/{prj}/evaluations` (send `Idempotency-Key` to make retries safe). */
+    EvaluationCreateRequest: {
+      /** @description Checkpoint to evaluate as the baseline if none is available yet. */
+      baseline_checkpoint_id?: string | null;
+      /** @description An earlier evaluation of the same suite version to compare with (`evr_…`). */
+      baseline_evaluation_id?: string | null;
+      /** @description Model version to evaluate as the baseline if none is available yet. */
+      baseline_model_version_id?: string | null;
+      /** @description A COMMITTED checkpoint of a run in this project (`ckpt_…`). */
+      checkpoint_id?: string | null;
+      /** @description The model version to evaluate (`mv_…`); give this or `checkpoint_id`. */
+      model_version_id?: string | null;
+      /** @description The run's name; a default names the suite. */
+      name?: string | null;
+      /**
+       * Format: int32
+       * @description Higher runs first, −1000 to 1000.
+       */
+      priority?: number;
+      /** @description `evsv_…`. */
+      suite_version_id: string;
+      /** @description Run on one GPU (default) or on CPU only. */
+      use_gpu?: boolean;
+    };
+    /** @description One aggregate result. */
+    EvaluationResult: {
+      /**
+       * Format: double
+       * @description 95% bootstrap interval, high end.
+       */
+      ci_hi: number;
+      /**
+       * Format: double
+       * @description 95% bootstrap interval, low end.
+       */
+      ci_lo: number;
+      /** @description Higher is better (false for losses). */
+      higher_is_better: boolean;
+      /** @description Metric. */
+      metric: string;
+      /**
+       * Format: int32
+       * @description Items scored.
+       */
+      n: number;
+      /** @description The task's primary metric. */
+      primary: boolean;
+      /** @description Task id. */
+      task: string;
+      /**
+       * Format: double
+       * @description Mean over items.
+       */
+      value: number;
+    };
+    /** @description One item's result. */
+    EvaluationSample: {
+      /** @description Input. */
+      input: string;
+      /**
+       * Format: int32
+       * @description Position in the task.
+       */
+      position: number;
+      /** @description The model's answer or chosen option. */
+      prediction: string;
+      /** @description Reference. */
+      reference?: string | null;
+      /** @description Item id. */
+      sample_id: string;
+      /** @description `{metric: value}`. */
+      scores: Record<string, never>;
+      /** @description Task id. */
+      task: string;
+    };
+    /** @description What was evaluated. */
+    EvaluationSubject: {
+      /** @description `ckpt_…`. */
+      checkpoint_id?: string | null;
+      /** @description `model_version` or `checkpoint`. */
+      kind: string;
+      /** @description `mv_…` (the checkpoint's base for checkpoints). */
+      model_version_id: string;
+    };
+    /**
+     * @description better, worse or inconclusive.
+     * @enum {string}
+     */
+    EvalVerdict: 'better' | 'worse' | 'inconclusive';
     /** @description An experiment, as the API shows it. */
     Experiment: {
       /**
@@ -3434,6 +4756,134 @@ export interface components {
      * @enum {string}
      */
     Lifecycle: 'STATIC' | 'EPHEMERAL';
+    /** @description Recent checks. */
+    LinkCheckList: {
+      /** @description Newest first. */
+      items: components['schemas']['LinkCheckView'][];
+    };
+    /** @description A machine in a check. */
+    LinkCheckMachine: {
+      /** @description `node_…`. */
+      id: string;
+      /** @description Its name. */
+      name: string;
+    };
+    /** @description Start a Link Doctor check. */
+    LinkCheckRequest: {
+      /** @description Advanced: how B reaches A (name or address). Default: the address the app uses for A. */
+      address?: string | null;
+      /** @description Machine A (`node_…`): it waits for B. */
+      node_a: string;
+      /** @description Machine B (`node_…`): it connects to A. */
+      node_b: string;
+      /**
+       * @description The project the two check jobs belong to (`prj_…`); none: they are machine work
+       *     outside any project.
+       */
+      project_id?: string | null;
+    };
+    /** @description A Link Doctor check. */
+    LinkCheckView: {
+      /** @description How B reaches A. */
+      address: string;
+      /**
+       * Format: date-time
+       * @description Started.
+       */
+      created_at: string;
+      /**
+       * Format: date-time
+       * @description Finished.
+       */
+      finished_at?: string | null;
+      /** @description Id. */
+      id: string;
+      /** @description Waits for B. */
+      node_a: components['schemas']['LinkCheckMachine'];
+      /** @description Connects to A. */
+      node_b: components['schemas']['LinkCheckMachine'];
+      /**
+       * Format: int32
+       * @description The port it measures (and the ones after it).
+       */
+      port: number;
+      /** @description The verdict (findings so far while running). */
+      result: components['schemas']['LinkResult'];
+      /** @description `RUNNING`, `DONE`, `REFUSED` (different chips: nothing ran) or `FAILED`. */
+      state: string;
+      /** @description Machines whose check hasn't started yet. */
+      waiting_for: string[];
+    };
+    /** @description One thing the Link Doctor found. */
+    LinkFinding: {
+      /** @description True when the machines can't share a job until it is fixed. */
+      blocking: boolean;
+      /** @description Catalog code, like `MRL-LINK-004`. */
+      code: string;
+      /** @description What was found, in plain words. */
+      detail: string;
+      /** @description What to do on that machine, step by step (its system's steps). */
+      fix: string[];
+      /** @description The machine it is about, if one. */
+      machine?: string | null;
+    };
+    /** @description The verdict on a pair. */
+    LinkResult: {
+      /**
+       * Format: double
+       * @description A to B (Mbit/s).
+       * @default null
+       */
+      a_to_b_mbps: number | null;
+      /**
+       * @description What to do instead when they can't share a job.
+       * @default []
+       */
+      alternatives: string[];
+      /**
+       * Format: double
+       * @description B to A (Mbit/s).
+       * @default null
+       */
+      b_to_a_mbps: number | null;
+      /**
+       * Format: double
+       * @description A's clock minus B's (ms).
+       * @default null
+       */
+      clock_offset_ms: number | null;
+      /**
+       * @description What was found, blocking first.
+       * @default []
+       */
+      findings: components['schemas']['LinkFinding'][];
+      /**
+       * @description How it was measured: `tcp`.
+       * @default null
+       */
+      method: string | null;
+      /**
+       * @description `good`, `usable` or `poor`; none when it couldn't be measured.
+       * @default null
+       */
+      rating: string | null;
+      /**
+       * @description True when nothing blocks the two machines from sharing a job.
+       * @default false
+       */
+      ready: boolean;
+      /**
+       * Format: double
+       * @description Median round trip (ms).
+       * @default null
+       */
+      rtt_ms: number | null;
+      /**
+       * @description Machines on Wi-Fi.
+       * @default []
+       */
+      wifi: string[];
+    };
     /** @description One log chunk. */
     LogEntryView: {
       /** @description `att_…`. */
@@ -3492,6 +4942,439 @@ export interface components {
       name: string;
       /** @description How to reach it. */
       transport: components['schemas']['Transport'];
+    };
+    /** @description An attempt on a machine. */
+    MachineAttempt: {
+      /** @description `att_…`. */
+      attempt_id: string;
+      /** @description `job_…`. */
+      job_id: string;
+      /** @description Job kind, like `TRAIN`. */
+      kind: string;
+      /** @description Its role on this machine, like `trainer`. */
+      role: string;
+      /** @description `run_…` for training and evaluation jobs. */
+      run_id?: string | null;
+      /**
+       * Format: date-time
+       * @description When it started.
+       */
+      started_at?: string | null;
+      /** @description PENDING, LAUNCHING or RUNNING. */
+      state: string;
+    };
+    /** @description `GET /machines/{node}/attempts`. */
+    MachineAttemptList: {
+      /**
+       * Format: int64
+       * @description Attempts in projects the caller can't see.
+       */
+      hidden: number;
+      /** @description Attempts the caller may see (their project's runs). */
+      items: components['schemas']['MachineAttempt'][];
+    };
+    /** @description One check, like "NVIDIA driver". */
+    MachineDoctorCheck: {
+      /** @description Check name, like `nvidia_driver`. */
+      check: string;
+      /** @description Guidance code with the fix for a warning or failure (steps per OS). */
+      code?: string | null;
+      /** @description `ok`, `warn`, `fail` or `not_applicable`. */
+      outcome: string;
+      /** @description One plain line. */
+      summary: string;
+    };
+    /** @description Something to install to unlock more. */
+    MachineDoctorInstall: {
+      /**
+       * Format: double
+       * @description Download size, high estimate in GB.
+       */
+      download_gb_high: number;
+      /**
+       * Format: double
+       * @description Download size, low estimate in GB.
+       */
+      download_gb_low: number;
+      /** @description Component id, like `pytorch`. */
+      id: string;
+      /** @description Plain name. */
+      name: string;
+      /** @description What it does. */
+      summary: string;
+      /**
+       * @description True for system parts the person installs (driver, CUDA, WSL2, Python); false for
+       *     packages the app downloads into its own environments when a task needs them.
+       */
+      system: boolean;
+    };
+    /** @description A machine's Environment Doctor report. */
+    MachineDoctorReport: {
+      /** @description "This machine can". */
+      can: components['schemas']['MachineDoctorTask'][];
+      /** @description "It can't". */
+      cannot: components['schemas']['MachineDoctorTask'][];
+      /** @description Check results. */
+      checks: components['schemas']['MachineDoctorCheck'][];
+      /** @description What models fit here, in plain words. */
+      fits?: string | null;
+      /** @description Matching hardware profile, like `nvidia-24gb`. */
+      hardware_profile?: string | null;
+      /** @description Platform id, like `macos-apple-silicon`. */
+      platform: string;
+      /** @description "To unlock more, install". */
+      to_install: components['schemas']['MachineDoctorInstall'][];
+    };
+    /** @description A machine's doctor state. */
+    MachineDoctorState: {
+      /** @description True when the app can run the doctor there. */
+      can_run: boolean;
+      /** @description How to get a report when it can't, in plain words. */
+      how?: string | null;
+      latest?: components['schemas']['MachineDoctorView'] | null;
+      /** @description `node_…`. */
+      node_id: string;
+    };
+    /** @description A task the machine can or can't do. */
+    MachineDoctorTask: {
+      /** @description What stops it here ("can't" only). */
+      blocked_by?: string | null;
+      /**
+       * Format: double
+       * @description Download still needed first, high estimate in GB ("can" only).
+       */
+      download_first_gb_high?: number | null;
+      /**
+       * Format: double
+       * @description Download still needed first, low estimate in GB ("can" only).
+       */
+      download_first_gb_low?: number | null;
+      /** @description Plain name. */
+      name: string;
+      /** @description A note from the catalog. */
+      note?: string | null;
+      /** @description Task id, like `sft-lora`. */
+      task: string;
+    };
+    /** @description A saved report. */
+    MachineDoctorView: {
+      /** @description `node_…`. */
+      node_id: string;
+      /** @description The report. */
+      report: components['schemas']['MachineDoctorReport'];
+      /** @description `ssh`, `agent` (the agent connection), or `local` (this computer). */
+      source: string;
+      /**
+       * Format: date-time
+       * @description When it was taken.
+       */
+      taken_at: string;
+    };
+    /** @description The command to paste on the machine. */
+    MachineInstallCommand: {
+      /** @description What to do first, in plain words. */
+      before: string;
+      /**
+       * @description One line for the machine's terminal (PowerShell on Windows). Holds a single-use join
+       *     token: shown once.
+       */
+      command: string;
+      /**
+       * Format: date-time
+       * @description When the token in it stops working.
+       */
+      expires_at: string;
+    };
+    /** @description `POST /machines/install-command`. */
+    MachineInstallCommandRequest: {
+      /**
+       * @description How the core reaches the agent: `direct`, `tailscale` or `cloudflare_tunnel` (SSH
+       *     installs itself instead).
+       */
+      endpoint: components['schemas']['Endpoint'];
+      /** @description `pool_…` the machine joins. */
+      pool: string;
+      /** @description `linux`, `macos` or `windows` (the command for that system's terminal). */
+      system: string;
+    };
+    /** @description `POST /machines/installs`. */
+    MachineInstallRequest: {
+      /**
+       * @description A password for this install only (never stored). Keys are tried first; when only the
+       *     password works, your SSH public key is added on the machine so the app can reconnect.
+       */
+      password?: string | null;
+      /** @description `pool_…` the machine joins. */
+      pool: string;
+      /**
+       * Format: int32
+       * @description SSH port (default: from `~/.ssh/config`, else 22).
+       */
+      port?: number | null;
+      /** @description `this_computer`, or the SSH host, address or `~/.ssh/config` alias. */
+      target: string;
+      /** @description SSH user (default: from `~/.ssh/config`, else this account's name). */
+      user?: string | null;
+    };
+    /** @description One install step. */
+    MachineInstallStep: {
+      /** @description What happened, in plain words. */
+      detail: string;
+      /** @description `connect`, `detect`, `authorize_key`, `upload`, `enroll`, `service`, `verify` or `doctor`. */
+      name: string;
+      /** @description Whether it worked. */
+      ok: boolean;
+    };
+    /** @description An install and its steps. */
+    MachineInstallView: {
+      /** @description The failing step's code (its guidance has the fix). */
+      code?: string | null;
+      /**
+       * Format: date-time
+       * @description Started.
+       */
+      created_at: string;
+      /** @description The failing step's detail. */
+      detail?: string | null;
+      /** @description First SSH connection: the host key fingerprint to confirm, then run it again. */
+      fingerprint?: string | null;
+      /**
+       * Format: date-time
+       * @description Ended.
+       */
+      finished_at?: string | null;
+      /** @description Install id. */
+      id: string;
+      /** @description `node_…`, once enrolled. */
+      node_id?: string | null;
+      platform?: components['schemas']['Platform'] | null;
+      /** @description `pool_…`. */
+      pool_id: string;
+      /** @description RUNNING, SUCCEEDED or FAILED. */
+      state: string;
+      /** @description Steps so far, in order. */
+      steps: components['schemas']['MachineInstallStep'][];
+      /** @description `this_computer` or the SSH host. */
+      target: string;
+    };
+    /** @description `GET /machines`. */
+    MachineList: {
+      /** @description Machines in pools the caller can see, removed ones left out. */
+      items: components['schemas']['MachineSummary'][];
+    };
+    /** @description One GPU's readings. */
+    MachineLiveGpu: {
+      /**
+       * Format: int32
+       * @description Index on the machine.
+       */
+      index: number;
+      /**
+       * Format: int64
+       * @description Memory in all.
+       */
+      memory_total_bytes: number;
+      /**
+       * Format: int64
+       * @description Memory in use.
+       */
+      memory_used_bytes?: number | null;
+      /** @description Model. */
+      model: string;
+      /**
+       * Format: int32
+       * @description Temperature (°C).
+       */
+      temperature_c?: number | null;
+      /** @description Slowed down to cool off. */
+      thermal_throttling?: boolean | null;
+      /**
+       * Format: int32
+       * @description Busy (%).
+       */
+      utilization_percent?: number | null;
+    };
+    /** @description A `sample` event. */
+    MachineLiveSample: {
+      /**
+       * Format: date-time
+       * @description When the readings were taken.
+       */
+      at?: string | null;
+      /** @description Its GPUs. */
+      gpus: components['schemas']['MachineLiveGpu'][];
+      /** @description The system's memory pressure, when it reports one. */
+      memory_pressure?: string | null;
+      /**
+       * Format: int64
+       * @description Memory in all.
+       */
+      ram_total_bytes?: number | null;
+      /**
+       * Format: int64
+       * @description Memory in use (on Apple silicon, the unified memory the GPU shares).
+       */
+      ram_used_bytes?: number | null;
+      /**
+       * Format: int32
+       * @description Attempts running there.
+       */
+      running_attempts: number;
+      /** @description `ONLINE`, `DEGRADED`, `OFFLINE`, …. */
+      status: string;
+      /** @description True on Apple silicon: the GPU uses this same memory. */
+      unified_memory: boolean;
+    };
+    /** @description `POST /machines/connection-test`. */
+    MachinesConnectionTest: {
+      /** @description How the core reaches the machine's agent. */
+      endpoint: components['schemas']['Endpoint'];
+    };
+    /** @description `POST /machines/ssh-check`: can the app sign in, and what system is it. */
+    MachinesSshCheck: {
+      /** @description Host name, address or `~/.ssh/config` alias. */
+      host: string;
+      /** @description A password, used for this check only and never stored. Keys are tried first. */
+      password?: string | null;
+      /**
+       * Format: int32
+       * @description SSH port (default: from `~/.ssh/config`, else 22).
+       */
+      port?: number | null;
+      /** @description SSH user (default: from `~/.ssh/config`, else this account's name). */
+      user?: string | null;
+    };
+    /** @description What the SSH check found. */
+    MachinesSshCheckResult: {
+      /** @description The failing step's code (its guidance has the fix). */
+      code?: string | null;
+      /** @description First connection: the host key fingerprint to confirm. */
+      fingerprint?: string | null;
+      /** @description True when the app signed in and the system can run the agent. */
+      ok: boolean;
+      /** @description True when only the password worked (the install then adds your SSH key). */
+      password_used: boolean;
+      platform?: components['schemas']['Platform'] | null;
+      /** @description Steps in order; the first failing one is last. */
+      steps: components['schemas']['Check'][];
+    };
+    /** @description A host from `~/.ssh/config`. */
+    MachinesSshHost: {
+      /** @description The alias (`Host` line). */
+      alias: string;
+      /** @description Where it goes (`HostName`). */
+      hostname: string;
+      /**
+       * Format: int32
+       * @description Port.
+       */
+      port: number;
+      /** @description User. */
+      user: string;
+    };
+    /** @description The recommendation and every option. */
+    MachinesTransportAdvice: {
+      /** @description Every transport, the recommended one first. */
+      options: components['schemas']['MachinesTransportOption'][];
+      /** @description Why, in one sentence. */
+      reason: string;
+      /** @description The recommended transport. */
+      recommended: components['schemas']['TransportKind'];
+    };
+    /** @description What the person says about the machine. */
+    MachinesTransportAnswers: {
+      /**
+       * @description It can only make outgoing connections (no VPN allowed, nothing reaches it).
+       * @default false
+       */
+      outbound_only: boolean;
+      /**
+       * @description It is in the same home or office network as this computer.
+       * @default false
+       */
+      same_network: boolean;
+      /**
+       * @description You can already sign in to it with SSH.
+       * @default false
+       */
+      ssh: boolean;
+    };
+    /** @description One way to connect, with when to use it. */
+    MachinesTransportOption: {
+      /** @description Plain name. */
+      label: string;
+      /** @description True for the recommended one. */
+      recommended: boolean;
+      /** @description `direct`, `ssh`, `tailscale` or `cloudflare_tunnel`. */
+      transport: components['schemas']['TransportKind'];
+      /** @description When to use it. */
+      when: string;
+    };
+    /** @description `POST /machines/ssh-trust`: the person confirmed the host key. */
+    MachinesTrustHostKey: {
+      /** @description The fingerprint shown (`SHA256:…`), as the person compared it. */
+      fingerprint: string;
+      /** @description Host name, address or `~/.ssh/config` alias. */
+      host: string;
+      /**
+       * Format: int32
+       * @description SSH port.
+       */
+      port?: number | null;
+    };
+    /** @description One machine in the list. */
+    MachineSummary: {
+      /** @description Agent version. */
+      agent_version?: string | null;
+      /** @description `x86_64` or `aarch64`. */
+      arch?: string | null;
+      /**
+       * Format: date-time
+       * @description When its Environment Doctor report was taken, if there is one.
+       */
+      doctor_at?: string | null;
+      /**
+       * Format: int64
+       * @description GPUs.
+       */
+      gpu_count: number;
+      /** @description Distinct GPU models. */
+      gpu_models: string[];
+      /** @description Host name the agent reported. */
+      hostname: string;
+      /** @description `node_…`. */
+      id: string;
+      /**
+       * Format: date-time
+       * @description Last heartbeat.
+       */
+      last_heartbeat_at?: string | null;
+      /**
+       * Format: int64
+       * @description Memory (unified memory on Apple Silicon).
+       */
+      memory_bytes?: number | null;
+      /** @description `PLATFORM_LINUX`, `PLATFORM_MACOS`, `PLATFORM_WSL2`… from the inventory. */
+      platform?: string | null;
+      /** @description `pool_…`. */
+      pool_id: string;
+      /** @description The pool's name. */
+      pool_name: string;
+      /**
+       * Format: int32
+       * @description Attempts running at the last heartbeat.
+       */
+      running_attempts: number;
+      /** @description True when the core reaches it over SSH (the app can update it itself). */
+      ssh: boolean;
+      /** @description ENROLLING, ONLINE, DEGRADED, OFFLINE or DRAINING. */
+      status: string;
+      /** @description Why the status last changed. */
+      status_reason?: string | null;
+      /** @description True when the agent was installed on the computer running the core. */
+      this_computer: boolean;
+      /** @description `direct`, `ssh`, `tailscale` or `cloudflare_tunnel`. */
+      transport?: string | null;
     };
     /** @description The caller. */
     Me: {
@@ -3950,6 +5833,11 @@ export interface components {
       /** @description Slug, unique on this core. */
       slug: string;
     };
+    /**
+     * @description Operating systems the agent runs on.
+     * @enum {string}
+     */
+    Os: 'linux' | 'macos';
     /** @description One page of results. */
     Page_Attempt: {
       /** @description The items on this page. */
@@ -4025,6 +5913,36 @@ export interface components {
         target: string;
         /** @description Trace id. */
         trace_id: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_Benchmark: {
+      /** @description The items on this page. */
+      items: {
+        /**
+         * Format: date-time
+         * @description Created.
+         */
+        created_at: string;
+        /** @description Creator. */
+        created_by: string;
+        /** @description Description. */
+        description: string;
+        /** @description `bm_…`. */
+        id: string;
+        /** @description Name. */
+        name: string;
+        /** @description `prj_…`. */
+        project_id: string;
+        /**
+         * Format: int64
+         * @description Promotion decisions that used its results; past a few, consider a fresh test set.
+         */
+        reuse_count: number;
+        /** @description Versions, newest first. */
+        versions: components['schemas']['BenchmarkVersion'][];
       }[];
       /** @description Pass as `cursor` for the next page; `null` on the last page. */
       next_cursor?: string | null;
@@ -4195,6 +6113,122 @@ export interface components {
         state_reason?: Record<string, never> | null;
         /** @description The transform that made it. */
         transform_spec?: Record<string, never> | null;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_EvalSuite: {
+      /** @description The items on this page. */
+      items: {
+        /** @description This suite is unavailable for new runs and versions. */
+        archived: boolean;
+        /** @description This project's training data that overlaps the latest version's datasets. */
+        contamination: components['schemas']['EvalContamination'][];
+        /**
+         * Format: date-time
+         * @description Created.
+         */
+        created_at: string;
+        /** @description Creator. */
+        created_by: string;
+        /** @description Description. */
+        description: string;
+        /** @description `evs_…`. */
+        id: string;
+        /** @description Name. */
+        name: string;
+        /** @description `prj_…`. */
+        project_id: string;
+        /**
+         * Format: int64
+         * @description Promotion decisions that used its results; many uses risk tuning to the test set.
+         */
+        reuse_count: number;
+        /** @description Aggregates only. */
+        sealed: boolean;
+        /** @description Versions, newest first. */
+        versions: components['schemas']['EvalSuiteVersion'][];
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_Evaluation: {
+      /** @description The items on this page. */
+      items: {
+        /** @description `evr_…` to compare with. */
+        baseline_evaluation_id?: string | null;
+        /**
+         * Format: date-time
+         * @description Created.
+         */
+        created_at: string;
+        /** @description Creator. */
+        created_by: string;
+        /**
+         * Format: date-time
+         * @description Finished.
+         */
+        finished_at?: string | null;
+        /** @description `evr_…`. */
+        id: string;
+        /** @description Its job, `job_…`. */
+        job_id: string;
+        /** @description The job's state (QUEUED, RUNNING, …). */
+        job_state: string;
+        /** @description `prj_…`. */
+        project_id: string;
+        /** @description Aggregates with 95% intervals (READY only). */
+        results: components['schemas']['EvaluationResult'][];
+        /** @description The EVAL run, `run_…`. */
+        run_id: string;
+        /** @description Aggregates only (sealed suite). */
+        sealed: boolean;
+        /** @description PENDING, READY or FAILED. */
+        state: string;
+        /** @description Why it failed: `{code?, message}`. */
+        state_reason?: Record<string, never> | null;
+        /** @description What was evaluated. */
+        subject: components['schemas']['EvaluationSubject'];
+        /** @description `evs_…`. */
+        suite_id: string;
+        /** @description The suite's name. */
+        suite_name: string;
+        /**
+         * Format: int32
+         * @description The version's seq.
+         */
+        suite_seq: number;
+        /** @description `evsv_…`. */
+        suite_version_id: string;
+        /** @description Plain warnings, like `contaminated_eval` (training data overlaps the suite's data). */
+        warnings: Record<string, never>[];
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
+    Page_EvaluationSample: {
+      /** @description The items on this page. */
+      items: {
+        /** @description Input. */
+        input: string;
+        /**
+         * Format: int32
+         * @description Position in the task.
+         */
+        position: number;
+        /** @description The model's answer or chosen option. */
+        prediction: string;
+        /** @description Reference. */
+        reference?: string | null;
+        /** @description Item id. */
+        sample_id: string;
+        /** @description `{metric: value}`. */
+        scores: Record<string, never>;
+        /** @description Task id. */
+        task: string;
       }[];
       /** @description Pass as `cursor` for the next page; `null` on the last page. */
       next_cursor?: string | null;
@@ -4561,6 +6595,52 @@ export interface components {
       next_cursor?: string | null;
     };
     /** @description One page of results. */
+    Page_Promotion: {
+      /** @description The items on this page. */
+      items: {
+        /** @description Decisions so far. */
+        approvals: components['schemas']['PromotionApproval'][];
+        /**
+         * Format: int32
+         * @description Approvals needed.
+         */
+        approvals_needed: number;
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        decided_at?: string | null;
+        /** @description Who decided (the last approver, or the rejecter). */
+        decided_by?: string | null;
+        /** @description Each gate's result when last checked. */
+        gates: components['schemas']['PromotionGateResult'][];
+        /** @description `prm_…`. */
+        id: string;
+        /** @description `mv_…`. */
+        model_version_id: string;
+        /** @description The requester's note. */
+        note: string;
+        /** @description `prj_…`. */
+        project_id: string;
+        /** @description Why it's blocked, in plain words. */
+        reason?: string | null;
+        /**
+         * Format: date-time
+         * @description When.
+         */
+        requested_at: string;
+        /** @description Who asked. */
+        requested_by: string;
+        /**
+         * @description REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or
+         *     REJECTED.
+         */
+        state: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
     Page_RewardDefinition: {
       /** @description The items on this page. */
       items: {
@@ -4778,6 +6858,15 @@ export interface components {
        */
       ratio?: number | null;
     };
+    /** @description Where the agent goes on a machine. */
+    Platform: {
+      /** @description `x86_64` or `aarch64`. */
+      arch: string;
+      /** @description The agent's OS. */
+      os: components['schemas']['Os'];
+      /** @description True when the machine runs Windows and the agent goes inside WSL2. */
+      wsl: boolean;
+    };
     /** @description A pool. */
     PoolView: {
       /**
@@ -4885,6 +6974,149 @@ export interface components {
       slug: string;
       /** @description `ws_…`. */
       workspace_id: string;
+    };
+    /** @description A promotion request. */
+    Promotion: {
+      /** @description Decisions so far. */
+      approvals: components['schemas']['PromotionApproval'][];
+      /**
+       * Format: int32
+       * @description Approvals needed.
+       */
+      approvals_needed: number;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      decided_at?: string | null;
+      /** @description Who decided (the last approver, or the rejecter). */
+      decided_by?: string | null;
+      /** @description Each gate's result when last checked. */
+      gates: components['schemas']['PromotionGateResult'][];
+      /** @description `prm_…`. */
+      id: string;
+      /** @description `mv_…`. */
+      model_version_id: string;
+      /** @description The requester's note. */
+      note: string;
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description Why it's blocked, in plain words. */
+      reason?: string | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      requested_at: string;
+      /** @description Who asked. */
+      requested_by: string;
+      /**
+       * @description REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or
+       *     REJECTED.
+       */
+      state: string;
+    };
+    /** @description One approval or rejection. */
+    PromotionApproval: {
+      /** @description Who. */
+      approver: string;
+      /** @description Their comment. */
+      comment: string;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description APPROVE or REJECT. */
+      decision: string;
+    };
+    /** @description How a candidate compares with its baseline. */
+    PromotionBaselineRule: {
+      /** @description A READY evaluation of this gate's suite version, selected by the policy author. */
+      baseline_evaluation_id?: string | null;
+      /**
+       * Format: double
+       * @description The largest drop the interval may reach (0: no significant drop at all).
+       */
+      max_drop?: number;
+    };
+    /** @description `POST /promotions/{prm}:approve` and `:reject`. */
+    PromotionDecisionRequest: {
+      /** @description A comment kept with the decision. */
+      comment?: string;
+    };
+    /** @description One gate. */
+    PromotionGate: {
+      /** @description The metric (the task's primary metric when absent). */
+      metric?: string | null;
+      /**
+       * Format: double
+       * @description The mean must be at least this (at most, for lower-is-better metrics).
+       */
+      min_value?: number | null;
+      /** @description The suite, `evs_…`. */
+      suite_id: string;
+      /** @description Immutable suite version selected by the policy author (the latest at save if omitted). */
+      suite_version_id?: string | null;
+      /** @description A task of the suite. */
+      task: string;
+      vs_baseline?: components['schemas']['PromotionBaselineRule'] | null;
+    };
+    /** @description One gate's result. */
+    PromotionGateResult: {
+      /** @description The baseline evaluation compared with, `evr_…`. */
+      baseline_evaluation_id?: string | null;
+      /** @description 95% interval of the mean. */
+      ci?: number[] | null;
+      /** @description Paired change (candidate − baseline) and its 95% interval. */
+      delta?: number[] | null;
+      /** @description The evaluation read, `evr_…`. */
+      evaluation_id?: string | null;
+      /** @description The gate doesn't score with a reward the model was trained on. */
+      independent: boolean;
+      /** @description Metric. */
+      metric: string;
+      /** @description The gate is met. */
+      passed: boolean;
+      /** @description Why, in plain words. */
+      reason: string;
+      /** @description The suite, `evs_…`. */
+      suite_id: string;
+      /** @description Task. */
+      task: string;
+      /**
+       * Format: double
+       * @description Its mean.
+       */
+      value?: number | null;
+    };
+    /** @description The project's policy. */
+    PromotionPolicy: {
+      policy?: components['schemas']['PromotionPolicySpec'] | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      updated_at?: string | null;
+      /** @description Who set it. */
+      updated_by?: string | null;
+    };
+    /** @description A project's promotion policy. */
+    PromotionPolicySpec: {
+      /**
+       * Format: int32
+       * @description Approvals needed (1–5).
+       */
+      approvals?: number;
+      /** @description 1–20 gates. */
+      gates: components['schemas']['PromotionGate'][];
+      /** @description `promotion-policy/v1`. */
+      schema_version?: string;
+    };
+    /** @description `POST /model-versions/{mv}:request-promotion`. */
+    PromotionRequest: {
+      /** @description Why this version should be promoted. */
+      note?: string;
     };
     /** @description A copy was saved. */
     Pushed: {
@@ -5377,6 +7609,18 @@ export interface components {
       /** @description File path as listed in the artifact manifest. */
       path: string;
     };
+    /** @description `POST /runs/{run}:branch` body. */
+    RunBranchRequest: {
+      /** @description The COMMITTED checkpoint of this run to start from, `ckpt_…`; default its latest. */
+      checkpoint_id?: string | null;
+      /**
+       * @description A JSON Merge Patch over the parent's submitted `config` (lists replace, `null` removes).
+       *     The new config is checked like a new submission.
+       */
+      config_patch?: Record<string, never> | null;
+      /** @description The new run's name; default `<parent name> (branch)`. */
+      name?: string | null;
+    };
     /** @description One config setting whose value differs between the runs. */
     RunCompareDiff: {
       /** @description JSON pointer into the resolved config, like `/hyperparameters/lr`. */
@@ -5552,6 +7796,11 @@ export interface components {
       phases: components['schemas']['PhaseComparison'][];
       /** @description `run_…`. */
       run_id: string;
+    };
+    /** @description `POST /runs/{run}:resume` body (may be empty). */
+    RunResumeRequest: {
+      /** @description The COMMITTED checkpoint of this run to continue from, `ckpt_…`; default its latest. */
+      checkpoint_id?: string | null;
     };
     /** @description `POST /projects/{prj}/runs` body. */
     RunSubmission: {
@@ -5889,6 +8138,11 @@ export interface components {
       /** @description Login name (SSH). */
       user?: string | null;
     };
+    /**
+     * @description The transports, as stored and shown.
+     * @enum {string}
+     */
+    TransportKind: 'direct' | 'ssh' | 'tailscale' | 'cloudflare_tunnel';
     /** @description An upload and its progress. */
     Upload: {
       /** @description The finished file's key (completed uploads only). */
@@ -5996,6 +8250,41 @@ export interface components {
       org_id: string;
       /** @description Slug, unique in the org. */
       slug: string;
+    };
+    /** @description What to do. */
+    WslNetworkingRequest: {
+      /**
+       * @description Make the changes (false: only show them).
+       * @default false
+       */
+      confirm: boolean;
+      /**
+       * @description Also restart WSL2 so they take effect, then start the agent again.
+       * @default false
+       */
+      restart: boolean;
+    };
+    /** @description The plan, and what happened when confirmed. */
+    WslNetworkingResult: {
+      /** @description True once the changes ran. */
+      applied: boolean;
+      /** @description What will change (or changed) on the machine. */
+      changes: string[];
+      /** @description `node_…`. */
+      node_id: string;
+      /** @description True when WSL2 still has to restart for the change to work. */
+      restart_needed: boolean;
+      /** @description Each part's outcome (empty until applied). */
+      steps: components['schemas']['WslNetworkingStep'][];
+    };
+    /** @description One part of the change. */
+    WslNetworkingStep: {
+      /** @description What happened, in plain words. */
+      detail: string;
+      /** @description `wslconfig`, `firewall`, `hyperv_firewall`, `restart`. */
+      name: string;
+      /** @description It worked (or was already so). */
+      ok: boolean;
     };
   };
   responses: never;
@@ -6547,6 +8836,156 @@ export interface operations {
         content?: never;
       };
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_benchmark_preview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The preview job id, `job_…`. */
+        job: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The preview's state and, when done, its report. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BenchmarkPreview'];
+        };
+      };
+      /** @description No such preview. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_benchmark_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Benchmark version id, `bmv_…`. */
+        bmv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The version, its checks and contamination. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BenchmarkVersion'];
+        };
+      };
+      /** @description No such version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_benchmark: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Benchmark id, `bm_…`. */
+        bm: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The benchmark with its versions. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Benchmark'];
+        };
+      };
+      /** @description No such benchmark. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_benchmark_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Benchmark id, `bm_…`. */
+        bm: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BenchmarkSpec'];
+      };
+    };
+    responses: {
+      /** @description A version built from the same request and files exists; that version. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BenchmarkVersion'];
+        };
+      };
+      /** @description A new version, IMPORTING. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BenchmarkVersion'];
+        };
+      };
+      /** @description No such benchmark or upload. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The request needs a change (MRL-VAL-322, MRL-VAL-321). */
+      422: {
         headers: {
           [name: string]: unknown;
         };
@@ -7591,6 +10030,344 @@ export interface operations {
       };
     };
   };
+  get_eval_suite_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Suite version id, `evsv_…`. */
+        evsv: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The version. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvalSuiteVersion'];
+        };
+      };
+      /** @description No such version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_eval_suite: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Suite id, `evs_…`. */
+        evs: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The suite with its versions. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvalSuite'];
+        };
+      };
+      /** @description No such suite. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  archive_eval_suite: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Suite id. */
+        evs: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Archived. Existing evaluations remain readable. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such suite. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  update_eval_suite: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Suite id. */
+        evs: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EvalSuiteUpdateRequest'];
+      };
+    };
+    responses: {
+      /** @description Updated suite. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvalSuite'];
+        };
+      };
+      /** @description No such suite. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_eval_suite_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Suite id, `evs_…`. */
+        evs: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EvalSuiteVersionCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description A version with the same spec exists; that version. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvalSuiteVersion'];
+        };
+      };
+      /** @description A new version. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvalSuiteVersion'];
+        };
+      };
+      /** @description No such suite. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The spec needs a change (MRL-VAL-320). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  compare_evaluations: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EvaluationCompareRequest'];
+      };
+    };
+    responses: {
+      /** @description Paired change per task and metric, with 95% bootstrap intervals. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvaluationComparison'];
+        };
+      };
+      /** @description No such evaluation. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Different suite versions, or not READY (MRL-STATE-321). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_evaluation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Evaluation id, `evr_…`. */
+        evr: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The evaluation with its results. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Evaluation'];
+        };
+      };
+      /** @description No such evaluation. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_evaluation_results: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Evaluation id. */
+        evr: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Aggregate results with confidence intervals. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvaluationResult'][];
+        };
+      };
+      /** @description No such evaluation. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_evaluation_samples: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+        /** @description Only this task. */
+        task?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Evaluation id, `evr_…`. */
+        evr: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Per-item results, by task and position. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_EvaluationSample'];
+        };
+      };
+      /** @description The suite is sealed (MRL-PERM-320). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such evaluation. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   get_experiment: {
     parameters: {
       query?: never;
@@ -7828,6 +10605,615 @@ export interface operations {
       };
     };
   };
+  machines_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineList'];
+        };
+      };
+    };
+  };
+  machines_attempts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineAttemptList'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_get_doctor: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineDoctorState'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_run_doctor: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineDoctorView'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The doctor couldn't run there (MRL-ENV-332) */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_live: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description `sample` events (MachineLiveSample) as new readings arrive */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'text/event-stream': components['schemas']['MachineLiveSample'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_update_agent: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineInstallView'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No SSH link (MRL-STATE-331), or an install is running (MRL-STATE-330) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_wsl_networking: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description `node_…` */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WslNetworkingRequest'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WslNetworkingResult'];
+        };
+      };
+      /** @description No such machine */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Not a Windows machine the app reaches over SSH, or it runs work */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The machine didn't answer over SSH */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_connection_test: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachinesConnectionTest'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ConnectionReport'];
+        };
+      };
+      /** @description The endpoint can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_install_command: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachineInstallCommandRequest'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineInstallCommand'];
+        };
+      };
+      /** @description No such pool */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A value can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_start_install: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachineInstallRequest'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineInstallView'];
+        };
+      };
+      /** @description No such pool */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description An install for this machine is running (MRL-STATE-330) */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A value can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_get_install: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Install id */
+        install: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachineInstallView'];
+        };
+      };
+      /** @description No such install (MRL-RES-330) */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_list_link_checks: {
+    parameters: {
+      query?: {
+        /** @description Only checks with this machine (`node_…`). */
+        node?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['LinkCheckList'];
+        };
+      };
+    };
+  };
+  machines_start_link_check: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['LinkCheckRequest'];
+      };
+    };
+    responses: {
+      /** @description Started, or refused (different chips) with the reason */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['LinkCheckView'];
+        };
+      };
+      /** @description No such machine or project */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A check is already running on one of the machines */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Invalid request */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_get_link_check: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The check's id */
+        check: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['LinkCheckView'];
+        };
+      };
+      /** @description No such check */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_ssh_check: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachinesSshCheck'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachinesSshCheckResult'];
+        };
+      };
+      /** @description The host or user can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_ssh_hosts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachinesSshHost'][];
+        };
+      };
+    };
+  };
+  machines_trust_host_key: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachinesTrustHostKey'];
+      };
+    };
+    responses: {
+      /** @description Saved; the app trusts this key for this host. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The host now shows another key, or the values can't be used */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machines_transport_advice: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MachinesTransportAnswers'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MachinesTransportAdvice'];
+        };
+      };
+    };
+  };
   my_scopes: {
     parameters: {
       query?: never;
@@ -8030,6 +11416,60 @@ export interface operations {
         };
       };
       /** @description Not a READY adapter with a full-precision base (MRL-MODEL-264, MRL-MODEL-263). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  request_model_version_promotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Model version id, `mv_…`. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PromotionRequest'];
+      };
+    };
+    responses: {
+      /** @description An open request for this version exists; that request. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description The request: REQUESTED (gates met; the version is now CANDIDATE) or BLOCKED (see each gate). */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description No such model version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No policy, or the version can't be promoted (MRL-STATE-324). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -8542,6 +11982,142 @@ export interface operations {
       };
     };
   };
+  create_benchmark_preview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BenchmarkPreviewRequest'];
+      };
+    };
+    responses: {
+      /** @description The preview is being read; poll it. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BenchmarkPreview'];
+        };
+      };
+      /** @description No such project or upload. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The source needs a change (MRL-VAL-322). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_benchmarks: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's benchmarks, by name. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_Benchmark'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_benchmark: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BenchmarkCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description The new benchmark (add versions next). */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Benchmark'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-321). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A field needs a change. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_datasets: {
     parameters: {
       query?: {
@@ -8614,6 +12190,193 @@ export interface operations {
         };
       };
       /** @description A field needs a change. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_eval_suites: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's suites, by name. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_EvalSuite'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_eval_suite: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EvalSuiteCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description The suite with its first version. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EvalSuite'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-320). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The spec needs a change (MRL-VAL-320). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_evaluations: {
+    parameters: {
+      query?: {
+        /** @description Only this checkpoint (`ckpt_…`). */
+        checkpoint?: string;
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+        /** @description Only this model version (`mv_…`). */
+        model_version?: string;
+        /**
+         * @description Only evaluations of this run (`run_…`): the EVAL run itself, or of its checkpoints and
+         *     of model versions promoted from them.
+         */
+        run?: string;
+        /** @description Only this suite (`evs_…`). */
+        suite?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's evaluations, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_Evaluation'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  start_evaluation: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description A new random value per evaluation; a retry with the same key returns the same evaluation. Without one, every request starts a new evaluation. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EvaluationCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description The evaluation, with its run QUEUED (or REJECTED with the reasons). */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Evaluation'];
+        };
+      };
+      /** @description No such project, suite version, model version or checkpoint. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The request needs a change. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -8859,6 +12622,124 @@ export interface operations {
       };
     };
   };
+  get_promotion_policy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's policy (null when none is set). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PromotionPolicy'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  put_promotion_policy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PromotionPolicySpec'];
+      };
+    };
+    responses: {
+      /** @description The saved policy. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PromotionPolicy'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The policy needs a change (MRL-VAL-323). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_promotions: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+        /** @description Only this model version's, `mv_…`. */
+        model_version?: string;
+        /** @description Only this state. */
+        state?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's promotion requests, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_Promotion'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_rewards: {
     parameters: {
       query?: {
@@ -9075,6 +12956,137 @@ export interface operations {
       };
       /** @description The body breaks submit's own rules (like the priority range); as submit answers. */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_promotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Promotion id, `prm_…`. */
+        prm: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The request, its gates and decisions. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description No such promotion. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  approve_promotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Promotion id, `prm_…`. */
+        prm: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PromotionDecisionRequest'];
+      };
+    };
+    responses: {
+      /** @description The request after this approval (APPROVED once enough people approved). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description In Team mode you can't approve your own request (MRL-PERM-321). */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such promotion. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description A gate is no longer met (MRL-STATE-323), or it was decided already (MRL-STATE-324). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  reject_promotion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Promotion id, `prm_…`. */
+        prm: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PromotionDecisionRequest'];
+      };
+    };
+    responses: {
+      /** @description The request, REJECTED. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Promotion'];
+        };
+      };
+      /** @description No such promotion. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description It was decided already (MRL-STATE-324). */
+      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -9680,6 +13692,81 @@ export interface operations {
       };
     };
   };
+  branch_run: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description A retry with the same key gets the same run. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Run id, `run_…`. */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RunBranchRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description The new run, QUEUED or REJECTED (with every problem). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Run'];
+        };
+      };
+      /** @description The request body could not be read. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description You may read this run but not start runs in its project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run, or no such committed checkpoint of it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The body or the patched config needs a change. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   cancel_run: {
     parameters: {
       query?: never;
@@ -9703,6 +13790,81 @@ export interface operations {
       };
       /** @description The run already finished (MRL-STATE-170). */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  resume_run: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description A retry with the same key gets the same answer. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Run id, `run_…`. */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RunResumeRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description The run that continues: this one (QUEUED) when it was paused, else a new run. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Run'];
+        };
+      };
+      /** @description The request body could not be read. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description You may read this run but not start runs in its project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run, or no such committed checkpoint of it. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The run can't resume in its state (MRL-STATE-310), no committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The run's settings no longer pass the checks. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

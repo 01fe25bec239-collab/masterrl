@@ -109,7 +109,16 @@ pub struct Config {
     pub desktop: crate::modules::desktop::DesktopConfig,
     // <mrl:config P31> P31 settings fields go right below this line.
     // <mrl:config P32> P32 settings fields go right below this line.
+    /// Evaluation Lab: bootstrap resamples and size limits.
+    pub evals: crate::modules::evals::EvalsConfig,
+    /// `[promotion]`: promotion approvals (P32).
+    pub promotion: crate::modules::promotion::PromotionConfig,
+    /// `[mirror]`: optional MLflow / Weights & Biases mirroring of evaluation results (P32;
+    /// off by default).
+    pub mirror: crate::modules::mirror::MirrorConfig,
     // <mrl:config P33> P33 settings fields go right below this line.
+    /// Machines: one-click agent installs and the Link Doctor.
+    pub machines: crate::modules::machines::MachinesConfig,
     // <mrl:config P34> P34 settings fields go right below this line.
     // <mrl:config P35> P35 settings fields go right below this line.
 }
@@ -535,7 +544,10 @@ impl Config {
         problems.extend(self.desktop.problems());
         // <mrl:validate P31> P31 checks (push to `problems`) go right below this line.
         // <mrl:validate P32> P32 checks (push to `problems`) go right below this line.
+        problems.extend(self.evals.problems());
+        problems.extend(self.mirror.problems());
         // <mrl:validate P33> P33 checks (push to `problems`) go right below this line.
+        problems.extend(self.machines.problems());
         // <mrl:validate P34> P34 checks (push to `problems`) go right below this line.
         // <mrl:validate P35> P35 checks (push to `problems`) go right below this line.
         if problems.is_empty() {

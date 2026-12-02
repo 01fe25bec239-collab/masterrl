@@ -1,0 +1,283 @@
+{
+  "dev_only": false,
+  "kind": "engine",
+  "manifest": {
+    "apiVersion": "mrl.dev/engine/v1",
+    "kind": "EngineManifest",
+    "metadata": {
+      "description": "Scores a model or checkpoint on an evaluation suite, with lm-evaluation-harness tasks and built-in metrics over your own data.",
+      "displayName": "Evaluation (lm-evaluation-harness)",
+      "homepage": "https://github.com/EleutherAI/lm-evaluation-harness",
+      "license": "Apache-2.0",
+      "maintainers": [
+        "MasterRL core"
+      ],
+      "name": "lmeval",
+      "version": "0.1.0"
+    },
+    "spec": {
+      "adapter": {
+        "adapterApi": ">=1.0,<2",
+        "entrypoint": "mrl_adapter_lmeval.engine:LmEvalEngine",
+        "workerProtocol": ">=1.0,<2"
+      },
+      "algorithms": [
+        {
+          "config": {
+            "schema": "config/eval.schema.json"
+          },
+          "displayName": "Evaluation",
+          "fidelity": "full",
+          "id": "eval",
+          "maturity": "beta",
+          "metrics": [
+            {
+              "kind": "delayed",
+              "name": "eval/items_scored",
+              "required": false,
+              "source": "items_scored"
+            }
+          ],
+          "objective": "evaluation",
+          "parent": "lm_eval.simple_evaluate",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "eval": [
+                "eval.v1"
+              ],
+              "train": [
+                "eval.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "none",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "samples": {
+            "emitted": false,
+            "fields": []
+          },
+          "summary": "Score a model on an evaluation suite, item by item, with 95% intervals.",
+          "supports": {
+            "parallelism": [
+              "single"
+            ],
+            "updateStrategies": [
+              "full"
+            ]
+          },
+          "upstreamStatus": "stable"
+        }
+      ],
+      "capabilities": {
+        "execution": {
+          "modes": [
+            "offline"
+          ]
+        },
+        "gradientCheckpointing": false,
+        "multiNode": false,
+        "onDemandCheckpoint": true,
+        "parallelism": [
+          "single"
+        ],
+        "pause": true,
+        "precision": [
+          "bf16",
+          "fp16",
+          "fp32"
+        ],
+        "resume": true,
+        "streamingDatasets": false,
+        "trustRemoteCode": "never",
+        "updateStrategies": [
+          "full"
+        ]
+      },
+      "checkpoint": {
+        "format": "mrl-eval-progress-v1",
+        "portableWeights": false,
+        "resumable": true,
+        "stateFiles": "keep"
+      },
+      "exports": [],
+      "hardware": {
+        "accelerators": [
+          "nvidia",
+          "apple",
+          "cpu"
+        ],
+        "apple_silicon": true,
+        "os": [
+          "linux",
+          "macos"
+        ],
+        "wsl2": true
+      },
+      "metrics": {
+        "namespaces": {
+          "eval/": "eval/"
+        }
+      },
+      "runtime": {
+        "environments": [
+          {
+            "accelerator": {
+              "minComputeCapability": "7.5",
+              "runtime": "cuda13",
+              "vendor": "nvidia"
+            },
+            "id": "cuda13-uv",
+            "kind": "uv",
+            "lockSha256": "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d",
+            "lockfile": "uv.lock",
+            "mrlRuntime": "0.1.0",
+            "platform": "linux/amd64",
+            "python": "3.12"
+          },
+          {
+            "accelerator": {
+              "vendor": "cpu"
+            },
+            "id": "cpu-uv",
+            "kind": "uv",
+            "lockSha256": "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d",
+            "lockfile": "uv.lock",
+            "mrlRuntime": "0.1.0",
+            "platform": "linux/amd64",
+            "python": "3.12"
+          },
+          {
+            "accelerator": {
+              "runtime": "mps",
+              "vendor": "apple"
+            },
+            "id": "mps-uv",
+            "kind": "uv",
+            "lockSha256": "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d",
+            "lockfile": "uv.lock",
+            "mrlRuntime": "0.1.0",
+            "platform": "darwin/arm64",
+            "python": "3.12"
+          },
+          {
+            "accelerator": {
+              "vendor": "cpu"
+            },
+            "id": "cpu-mac-uv",
+            "kind": "uv",
+            "lockSha256": "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d",
+            "lockfile": "uv.lock",
+            "mrlRuntime": "0.1.0",
+            "platform": "darwin/arm64",
+            "python": "3.12"
+          }
+        ]
+      },
+      "runtimes": [
+        {
+          "role": "trainer",
+          "runtime_ref": "cuda13-uv"
+        },
+        {
+          "role": "trainer",
+          "runtime_ref": "cpu-uv"
+        },
+        {
+          "role": "trainer",
+          "runtime_ref": "mps-uv"
+        },
+        {
+          "role": "trainer",
+          "runtime_ref": "cpu-mac-uv"
+        }
+      ],
+      "topology": {
+        "launcher": "inprocess",
+        "network": "none",
+        "primary": "trainer",
+        "roles": [
+          {
+            "count": 1,
+            "environment": "cuda13-uv",
+            "id": "trainer",
+            "kind": "trainer",
+            "reportsVia": "worker_protocol"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "license": "MIT",
+          "name": "lm-eval",
+          "source": "https://github.com/EleutherAI/lm-evaluation-harness",
+          "version": "0.4.13"
+        },
+        {
+          "license": "Apache-2.0",
+          "name": "transformers",
+          "source": "https://github.com/huggingface/transformers",
+          "version": "5.22.2"
+        },
+        {
+          "license": "BSD-3-Clause",
+          "name": "torch",
+          "source": "https://github.com/pytorch/pytorch",
+          "version": "2.14.1"
+        }
+      ],
+      "validate": {
+        "l1": true
+      }
+    }
+  },
+  "schemas": {
+    "config/eval.schema.json": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Set by the server from the evaluation's suite version (the eval-suites resolver); not edited by hand.",
+      "properties": {
+        "evaluation_id": {
+          "description": "The evaluation, `evr_\u2026`.",
+          "pattern": "^evr_[0-9A-Za-z]{26}$",
+          "type": "string"
+        },
+        "subject": {
+          "description": "The staged folder to evaluate: `model` (a model version) or `subject` (a checkpoint).",
+          "enum": [
+            "model",
+            "subject"
+          ]
+        },
+        "suite": {
+          "description": "The suite spec (eval-suite/v1) with each task's staged dataset folder as `input`.",
+          "required": [
+            "schema_version",
+            "tasks",
+            "generation",
+            "limits"
+          ],
+          "type": "object",
+          "x-mrl-level": "advanced"
+        }
+      },
+      "required": [
+        "suite",
+        "evaluation_id",
+        "subject"
+      ],
+      "title": "Evaluation settings",
+      "type": "object"
+    }
+  },
+  "source": "python/adapters/mrl-adapter-lmeval/src/mrl_adapter_lmeval"
+}
