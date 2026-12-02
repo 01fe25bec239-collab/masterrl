@@ -9,8 +9,8 @@
     "role_order": 3,
     "empty_field": 2,
     "unknown_role": 1,
-    "missing_field": 1,
     "unknown_field": 1,
+    "missing_field": 1,
     "bad_utf8": 1
   },
   "examples": [
@@ -76,7 +76,8 @@
     "records": 0,
     "field_lengths": {},
     "roles": {},
-    "turns": null
+    "turns": null,
+    "field_length_histograms": {}
   },
   "checks": {
     "parse": "full",
@@ -85,6 +86,13 @@
     "duplicates": "full",
     "stats": "full",
     "leakage": "skipped"
+  },
+  "check_passed": {
+    "parse": false,
+    "schema": false,
+    "rules": false,
+    "duplicates": null,
+    "stats": null
   },
   "passed": false,
   "error_code": "MRL-DATA-001"

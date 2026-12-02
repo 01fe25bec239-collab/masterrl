@@ -1,0 +1,7 @@
+terms:
+  - term: SSH
+    plain: A secure way to connect to another computer and run commands there.
+    aliases: [Secure Shell]
+  - term: VPN
+    plain: A private network connection between computers over another network.
+    aliases: [Virtual Private Network]

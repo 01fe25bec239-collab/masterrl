@@ -1591,6 +1591,13 @@ export const catalog = deepFreeze({
       "plain": "A part of system memory that programs use to pass data to each other quickly."
     },
     {
+      "term": "SSH",
+      "plain": "A secure way to connect to another computer and run commands there.",
+      "aliases": [
+        "Secure Shell"
+      ]
+    },
+    {
       "term": "Step",
       "aliases": [
         "training step"
@@ -1654,6 +1661,13 @@ export const catalog = deepFreeze({
       "term": "vLLM",
       "plain": "A fast engine that writes model answers, used for reinforcement learning and the Playground.",
       "learn_more": "https://docs.vllm.ai/"
+    },
+    {
+      "term": "VPN",
+      "plain": "A private network connection between computers over another network.",
+      "aliases": [
+        "Virtual Private Network"
+      ]
     },
     {
       "term": "VRAM",
