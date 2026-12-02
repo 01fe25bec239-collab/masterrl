@@ -24,7 +24,14 @@ export interface RunTab {
 export const runTabs: readonly RunTab[] = [
   // <mrl:entries P31> P31 entries go right below this line.
   // <mrl:entries P32> P32 entries go right below this line.
+  {
+    id: 'evaluations',
+    label: 'Evaluations',
+    order: 60,
+    load: () => import('../evals/RunEvaluationsTab'),
+  },
   // <mrl:entries P33> P33 entries go right below this line.
   // <mrl:entries P34> P34 entries go right below this line.
+  { id: 'lineage', label: 'Lineage', order: 80, load: () => import('../lineage/RunLineage') },
   // <mrl:entries P35> P35 entries go right below this line.
 ];

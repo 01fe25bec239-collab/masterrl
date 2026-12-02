@@ -1781,6 +1781,34 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
     .await
     .unwrap()
     .is_none());
+
+    let expired = core
+        .call(
+            Method::POST,
+            "/api/v1/machines/link-checks",
+            Some(start(a, b)),
+        )
+        .await;
+    assert_eq!(expired.status, 201, "{}", expired.text());
+    let expired = Uuid::from_str(expired.json()["id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE link_checks SET created_at = now() - interval '16 minutes' WHERE id = $1")
+        .bind(expired)
+        .execute(core.db.pool())
+        .await
+        .unwrap();
+
+    use mrl_server::modules::doctor::link::{get, settle_checks};
+    settle_checks(core.db.db()).await.unwrap();
+    let settled = get(core.db.db(), expired).await.unwrap().unwrap();
+    assert_eq!(settled.state, "FAILED");
+    assert!(settled.finished_at.is_some());
+    let states: Vec<String> = sqlx::query_scalar("SELECT state FROM jobs WHERE id IN ($1, $2)")
+        .bind(settled.job_a)
+        .bind(settled.job_b)
+        .fetch_all(core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(states, ["CANCELLED", "CANCELLED"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
