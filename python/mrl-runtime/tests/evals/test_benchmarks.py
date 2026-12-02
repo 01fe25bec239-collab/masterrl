@@ -294,6 +294,29 @@ def test_a_dry_run_scores_five_items_with_their_references(tmp: Path) -> None:
     assert [r["value"] for r in rows] == [1.0] * 5
 
 
+@pytest.mark.parametrize("metric", ["exact_match", "acc"])
+def test_dry_run_rejects_an_item_missing_a_metric_input(tmp: Path, metric: str) -> None:
+    src = csv_source(tmp)
+    mapping = {"input": "question"}
+    if metric == "acc":
+        mapping["reference"] = "answer"
+    imported, _, folder = run_import(
+        tmp, {"mode": "import", "source": {"kind": "file"}, "mapping": mapping}, {"source": src}
+    )
+    assert imported["passed"] is True
+    report, _ = run_score(
+        tmp,
+        {
+            "mode": "dry_run",
+            "items": "benchmark",
+            "metrics": [{"task": "t", "metric": metric, "kind": "builtin"}],
+        },
+        {"benchmark": folder},
+    )
+    assert report["passed"] is False
+    assert report["metrics"][0]["failed"] == 5
+
+
 def samples(tmp: Path) -> Path:
     folder = tmp / "samples"
     folder.mkdir()
@@ -419,6 +442,36 @@ def test_in_the_jail_a_scoring_script_scores_every_item(tmp: Path) -> None:
     assert [r["value"] for r in rows] == [1.0] * 5
     assert "reward_exec.ready" in report["logs"]["0"]
     assert "jail_skipped" not in report["logs"]["0"]
+
+
+@needs_jail
+@pytest.mark.usefixtures("as_the_agent_starts_it")
+def test_pass_at_two_requires_one_answer_to_pass_its_tests(tmp: Path) -> None:
+    source = tmp / "samples.jsonl"
+    sample = {
+        "task": "code",
+        "sample_id": "one",
+        "input": "Implement increment(n).",
+        "meta": {"tests": "assert increment(2) == 3"},
+    }
+    incorrect = "def increment(n): return n"
+    correct = "def increment(n): return n + 1"
+    variants = [
+        {**sample, "prediction": incorrect, "predictions": [incorrect, correct]},
+        {**sample, "sample_id": "two", "prediction": incorrect, "predictions": [incorrect] * 2},
+    ]
+    source.write_text("\n".join(map(json.dumps, variants)), encoding="utf-8")
+    report, scores = run_score(
+        tmp,
+        {
+            "mode": "evaluation",
+            "items": "items",
+            "metrics": [{"task": "code", "metric": "pass_at_k", "kind": "pass_at_k", "k": 2}],
+        },
+        {"items": source},
+    )
+    assert report["passed"] is True, report
+    assert [row["value"] for row in scores] == [1.0, 0.0]
 
 
 HOSTILE = """

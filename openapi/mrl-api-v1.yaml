@@ -1434,6 +1434,56 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - evaluations
+      operationId: archive_eval_suite
+      parameters:
+      - name: evs
+        in: path
+        description: Suite id.
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Archived. Existing evaluations remain readable.
+        '404':
+          description: No such suite.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - evaluations
+      operationId: update_eval_suite
+      parameters:
+      - name: evs
+        in: path
+        description: Suite id.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvalSuiteUpdateRequest'
+        required: true
+      responses:
+        '200':
+          description: Updated suite.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalSuite'
+        '404':
+          description: No such suite.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/eval-suites/{evs}/versions:
     post:
       tags:
@@ -1496,6 +1546,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Evaluation'
+        '404':
+          description: No such evaluation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/evaluations/{evr}/results:
+    get:
+      tags:
+      - evaluations
+      operationId: get_evaluation_results
+      parameters:
+      - name: evr
+        in: path
+        description: Evaluation id.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Aggregate results with confidence intervals.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvaluationResult'
         '404':
           description: No such evaluation.
           content:
@@ -2749,6 +2826,14 @@ paths:
       - name: checkpoint
         in: query
         description: Only this checkpoint (`ckpt_…`).
+        required: false
+        schema:
+          type: string
+      - name: run
+        in: query
+        description: |-
+          Only evaluations of this run (`run_…`): the EVAL run itself, or of its checkpoints and
+          of model versions promoted from them.
         required: false
         schema:
           type: string
@@ -5415,10 +5500,12 @@ components:
       - input
       properties:
         choices:
-          type:
-          - object
-          - 'null'
-          description: 'Multiple-choice options: a list column, a template, or a list of texts.'
+          oneOf:
+          - type: string
+          - type: array
+            items:
+              type: string
+          - type: 'null'
         id:
           type:
           - string
@@ -5713,10 +5800,10 @@ components:
           format: date-time
           description: When it became READY.
         resolved:
-          type:
-          - object
-          - 'null'
-          description: The mapping, scoring and output in effect.
+          oneOf:
+          - $ref: '#/components/schemas/BenchmarkResolved'
+            description: The mapping, scoring and output in effect.
+          - type: 'null'
         row_count:
           type:
           - integer
@@ -7630,12 +7717,16 @@ components:
       - name
       - description
       - sealed
+      - archived
       - reuse_count
       - versions
       - contamination
       - created_by
       - created_at
       properties:
+        archived:
+          type: boolean
+          description: This suite is unavailable for new runs and versions.
         contamination:
           type: array
           items:
@@ -7717,6 +7808,21 @@ components:
           items:
             $ref: '#/components/schemas/EvalTaskSpec'
           description: 1 or more tasks.
+      additionalProperties: false
+    EvalSuiteUpdateRequest:
+      type: object
+      description: Changes to a suite's display metadata. Existing versions and results keep their identity.
+      properties:
+        description:
+          type:
+          - string
+          - 'null'
+          description: What it measures.
+        name:
+          type:
+          - string
+          - 'null'
+          description: A unique name within the project.
       additionalProperties: false
     EvalSuiteVersion:
       type: object
@@ -8043,11 +8149,21 @@ components:
       required:
       - suite_version_id
       properties:
+        baseline_checkpoint_id:
+          type:
+          - string
+          - 'null'
+          description: Checkpoint to evaluate as the baseline if none is available yet.
         baseline_evaluation_id:
           type:
           - string
           - 'null'
           description: An earlier evaluation of the same suite version to compare with (`evr_…`).
+        baseline_model_version_id:
+          type:
+          - string
+          - 'null'
+          description: Model version to evaluate as the baseline if none is available yet.
         checkpoint_id:
           type:
           - string
@@ -10102,12 +10218,16 @@ components:
             - name
             - description
             - sealed
+            - archived
             - reuse_count
             - versions
             - contamination
             - created_by
             - created_at
             properties:
+              archived:
+                type: boolean
+                description: This suite is unavailable for new runs and versions.
               contamination:
                 type: array
                 items:
@@ -11727,6 +11847,11 @@ components:
       type: object
       description: How a candidate compares with its baseline.
       properties:
+        baseline_evaluation_id:
+          type:
+          - string
+          - 'null'
+          description: A READY evaluation of this gate's suite version, selected by the policy author.
         max_drop:
           type: number
           format: double
@@ -11761,6 +11886,11 @@ components:
         suite_id:
           type: string
           description: The suite, `evs_…`.
+        suite_version_id:
+          type:
+          - string
+          - 'null'
+          description: Immutable suite version selected by the policy author (the latest at save if omitted).
         task:
           type: string
           description: A task of the suite.

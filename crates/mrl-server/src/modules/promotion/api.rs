@@ -350,7 +350,7 @@ async fn get_policy(
 async fn check_gates(
     db: &Db,
     owner: (Uuid, Uuid),
-    p: &Policy,
+    p: &mut Policy,
 ) -> Result<Vec<FieldError>, EvalsError> {
     let mut out = Vec::new();
     let bad = |path: String, message: &str, hint: &str| {
@@ -358,7 +358,7 @@ async fn check_gates(
         e.code = codes::POLICY_INVALID.to_string();
         e
     };
-    for (i, g) in p.gates.iter().enumerate() {
+    for (i, g) in p.gates.iter_mut().enumerate() {
         let at = format!("/gates/{i}");
         let Some(suite) = ids::parse(ids::SUITE, &g.suite_id) else {
             continue;
@@ -374,18 +374,53 @@ async fn check_gates(
             ));
             continue;
         };
-        let spec = crate::modules::evals::store::versions(db, s.id)
-            .await?
-            .first()
-            .and_then(|v| v.spec());
-        let Some(task) = spec.and_then(|sp| sp.tasks.into_iter().find(|t| t.id == g.task)) else {
+        use crate::modules::evals::store;
+        let version = if let Some(id) = &g.suite_version_id {
+            match ids::parse(ids::SUITE_VERSION, id) {
+                Some(id) => store::version(db, id).await?.filter(|v| v.suite_id == s.id),
+                None => None,
+            }
+        } else {
+            store::versions(db, s.id).await?.into_iter().next()
+        };
+        let Some((version, spec)) = version.and_then(|v| v.spec().map(|spec| (v, spec))) else {
+            out.push(bad(
+                format!("{at}/suite_version_id"),
+                "The suite version is unavailable.",
+                "Pick a version of this suite.",
+            ));
+            continue;
+        };
+        g.suite_version_id = Some(ids::text(ids::SUITE_VERSION, version.id));
+        let Some(task) = spec.tasks.iter().find(|t| t.id == g.task) else {
             out.push(bad(
                 format!("{at}/task"),
-                "The suite's latest version has no such task.",
+                "The suite version has no such task.",
                 "Name a task of the suite.",
             ));
             continue;
         };
+        if let Some(rule) = &g.vs_baseline {
+            let baseline = match rule
+                .baseline_evaluation_id
+                .as_deref()
+                .and_then(|id| id.parse::<mrl_domain::ids::EvaluationId>().ok())
+            {
+                Some(id) => store::evaluation(db, id.as_uuid()).await?,
+                None => None,
+            };
+            if !baseline.is_some_and(|e| {
+                (e.org_id, e.project_id) == owner
+                    && e.suite_version_id == version.id
+                    && e.state == "READY"
+            }) {
+                out.push(bad(
+                    format!("{at}/vs_baseline/baseline_evaluation_id"),
+                    "Choose a finished baseline evaluation from this suite version.",
+                    "Use the ID of a READY evaluation in this project.",
+                ));
+            }
+        }
         if g.metric
             .as_ref()
             .is_some_and(|m| !task.metrics.iter().any(|x| &x.name == m))
@@ -414,10 +449,10 @@ async fn put_policy(
     raw: Bytes,
 ) -> Result<Json<PolicyView>, EvalsError> {
     let owner = project_scope(&state, &ctx, &c, &prj, "promotions.approve").await?;
-    let p: Policy = body(&raw)?;
+    let mut p: Policy = body(&raw)?;
     let mut problems = policy::problems(&p);
     if problems.is_empty() {
-        problems = check_gates(&c.db, owner, &p).await?;
+        problems = check_gates(&c.db, owner, &mut p).await?;
     }
     if !problems.is_empty() {
         return Err(EvalsError::fields(problems));
@@ -451,6 +486,14 @@ async fn put_policy(
         updated_by: Some(ctx.principal.id.clone()),
         updated_at: Some(at),
     }))
+}
+
+fn evidence_changed() -> EvalsError {
+    EvalsError::problem(
+        codes::GATES_NOT_MET,
+        StatusCode::CONFLICT,
+        "A new evaluation finished during this decision. Please try again.",
+    )
 }
 
 // ---- requests ----
@@ -563,11 +606,19 @@ async fn request_inner(
         gates::evaluate(&db, &evals_config(&db), (org, project), id.as_uuid(), &p).await?;
     let mut tx = db.begin().await?;
     let stage_now: Option<String> =
-        sqlx::query_scalar("SELECT stage FROM model_versions WHERE id = $1 FOR UPDATE")
+        sqlx::query_scalar("SELECT stage FROM model_versions WHERE id = $1 FOR NO KEY UPDATE")
             .bind(id.as_uuid())
             .fetch_optional(&mut *tx)
             .await?;
     let stage_now = stage_now.ok_or_else(|| JobsError::not_found("model version"))?;
+    if !matches!(stage_now.as_str(), "EXPERIMENTAL" | "CANDIDATE") {
+        return Err(closed(format!(
+            "This model version is already {stage_now}."
+        )));
+    }
+    if !gates::unchanged(&mut tx, (org, project), id.as_uuid(), &outcome).await? {
+        return Err(evidence_changed());
+    }
     let promotion = Uuid::now_v7();
     let state_text = if outcome.passed {
         "REQUESTED"
@@ -592,13 +643,13 @@ async fn request_inner(
     .await?;
     let Some(r) = inserted else {
         // Another request for this version was saved first: answer with it.
-        drop(tx);
         let r: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {COLS} FROM promotions WHERE model_version_id = $1 AND state = 'REQUESTED'"
         )))
         .bind(id.as_uuid())
-        .fetch_one(db.pool())
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await.map_err(crate::db::DbError::from)?;
         return Ok((StatusCode::OK, Json(view(&db, &r).await?)).into_response());
     };
     if outcome.passed && stage_now == "EXPERIMENTAL" {
@@ -827,10 +878,39 @@ async fn decide(
         ));
     }
     let stage: String =
-        sqlx::query_scalar("SELECT stage FROM model_versions WHERE id = $1 FOR UPDATE")
+        sqlx::query_scalar("SELECT stage FROM model_versions WHERE id = $1 FOR NO KEY UPDATE")
             .bind(r.model_version_id)
             .fetch_one(&mut *tx)
             .await?;
+    let decision = if approve { "APPROVE" } else { "REJECT" };
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT decision FROM promotion_approvals WHERE promotion_id = $1 AND approver = $2",
+    )
+    .bind(r.id)
+    .bind(&ctx.principal.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(existing) = existing {
+        if existing != decision {
+            return Err(EvalsError::problem(
+                codes::PROMOTION_CLOSED,
+                StatusCode::CONFLICT,
+                "You already voted on this request.",
+            ));
+        }
+        tx.commit().await.map_err(crate::db::DbError::from)?;
+        return Ok(Json(view(&c.db, &r).await?).into_response());
+    }
+    if !gates::unchanged(
+        &mut tx,
+        (r.org_id, r.project_id),
+        r.model_version_id,
+        &outcome,
+    )
+    .await?
+    {
+        return Err(evidence_changed());
+    }
     let target = ids::text(ids::PROMOTION, r.id);
     if approve && !outcome.passed {
         sqlx::query("UPDATE promotions SET state = 'BLOCKED', gates = $2 WHERE id = $1")
@@ -863,7 +943,7 @@ async fn decide(
     .bind(r.id)
     .bind(r.org_id)
     .bind(&ctx.principal.id)
-    .bind(if approve { "APPROVE" } else { "REJECT" })
+    .bind(decision)
     .bind(&req.comment)
     .execute(&mut *tx)
     .await?;

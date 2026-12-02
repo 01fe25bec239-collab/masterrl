@@ -237,6 +237,19 @@ async fn fail(tx: &mut Tx, evaluation: Uuid, reason: Value) -> Result<(), SeamEr
     Ok(())
 }
 
+// Promotion checks and READY writes are ordered by the model version's row lock.
+async fn lock_promotion_evidence(tx: &mut Tx, evaluation: Uuid) -> Result<(), SeamError> {
+    sqlx::query(
+        "SELECT m.id FROM evaluations e JOIN model_versions m ON m.id = e.model_version_id
+          WHERE e.id = $1 AND e.subject_kind = 'model_version' FOR NO KEY UPDATE OF m",
+    )
+    .bind(evaluation)
+    .execute(&mut **tx)
+    .await
+    .map_err(seam)?;
+    Ok(())
+}
+
 async fn insert_aggregates(
     tx: &mut Tx,
     evaluation: Uuid,
@@ -354,6 +367,7 @@ impl CompletionWrite for Record {
             .map_err(seam)?;
             return Ok(());
         }
+        lock_promotion_evidence(tx, self.evaluation).await?;
         sqlx::query(
             "UPDATE evaluations SET state = 'READY', finished_at = now(),
                results_checkpoint_id = $2 WHERE id = $1",
@@ -433,7 +447,10 @@ impl EvalResults {
                     metrics.push(s.input);
                     files.extend(s.files);
                 }
-                Err(why) => return Ok(Some(Err(why))),
+                Err(crate::modules::rewards::launch::StageError::Gone(why)) => {
+                    return Ok(Some(Err(why)));
+                }
+                Err(e) => return Err(seam(e)),
             }
         }
         let inputs = json!({"mode": "evaluation", "items": "samples",
@@ -802,6 +819,7 @@ impl CompletionWrite for Finish {
             .map_err(seam)?;
         }
         insert_aggregates(tx, self.evaluation, org, &scored.aggregates).await?;
+        lock_promotion_evidence(tx, self.evaluation).await?;
         sqlx::query(
             "UPDATE evaluations SET state = 'READY', finished_at = now(),
                warnings = warnings || $2::jsonb WHERE id = $1",

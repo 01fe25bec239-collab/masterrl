@@ -15,7 +15,7 @@ a finite number or one outside the declared `range` fails that item only (no sco
 Modes (`inputs.mode`):
 - `dry_run`: the first `dry_run_items` (5) items of the staged benchmark folder, with each
   reference as the answer; built-in metrics are scored too. The server makes the benchmark
-  version READY only if every metric scored at least one item.
+  version READY only if every metric passes on all trial items.
 - `evaluation`: every line of the staged `samples.jsonl` (the EVAL run's final results).
 
 Outputs: `scores.jsonl` (`{task, sample_id, metric, value, status}` per item and metric) and
@@ -50,7 +50,7 @@ SCORES = "scores.jsonl"
 REPORT = "score-report.json"
 REPORT_FORMAT = "mrl-eval-scores/1"
 MODES = ("dry_run", "evaluation")
-KINDS = ("script", "reward")
+KINDS = ("script", "reward", "pass_at_k")
 DRY_RUN_ITEMS = 5
 MAX_ITEMS = 100_000
 BATCH = 64
@@ -172,7 +172,7 @@ def _validate(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> list[Iss
             continue
         d = cast(Mapping[str, Any], m)
         if d.get("kind") not in (*KINDS, "builtin"):
-            issues.append(_bad("kind must be script, reward or builtin.", f"{at}/kind"))
+            issues.append(_bad("kind must be script, reward, pass_at_k or builtin.", f"{at}/kind"))
         if not isinstance(d.get("task"), str) or not isinstance(d.get("metric"), str):
             issues.append(_bad("Each metric names its task and metric.", at))
         if d.get("kind") == "script":
@@ -187,8 +187,20 @@ def _validate(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> list[Iss
                 cast(Mapping[str, Any], r).get("version_id", "")
             ).startswith("rwdv_"):
                 issues.append(_bad("A reward metric needs its reward version.", f"{at}/reward"))
-        if d.get("kind") == "builtin" and d.get("metric") not in builtin.METRICS:
-            issues.append(_bad("Only answer-scoring built-in metrics run here.", f"{at}/metric"))
+        if d.get("kind") == "pass_at_k":
+            k = d.get("k")
+            if type(k) is not int or not 1 <= k <= 10:
+                issues.append(_bad("k must be an integer from 1 to 10.", f"{at}/k"))
+        if d.get("kind") == "builtin" and (
+            mode != "dry_run"
+            or d.get("metric")
+            not in (
+                *builtin.METRICS,
+                *builtin.MODEL_METRICS,
+                *builtin.CHOICE_METRICS,
+            )
+        ):
+            issues.append(_bad("Use a supported built-in dry-run metric.", f"{at}/metric"))
     return issues
 
 
@@ -200,6 +212,8 @@ class Answer:
     reference: str | None
     prediction: str
     meta: Mapping[str, Any]
+    choices: tuple[str, ...] = ()
+    predictions: tuple[str, ...] = ()
 
 
 def _samples(path: Path) -> list[Answer]:
@@ -221,7 +235,8 @@ def _samples(path: Path) -> list[Answer]:
                     str(d.get("input", "")),
                     None if d.get("reference") is None else str(d["reference"]),
                     str(d["prediction"]),
-                    {},
+                    cast(Mapping[str, Any], d.get("meta", {})),
+                    predictions=tuple(cast(list[str], d.get("predictions", []))),
                 )
             )
         except (ValueError, KeyError, TypeError) as exc:
@@ -238,7 +253,9 @@ def _dry_run(path: Path, tasks: Sequence[str], n: int) -> list[Answer]:
     out: list[Answer] = []
     for it in items(data, n):
         ref = it.reference or ""
-        out.extend(Answer(t, it.sample_id, it.text, it.reference, ref, it.meta) for t in tasks)
+        out.extend(
+            Answer(t, it.sample_id, it.text, it.reference, ref, it.meta, it.choices) for t in tasks
+        )
     return out
 
 
@@ -326,13 +343,96 @@ def _builtin_scores(
     m: Mapping[str, Any], answers: Sequence[Answer]
 ) -> Iterator[tuple[Answer, float | None, str, str]]:
     params = cast(Mapping[str, Any], m.get("params") or {})
+    metric = str(m["metric"])
     for a in answers:
+        if a.reference is None:
+            yield a, None, "ERROR", "The item needs an expected answer."
+            continue
+        if metric in builtin.CHOICE_METRICS and (
+            len(a.choices) < 2 or a.reference not in a.choices
+        ):
+            yield a, None, "ERROR", "The expected answer must be one of at least two choices."
+            continue
+        if metric in (*builtin.CHOICE_METRICS, *builtin.MODEL_METRICS):
+            # The trial checks the inputs these metrics will need from a real model run.
+            yield a, 1.0, "OK", ""
+            continue
         try:
-            value = builtin.score(str(m["metric"]), a.prediction, a.reference or "", params)
+            value = builtin.score(metric, a.prediction, a.reference, params)
         except (ValueError, KeyError) as exc:
             yield a, None, "ERROR", str(exc)
             continue
         yield a, value, "OK", ""
+
+
+def _code_answer(prediction: str) -> str:
+    code = prediction.strip()
+    if code.startswith("```") and code.endswith("```"):
+        return code.partition("\n")[2][:-3]
+    return code
+
+
+def _pass_scores(
+    answers: Sequence[Answer],
+    k: int,
+    *,
+    trial: bool,
+) -> Iterator[tuple[Answer, float | None, str, str]]:
+    if (
+        os.environ.get("MRL_SANDBOX_PROFILE") != "code_exec"
+        or os.environ.get("MRL_USER_CODE_ALLOWED") != "1"
+    ):
+        raise MrlError(USER_CODE_REFUSED, "Code evaluation needs the agent's code sandbox.")
+    # Built-in task discovery also runs in trainer environments without mrl-rewards.
+    from mrl_rewards.code.components import CodeUnitTests  # noqa: PLC0415
+    from mrl_rewards.types import RewardContext, RewardError, RewardSample, Status  # noqa: PLC0415
+
+    component = CodeUnitTests()
+    try:
+        component.setup(RewardContext({"answer_extractor": "full"}))
+    except RewardError as exc:
+        raise MrlError(USER_CODE_REFUSED, exc.message) from exc
+    for a in answers:
+        tests = a.meta.get("tests")
+        predictions = (a.reference or "",) if trial else (a.predictions or (a.prediction,))[:k]
+        if not isinstance(tests, str) or not tests.strip() or (trial and not a.reference):
+            yield a, None, "ERROR", "Code items need tests in metadata and a reference solution."
+            continue
+        if not trial and len(predictions) != k:
+            yield (
+                a,
+                None,
+                "ERROR",
+                "The evaluation did not generate the requested number of answers.",
+            )
+            continue
+        passed = False
+        error = ""
+        for prediction in predictions:
+            code = _code_answer(prediction)
+            result = component.score_one(
+                RewardSample(
+                    a.sample_id,
+                    a.sample_id,
+                    a.input,
+                    code,
+                    0,
+                    "stop",
+                    {"verifier": {"tests": tests}},
+                )
+            )
+            if "sandbox_violation" in result.flags:
+                raise MrlError(SANDBOX_VIOLATION, "The sandbox stopped a code answer.")
+            if result.status == Status.OK:
+                passed |= result.value == 1.0
+            elif result.status != Status.TIMEOUT or trial:
+                error = str(result.diagnostics.get("reason", "The code checks did not finish."))
+        if error:
+            yield a, None, "ERROR", error
+        elif trial and not passed:
+            yield a, None, "ERROR", "The reference solution did not pass its tests."
+        else:
+            yield a, float(passed), "OK", ""
 
 
 def _write_report(out: Path, doc: dict[str, Any]) -> None:
@@ -383,7 +483,7 @@ def _run(ctx: TaskContext) -> Iterator[TaskEvent]:
         # The agent receives the same exit status as a bubblewrap wrapper that caught SIGSYS
         # (as P29's reward preview does), so the job fails SANDBOX_VIOLATION.
         os._exit(128 + signal.SIGSYS)
-    empty = [t for t in tallies if t.scored == 0]
+    incomplete = [t for t in tallies if t.scored == 0 or (mode == "dry_run" and t.failed)]
     summary = [
         {
             "task": t.task,
@@ -394,12 +494,12 @@ def _run(ctx: TaskContext) -> Iterator[TaskEvent]:
         }
         for t in tallies
     ]
-    doc: dict[str, Any] = {**base, "passed": not empty, "metrics": summary, "logs": logs}
-    if empty:
-        t = empty[0]
+    doc: dict[str, Any] = {**base, "passed": not incomplete, "metrics": summary, "logs": logs}
+    if incomplete:
+        t = incomplete[0]
         doc["code"] = SCORING_FAILED
         doc["message"] = (
-            f"The {t.metric} metric of task {t.task} scored none of {t.failed} items"
+            f"The {t.metric} metric of task {t.task} could not score {t.failed} trial items"
             + (f": {t.first_problem[:300]}" if t.first_problem else ".")
         )
     _write_report(out, doc)
@@ -427,11 +527,12 @@ def _score_one(  # noqa: PLR0913, PLR0917
 ) -> dict[str, Any] | None:
     """Scores metric `m` into `f`; the report fields of a failure that stops the job."""
     mine = [a for a in answers if a.task == m["task"]]
-    scores = (
-        _builtin_scores(m, mine)
-        if m["kind"] == "builtin"
-        else _service_scores(ctx, work, i, m, mine)
-    )
+    if m["kind"] == "builtin":
+        scores = _builtin_scores(m, mine)
+    elif m["kind"] == "pass_at_k":
+        scores = _pass_scores(mine, int(m["k"]), trial=ctx.inputs["mode"] == "dry_run")
+    else:
+        scores = _service_scores(ctx, work, i, m, mine)
     try:
         for a, value, status, reason in scores:
             if value is None:

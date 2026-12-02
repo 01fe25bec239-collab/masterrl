@@ -68,16 +68,7 @@ impl EvalInputs {
                 &benchmarks::jobs::staged_name(n),
             )
             .await
-            .map_err(|why| {
-                if why.starts_with("storage did not answer") {
-                    LaunchError::Transient(why)
-                } else {
-                    LaunchError::Fail(
-                        FailureClass::UserConfig,
-                        format!("A benchmark this evaluation reads can't be staged: {why}."),
-                    )
-                }
-            })?;
+            .map_err(LaunchError::from)?;
             plan.inputs.extend(files);
         }
         Ok(())

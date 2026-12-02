@@ -7,7 +7,8 @@ name: ci-evals
 # evaluation of a short SFT. M2: benchmarks (imports, dry runs, contamination), scores added
 # after the run, promotion gates and approvals; and, on Linux with bubblewrap, a CSV benchmark
 # with a custom scoring script end to end in the reward sandbox's jail, a hostile script
-# contained, and a script that runs too long stopped.
+# contained, and a script that runs too long stopped. M3: the Evaluation Lab web flow in a
+# browser window with axe on every page, and mirroring to a fake MLflow server.
 on:
   pull_request:
   push:
@@ -142,3 +143,42 @@ jobs:
             echo "::error::a jail test was skipped on Linux with a filter"
             exit 1
           fi
+
+      - name: import a CSV, evaluate a model and score its answers in the jail
+        run: |
+          set -euo pipefail
+          uv run --locked python tools/fixtures/make_fixtures.py
+          filter="$(ls /tmp/rwe*/run/job/sandbox/esc-0/seccomp.bpf | head -1)"
+          cd python/adapters/mrl-adapter-lmeval
+          MRL_JAIL_SECCOMP="$filter" uv run --locked pytest -v tests/test_engine.py::test_csv_benchmark_scores_real_model_answers_in_the_jail 2>&1 | tee "$RUNNER_TEMP/eval-jail.log"
+          grep -q '1 passed' "$RUNNER_TEMP/eval-jail.log"
+
+  web:
+    name: evals (Evaluation Lab web flow + axe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Evaluation Lab pages (vitest + axe)
+        run: pnpm --filter web exec vitest run src/features/evals
+
+      # Electron's Chromium is the browser (the desktop package already ships Playwright).
+      - name: Evaluation Lab flow (Playwright + axe)
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          xvfb-run -a pnpm --filter desktop exec playwright test -c ../../tests/e2e/evals/web/playwright.config.ts
+
+      - name: keep the results when the flow fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evals-web-e2e
+          path: apps/desktop/release/evals-e2e-results
+          retention-days: 7

@@ -63,6 +63,17 @@ pub struct CreateSuite {
     pub spec: SuiteSpec,
 }
 
+/// Changes to a suite's display metadata. Existing versions and results keep their identity.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = EvalSuiteUpdateRequest)]
+pub struct UpdateSuite {
+    /// A unique name within the project.
+    pub name: Option<String>,
+    /// What it measures.
+    pub description: Option<String>,
+}
+
 /// `POST /eval-suites/{evs}/versions`.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +134,8 @@ pub struct SuiteView {
     pub description: String,
     /// Aggregates only.
     pub sealed: bool,
+    /// This suite is unavailable for new runs and versions.
+    pub archived: bool,
     /// Promotion decisions that used its results; many uses risk tuning to the test set.
     pub reuse_count: i64,
     /// Versions, newest first.
@@ -153,6 +166,10 @@ pub struct CreateEvaluation {
     /// An earlier evaluation of the same suite version to compare with (`evr_…`).
     #[serde(default)]
     pub baseline_evaluation_id: Option<String>,
+    /// Model version to evaluate as the baseline if none is available yet.
+    pub baseline_model_version_id: Option<String>,
+    /// Checkpoint to evaluate as the baseline if none is available yet.
+    pub baseline_checkpoint_id: Option<String>,
     /// The run's name; a default names the suite.
     #[serde(default)]
     pub name: Option<String>,
@@ -262,6 +279,9 @@ pub struct EvaluationFilter {
     pub model_version: Option<String>,
     /// Only this checkpoint (`ckpt_…`).
     pub checkpoint: Option<String>,
+    /// Only evaluations of this run (`run_…`): the EVAL run itself, or of its checkpoints and
+    /// of model versions promoted from them.
+    pub run: Option<String>,
 }
 
 /// Filter of `GET /evaluations/{evr}/samples`.
@@ -356,9 +376,9 @@ pub struct Comparison {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(list_suites, create_suite, get_suite, create_version, get_version,
-          list_evaluations, start, get_evaluation, list_samples, compare),
-    components(schemas(CreateSuite, CreateVersion, VersionView, Contamination, SuiteView,
+    paths(list_suites, create_suite, get_suite, update_suite, archive_suite, create_version, get_version,
+          list_evaluations, start, get_evaluation, get_results, list_samples, compare),
+    components(schemas(CreateSuite, UpdateSuite, CreateVersion, VersionView, Contamination, SuiteView,
         CreateEvaluation, ResultView, Subject, EvaluationView, SampleView, CompareRequest,
         CompareRow, Comparison, Verdict, SuiteSpec, spec::Task, spec::Metric, spec::Generation,
         spec::Limits, spec::Provider, spec::Output)),
@@ -381,7 +401,10 @@ pub fn routes(db: Db, config: EvalsConfig, chains: Option<Chains>) -> Router<App
             "/projects/{prj}/eval-suites",
             get(list_suites).post(create_suite),
         )
-        .route("/eval-suites/{evs}", get(get_suite))
+        .route(
+            "/eval-suites/{evs}",
+            get(get_suite).patch(update_suite).delete(archive_suite),
+        )
         .route("/eval-suites/{evs}/versions", post(create_version))
         .route("/eval-suite-versions/{evsv}", get(get_version))
         .route(
@@ -389,6 +412,7 @@ pub fn routes(db: Db, config: EvalsConfig, chains: Option<Chains>) -> Router<App
             get(list_evaluations).post(start),
         )
         .route("/evaluations/{evr}", get(get_evaluation))
+        .route("/evaluations/{evr}/results", get(get_results))
         .route("/evaluations/{evr}/samples", get(list_samples))
         .route("/evaluations:compare", post(compare))
         .merge(super::benchmarks::api::routes())
@@ -519,6 +543,7 @@ async fn suite_view(c: &Ctx, s: &SuiteRow) -> Result<SuiteView, EvalsError> {
         name: s.name.clone(),
         description: s.description.clone(),
         sealed: s.sealed,
+        archived: s.archived,
         reuse_count: s.reuse_count,
         versions: versions.iter().map(version_view).collect(),
         contamination,
@@ -731,6 +756,115 @@ async fn get_suite(
     Ok(Json(suite_view(&c, &s).await?))
 }
 
+#[utoipa::path(patch, path = "/eval-suites/{evs}", tag = "evaluations", operation_id = "update_eval_suite",
+    params(("evs" = String, Path, description = "Suite id.")), request_body = UpdateSuite,
+    responses((status = 200, description = "Updated suite.", body = SuiteView),
+              (status = 404, description = "No such suite.", body = crate::error::Problem)))]
+async fn update_suite(
+    State(state): State<AppState>,
+    Extension(c): Extension<Ctx>,
+    ctx: RequestContext,
+    Path(evs): Path<String>,
+    raw: Bytes,
+) -> Result<Json<SuiteView>, EvalsError> {
+    let old = read_suite(&state, &ctx, &c, &evs, "evaluations.run").await?;
+    let req: UpdateSuite = body(&raw)?;
+    if req
+        .name
+        .as_ref()
+        .is_some_and(|name| !spec::valid_name(name, 100))
+    {
+        return Err(EvalsError::fields(vec![field(
+            "/name",
+            "Use 1–100 lowercase letters, digits, dots, dashes or underscores.",
+            "Like domain-qa.",
+        )]));
+    }
+    if req
+        .description
+        .as_ref()
+        .is_some_and(|description| description.chars().count() > 2000)
+    {
+        return Err(EvalsError::fields(vec![field(
+            "/description",
+            "Use at most 2000 characters.",
+            "Shorten the description.",
+        )]));
+    }
+    let mut tx = c.db.begin().await?;
+    let row = sqlx::query_as(
+        "UPDATE eval_suites SET name = COALESCE($2, name), description = COALESCE($3, description)
+          WHERE id = $1 AND org_id = $4 AND project_id = $5 RETURNING *",
+    )
+    .bind(old.id)
+    .bind(req.name)
+    .bind(req.description)
+    .bind(old.org_id)
+    .bind(old.project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| {
+        let e = JobsError::from(e);
+        if e.is_unique_violation("eval_suites_org_id_project_id_name_key") {
+            EvalsError::problem(
+                codes::SUITE_NAME_TAKEN,
+                StatusCode::CONFLICT,
+                "This project already has a suite with that name.",
+            )
+        } else {
+            e.into()
+        }
+    })?
+    .ok_or_else(|| JobsError::not_found("evaluation suite"))?;
+    scope::audit(
+        &mut tx,
+        &state,
+        &ctx,
+        (old.org_id, old.project_id),
+        "evaluations.suite_update",
+        evs,
+    )
+    .await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
+    Ok(Json(suite_view(&c, &row).await?))
+}
+
+#[utoipa::path(delete, path = "/eval-suites/{evs}", tag = "evaluations", operation_id = "archive_eval_suite",
+    params(("evs" = String, Path, description = "Suite id.")),
+    responses((status = 204, description = "Archived. Existing evaluations remain readable."),
+              (status = 404, description = "No such suite.", body = crate::error::Problem)))]
+async fn archive_suite(
+    State(state): State<AppState>,
+    Extension(c): Extension<Ctx>,
+    ctx: RequestContext,
+    Path(evs): Path<String>,
+) -> Result<StatusCode, EvalsError> {
+    let suite = read_suite(&state, &ctx, &c, &evs, "evaluations.run").await?;
+    let mut tx = c.db.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE eval_suites SET archived = true WHERE id = $1 AND org_id = $2
+          AND project_id = $3 AND NOT archived",
+    )
+    .bind(suite.id)
+    .bind(suite.org_id)
+    .bind(suite.project_id)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() != 0 {
+        scope::audit(
+            &mut tx,
+            &state,
+            &ctx,
+            (suite.org_id, suite.project_id),
+            "evaluations.suite_archive",
+            evs,
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(crate::db::DbError::from)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[utoipa::path(post, path = "/eval-suites/{evs}/versions", tag = "evaluations", operation_id = "create_eval_suite_version",
     params(("evs" = String, Path, description = "Suite id, `evs_…`.")),
     request_body = CreateVersion,
@@ -747,8 +881,27 @@ async fn create_version(
 ) -> Result<Response, EvalsError> {
     let s = read_suite(&state, &ctx, &c, &evs, "evaluations.run").await?;
     let req: CreateVersion = body(&raw)?;
+    if s.archived {
+        return Err(EvalsError::problem(
+            codes::SUBJECT_UNUSABLE,
+            StatusCode::CONFLICT,
+            "This evaluation suite is archived.",
+        ));
+    }
     check_spec(&c, (s.org_id, s.project_id), &req.spec).await?;
     let mut tx = c.db.begin().await?;
+    let archived: bool =
+        sqlx::query_scalar("SELECT archived FROM eval_suites WHERE id = $1 FOR UPDATE")
+            .bind(s.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if archived {
+        return Err(EvalsError::problem(
+            codes::SUBJECT_UNUSABLE,
+            StatusCode::CONFLICT,
+            "This evaluation suite is archived.",
+        ));
+    }
     let (v, created) = store::add_version(&mut tx, &s, &req.spec, &ctx.principal.id).await?;
     if !created {
         drop(tx);
@@ -895,6 +1048,15 @@ async fn list_evaluations(
                     .map_err(|_| bad("checkpoint"))
             })
             .transpose()?,
+        run: f
+            .run
+            .as_deref()
+            .map(|s| {
+                s.parse::<mrl_domain::ids::RunId>()
+                    .map(|r| r.as_uuid())
+                    .map_err(|_| bad("run"))
+            })
+            .transpose()?,
     };
     let rows = store::evaluations(&c.db, scope_ids, &filter, after, page.fetch() as i64).await?;
     let (rows, next_cursor) =
@@ -949,28 +1111,18 @@ async fn start(
     let suite = store::suite(&c.db, version.suite_id)
         .await?
         .ok_or_else(|| JobsError::not_found("evaluation suite"))?;
+    if suite.archived {
+        return Err(EvalsError::problem(
+            codes::SUBJECT_UNUSABLE,
+            StatusCode::CONFLICT,
+            "This evaluation suite is archived.",
+        ));
+    }
     let (model, checkpoint) = match (&req.model_version_id, &req.checkpoint_id) {
         (Some(mv), None) => (mv.clone(), None),
         (None, Some(ck)) => {
-            let id: CheckpointId = scope::parse_id(ck, "checkpoint")?;
-            let row: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
-                "SELECT r.id, r.project_id, r.base_model_version_id FROM checkpoints k
-                   JOIN runs r ON r.id = k.run_id WHERE k.id = $1 AND k.org_id = $2 AND r.org_id = $2",
-            )
-            .bind(id.as_uuid())
-            .bind(org)
-            .fetch_optional(c.db.pool())
-            .await?;
-            let Some((run, run_project, base)) = row.filter(|r| r.1 == project) else {
-                return Err(JobsError::not_found("checkpoint").into());
-            };
-            let res = scope::resource(
-                "run",
-                Some(RunId::from_uuid(run).to_string()),
-                org,
-                run_project,
-            );
-            scope::authorize(&state, &ctx, "checkpoints.read", &res).await?;
+            let base = super::submission::checkpoint_model(&state, &ctx, &c.db, (org, project), ck)
+                .await?;
             (
                 ModelVersionId::from_uuid(base).to_string(),
                 Some(ck.clone()),
@@ -984,11 +1136,106 @@ async fn start(
             )]))
         }
     };
+    let baseline_subject = match (
+        &req.baseline_evaluation_id,
+        &req.baseline_model_version_id,
+        &req.baseline_checkpoint_id,
+    ) {
+        (None, Some(model), None) => Some(("model_version_id", model)),
+        (None, None, Some(checkpoint)) => Some(("checkpoint_id", checkpoint)),
+        (_, None, None) => None,
+        _ => {
+            return Err(EvalsError::fields(vec![field(
+                "/baseline_evaluation_id",
+                "Choose just one kind of baseline.",
+                "Use an evaluation, model version or checkpoint.",
+            )]))
+        }
+    };
+    let mut baseline = req.baseline_evaluation_id.clone();
+    if let Some((kind, subject)) = baseline_subject {
+        let matches_candidate = match kind {
+            "model_version_id" => checkpoint.is_none() && subject == &model,
+            _ => checkpoint.as_ref() == Some(subject),
+        };
+        if matches_candidate {
+            return Err(EvalsError::fields(vec![field(
+                "/baseline_evaluation_id",
+                "The baseline must be a different subject.",
+                "Pick another model version or checkpoint.",
+            )]));
+        }
+        let (baseline_model, baseline_checkpoint) = if kind == "model_version_id" {
+            (
+                Some(
+                    scope::parse_id::<ModelVersionId>(subject, "baseline model version")?.as_uuid(),
+                ),
+                None,
+            )
+        } else {
+            super::submission::checkpoint_model(&state, &ctx, &c.db, (org, project), subject)
+                .await?;
+            (
+                None,
+                Some(scope::parse_id::<CheckpointId>(subject, "baseline checkpoint")?.as_uuid()),
+            )
+        };
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM evaluations WHERE org_id = $1 AND project_id = $2 AND suite_version_id = $3
+               AND (($4::uuid IS NOT NULL AND model_version_id = $4 AND checkpoint_id IS NULL) OR checkpoint_id = $5)
+               AND state IN ('PENDING', 'SCORING', 'READY')
+               ORDER BY (state = 'READY') DESC, id DESC LIMIT 1",
+        ).bind(org).bind(project).bind(version.id).bind(baseline_model).bind(baseline_checkpoint)
+         .fetch_optional(c.db.pool()).await?;
+        baseline = Some(match existing {
+            Some(id) => EvaluationId::from_uuid(id).to_string(),
+            None => {
+                let request = json!({
+                    "suite_version_id": req.suite_version_id, kind: subject,
+                    "name": "Evaluation baseline", "use_gpu": req.use_gpu,
+                });
+                let key = spec::canonical_sha256(&json!([
+                    project.to_string(),
+                    version.id.to_string(),
+                    kind,
+                    subject,
+                    req.use_gpu
+                ]));
+                let mut baseline_headers = HeaderMap::new();
+                if let Ok(value) =
+                    axum::http::HeaderValue::from_str(&format!("eval-baseline-{key}"))
+                {
+                    baseline_headers
+                        .insert(crate::http::idempotency::IDEMPOTENCY_KEY.clone(), value);
+                }
+                let response = Box::pin(start(
+                    State(state.clone()),
+                    Extension(c.clone()),
+                    ctx.clone(),
+                    Path(prj.clone()),
+                    baseline_headers,
+                    Bytes::from(request.to_string()),
+                ))
+                .await?;
+                if !response.status().is_success() {
+                    return Ok(response);
+                }
+                let data = to_bytes(response.into_body(), 1 << 20).await.map_err(|e| {
+                    EvalsError::from(crate::seams::SeamError::new("evals", e.to_string()))
+                })?;
+                let evaluation: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
+                evaluation["id"]
+                    .as_str()
+                    .ok_or_else(|| JobsError::not_found("baseline evaluation"))?
+                    .to_owned()
+            }
+        });
+    }
     let mut pin = json!({"suite_version_id": req.suite_version_id});
     if let Some(ck) = &checkpoint {
         pin["checkpoint_id"] = json!(ck);
     }
-    if let Some(b) = &req.baseline_evaluation_id {
+    if let Some(b) = &baseline {
         pin["baseline_evaluation_id"] = json!(b);
     }
     let name = req
@@ -1006,15 +1253,27 @@ async fn start(
         "resources": {"roles": [{"role": "trainer", "replicas": 1, "gpu_count": gpus,
             "cpu_millis": 2000, "mem_bytes": 8u64 << 30}]},
     });
-    let res = crate::modules::runs::api::submit(
-        State(state.clone()),
-        Extension(c.db.clone()),
-        Extension(chains),
-        Extension(c.projects.clone()),
-        ctx.clone(),
-        Path(prj.clone()),
-        headers,
-        Bytes::from(submission.to_string()),
+    let key = headers
+        .get(&crate::http::idempotency::IDEMPOTENCY_KEY)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .ok_or_else(|| ApiError::new(ErrorCode::FieldValue, "Use an ASCII idempotency key."))?;
+    use sha2::{Digest, Sha256};
+    let fingerprint = Sha256::new()
+        .chain_update(prj.as_bytes())
+        .chain_update(b"\n")
+        .chain_update(&raw)
+        .finalize()
+        .to_vec();
+    let res = crate::modules::runs::api::submit_keyed(
+        &state,
+        c.db.clone(),
+        chains,
+        c.projects.clone(),
+        &ctx,
+        &prj,
+        crate::modules::runs::api::Keyed { key, fingerprint },
+        submission.to_string().as_bytes(),
     )
     .await?;
     let status = res.status();
@@ -1052,6 +1311,20 @@ async fn get_evaluation(
 ) -> Result<Json<EvaluationView>, EvalsError> {
     let e = read_evaluation(&state, &ctx, &c, &evr).await?;
     Ok(Json(evaluation_view(&c, &e).await?))
+}
+
+#[utoipa::path(get, path = "/evaluations/{evr}/results", tag = "evaluations", operation_id = "get_evaluation_results",
+    params(("evr" = String, Path, description = "Evaluation id.")),
+    responses((status = 200, description = "Aggregate results with confidence intervals.", body = Vec<ResultView>),
+              (status = 404, description = "No such evaluation.", body = crate::error::Problem)))]
+async fn get_results(
+    State(state): State<AppState>,
+    Extension(c): Extension<Ctx>,
+    ctx: RequestContext,
+    Path(evr): Path<String>,
+) -> Result<Json<Vec<ResultView>>, EvalsError> {
+    let evaluation = read_evaluation(&state, &ctx, &c, &evr).await?;
+    Ok(Json(evaluation_view(&c, &evaluation).await?.results))
 }
 
 #[utoipa::path(get, path = "/evaluations/{evr}/samples", tag = "evaluations", operation_id = "list_evaluation_samples",

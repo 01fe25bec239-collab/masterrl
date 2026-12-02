@@ -30,6 +30,9 @@ pub struct BaselineRule {
     /// The largest drop the interval may reach (0: no significant drop at all).
     #[serde(default)]
     pub max_drop: f64,
+    /// A READY evaluation of this gate's suite version, selected by the policy author.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_evaluation_id: Option<String>,
 }
 
 /// One gate.
@@ -39,6 +42,9 @@ pub struct BaselineRule {
 pub struct Gate {
     /// The suite, `evs_…`.
     pub suite_id: String,
+    /// Immutable suite version selected by the policy author (the latest at save if omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_version_id: Option<String>,
     /// A task of the suite.
     pub task: String,
     /// The metric (the task's primary metric when absent).

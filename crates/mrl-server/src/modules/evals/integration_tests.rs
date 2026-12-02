@@ -236,7 +236,7 @@ impl Env {
     }
 
     /// Commits a final checkpoint of the evaluation's run holding `samples`.
-    async fn final_checkpoint(&self, evaluation: Uuid, samples: &str) {
+    async fn final_checkpoint(&self, evaluation: Uuid, samples: &str) -> Uuid {
         let (run, job): (Uuid, Uuid) = sqlx::query_as(
             "SELECT e.run_id, j.id FROM evaluations e JOIN jobs j ON j.run_id = e.run_id WHERE e.id = $1",
         )
@@ -278,6 +278,7 @@ impl Env {
                 len = samples.len()
             ))
             .await;
+        c
     }
 
     /// Runs the verifier on the evaluation's job and applies its write, as the finalize pass does.
@@ -425,6 +426,44 @@ async fn p32_suites_are_versioned_immutable_and_checked() {
         )
         .await;
     assert_eq!((s, list["items"].as_array().unwrap().len()), (200, 1));
+
+    let path = format!("/api/v1/eval-suites/{evs}");
+    let (s, renamed) = env
+        .call(
+            Method::PATCH,
+            &path,
+            &env.owner,
+            Some(json!({"name": "domain-qa-new"})),
+        )
+        .await;
+    assert_eq!((s, renamed["name"].as_str()), (200, Some("domain-qa-new")));
+    for _ in 0..2 {
+        assert_eq!(
+            env.call(Method::DELETE, &path, &env.owner, None).await.0,
+            204
+        );
+    }
+    let (s, archived) = env.call(Method::GET, &path, &env.owner, None).await;
+    assert_eq!((s, archived["archived"].as_bool()), (200, Some(true)));
+    assert_eq!(archived["versions"].as_array().unwrap().len(), 2);
+    let (s, _) = env
+        .call(
+            Method::POST,
+            &format!("{path}/versions"),
+            &env.owner,
+            Some(json!({"spec": spec(env.data)})),
+        )
+        .await;
+    assert_eq!(s, 409, "archived suites cannot gain versions");
+    let (s, list) = env
+        .call(
+            Method::GET,
+            &format!("/api/v1/projects/{}/eval-suites", env.prj),
+            &env.owner,
+            None,
+        )
+        .await;
+    assert_eq!((s, list["items"].as_array().unwrap().len()), (200, 0));
 }
 
 #[tokio::test]
@@ -664,6 +703,187 @@ async fn p32_sealed_suites_hide_items_and_other_orgs_see_nothing() {
         )
         .await;
     assert_eq!(s, 404);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_record_rechecks_a_checkpoint_after_resolution() {
+    use mrl_domain::resources::ResourceRequest;
+    use mrl_server::modules::evals::submission::EvalSuites;
+    use mrl_server::modules::jobs::{ResolveError, SubmissionResolver, SubmitScope};
+
+    let env = env().await;
+    let suite = env.suite("checkpoint-race", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (status, source) = env.start(version, "checkpoint-source").await;
+    assert_eq!(status, 201, "{source}");
+    let source_eval = env.finishing(source["id"].as_str().unwrap()).await;
+    let checkpoint = env.final_checkpoint(source_eval, "sample").await;
+    let source_run: RunId = source["run_id"].as_str().unwrap().parse().unwrap();
+
+    let resolver = EvalSuites::new(env.core.db.db().clone());
+    let mut scope = SubmitScope {
+        org_id: env.org.as_uuid(),
+        project_id: env.prj.as_uuid(),
+        kind: "EVAL".into(),
+        algorithm_id: "eval".into(),
+        base_model_version_id: env.model.as_uuid(),
+        dataset_version_ids: Vec::new(),
+        reward_version_id: None,
+        parent_checkpoint_id: None,
+        resources: ResourceRequest { roles: Vec::new() },
+        estimate_id: None,
+        notes: Default::default(),
+    };
+    let config = json!({"eval": {"suite_version_id": version,
+        "checkpoint_id": mrl_domain::ids::CheckpointId::from_uuid(checkpoint)}});
+    resolver
+        .resolve(&mut scope, &config, config.clone())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE checkpoints SET state='TOMBSTONED' WHERE id=$1")
+        .bind(checkpoint)
+        .execute(env.core.db.pool())
+        .await
+        .unwrap();
+
+    let mut tx = env.core.db.db().begin().await.unwrap();
+    let outcome = resolver.record(&mut tx, source_run.as_uuid(), &scope).await;
+    assert!(
+        matches!(outcome, Err(ResolveError::Invalid(_))),
+        "{outcome:?}"
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_scoped_tokens_are_checked_before_submitting_or_replaying_evaluations() {
+    use mrl_domain::ids::{CheckpointId, TokenId};
+
+    let env = env().await;
+    let suite = env.suite("checkpoint-permissions", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (status, source) = env.start(version, "checkpoint-source").await;
+    assert_eq!(status, 201, "{source}");
+    let eval = env.finishing(source["id"].as_str().unwrap()).await;
+    let checkpoint = CheckpointId::from_uuid(env.final_checkpoint(eval, "sample").await);
+    let (status, token) = env
+        .call(
+            Method::POST,
+            "/api/v1/auth/tokens",
+            &env.owner,
+            Some(json!({
+                "name": "scoped evaluation",
+                "project_id": env.prj,
+                "scopes": ["runs:write", "evaluations:write", "checkpoints:read"]
+            })),
+        )
+        .await;
+    assert_eq!(status, 201, "{token}");
+    let auth = Auth::Bearer(token["token"].as_str().unwrap().to_string());
+    let token: TokenId = token["id"].as_str().unwrap().parse().unwrap();
+    let requests = [
+        (
+            "runs",
+            json!({"name":"eval", "kind":"EVAL", "algorithm_id":"eval",
+            "base_model_version_id":env.model, "config":{"eval":{
+                "suite_version_id":version, "checkpoint_id":checkpoint}}}),
+        ),
+        (
+            "evaluations",
+            json!({"suite_version_id":version, "checkpoint_id":checkpoint}),
+        ),
+    ];
+    for (route, body) in &requests {
+        let path = format!("/api/v1/projects/{}/{route}", env.prj);
+        let first = env
+            .core
+            .call_with(
+                Method::POST,
+                &path,
+                &auth,
+                Some(body.clone()),
+                &[("idempotency-key", route)],
+            )
+            .await;
+        assert!((200..300).contains(&first.status), "{}", first.text());
+        let again = env
+            .core
+            .call_with(
+                Method::POST,
+                &path,
+                &auth,
+                Some(body.clone()),
+                &[("idempotency-key", route)],
+            )
+            .await;
+        assert_eq!(again.json()["id"], first.json()["id"]);
+    }
+    for scopes in [
+        vec!["runs:write", "evaluations:write"],
+        vec!["runs:write", "checkpoints:read"],
+    ] {
+        sqlx::query("UPDATE api_tokens SET scopes=$1 WHERE id=$2")
+            .bind(scopes)
+            .bind(token.as_uuid())
+            .execute(env.core.db.pool())
+            .await
+            .unwrap();
+        for (route, body) in &requests {
+            let path = format!("/api/v1/projects/{}/{route}", env.prj);
+            for key in [*route, "new-evaluation"] {
+                let r = env
+                    .core
+                    .call_with(
+                        Method::POST,
+                        &path,
+                        &auth,
+                        Some(body.clone()),
+                        &[("idempotency-key", key)],
+                    )
+                    .await;
+                assert_eq!(r.status, 403, "{route} {key}: {}", r.text());
+            }
+        }
+    }
+    env.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_start_schedules_and_reuses_a_model_baseline() {
+    let env = env().await;
+    let suite = env.suite("with-baseline", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (_, candidate) = env.trained_model(env.data).await;
+    let path = format!("/api/v1/projects/{}/evaluations", env.prj);
+    let body = json!({
+        "suite_version_id": version,
+        "model_version_id": candidate,
+        "baseline_model_version_id": env.model,
+    });
+    let (status, first) = env
+        .call(Method::POST, &path, &env.owner, Some(body.clone()))
+        .await;
+    assert_eq!(status, 201, "{first}");
+    let baseline = first["baseline_evaluation_id"].as_str().unwrap();
+    let (status, view) = env
+        .call(
+            Method::GET,
+            &format!("/api/v1/evaluations/{baseline}"),
+            &env.owner,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["subject"]["model_version_id"], env.model.to_string());
+    assert_eq!(view["suite_version_id"], version);
+
+    let (status, second) = env.call(Method::POST, &path, &env.owner, Some(body)).await;
+    assert_eq!(status, 201, "{second}");
+    assert_ne!(second["id"], first["id"]);
+    assert_eq!(second["baseline_evaluation_id"], baseline);
 }
 
 // ---- M2: benchmarks, sandboxed scoring, promotion ----
@@ -914,8 +1134,8 @@ fn import_outputs(contaminated: Option<u64>) -> Vec<(&'static str, Vec<u8>)> {
 
 fn scored_all() -> Value {
     json!({"format": "mrl-eval-scores/1", "passed": true,
-           "metrics": [{"task": "benchmark", "metric": "script", "scored": 5},
-                       {"task": "benchmark", "metric": "exact_match", "scored": 5}]})
+           "metrics": [{"task": "benchmark", "metric": "script", "scored": 3, "failed": 0},
+                       {"task": "benchmark", "metric": "exact_match", "scored": 3, "failed": 0}]})
 }
 
 async fn deliver(
@@ -1096,7 +1316,7 @@ async fn p32_benchmark_versions_are_imported_checked_and_flagged() {
         )
         .await;
     assert_eq!((s, got["state"].as_str()), (200, Some("READY")), "{got}");
-    assert_eq!(got["dry_run"]["metrics"][0]["scored"], 5);
+    assert_eq!(got["dry_run"]["metrics"][0]["scored"], 3);
     let id = mrl_server::modules::evals::ids::parse("bmv", &bmv).unwrap();
     for sql in [
         "UPDATE benchmark_versions SET state = 'INVALID' WHERE id = $1",
@@ -1900,5 +2120,285 @@ async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else
         (s, list["items"].as_array().map(Vec::len)),
         (200, Some(4)),
         "{list}"
+    );
+}
+
+// ---- M3: run filter, mirroring ----
+
+/// Calls a fake server saw: `METHOD path` and the JSON body.
+type Calls = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+/// A fake MLflow tracking server: records every call (`METHOD path` and body) and answers
+/// like MLflow (no experiment at first, then the one made; a run found again by its tag).
+async fn fake_mlflow(token: Option<&'static str>) -> (String, Calls) {
+    use axum::extract::{OriginalUri, State};
+    let calls: Calls = Arc::default();
+    async fn answer(
+        State((calls, token)): State<(Calls, Option<&'static str>)>,
+        method: Method,
+        OriginalUri(uri): OriginalUri,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Bytes,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if token.is_some_and(|token| {
+            headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(token)
+        }) {
+            return axum::http::StatusCode::UNAUTHORIZED.into_response();
+        }
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let path = uri.path().trim_start_matches("/api/2.0/mlflow/").to_owned();
+        let mut seen = calls.lock().unwrap();
+        let made_experiment = seen.iter().any(|(c, _)| c == "POST experiments/create");
+        let made_run = seen.iter().any(|(c, _)| c == "POST runs/create");
+        seen.push((format!("{method} {path}"), body));
+        match path.as_str() {
+            "experiments/get-by-name" if !made_experiment => (
+                axum::http::StatusCode::NOT_FOUND,
+                axum::Json(json!({"error_code": "RESOURCE_DOES_NOT_EXIST", "message": "no"})),
+            )
+                .into_response(),
+            "experiments/get-by-name" => {
+                axum::Json(json!({"experiment": {"experiment_id": "7"}})).into_response()
+            }
+            "experiments/create" => axum::Json(json!({"experiment_id": "7"})).into_response(),
+            "runs/search" if made_run => {
+                axum::Json(json!({"runs": [{"info": {"run_id": "r1"}}]})).into_response()
+            }
+            "runs/search" => axum::Json(json!({})).into_response(),
+            "runs/create" => axum::Json(json!({"run": {"info": {"run_id": "r1"}}})).into_response(),
+            _ => axum::Json(json!({})).into_response(),
+        }
+    }
+    let app = axum::Router::new()
+        .fallback(answer)
+        .with_state((calls.clone(), token));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), calls)
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_mirror_uses_the_secret_store_at_startup_without_a_lab_request() {
+    use crate::agent::gateway::{fast_config, server_config};
+    use crate::server::TestServer;
+    use mrl_domain::ids::SecretId;
+    use mrl_server::modules::mirror::{Kind, MirrorModule, Target, SECRET_USE};
+    use mrl_server::seams::Secret;
+    use std::time::Duration;
+
+    let env = env().await;
+    let suite = env.suite("mirror-startup", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (_, evaluation) = env
+        .ready_eval(
+            version,
+            env.model,
+            "startup",
+            &lines(&[(2.0, 1.0), (1.0, 0.0), (3.0, 1.0)]),
+        )
+        .await;
+    let (url, _) = fake_mlflow(Some("Bearer mirror-test-token")).await;
+    let secret = SecretId::new();
+    sqlx::query(
+        "INSERT INTO secrets_metadata (id, org_id, name, backend, ref, kind, allowed_uses, created_by)
+         VALUES ($1, $2, 'mlflow', 'secret_store', 'mirror-startup', 'generic', $3, 'test')",
+    )
+    .bind(secret.as_uuid())
+    .bind(env.org.to_string())
+    .bind([SECRET_USE])
+    .execute(env.core.db.pool())
+    .await
+    .unwrap();
+
+    let seams = crate::seams::build(crate::seams::team(&[]), Mode::Team);
+    seams
+        .secrets
+        .as_ref()
+        .unwrap()
+        .set("mirror-startup", Secret::new("mirror-test-token"))
+        .await
+        .unwrap();
+    let mut config = server_config(fast_config(), Mode::Team, 0);
+    config.mirror.enabled = true;
+    config.mirror.targets = vec![Target {
+        name: "mirror-startup".into(),
+        kind: Kind::Mlflow,
+        url,
+        org_id: env.org.to_string(),
+        secret_id: Some(secret.to_string()),
+        project: None,
+        entity: None,
+        allow_private_network: true,
+    }];
+    let db = env.core.db.db();
+    let module = MirrorModule::new(db.clone(), &config);
+    let server = TestServer::start(config, seams, vec![Box::new(module)])
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let delivery: Option<(String, Option<String>)> = sqlx::query_as(
+                "SELECT state, remote_ref FROM mirror_deliveries
+                 WHERE target = 'mirror-startup' AND evaluation_id = $1",
+            )
+            .bind(evaluation)
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+            if let Some(delivery) = delivery {
+                break delivery;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the startup mirror should attempt a delivery");
+    assert_eq!(result, ("SENT".into(), Some("r1".into())));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_ready_evaluations_are_mirrored_once_and_failures_retry_later() {
+    use mrl_server::modules::mirror::{deliver::Sender, Kind, Target};
+    let env = env().await;
+    let suite = env.suite("mirrored", false).await;
+    let evsv = suite["versions"][0]["id"].as_str().unwrap().to_owned();
+    let (evr, id) = env
+        .ready_eval(
+            &evsv,
+            env.model,
+            "mirror-a",
+            &lines(&[(2.0, 1.0), (1.0, 0.0), (3.0, 1.0)]),
+        )
+        .await;
+    // The run filter finds the evaluation by its EVAL run.
+    let run: Uuid = sqlx::query_scalar("SELECT run_id FROM evaluations WHERE id = $1")
+        .bind(id)
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+    let (s, list) = env
+        .call(
+            Method::GET,
+            &format!(
+                "/api/v1/projects/{}/evaluations?run={}",
+                env.prj,
+                RunId::from_uuid(run)
+            ),
+            &env.owner,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, list["items"].as_array().map(Vec::len)),
+        (200, Some(1)),
+        "{list}"
+    );
+    let (s, none) = env
+        .call(
+            Method::GET,
+            &format!(
+                "/api/v1/projects/{}/evaluations?run={}",
+                env.prj,
+                RunId::new()
+            ),
+            &env.owner,
+            None,
+        )
+        .await;
+    assert_eq!((s, none["items"].as_array().map(Vec::len)), (200, Some(0)));
+
+    let (url, calls) = fake_mlflow(None).await;
+    let target = |name: &str, url: &str, private: bool| Target {
+        name: name.into(),
+        kind: Kind::Mlflow,
+        url: url.into(),
+        org_id: env.org.to_string(),
+        secret_id: None,
+        project: Some("lab".into()),
+        entity: None,
+        allow_private_network: private,
+    };
+    let sender = Sender::new(env.core.db.db().clone(), Mode::Team, None);
+    let mlflow = target("team-mlflow", &url, true);
+    assert_eq!(sender.pass(&mlflow).await.unwrap(), 1);
+    let (state, remote): (String, Option<String>) = sqlx::query_as(
+        "SELECT state, remote_ref FROM mirror_deliveries WHERE target = 'team-mlflow' AND evaluation_id = $1",
+    )
+    .bind(id)
+    .fetch_one(env.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!((state.as_str(), remote.as_deref()), ("SENT", Some("r1")));
+    let seen = calls.lock().unwrap().clone();
+    let names: Vec<&str> = seen.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "GET experiments/get-by-name",
+            "POST experiments/create",
+            "POST runs/search",
+            "POST runs/create",
+            "POST runs/log-batch",
+            "POST runs/log-batch",
+            "POST runs/update"
+        ]
+    );
+    assert_eq!(seen[1].1["name"], "lab/mirrored");
+    assert_eq!(
+        seen[3].1["tags"][0],
+        json!({"key": "masterrl.evaluation_id", "value": evr})
+    );
+    let keys: Vec<&str> = seen[4].1["metrics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["key"].as_str().unwrap())
+        .collect();
+    assert!(
+        keys.contains(&"repeat.loss") && keys.contains(&"repeat.loss.ci_lo"),
+        "{keys:?}"
+    );
+    // Sent once: a second pass sends nothing.
+    assert_eq!(sender.pass(&mlflow).await.unwrap(), 0);
+    assert_eq!(calls.lock().unwrap().len(), seen.len());
+
+    // A private address without the target's say-so is never called; a server that is down
+    // fails. Both are retried later, with the reason kept.
+    let https = url.replace("http://", "https://");
+    for (name, url, private, why) in [
+        ("guarded", https.as_str(), false, "private or local address"),
+        ("down", "http://127.0.0.1:9", true, "MLflow"),
+    ] {
+        let t = target(name, url, private);
+        assert_eq!(sender.pass(&t).await.unwrap(), 0);
+        let (state, attempts, error, due): (String, i32, Option<String>, bool) = sqlx::query_as(
+            "SELECT state, attempts, last_error, next_at > now() FROM mirror_deliveries
+              WHERE target = $1 AND evaluation_id = $2",
+        )
+        .bind(name)
+        .bind(id)
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            (state.as_str(), attempts, due),
+            ("FAILED", 1, true),
+            "{name}"
+        );
+        assert!(
+            error.as_deref().unwrap_or_default().contains(why),
+            "{name}: {error:?}"
+        );
+        assert_eq!(sender.pass(&t).await.unwrap(), 0, "not due again yet");
+    }
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        seen.len(),
+        "the guarded target was never called"
     );
 }
