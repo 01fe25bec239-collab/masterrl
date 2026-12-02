@@ -51,6 +51,7 @@ JOB_KINDS = (
     "QUANTIZE",
     "EXPORT",
     "GENERATE",
+    "LINK_CHECK",
 )
 
 
