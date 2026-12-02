@@ -39,6 +39,16 @@ export const navRegistry: readonly NavEntry[] = [
     load: () => import('../features/account/AccountPage'),
   },
   // <mrl:entries P32> P32 entries go right below this line.
+  // P32: the Evaluation Lab (suites, benchmarks, evaluations, promotion policy).
+  {
+    id: 'evals',
+    label: 'Evaluation Lab',
+    path: '/evals',
+    icon: 'beaker',
+    section: 'project',
+    keywords: ['evaluate', 'benchmark', 'suite', 'test', 'promotion', 'compare'],
+    load: () => import('../features/evals/EvalLabPage'),
+  },
   // <mrl:entries P33> P33 entries go right below this line.
   // <mrl:entries P34> P34 entries go right below this line.
 ];

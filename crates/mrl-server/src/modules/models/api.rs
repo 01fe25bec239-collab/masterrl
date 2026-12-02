@@ -611,6 +611,9 @@ pub async fn version_action(
         }
         "export" => super::jobs::export(&state, &models, &ctx, mv, &headers, body(&raw)?).await,
         // <mrl:model-version-actions P32> P32 arms (promotion) go right below this line.
+        "request-promotion" => {
+            crate::modules::promotion::api::request(&state, &models.db, &ctx, mv, raw.clone()).await
+        }
         _ => Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into()),
     }
 }

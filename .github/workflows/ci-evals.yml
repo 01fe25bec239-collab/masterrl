@@ -4,7 +4,11 @@ name: ci-evals
 # through the run submit, recording results with 95% intervals, comparisons, sealed suites,
 # other orgs, the role table), and the real `lmeval` engine on tiny-llama (CPU): every task
 # kind, determinism, resume from progress, LoRA checkpoints, and the M1 before/after
-# evaluation of a short SFT.
+# evaluation of a short SFT. M2: benchmarks (imports, dry runs, contamination), scores added
+# after the run, promotion gates and approvals; and, on Linux with bubblewrap, a CSV benchmark
+# with a custom scoring script end to end in the reward sandbox's jail, a hostile script
+# contained, and a script that runs too long stopped. M3: the Evaluation Lab web flow in a
+# browser window with axe on every page, and mirroring to a fake MLflow server.
 on:
   pull_request:
   push:
@@ -91,3 +95,90 @@ jobs:
       - name: M1 before/after (short SFT in the TRL environment, then both evaluations)
         working-directory: python/adapters/mrl-adapter-lmeval
         run: uv run pytest -q -s ../../../tests/e2e/evals/m1_before_after.py
+
+  jail:
+    name: evals (scoring scripts in the jail, linux, bubblewrap)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.28
+
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor; bubblewrap needs them.
+      - name: install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Python environment
+        run: uv sync --locked
+
+      # The agent writes the strict seccomp filter for a reward service; the escape corpus
+      # leaves one in its kept run folder, which the scoring task's own jail then uses.
+      - name: the agent's reward filter
+        env:
+          MRL_TEST_SANDBOX_REQUIRED: "1"
+          MRL_ESCAPE_KEEP: "1"
+          MRL_ESCAPE_PYTHON: ${{ github.workspace }}/.venv/bin/python
+        run: |
+          cargo test -p mrl-agent --lib --locked -- --ignored --exact \
+            sandbox::profiles::reward::escape::reward_escape_corpus_is_blocked
+
+      - name: CSV benchmark with a scoring script, a hostile script and a timeout, in the jail
+        run: |
+          set -euo pipefail
+          filter="$(ls /tmp/rwe*/run/job/sandbox/esc-0/seccomp.bpf | head -1)"
+          MRL_JAIL_SECCOMP="$filter" uv run --locked pytest -q -rs \
+            python/mrl-runtime/tests/evals/test_benchmarks.py 2>&1 | tee "$RUNNER_TEMP/jail.log"
+          # Only the no-jail refusal test may skip here (this machine has a jail).
+          if grep "SKIPPED" "$RUNNER_TEMP/jail.log" | grep -qv "this machine has a jail"; then
+            echo "::error::a jail test was skipped on Linux with a filter"
+            exit 1
+          fi
+
+      - name: import a CSV, evaluate a model and score its answers in the jail
+        run: |
+          set -euo pipefail
+          uv run --locked python tools/fixtures/make_fixtures.py
+          filter="$(ls /tmp/rwe*/run/job/sandbox/esc-0/seccomp.bpf | head -1)"
+          cd python/adapters/mrl-adapter-lmeval
+          MRL_JAIL_SECCOMP="$filter" uv run --locked pytest -v tests/test_engine.py::test_csv_benchmark_scores_real_model_answers_in_the_jail 2>&1 | tee "$RUNNER_TEMP/eval-jail.log"
+          grep -q '1 passed' "$RUNNER_TEMP/eval-jail.log"
+
+  web:
+    name: evals (Evaluation Lab web flow + axe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Evaluation Lab pages (vitest + axe)
+        run: pnpm --filter web exec vitest run src/features/evals
+
+      # Electron's Chromium is the browser (the desktop package already ships Playwright).
+      - name: Evaluation Lab flow (Playwright + axe)
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          xvfb-run -a pnpm --filter desktop exec playwright test -c ../../tests/e2e/evals/web/playwright.config.ts
+
+      - name: keep the results when the flow fails
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evals-web-e2e
+          path: apps/desktop/release/evals-e2e-results
+          retention-days: 7

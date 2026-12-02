@@ -1185,6 +1185,14 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
              'what_to_do': {'steps': ['Review the changes in Details; they are already in the '
                                       'settings.',
                                       'Or pick a bigger machine to run without them.']}},
+            {'code': 'MRL-CAP-320',
+             'title': 'Scoring scripts need a Linux machine with bubblewrap.',
+             'why': 'Custom scoring code runs only in the locked-down sandbox, which needs Linux '
+                    "with bubblewrap. This machine doesn't have it.",
+             'what_to_do': {'steps': ['Add a Linux machine with bubblewrap installed to this '
+                                      "project's pool.",
+                                      'Or score with built-in metrics or a reward version '
+                                      'instead.']}},
             {'code': 'MRL-CONFLICT-001',
              'title': 'Someone changed this item after you opened it.',
              'why': 'The version you edited is older than the saved one.',
@@ -1272,6 +1280,12 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                     'suites.',
              'what_to_do': {'steps': ['Add a new version to the existing suite instead.',
                                       'Or pick another name.']}},
+            {'code': 'MRL-CONFLICT-321',
+             'title': 'A benchmark with this name already exists in this project.',
+             'why': 'Benchmark names are unique in a project, so its versions and reuse count stay '
+                    'together.',
+             'what_to_do': {'steps': ['Add a new version to the existing benchmark instead.',
+                                      'Or pick another name.']}},
             {'code': 'MRL-DATA-001',
              'title': 'Your dataset did not pass its checks.',
              'why': "Some rows are empty, are missing fields, or don't match the chosen format.",
@@ -1342,6 +1356,24 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
              'what_to_do': {'steps': ['Run the evaluation again.',
                                       "If it fails again, open the run's logs and report the "
                                       'problem with the evaluation engine.']}},
+            {'code': 'MRL-DATA-321',
+             'title': "The benchmark's data can't be read.",
+             'why': "A row can't be mapped to an evaluation item, or a file or template can't be "
+                    'read. The message names the first rows with problems.',
+             'what_to_do': {'steps': ['Open the preview and check how each column is mapped.',
+                                      'Fix or remove the rows the message names, then add a new '
+                                      'version.',
+                                      'Use plain placeholders in templates, like a column name in '
+                                      'double braces.']}},
+            {'code': 'MRL-DATA-322',
+             'title': 'A scoring step scored none of the items.',
+             'why': 'The scoring script or reward version failed on every item it tried. It may '
+                    'have stopped with an error or returned values out of range.',
+             'what_to_do': {'steps': ['Open the scoring report to see the first problem.',
+                                      'Make the script return a number in its range for each '
+                                      'answer.',
+                                      'Try the script on a few items with the trial run before you '
+                                      'use it.']}},
             {'code': 'MRL-ENV-001',
              'title': "The app doesn't support this version of your operating system.",
              'why': 'The training tools need a newer version of your OS.',
@@ -2012,6 +2044,11 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                                       'everyone in the project.',
                                       'Ask a maintainer if you need to look at individual '
                                       'items.']}},
+            {'code': 'MRL-PERM-321',
+             'title': "You can't approve a promotion you asked for.",
+             'why': 'In a team, someone other than the requester approves, so every promotion gets '
+                    'a second look.',
+             'what_to_do': {'steps': ['Ask another person with the right to approve promotions.']}},
             {'code': 'MRL-QUOTA-001',
              'title': 'Your team reached its limit on jobs or GPUs.',
              'why': 'Your org limits how many jobs and GPUs a project can use at once.',
@@ -2317,6 +2354,27 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
              'what_to_do': {'steps': ['Wait until both evaluations have results.',
                                       'Compare evaluations that ran the same suite version, or run '
                                       'the baseline again on that version.']}},
+            {'code': 'MRL-STATE-322',
+             'title': "This benchmark version isn't ready.",
+             'why': 'A benchmark version is ready after its import and its 5-item trial run both '
+                    'pass. This one is still being checked, or a check failed.',
+             'what_to_do': {'steps': ['Wait for the checks, then try again.',
+                                      'If a check failed, open the version to see why, fix the '
+                                      'data or script, and add a new version.']}},
+            {'code': 'MRL-STATE-323',
+             'title': "This model version doesn't meet the promotion gates.",
+             'why': "The project's promotion policy asks for results this model version doesn't "
+                    'have yet. Or one of its results is too low.',
+             'what_to_do': {'steps': ['Open the promotion to see each gate and its result.',
+                                      'Run the missing evaluations, or train a better version.',
+                                      'Make sure one gate scores with something other than the '
+                                      'training reward.']}},
+            {'code': 'MRL-STATE-324',
+             'title': "This promotion can't be decided now.",
+             'why': 'The project has no promotion policy yet, or this promotion was already '
+                    'approved, rejected or blocked.',
+             'what_to_do': {'steps': ['Ask a project admin to set up the promotion policy.',
+                                      'Or ask for a new promotion of the model version.']}},
             {'code': 'MRL-STORE-001',
              'title': 'The app refused a storage path.',
              'why': "The path points outside your workspace's storage area, or it has a part the "
@@ -2568,6 +2626,27 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                                       'every task.',
                                       "Pick metrics the task's kind offers; the message lists "
                                       'them.']}},
+            {'code': 'MRL-VAL-321',
+             'title': "Judge metrics aren't available yet.",
+             'why': 'A judge metric asks another model to grade each answer. That needs a '
+                    "connected model provider, which this version can't connect yet.",
+             'what_to_do': {'steps': ['Score with a built-in metric, like exact match or token F1.',
+                                      'Or score with a published reward version, or with the '
+                                      "benchmark's own scoring script."]}},
+            {'code': 'MRL-VAL-322',
+             'title': 'The benchmark needs a change.',
+             'why': "The source, the column mapping or the scoring can't be used as written. Every "
+                    'problem is listed with the field it is in.',
+             'what_to_do': {'steps': ['Fix each field the message names.',
+                                      'Pin a Hugging Face source to a commit, not a branch.',
+                                      'Map at least the input column, and use the preview to check '
+                                      'the first rows.']}},
+            {'code': 'MRL-VAL-323',
+             'title': 'The promotion policy needs a change.',
+             'why': "A gate names a suite, task or metric the project doesn't have, or a number "
+                    "can't be used.",
+             'what_to_do': {'steps': ['Fix each field the message names.',
+                                      'Keep at least one gate, and ask for 1 to 5 approvals.']}},
             {'code': 'NODE_LOST',
              'title': 'The app lost contact with a machine in this run.',
              'why': 'The machine may have shut down, gone to sleep or dropped off the network.',

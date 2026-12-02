@@ -12,18 +12,25 @@
 //!  "min_paired": 100}
 //! ```
 //!
-//! Every dataset is an `eval.v1` version (`input`, `reference`, `meta`). `custom` tasks
-//! generate an answer per item (greedy unless `temperature` > 0) and score it with built-in
-//! metrics; `loss` and `perplexity` score the reference itself (teacher forced).
+//! Every task reads an `eval.v1` dataset version (`dataset_version_id`) or a READY
+//! user-brought benchmark version (`benchmark_version_id`, see [`super::benchmarks`]).
+//! `custom` tasks generate an answer per item (greedy unless `temperature` > 0) and score it
+//! with built-in metrics; `loss` and `perplexity` score the reference itself (teacher forced).
 //! `lmeval` tasks run lm-evaluation-harness: `multiple_choice` picks one of `meta.choices`
 //! by likelihood (`acc`, `acc_norm`), `generate_until` compares the answer (`exact_match`).
+//!
+//! Two metrics run code in the reward sandbox after the run ([`SANDBOXED`]): `script` (the
+//! benchmark's scoring script; `higher_is_better` defaults to true) and `reward`
+//! (`reward_version_id`: a published reward version of the project). AI-judge metrics
+//! (`judge`) are refused until BYO model providers exist (P39).
 
 use super::codes;
 use crate::error::{ErrorCode, FieldError};
-use mrl_domain::ids::DatasetVersionId;
+use mrl_domain::ids::{DatasetVersionId, RewardVersionId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 /// The only spec version.
 pub const SCHEMA_VERSION: &str = "eval-suite/v1";
@@ -72,8 +79,12 @@ pub struct Task {
     pub id: String,
     /// `custom` or `lmeval`.
     pub provider: Provider,
-    /// The `eval.v1` dataset version, `dsv_…`.
-    pub dataset_version_id: String,
+    /// The `eval.v1` dataset version, `dsv_…` (or `benchmark_version_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_version_id: Option<String>,
+    /// A READY benchmark version of the project, `bmv_…` (or `dataset_version_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benchmark_version_id: Option<String>,
     /// `lmeval` only: `multiple_choice` or `generate_until`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Output>,
@@ -224,6 +235,31 @@ pub fn metric(name: &str) -> Option<&'static MetricInfo> {
     METRICS.iter().find(|m| m.name == name)
 }
 
+/// Metrics scored after the run by code in the reward sandbox (an EVAL_SCORE step).
+pub const SANDBOXED: &[&str] = &["script", "reward", "pass_at_k"];
+
+/// The metric name AI-judge rubrics will use (refused until P39).
+pub const JUDGE: &str = "judge";
+
+/// True when `m` is scored in the sandbox after the run.
+pub fn is_sandboxed(m: &Metric) -> bool {
+    SANDBOXED.contains(&m.name.as_str())
+}
+
+/// Whether higher values of `m` are better: built-ins by their definition, `script` by its
+/// `higher_is_better` option (default true), `reward` always.
+pub fn higher_is_better(m: &Metric) -> bool {
+    match m.name.as_str() {
+        "script" => m
+            .params
+            .get("higher_is_better")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        "reward" => true,
+        name => metric(name).is_none_or(|i| i.higher_is_better),
+    }
+}
+
 fn is_slug(s: &str, max: usize) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
@@ -235,7 +271,7 @@ fn is_slug(s: &str, max: usize) -> bool {
 
 /// True for a suite or task name: lowercase letters, digits, `.`, `_`, `-`.
 pub fn valid_name(s: &str, max: usize) -> bool {
-    is_slug(s, max)
+    is_slug(s, max) && s.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
 }
 
 fn bad(path: String, message: impl Into<String>, hint: impl Into<String>) -> FieldError {
@@ -250,6 +286,9 @@ fn check_params(m: &Metric, at: &str, out: &mut Vec<FieldError>) {
         "contains" => &["ignore_case"],
         "regex" => &["pattern", "ignore_case"],
         "numeric_tolerance" => &["abs", "rel"],
+        "script" => &["higher_is_better"],
+        "pass_at_k" => &["k"],
+        "reward" => &["reward_version_id"],
         _ => &[],
     };
     for key in m.params.keys() {
@@ -265,7 +304,7 @@ fn check_params(m: &Metric, at: &str, out: &mut Vec<FieldError>) {
             ));
         }
     }
-    for flag in ["ignore_case", "strip"] {
+    for flag in ["ignore_case", "strip", "higher_is_better"] {
         if m.params.get(flag).is_some_and(|v| !v.is_boolean()) {
             out.push(bad(
                 format!("{at}/params/{flag}"),
@@ -298,6 +337,30 @@ fn check_params(m: &Metric, at: &str, out: &mut Vec<FieldError>) {
                 }
             }
         }
+    }
+    if m.name == "pass_at_k"
+        && m.params
+            .get("k")
+            .is_some_and(|k| !k.as_u64().is_some_and(|n| (1..=10).contains(&n)))
+    {
+        out.push(bad(
+            format!("{at}/params/k"),
+            "Use an integer from 1 to 10.",
+            "Like 5.",
+        ));
+    }
+    if m.name == "reward"
+        && m.params
+            .get("reward_version_id")
+            .and_then(Value::as_str)
+            .and_then(|v| v.parse::<RewardVersionId>().ok())
+            .is_none()
+    {
+        out.push(bad(
+            format!("{at}/params/reward_version_id"),
+            "A reward metric names the published reward version that scores, `rwdv_…`.",
+            "Pick a published reward version of this project.",
+        ));
     }
     if m.name == "numeric_tolerance" {
         for key in ["abs", "rel"] {
@@ -393,12 +456,24 @@ pub fn problems(spec: &SuiteSpec, at: &str, max_tasks: u32, max_samples: u32) ->
                 "Give each task its own id.",
             ));
         }
-        if t.dataset_version_id.parse::<DatasetVersionId>().is_err() {
-            out.push(bad(
+        match (&t.dataset_version_id, &t.benchmark_version_id) {
+            (Some(d), None) if d.parse::<DatasetVersionId>().is_err() => out.push(bad(
                 format!("{at}/dataset_version_id"),
                 "Use a dataset version id, `dsv_…`.",
                 "Pick an eval.v1 dataset version of this project.",
-            ));
+            )),
+            (None, Some(b)) if super::ids::parse(super::ids::BENCHMARK_VERSION, b).is_none() => out
+                .push(bad(
+                    format!("{at}/benchmark_version_id"),
+                    "Use a benchmark version id, `bmv_…`.",
+                    "Pick a ready benchmark version of this project.",
+                )),
+            (Some(_), Some(_)) | (None, None) => out.push(bad(
+                format!("{at}/dataset_version_id"),
+                "A task reads one dataset version or one benchmark version.",
+                "Set dataset_version_id or benchmark_version_id, not both.",
+            )),
+            _ => {}
         }
         match (t.provider, t.output) {
             (Provider::Lmeval, None) => out.push(bad(
@@ -432,15 +507,50 @@ pub fn problems(spec: &SuiteSpec, at: &str, max_tasks: u32, max_samples: u32) ->
         let mut names = std::collections::HashSet::new();
         for (j, m) in t.metrics.iter().enumerate() {
             let at = format!("{at}/metrics/{j}");
+            if m.name == JUDGE {
+                let mut e = bad(
+                    format!("{at}/name"),
+                    "Judge metrics need a connected model provider, which this version doesn't have yet.",
+                    "Use a built-in metric, a reward version (`reward`) or the benchmark's scoring script (`script`).",
+                );
+                e.code = codes::JUDGE_UNAVAILABLE.to_string();
+                out.push(e);
+                continue;
+            }
+            if is_sandboxed(m) {
+                if t.provider != Provider::Custom {
+                    out.push(bad(
+                        format!("{at}/name"),
+                        format!("Only custom tasks can score `{}`.", m.name),
+                        "Use a custom task: it writes answers the sandbox then scores.",
+                    ));
+                } else if m.name == "script" && t.benchmark_version_id.is_none() {
+                    out.push(bad(
+                        format!("{at}/name"),
+                        "`script` scores with a benchmark's scoring script, and this task reads a dataset.",
+                        "Read a benchmark version that has a scoring script, or use another metric.",
+                    ));
+                }
+                check_params(m, &at, &mut out);
+                if !names.insert(m.name.clone()) {
+                    out.push(bad(
+                        format!("{at}/name"),
+                        "This metric is listed twice.",
+                        "Keep one.",
+                    ));
+                }
+                continue;
+            }
             match metric(&m.name) {
                 None => out.push(bad(
                     format!("{at}/name"),
-                    format!("There is no built-in metric `{}`.", m.name),
+                    format!("There is no metric `{}`.", m.name),
                     format!(
                         "Use one of: {}.",
                         METRICS
                             .iter()
                             .map(|m| m.name)
+                            .chain(SANDBOXED.iter().copied())
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
@@ -497,7 +607,11 @@ impl SuiteSpec {
     pub fn datasets(&self) -> Vec<DatasetVersionId> {
         let mut out: Vec<DatasetVersionId> = Vec::new();
         for t in &self.tasks {
-            if let Ok(d) = t.dataset_version_id.parse::<DatasetVersionId>() {
+            if let Some(Ok(d)) = t
+                .dataset_version_id
+                .as_deref()
+                .map(str::parse::<DatasetVersionId>)
+            {
                 if !out.contains(&d) {
                     out.push(d);
                 }
@@ -506,42 +620,98 @@ impl SuiteSpec {
         out
     }
 
+    /// The benchmark versions the tasks read, without repeats, in first-use order (staged as
+    /// `benchmark_<n>`).
+    pub fn benchmarks(&self) -> Vec<Uuid> {
+        let mut out: Vec<Uuid> = Vec::new();
+        for t in &self.tasks {
+            if let Some(b) = t
+                .benchmark_version_id
+                .as_deref()
+                .and_then(|b| super::ids::parse(super::ids::BENCHMARK_VERSION, b))
+            {
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+            }
+        }
+        out
+    }
+
+    /// The `(task, metric)` pairs scored in the sandbox after the run.
+    pub fn sandboxed(&self) -> Vec<(&Task, &Metric)> {
+        self.tasks
+            .iter()
+            .flat_map(|t| {
+                t.metrics
+                    .iter()
+                    .filter(|m| is_sandboxed(m))
+                    .map(move |m| (t, m))
+            })
+            .collect()
+    }
+
     /// sha256 (hex) of the spec's canonical JSON (keys sorted, no spaces).
     pub fn sha256(&self) -> String {
-        let value = serde_json::to_value(self).unwrap_or(Value::Null);
-        let mut text = String::new();
-        canonical(&value, &mut text);
-        hex(&Sha256::digest(text.as_bytes()))
+        canonical_sha256(&serde_json::to_value(self).unwrap_or(Value::Null))
     }
 
     /// What the engine receives (`config.engine.suite`): the spec with each task's staged
-    /// dataset folder (`dataset_<n>`) as `input`.
+    /// folder (`dataset_<n>` or `benchmark_<n>`) as `input`. Sandboxed metrics are left out
+    /// (the engine only writes the answers they score: `generate: true`).
     pub fn for_engine(&self) -> Value {
         let datasets = self.datasets();
+        let benchmarks = self.benchmarks();
         let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
         if let Some(tasks) = v.get_mut("tasks").and_then(Value::as_array_mut) {
             for (task, spec) in tasks.iter_mut().zip(&self.tasks) {
-                let n = spec
+                let dataset = spec
                     .dataset_version_id
-                    .parse::<DatasetVersionId>()
-                    .ok()
-                    .and_then(|d| datasets.iter().position(|x| *x == d))
-                    .unwrap_or_default();
-                task["input"] = Value::String(format!("dataset_{n}"));
-                task["primary_metric"] = Value::String(spec.primary().to_owned());
+                    .as_deref()
+                    .and_then(|d| d.parse::<DatasetVersionId>().ok())
+                    .and_then(|d| datasets.iter().position(|x| *x == d));
+                let benchmark = spec
+                    .benchmark_version_id
+                    .as_deref()
+                    .and_then(|b| super::ids::parse(super::ids::BENCHMARK_VERSION, b))
+                    .and_then(|b| benchmarks.iter().position(|x| *x == b));
+                task["input"] = Value::String(match (dataset, benchmark) {
+                    (_, Some(n)) => format!("{}{n}", super::benchmarks::INPUT_PREFIX),
+                    (n, None) => format!("dataset_{}", n.unwrap_or_default()),
+                });
+                let kept: Vec<&Metric> = spec.metrics.iter().filter(|m| !is_sandboxed(m)).collect();
+                task["metrics"] = serde_json::to_value(&kept).unwrap_or(Value::Null);
+                task["generate"] = Value::Bool(kept.len() < spec.metrics.len());
+                if let Some(pass) = spec.metrics.iter().find(|m| m.name == "pass_at_k") {
+                    task["num_predictions"] = serde_json::json!(pass
+                        .params
+                        .get("k")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1));
+                }
+                let primary = spec.primary();
+                let engine_primary = if kept.iter().any(|m| m.name == primary) {
+                    primary
+                } else {
+                    kept.first().map_or("", |m| m.name.as_str())
+                };
+                task["primary_metric"] = Value::String(engine_primary.to_owned());
                 task["higher_is_better"] = Value::Object(
-                    spec.metrics
-                        .iter()
-                        .filter_map(|m| {
-                            metric(&m.name)
-                                .map(|i| (m.name.clone(), Value::Bool(i.higher_is_better)))
-                        })
+                    kept.iter()
+                        .map(|m| (m.name.clone(), Value::Bool(higher_is_better(m))))
                         .collect(),
                 );
             }
         }
         v
     }
+}
+
+/// sha256 (hex) of `v`'s canonical JSON (keys sorted, no spaces).
+pub fn canonical_sha256(v: &Value) -> String {
+    let mut text = String::new();
+    canonical(v, &mut text);
+    hex(&Sha256::digest(text.as_bytes()))
 }
 
 /// Lowercase hex.

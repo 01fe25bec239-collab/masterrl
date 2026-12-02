@@ -152,6 +152,17 @@ impl RehomeLocalRows {
                (SELECT id FROM evaluations WHERE project_id = ANY($2))",
             "UPDATE evaluation_samples SET org_id = $1 WHERE org_id = $3 AND evaluation_id IN \
                (SELECT id FROM evaluations WHERE project_id = ANY($2))",
+            "UPDATE benchmarks SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE benchmark_versions SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE benchmark_contamination SET org_id = $1 WHERE org_id = $3 AND benchmark_version_id IN \
+               (SELECT id FROM benchmark_versions WHERE project_id = ANY($2))",
+            "UPDATE benchmark_previews SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE promotion_policies SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE promotions SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE promotion_approvals SET org_id = $1 WHERE org_id = $3 AND promotion_id IN \
+               (SELECT id FROM promotions WHERE project_id = ANY($2))",
+            "UPDATE mirror_deliveries SET org_id = $1 WHERE org_id = $3 AND evaluation_id IN \
+               (SELECT id FROM evaluations WHERE project_id = ANY($2))",
             // <mrl:rehome P33> P33 statements go right below this line.
             // <mrl:rehome P34> P34 statements go right below this line.
             // <mrl:rehome P35> P35 statements go right below this line.

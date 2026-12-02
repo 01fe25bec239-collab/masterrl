@@ -10,7 +10,7 @@ what is done, so a restarted attempt continues; the final checkpoint adds `resul
 import json
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,6 +29,8 @@ class Scored:
     reference: str | None
     prediction: str
     scores: Mapping[str, float]
+    meta: Mapping[str, Any] = field(default_factory=dict[str, Any])
+    predictions: tuple[str, ...] = ()
 
 
 def write(
@@ -94,6 +96,8 @@ def resume(folder: Path | None, evaluation_id: str) -> list[Scored]:
                     None if d.get("reference") is None else str(d["reference"]),
                     str(d["prediction"]),
                     {str(k): float(v) for k, v in cast(dict[str, Any], d["scores"]).items()},
+                    cast(dict[str, Any], d.get("meta", {})),
+                    tuple(cast(list[str], d.get("predictions", []))),
                 )
             )
     return out

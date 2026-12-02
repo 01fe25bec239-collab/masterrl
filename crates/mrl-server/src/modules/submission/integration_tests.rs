@@ -247,6 +247,39 @@ impl Authorizer for CheckpointAccess {
     }
 }
 
+struct ReplayPermission(Arc<Mutex<bool>>);
+
+#[async_trait::async_trait]
+impl mrl_server::modules::jobs::chains::SubmissionResolver for ReplayPermission {
+    fn name(&self) -> &'static str {
+        "test-replay-permission"
+    }
+
+    async fn authorize(
+        &self,
+        _: &mrl_server::app::AppState,
+        _: &RequestContext,
+        _: (Uuid, Uuid),
+        _: &mrl_server::modules::runs::api::RunSubmission,
+    ) -> Result<(), mrl_server::modules::jobs::JobsError> {
+        if *self.0.lock().unwrap() {
+            return Err(mrl_server::modules::jobs::JobsError::not_found(
+                "test subject",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn resolve(
+        &self,
+        _: &mut mrl_server::modules::jobs::chains::SubmitScope,
+        _: &Value,
+        resolved: Value,
+    ) -> Result<Value, mrl_server::modules::jobs::chains::ResolveError> {
+        Ok(resolved)
+    }
+}
+
 struct World {
     server: TestServer,
     db: TestDb,
@@ -256,6 +289,7 @@ struct World {
     lanes: Arc<LaneRouter>,
     ingest: Ingest,
     checkpoint_access: Arc<Mutex<Decision>>,
+    deny_replay: Arc<Mutex<bool>>,
     _objects: tempfile::TempDir,
 }
 
@@ -321,6 +355,7 @@ impl World {
         let gw = nodes.gateway();
         let d = db.db().clone();
         let fixture = TinyFixture::default();
+        let deny_replay = Arc::new(Mutex::new(false));
         let chains = Chains::new(
             vec![
                 Arc::new(SchemaChecks),
@@ -335,11 +370,14 @@ impl World {
                 Arc::new(Guardian::new(d.clone(), settings)),
             ],
             vec![Arc::new(ProbeVerifier)],
-            vec![Arc::new(Presets::with_capability(
-                d.clone(),
-                CapabilityValidator::with_records(d.clone(), fixture.records()),
-                settings,
-            ))],
+            vec![
+                Arc::new(Presets::with_capability(
+                    d.clone(),
+                    CapabilityValidator::with_records(d.clone(), fixture.records()),
+                    settings,
+                )),
+                Arc::new(ReplayPermission(deny_replay.clone())),
+            ],
         );
         let pipeline = Pipeline::new(
             vec![
@@ -404,6 +442,7 @@ impl World {
             lanes,
             ingest,
             checkpoint_access,
+            deny_replay,
             _objects: objects,
         };
         let r = w
@@ -1436,6 +1475,29 @@ async fn audit_failure_rolls_back_probe_creation_and_train_requires_a_run_or_pro
     assert!((500..600).contains(&response.status), "{}", response.text());
     assert_eq!(w.count("SELECT count(*) FROM jobs").await, 0);
     assert_eq!(w.count("SELECT count(*) FROM resource_estimates").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn run_submit_rechecks_resolver_permissions_before_replay() {
+    let w = World::start(60).await;
+    let body = sft(&w.fixture, &[]);
+    let path = format!("/api/v1/projects/{}/runs", w.project);
+    let submit = || {
+        w.call_with(
+            Method::POST,
+            &path,
+            body.clone(),
+            &[("idempotency-key", "replay-permission")],
+        )
+    };
+    let created = submit().await;
+    assert_eq!(created.status, 201, "{}", created.text());
+    assert_eq!(submit().await.json()["id"], created.json()["id"]);
+    *w.deny_replay.lock().unwrap() = true;
+    let denied = submit().await;
+    assert_eq!(denied.status, 404, "{}", denied.text());
+    assert_eq!(w.count("SELECT count(*) FROM runs").await, 1);
 }
 
 async fn submit(w: &World, body: Value, key: &str) -> (Value, Value, Option<Uuid>) {

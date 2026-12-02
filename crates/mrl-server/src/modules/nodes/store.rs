@@ -317,6 +317,27 @@ pub async fn create_token(
     endpoint: Option<&crate::transports::Endpoint>,
     created_by: &str,
 ) -> Result<Uuid, NodesError> {
+    let mut tx = db.begin().await?;
+    let id = create_token_in(
+        &mut tx, pool, token, labels, lifecycle, expires_at, endpoint, created_by,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Writes a token inside the caller's transaction, so it can commit with its audit event.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_token_in(
+    tx: &mut Tx,
+    pool: Uuid,
+    token: &str,
+    labels: &Value,
+    lifecycle: Lifecycle,
+    expires_at: OffsetDateTime,
+    endpoint: Option<&crate::transports::Endpoint>,
+    created_by: &str,
+) -> Result<Uuid, NodesError> {
     let id = Uuid::now_v7();
     let endpoint = endpoint
         .map(serde_json::to_value)
@@ -334,7 +355,7 @@ pub async fn create_token(
     .bind(endpoint)
     .bind(expires_at)
     .bind(created_by)
-    .execute(db.pool())
+    .execute(&mut **tx)
     .await?;
     Ok(id)
 }

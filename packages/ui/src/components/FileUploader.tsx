@@ -14,6 +14,8 @@ export interface FileUploaderProps {
   /** Plain hint under the drop area, e.g. "JSONL or Parquet, up to 50 GB". */
   hint?: string;
   onUploaded?: (file: File, uploadId: string) => void;
+  onAdded?: (file: File) => void;
+  onRemoved?: (file: File) => void;
   label?: string;
 }
 
@@ -94,6 +96,8 @@ export function FileUploader({
   multiple = true,
   hint,
   onUploaded,
+  onAdded,
+  onRemoved,
   label = 'Upload files',
 }: FileUploaderProps) {
   const [uploads, setUploads] = useState<FileUpload[]>([]);
@@ -105,8 +109,10 @@ export function FileUploader({
     if (!files) return;
     const next = [...files].map((file) => {
       const upload = new FileUpload(file, transport);
+      onAdded?.(file);
       upload.subscribe(() => {
         if (upload.state.status === 'done' && upload.uploadId) onUploaded?.(file, upload.uploadId);
+        if (upload.state.status === 'cancelled') onRemoved?.(file);
       });
       void upload.start();
       return upload;
@@ -170,6 +176,7 @@ export function FileUploader({
               key={`${upload.file.name}-${i}`}
               upload={upload}
               onRemove={() => {
+                onRemoved?.(upload.file);
                 setUploads((prev) => prev.filter((u) => u !== upload));
               }}
             />
