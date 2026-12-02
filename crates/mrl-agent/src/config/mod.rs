@@ -25,6 +25,8 @@
 //! bandwidth_bytes_per_sec = 50_000_000
 //! ```
 
+pub mod live;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +60,10 @@ pub struct AgentConfig {
     /// Link to the core (`[gateway]`).
     pub gateway: crate::session::GatewaySettings,
     // <mrl:config P20> P20 settings fields go right below this line.
+    /// The file these settings were loaded from (`None`: built in code). A running agent
+    /// follows its link settings there ([`live`]).
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
 }
 
 impl Default for AgentConfig {
@@ -73,6 +79,7 @@ impl Default for AgentConfig {
             // <mrl:config-default P18> P18 defaults go right below this line.
             gateway: crate::session::GatewaySettings::default(),
             // <mrl:config-default P20> P20 defaults go right below this line.
+            source: None,
         }
     }
 }
@@ -202,6 +209,10 @@ pub struct TransferConfig {
     pub retries: u32,
     /// Seconds to wait for a connection.
     pub connect_timeout_secs: u64,
+    /// The settings file the transfer client re-reads `server_url` and the launch secret file
+    /// from before each request (set by [`AgentConfig::load`]; `None`: fixed values).
+    #[serde(skip)]
+    pub settings_file: Option<PathBuf>,
 }
 
 impl Default for TransferConfig {
@@ -212,6 +223,7 @@ impl Default for TransferConfig {
             bandwidth_bytes_per_sec: None,
             retries: 5,
             connect_timeout_secs: 30,
+            settings_file: None,
         }
     }
 }
@@ -225,7 +237,7 @@ impl AgentConfig {
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os(CONFIG_ENV).map(PathBuf::from));
         let file = named.clone().unwrap_or_else(default_config_path);
-        let config = match std::fs::read_to_string(&file) {
+        let mut config = match std::fs::read_to_string(&file) {
             Ok(text) => Self::parse(&text, &file)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && named.is_none() => {
                 Self::default()
@@ -238,6 +250,9 @@ impl AgentConfig {
             }
         };
         config.validate(&file)?;
+        // A missing default file is followed too: the desktop app may write it later.
+        config.source = Some(file.clone());
+        config.transfer.settings_file = Some(file.clone());
         Ok((config, file))
     }
 

@@ -110,6 +110,8 @@ pub struct Config {
     // <mrl:config P31> P31 settings fields go right below this line.
     // <mrl:config P32> P32 settings fields go right below this line.
     // <mrl:config P33> P33 settings fields go right below this line.
+    /// Machines: one-click agent installs and the Link Doctor.
+    pub machines: crate::modules::machines::MachinesConfig,
     // <mrl:config P34> P34 settings fields go right below this line.
     // <mrl:config P35> P35 settings fields go right below this line.
 }
@@ -536,6 +538,7 @@ impl Config {
         // <mrl:validate P31> P31 checks (push to `problems`) go right below this line.
         // <mrl:validate P32> P32 checks (push to `problems`) go right below this line.
         // <mrl:validate P33> P33 checks (push to `problems`) go right below this line.
+        problems.extend(self.machines.problems());
         // <mrl:validate P34> P34 checks (push to `problems`) go right below this line.
         // <mrl:validate P35> P35 checks (push to `problems`) go right below this line.
         if problems.is_empty() {

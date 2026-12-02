@@ -333,6 +333,19 @@ class CapabilityReport(TypedDict):
     """Every method of every live engine version."""
 
 
+class Check(TypedDict):
+    """One step of a connection test."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    name: str
+    """Short step name, like `tcp`."""
+
+    ok: bool
+    """Whether the step worked."""
+
+
 class CheckResult(TypedDict):
     """One readiness check result."""
 
@@ -446,6 +459,25 @@ class ConfigChange(TypedDict):
 
     why: str
     """Why, in plain words."""
+
+
+class ConnectionReport(TypedDict):
+    """The result of [`Transport::connection_test`]."""
+
+    code: NotRequired[str | None]
+    """The error code of the failing step, if any."""
+
+    ok: bool
+    """True when every step worked."""
+
+    steps: list[Check]
+    """Steps in order; the first failing one is last."""
+
+    target: str
+    """What it tried to reach."""
+
+    transport: TransportKind
+    """The transport tested."""
 
 
 class CopyInfo(TypedDict):
@@ -1635,6 +1667,126 @@ Lifecycle = Literal["STATIC", "EPHEMERAL"]
 """Node lifecycle (Doc 04 PBC-04-5)."""
 
 
+class LinkCheckList(TypedDict):
+    """Recent checks."""
+
+    items: list[LinkCheckView]
+    """Newest first."""
+
+
+class LinkCheckMachine(TypedDict):
+    """A machine in a check."""
+
+    id: str
+    """`node_…`."""
+
+    name: str
+    """Its name."""
+
+
+class LinkCheckRequest(TypedDict):
+    """Start a Link Doctor check."""
+
+    address: NotRequired[str | None]
+    """Advanced: how B reaches A (name or address). Default: the address the app uses for A."""
+
+    node_a: str
+    """Machine A (`node_…`): it waits for B."""
+
+    node_b: str
+    """Machine B (`node_…`): it connects to A."""
+
+    project_id: NotRequired[str | None]
+    """The project the two check jobs belong to (`prj_…`); none: they are machine work"""
+
+
+class LinkCheckView(TypedDict):
+    """A Link Doctor check."""
+
+    address: str
+    """How B reaches A."""
+
+    created_at: str
+    """Started."""
+
+    finished_at: NotRequired[str | None]
+    """Finished."""
+
+    id: str
+    """Id."""
+
+    node_a: LinkCheckMachine
+    """Waits for B."""
+
+    node_b: LinkCheckMachine
+    """Connects to A."""
+
+    port: int
+    """The port it measures (and the ones after it)."""
+
+    result: LinkResult
+    """The verdict (findings so far while running)."""
+
+    state: str
+    """`RUNNING`, `DONE`, `REFUSED` (different chips: nothing ran) or `FAILED`."""
+
+    waiting_for: list[str]
+    """Machines whose check hasn't started yet."""
+
+
+class LinkFinding(TypedDict):
+    """One thing the Link Doctor found."""
+
+    blocking: bool
+    """True when the machines can't share a job until it is fixed."""
+
+    code: str
+    """Catalog code, like `MRL-LINK-004`."""
+
+    detail: str
+    """What was found, in plain words."""
+
+    fix: list[str]
+    """What to do on that machine, step by step (its system's steps)."""
+
+    machine: NotRequired[str | None]
+    """The machine it is about, if one."""
+
+
+class LinkResult(TypedDict):
+    """The verdict on a pair."""
+
+    a_to_b_mbps: NotRequired[float | None]
+    """A to B (Mbit/s)."""
+
+    alternatives: NotRequired[list[str]]
+    """What to do instead when they can't share a job."""
+
+    b_to_a_mbps: NotRequired[float | None]
+    """B to A (Mbit/s)."""
+
+    clock_offset_ms: NotRequired[float | None]
+    """A's clock minus B's (ms)."""
+
+    findings: NotRequired[list[LinkFinding]]
+    """What was found, blocking first."""
+
+    method: NotRequired[str | None]
+    """How it was measured: `tcp`."""
+
+    rating: NotRequired[str | None]
+    """`good`, `usable` or `poor`; none when it couldn't be measured."""
+
+    ready: NotRequired[bool]
+    """True when nothing blocks the two machines from sharing a job."""
+
+    rtt_ms: NotRequired[float | None]
+    """Median round trip (ms)."""
+
+    wifi: NotRequired[list[str]]
+    """Machines on Wi-Fi."""
+
+
 class LogEntryView(TypedDict):
     """One log chunk."""
 
@@ -1701,6 +1853,487 @@ class Machine(TypedDict):
 
     transport: Transport
     """How to reach it."""
+
+
+class MachineAttempt(TypedDict):
+    """An attempt on a machine."""
+
+    attempt_id: str
+    """`att_…`."""
+
+    job_id: str
+    """`job_…`."""
+
+    kind: str
+    """Job kind, like `TRAIN`."""
+
+    role: str
+    """Its role on this machine, like `trainer`."""
+
+    run_id: NotRequired[str | None]
+    """`run_…` for training and evaluation jobs."""
+
+    started_at: NotRequired[str | None]
+    """When it started."""
+
+    state: str
+    """PENDING, LAUNCHING or RUNNING."""
+
+
+class MachineAttemptList(TypedDict):
+    """`GET /machines/{node}/attempts`."""
+
+    hidden: int
+    """Attempts in projects the caller can't see."""
+
+    items: list[MachineAttempt]
+    """Attempts the caller may see (their project's runs)."""
+
+
+class MachineDoctorCheck(TypedDict):
+    """One check, like "NVIDIA driver"."""
+
+    check: str
+    """Check name, like `nvidia_driver`."""
+
+    code: NotRequired[str | None]
+    """Guidance code with the fix for a warning or failure (steps per OS)."""
+
+    outcome: str
+    """`ok`, `warn`, `fail` or `not_applicable`."""
+
+    summary: str
+    """One plain line."""
+
+
+class MachineDoctorInstall(TypedDict):
+    """Something to install to unlock more."""
+
+    download_gb_high: float
+    """Download size, high estimate in GB."""
+
+    download_gb_low: float
+    """Download size, low estimate in GB."""
+
+    id: str
+    """Component id, like `pytorch`."""
+
+    name: str
+    """Plain name."""
+
+    summary: str
+    """What it does."""
+
+    system: bool
+    """True for system parts the person installs (driver, CUDA, WSL2, Python); false for"""
+
+
+class MachineDoctorReport(TypedDict):
+    """A machine's Environment Doctor report."""
+
+    can: list[MachineDoctorTask]
+    """"This machine can"."""
+
+    cannot: list[MachineDoctorTask]
+    """"It can't"."""
+
+    checks: list[MachineDoctorCheck]
+    """Check results."""
+
+    fits: NotRequired[str | None]
+    """What models fit here, in plain words."""
+
+    hardware_profile: NotRequired[str | None]
+    """Matching hardware profile, like `nvidia-24gb`."""
+
+    platform: str
+    """Platform id, like `macos-apple-silicon`."""
+
+    to_install: list[MachineDoctorInstall]
+    """"To unlock more, install"."""
+
+
+class MachineDoctorState(TypedDict):
+    """A machine's doctor state."""
+
+    can_run: bool
+    """True when the app can run the doctor there."""
+
+    how: NotRequired[str | None]
+    """How to get a report when it can't, in plain words."""
+
+    latest: NotRequired[dict[str, Any]]
+
+    node_id: str
+    """`node_…`."""
+
+
+class MachineDoctorTask(TypedDict):
+    """A task the machine can or can't do."""
+
+    blocked_by: NotRequired[str | None]
+    """What stops it here ("can't" only)."""
+
+    download_first_gb_high: NotRequired[float | None]
+    """Download still needed first, high estimate in GB ("can" only)."""
+
+    download_first_gb_low: NotRequired[float | None]
+    """Download still needed first, low estimate in GB ("can" only)."""
+
+    name: str
+    """Plain name."""
+
+    note: NotRequired[str | None]
+    """A note from the catalog."""
+
+    task: str
+    """Task id, like `sft-lora`."""
+
+
+class MachineDoctorView(TypedDict):
+    """A saved report."""
+
+    node_id: str
+    """`node_…`."""
+
+    report: MachineDoctorReport
+    """The report."""
+
+    source: str
+    """`ssh`, `agent` (the agent connection), or `local` (this computer)."""
+
+    taken_at: str
+    """When it was taken."""
+
+
+class MachineInstallCommand(TypedDict):
+    """The command to paste on the machine."""
+
+    before: str
+    """What to do first, in plain words."""
+
+    command: str
+    """One line for the machine's terminal (PowerShell on Windows). Holds a single-use join"""
+
+    expires_at: str
+    """When the token in it stops working."""
+
+
+class MachineInstallCommandRequest(TypedDict):
+    """`POST /machines/install-command`."""
+
+    endpoint: Endpoint
+    """How the core reaches the agent: `direct`, `tailscale` or `cloudflare_tunnel` (SSH"""
+
+    pool: str
+    """`pool_…` the machine joins."""
+
+    system: str
+    """`linux`, `macos` or `windows` (the command for that system's terminal)."""
+
+
+class MachineInstallRequest(TypedDict):
+    """`POST /machines/installs`."""
+
+    password: NotRequired[str | None]
+    """A password for this install only (never stored). Keys are tried first; when only the"""
+
+    pool: str
+    """`pool_…` the machine joins."""
+
+    port: NotRequired[int | None]
+    """SSH port (default: from `~/.ssh/config`, else 22)."""
+
+    target: str
+    """`this_computer`, or the SSH host, address or `~/.ssh/config` alias."""
+
+    user: NotRequired[str | None]
+    """SSH user (default: from `~/.ssh/config`, else this account's name)."""
+
+
+class MachineInstallStep(TypedDict):
+    """One install step."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    name: str
+    """`connect`, `detect`, `authorize_key`, `upload`, `enroll`, `service`, `verify` or `doctor`."""
+
+    ok: bool
+    """Whether it worked."""
+
+
+class MachineInstallView(TypedDict):
+    """An install and its steps."""
+
+    code: NotRequired[str | None]
+    """The failing step's code (its guidance has the fix)."""
+
+    created_at: str
+    """Started."""
+
+    detail: NotRequired[str | None]
+    """The failing step's detail."""
+
+    fingerprint: NotRequired[str | None]
+    """First SSH connection: the host key fingerprint to confirm, then run it again."""
+
+    finished_at: NotRequired[str | None]
+    """Ended."""
+
+    id: str
+    """Install id."""
+
+    node_id: NotRequired[str | None]
+    """`node_…`, once enrolled."""
+
+    platform: NotRequired[dict[str, Any]]
+
+    pool_id: str
+    """`pool_…`."""
+
+    state: str
+    """RUNNING, SUCCEEDED or FAILED."""
+
+    steps: list[MachineInstallStep]
+    """Steps so far, in order."""
+
+    target: str
+    """`this_computer` or the SSH host."""
+
+
+class MachineList(TypedDict):
+    """`GET /machines`."""
+
+    items: list[MachineSummary]
+    """Machines in pools the caller can see, removed ones left out."""
+
+
+class MachineLiveGpu(TypedDict):
+    """One GPU's readings."""
+
+    index: int
+    """Index on the machine."""
+
+    memory_total_bytes: int
+    """Memory in all."""
+
+    memory_used_bytes: NotRequired[int | None]
+    """Memory in use."""
+
+    model: str
+    """Model."""
+
+    temperature_c: NotRequired[int | None]
+    """Temperature (°C)."""
+
+    thermal_throttling: NotRequired[bool | None]
+    """Slowed down to cool off."""
+
+    utilization_percent: NotRequired[int | None]
+    """Busy (%)."""
+
+
+class MachineLiveSample(TypedDict):
+    """A `sample` event."""
+
+    at: NotRequired[str | None]
+    """When the readings were taken."""
+
+    gpus: list[MachineLiveGpu]
+    """Its GPUs."""
+
+    memory_pressure: NotRequired[str | None]
+    """The system's memory pressure, when it reports one."""
+
+    ram_total_bytes: NotRequired[int | None]
+    """Memory in all."""
+
+    ram_used_bytes: NotRequired[int | None]
+    """Memory in use (on Apple silicon, the unified memory the GPU shares)."""
+
+    running_attempts: int
+    """Attempts running there."""
+
+    status: str
+    """`ONLINE`, `DEGRADED`, `OFFLINE`, …."""
+
+    unified_memory: bool
+    """True on Apple silicon: the GPU uses this same memory."""
+
+
+class MachineSummary(TypedDict):
+    """One machine in the list."""
+
+    agent_version: NotRequired[str | None]
+    """Agent version."""
+
+    arch: NotRequired[str | None]
+    """`x86_64` or `aarch64`."""
+
+    doctor_at: NotRequired[str | None]
+    """When its Environment Doctor report was taken, if there is one."""
+
+    gpu_count: int
+    """GPUs."""
+
+    gpu_models: list[str]
+    """Distinct GPU models."""
+
+    hostname: str
+    """Host name the agent reported."""
+
+    id: str
+    """`node_…`."""
+
+    last_heartbeat_at: NotRequired[str | None]
+    """Last heartbeat."""
+
+    memory_bytes: NotRequired[int | None]
+    """Memory (unified memory on Apple Silicon)."""
+
+    platform: NotRequired[str | None]
+    """`PLATFORM_LINUX`, `PLATFORM_MACOS`, `PLATFORM_WSL2`… from the inventory."""
+
+    pool_id: str
+    """`pool_…`."""
+
+    pool_name: str
+    """The pool's name."""
+
+    running_attempts: int
+    """Attempts running at the last heartbeat."""
+
+    ssh: bool
+    """True when the core reaches it over SSH (the app can update it itself)."""
+
+    status: str
+    """ENROLLING, ONLINE, DEGRADED, OFFLINE or DRAINING."""
+
+    status_reason: NotRequired[str | None]
+    """Why the status last changed."""
+
+    this_computer: bool
+    """True when the agent was installed on the computer running the core."""
+
+    transport: NotRequired[str | None]
+    """`direct`, `ssh`, `tailscale` or `cloudflare_tunnel`."""
+
+
+class MachinesConnectionTest(TypedDict):
+    """`POST /machines/connection-test`."""
+
+    endpoint: Endpoint
+    """How the core reaches the machine's agent."""
+
+
+class MachinesSshCheck(TypedDict):
+    """`POST /machines/ssh-check`: can the app sign in, and what system is it."""
+
+    host: str
+    """Host name, address or `~/.ssh/config` alias."""
+
+    password: NotRequired[str | None]
+    """A password, used for this check only and never stored. Keys are tried first."""
+
+    port: NotRequired[int | None]
+    """SSH port (default: from `~/.ssh/config`, else 22)."""
+
+    user: NotRequired[str | None]
+    """SSH user (default: from `~/.ssh/config`, else this account's name)."""
+
+
+class MachinesSshCheckResult(TypedDict):
+    """What the SSH check found."""
+
+    code: NotRequired[str | None]
+    """The failing step's code (its guidance has the fix)."""
+
+    fingerprint: NotRequired[str | None]
+    """First connection: the host key fingerprint to confirm."""
+
+    ok: bool
+    """True when the app signed in and the system can run the agent."""
+
+    password_used: bool
+    """True when only the password worked (the install then adds your SSH key)."""
+
+    platform: NotRequired[dict[str, Any]]
+
+    steps: list[Check]
+    """Steps in order; the first failing one is last."""
+
+
+class MachinesSshHost(TypedDict):
+    """A host from `~/.ssh/config`."""
+
+    alias: str
+    """The alias (`Host` line)."""
+
+    hostname: str
+    """Where it goes (`HostName`)."""
+
+    port: int
+    """Port."""
+
+    user: str
+    """User."""
+
+
+class MachinesTransportAdvice(TypedDict):
+    """The recommendation and every option."""
+
+    options: list[MachinesTransportOption]
+    """Every transport, the recommended one first."""
+
+    reason: str
+    """Why, in one sentence."""
+
+    recommended: TransportKind
+    """The recommended transport."""
+
+
+class MachinesTransportAnswers(TypedDict):
+    """What the person says about the machine."""
+
+    outbound_only: NotRequired[bool]
+    """It can only make outgoing connections (no VPN allowed, nothing reaches it)."""
+
+    same_network: NotRequired[bool]
+    """It is in the same home or office network as this computer."""
+
+    ssh: NotRequired[bool]
+    """You can already sign in to it with SSH."""
+
+
+class MachinesTransportOption(TypedDict):
+    """One way to connect, with when to use it."""
+
+    label: str
+    """Plain name."""
+
+    recommended: bool
+    """True for the recommended one."""
+
+    transport: TransportKind
+    """`direct`, `ssh`, `tailscale` or `cloudflare_tunnel`."""
+
+    when: str
+    """When to use it."""
+
+
+class MachinesTrustHostKey(TypedDict):
+    """`POST /machines/ssh-trust`: the person confirmed the host key."""
+
+    fingerprint: str
+    """The fingerprint shown (`SHA256:…`), as the person compared it."""
+
+    host: str
+    """Host name, address or `~/.ssh/config` alias."""
+
+    port: NotRequired[int | None]
+    """SSH port."""
 
 
 class Me(TypedDict):
@@ -2320,6 +2953,10 @@ class OrgPage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+Os = Literal["linux", "macos"]
+"""Operating systems the agent runs on."""
+
+
 class PartTicket(TypedDict):
     """One PUT ticket per part."""
 
@@ -2343,6 +2980,19 @@ class PhaseComparison(TypedDict):
 
     ratio: NotRequired[float | None]
     """`actual / expected`."""
+
+
+class Platform(TypedDict):
+    """Where the agent goes on a machine."""
+
+    arch: str
+    """`x86_64` or `aarch64`."""
+
+    os: Os
+    """The agent's OS."""
+
+    wsl: bool
+    """True when the machine runs Windows and the agent goes inside WSL2."""
 
 
 class PoolView(TypedDict):
@@ -3051,6 +3701,20 @@ class RewardVersionSummary(TypedDict):
     """1, 2, …"""
 
 
+class RlHistoryPage(TypedDict):
+    items: list[RlHistoryRecord]
+
+    next_after: NotRequired[int | None]
+
+
+class RlHistoryRecord(TypedDict):
+    attempt_id: str
+
+    id: int
+
+    summary: dict[str, Any]
+
+
 class RoleInfo(TypedDict):
     """One role a person holds."""
 
@@ -3754,6 +4418,10 @@ class Transport(TypedDict):
     """Login name (SSH)."""
 
 
+TransportKind = Literal["direct", "ssh", "tailscale", "cloudflare_tunnel"]
+"""The transports, as stored and shown."""
+
+
 class Upload(TypedDict):
     """An upload and its progress."""
 
@@ -3889,6 +4557,48 @@ class WorkspacePage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class WslNetworkingRequest(TypedDict):
+    """What to do."""
+
+    confirm: NotRequired[bool]
+    """Make the changes (false: only show them)."""
+
+    restart: NotRequired[bool]
+    """Also restart WSL2 so they take effect, then start the agent again."""
+
+
+class WslNetworkingResult(TypedDict):
+    """The plan, and what happened when confirmed."""
+
+    applied: bool
+    """True once the changes ran."""
+
+    changes: list[str]
+    """What will change (or changed) on the machine."""
+
+    node_id: str
+    """`node_…`."""
+
+    restart_needed: bool
+    """True when WSL2 still has to restart for the change to work."""
+
+    steps: list[WslNetworkingStep]
+    """Each part's outcome (empty until applied)."""
+
+
+class WslNetworkingStep(TypedDict):
+    """One part of the change."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    name: str
+    """`wslconfig`, `firewall`, `hyperv_firewall`, `restart`."""
+
+    ok: bool
+    """It worked (or was already so)."""
+
+
 __all__ = [
     "AlertPage",
     "AlertView",
@@ -3903,12 +4613,14 @@ __all__ = [
     "CapabilityItem",
     "CapabilityProblem",
     "CapabilityReport",
+    "Check",
     "CheckResult",
     "CheckpointFileInfo",
     "CheckpointInfo",
     "CheckpointInfoPage",
     "Confidence",
     "ConfigChange",
+    "ConnectionReport",
     "CopyInfo",
     "CreateEnrollmentToken",
     "CreatePool",
@@ -3978,11 +4690,42 @@ __all__ = [
     "JobPage",
     "JobPatch",
     "Lifecycle",
+    "LinkCheckList",
+    "LinkCheckMachine",
+    "LinkCheckRequest",
+    "LinkCheckView",
+    "LinkFinding",
+    "LinkResult",
     "LogEntryView",
     "LogPage",
     "LoginRequest",
     "LoginStarted",
     "Machine",
+    "MachineAttempt",
+    "MachineAttemptList",
+    "MachineDoctorCheck",
+    "MachineDoctorInstall",
+    "MachineDoctorReport",
+    "MachineDoctorState",
+    "MachineDoctorTask",
+    "MachineDoctorView",
+    "MachineInstallCommand",
+    "MachineInstallCommandRequest",
+    "MachineInstallRequest",
+    "MachineInstallStep",
+    "MachineInstallView",
+    "MachineList",
+    "MachineLiveGpu",
+    "MachineLiveSample",
+    "MachineSummary",
+    "MachinesConnectionTest",
+    "MachinesSshCheck",
+    "MachinesSshCheckResult",
+    "MachinesSshHost",
+    "MachinesTransportAdvice",
+    "MachinesTransportAnswers",
+    "MachinesTransportOption",
+    "MachinesTrustHostKey",
     "Me",
     "MemoryKind",
     "MergeAdapter",
@@ -4014,8 +4757,10 @@ __all__ = [
     "NodeViewPage",
     "Org",
     "OrgPage",
+    "Os",
     "PartTicket",
     "PhaseComparison",
+    "Platform",
     "PoolView",
     "PoolViewPage",
     "PreflightAlternative",
@@ -4053,6 +4798,8 @@ __all__ = [
     "RewardVersion",
     "RewardVersionCreateRequest",
     "RewardVersionSummary",
+    "RlHistoryPage",
+    "RlHistoryRecord",
     "RoleInfo",
     "Run",
     "RunArtifactInput",
@@ -4093,6 +4840,7 @@ __all__ = [
     "TokenInfo",
     "TokenInfoPage",
     "Transport",
+    "TransportKind",
     "Upload",
     "UserInfo",
     "ValidateIssue",
@@ -4100,4 +4848,7 @@ __all__ = [
     "Verdict",
     "Workspace",
     "WorkspacePage",
+    "WslNetworkingRequest",
+    "WslNetworkingResult",
+    "WslNetworkingStep",
 ]

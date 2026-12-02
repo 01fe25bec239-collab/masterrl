@@ -930,8 +930,58 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P31> P31 seed data for the role table goes right below this line.
     // <mrl:roles-seed P32> P32 seed data for the role table goes right below this line.
     // <mrl:roles-seed P33> P33 seed data for the role table goes right below this line.
+    let p33_install = uuid::Uuid::now_v7();
+    core.db
+        .seed(&format!(
+            "INSERT INTO machine_installs (id, pool_id, target, created_by, state, finished_at)
+             VALUES ('{p33_install}', '{p}', 'seed-box', 'seed', 'FAILED', now());",
+            p = PoolId::from_str(&pool).unwrap().as_uuid()
+        ))
+        .await;
+    // A second machine for the Link Doctor, and a finished check between the two.
+    // A removed machine, whose live readings end after one sample.
+    let (p33_node, p33_check, p33_gone) = (NodeId::new(), uuid::Uuid::now_v7(), NodeId::new());
+    core.db
+        .seed(&format!(
+            "INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+             VALUES ('{b}', '{p}', 'rbac-host-b', 'STATIC', 'ONLINE'),
+                    ('{gone}', '{p}', 'rbac-host-gone', 'STATIC', 'DECOMMISSIONED');
+             INSERT INTO link_checks (id, project_id, node_a, node_b, address, port, state,
+                created_by, finished_at)
+             VALUES ('{p33_check}', '{prj}', '{a}', '{b}', 'rbac-host', 29500, 'REFUSED',
+                'seed', now());",
+            a = node.as_uuid(),
+            b = p33_node.as_uuid(),
+            gone = p33_gone.as_uuid(),
+            prj = prj.as_uuid(),
+            p = PoolId::from_str(&pool).unwrap().as_uuid()
+        ))
+        .await;
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
+    let hidden = crate::p22_telemetry::seed_run_in(
+        &core.db,
+        crate::p22_telemetry::Seeded {
+            org: foreign_org.as_uuid(),
+            project: foreign_project.as_uuid(),
+            run: uuid::Uuid::now_v7(),
+            job: uuid::Uuid::now_v7(),
+            attempt: uuid::Uuid::now_v7(),
+            attempt_no: 1,
+            node: uuid::Uuid::now_v7(),
+        },
+        json!({}),
+    )
+    .await
+    .run_id();
+    for route in ["policy-versions", "rollout-batches"] {
+        let path = format!("/api/v1/runs/{hidden}/{route}");
+        let response = core
+            .call(Method::GET, &path, &Auth::Bearer(seed_jwt.clone()), None)
+            .await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
+
     let mut routes: Vec<(Method, String, Action, Option<Value>)> = base
         .iter()
         .map(|(m, p, a, b)| (m.clone(), (*p).to_owned(), *a, b.clone()))
@@ -1621,8 +1671,132 @@ async fn every_route_answers_by_role_in_team_mode() {
         // <mrl:roles-routes P31> P31 role-table rows go right below this line.
         // <mrl:roles-routes P32> P32 role-table rows go right below this line.
         // <mrl:roles-routes P33> P33 role-table rows go right below this line.
+        row(
+            Method::GET,
+            "/api/v1/machines".into(),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/transport-advice".into(),
+            Action::ComputeRead,
+            Some(json!({"ssh": true})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/ssh-check".into(),
+            Action::ComputeManage,
+            Some(json!({"host": "127.0.0.1", "port": 1})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/ssh-trust".into(),
+            Action::ComputeManage,
+            Some(json!({"host": "127.0.0.1", "port": 1, "fingerprint": "SHA256:x"})),
+        ),
+        row(
+            Method::GET,
+            "/api/v1/machines/ssh-hosts".into(),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/connection-test".into(),
+            Action::ComputeManage,
+            Some(json!({"endpoint": {"kind": "direct", "address": "127.0.0.1:1"}})),
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/installs".into(),
+            Action::ComputeManage,
+            Some(json!({"pool": pool, "target": "127.0.0.1", "port": 1})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/installs/{p33_install}"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/install-command".into(),
+            Action::ComputeManage,
+            Some(json!({"pool": pool, "system": "linux",
+                "endpoint": {"kind": "direct", "address": "127.0.0.1:7443"}})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{node}/attempts"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/update-agent"),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{node}/doctor"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/doctor/run"),
+            Action::ComputeManage,
+            None,
+        ),
+        row(
+            Method::POST,
+            "/api/v1/machines/link-checks".into(),
+            Action::ComputeManage,
+            Some(
+                json!({"node_a": node.to_string(), "node_b": p33_node.to_string(),
+                "project_id": prj.to_string(), "address": "rbac-host"}),
+            ),
+        ),
+        row(
+            Method::GET,
+            "/api/v1/machines/link-checks".into(),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/link-checks/{p33_check}"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{p33_gone}/live"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/machines/{node}/wsl-networking"),
+            Action::ComputeManage,
+            Some(json!({"confirm": false})),
+        ),
         // <mrl:roles-routes P34> P34 role-table rows go right below this line.
         // <mrl:roles-routes P35> P35 role-table rows go right below this line.
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/policy-versions"),
+            Action::MetricsLogsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/rollout-batches"),
+            Action::MetricsLogsRead,
+            None,
+        ),
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
     let key_for = |method: &Method, path: &str| -> &'static [(&'static str, &'static str)] {
@@ -1718,6 +1892,30 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
             // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
             // <mrl:roles-expected P33> P33 expected-status arms go right below this line.
+            // P33 routes: the advice and checks answer 200 (problems are in the report); the
+            // trust of a host that doesn't answer is 422; an install starts (202) unless an
+            // earlier role's is still running (409); the seeded machine has no SSH link and the
+            // P18 rows above remove it, so updating it is 409 or 404 and its doctor can't run
+            // from here (503).
+            ("POST", "/api/v1/machines/transport-advice") => &[200],
+            ("POST", "/api/v1/machines/ssh-check") => &[200],
+            ("POST", "/api/v1/machines/ssh-trust") => &[422],
+            ("POST", "/api/v1/machines/connection-test") => &[200],
+            ("POST", "/api/v1/machines/installs") => &[202, 409],
+            ("POST", "/api/v1/machines/install-command") => &[201],
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/update-agent") => {
+                &[409, 404]
+            }
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/doctor/run") => {
+                &[503]
+            }
+            // The first allowed role starts a check on the two machines; while it runs, the
+            // next roles are told one is running.
+            ("POST", "/api/v1/machines/link-checks") => &[201, 409],
+            // The seeded machine has no SSH link into Windows.
+            ("POST", p) if p.starts_with("/api/v1/machines/") && p.ends_with("/wsl-networking") => {
+                &[409]
+            }
             // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
             // <mrl:roles-expected P35> P35 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],

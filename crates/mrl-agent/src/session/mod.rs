@@ -1683,6 +1683,9 @@ impl crate::registry::AgentService for GatewayService {
 
     async fn run(&self, ctx: Arc<AgentContext>, shutdown: CancellationToken) -> crate::Result<()> {
         let link = Link::of(&ctx)?;
+        // `[gateway] server` and `transport` are followed in the settings file (the desktop
+        // app rewrites it); a change re-dials at once.
+        let live = Arc::new(crate::config::live::LiveSettings::of(&ctx.config));
         let mut reported = false;
         let mut failures = 0u32;
         let mut warned = false;
@@ -1730,7 +1733,13 @@ impl crate::registry::AgentService for GatewayService {
                 }
                 reported = true;
             }
-            let transport: Arc<dyn Transport> = match transport_for(&ctx.config.gateway, &id) {
+            let now = live.refresh();
+            let gateway = GatewaySettings {
+                server: now.gateway_server.clone(),
+                transport: now.gateway_transport,
+                ..ctx.config.gateway.clone()
+            };
+            let transport: Arc<dyn Transport> = match transport_for(&gateway, &id) {
                 Ok(t) => {
                     // Keep one listener across reconnects.
                     match (ctx.config.gateway.listen.or(id.link.listen), &listen) {
@@ -1751,15 +1760,33 @@ impl crate::registry::AgentService for GatewayService {
                 }
             };
             let started = tokio::time::Instant::now();
-            match connect_once(
+            // Ends this connection (not the agent) when the core's address changes.
+            let redial = shutdown.child_token();
+            let watch = {
+                let (live, redial) = (live.clone(), redial.clone());
+                tokio::spawn(async move {
+                    if live.gateway_changed(&now, &redial).await {
+                        redial.cancel();
+                    }
+                })
+            };
+            let outcome = connect_once(
                 ctx.clone(),
                 link.clone(),
                 id,
                 transport.as_ref(),
-                shutdown.clone(),
+                redial.clone(),
             )
-            .await
-            {
+            .await;
+            let moved = redial.is_cancelled() && !shutdown.is_cancelled();
+            redial.cancel();
+            let _ = watch.await;
+            match outcome {
+                Ok(Outcome::Stopped) if moved => {
+                    eprintln!("mrl-agent: the core's address changed; connecting again");
+                    failures = 0;
+                    continue;
+                }
                 Ok(Outcome::Stopped) => break,
                 Ok(Outcome::Renewed) => {
                     failures = 0;

@@ -16,6 +16,7 @@ export const pageRoutes: readonly PageRoute[] = [
   // <mrl:entries P31> P31 entries go right below this line.
   // <mrl:entries P32> P32 entries go right below this line.
   // <mrl:entries P33> P33 entries go right below this line.
+  { path: '/machines/$machineId', load: () => import('../features/machines/MachinePage') },
   // <mrl:entries P34> P34 entries go right below this line.
   // <mrl:entries P35> P35 entries go right below this line.
 ];

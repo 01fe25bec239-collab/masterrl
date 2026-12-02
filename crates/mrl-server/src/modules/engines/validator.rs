@@ -321,6 +321,7 @@ mod tests {
                 vendor,
                 min_vram_bytes: Some(24 << 30),
                 platform: None,
+                shared: false,
             },
             node_ids: vec![],
             cpu_millis: 1000,

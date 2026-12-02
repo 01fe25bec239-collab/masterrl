@@ -40,5 +40,33 @@ export const navRegistry: readonly NavEntry[] = [
   },
   // <mrl:entries P32> P32 entries go right below this line.
   // <mrl:entries P33> P33 entries go right below this line.
+  {
+    id: 'machines',
+    label: 'Machines',
+    path: '/machines',
+    icon: 'grid',
+    section: 'workspace',
+    keywords: ['computer', 'gpu', 'ssh', 'add machine', 'doctor', 'link doctor', 'agent'],
+    load: () => import('../features/machines/MachinesPage'),
+  },
+  {
+    id: 'queue',
+    label: 'Queue',
+    path: '/queue',
+    icon: 'list',
+    section: 'workspace',
+    keywords: ['waiting', 'jobs', 'position'],
+    load: () => import('../features/queue/QueuePage'),
+  },
+  {
+    id: 'engines',
+    label: 'Engines',
+    path: '/engines',
+    icon: 'beaker',
+    section: 'workspace',
+    level: 'advanced',
+    keywords: ['capabilities', 'methods', 'trl', 'mlx'],
+    load: () => import('../features/engines/EnginesPage'),
+  },
   // <mrl:entries P34> P34 entries go right below this line.
 ];

@@ -133,8 +133,13 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
         // <mrl:register P31> P31 modules go right below this line.
         // <mrl:register P32> P32 modules go right below this line.
         // <mrl:register P33> P33 modules go right below this line.
+        Box::new(crate::modules::machines::MachinesModule::new(
+            db.clone(),
+            config,
+        )),
         // <mrl:register P34> P34 modules go right below this line.
         // <mrl:register P35> P35 modules go right below this line.
+        Box::new(crate::modules::rl::RolloutModule::new(db.clone())),
         // </mrl:register>
     ]
 }

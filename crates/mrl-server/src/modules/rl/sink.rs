@@ -1,0 +1,396 @@
+use crate::db::{Db, Tx};
+use crate::modules::audit::PgAuditSink;
+use crate::modules::jobs::{scope::org_text, JobsError};
+use crate::modules::nodes::lanes::{Admission, LaneItem, LaneKind, LaneSink, SinkError};
+use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
+use mrl_domain::ids::{ArtifactId, AttemptId, JobId, ProjectId};
+use mrl_proto::agent::v1::agent_message::Body;
+use mrl_proto::worker::v1::{worker_message::Body as WorkerBody, PolicyVersionState};
+use prost::Message;
+use serde_json::{json, Value};
+use sqlx::Row;
+use std::ops::RangeInclusive;
+use uuid::Uuid;
+
+pub(super) struct RolloutSink(pub(super) Db);
+
+struct ArchiveRef {
+    id: ArtifactId,
+    versions: RangeInclusive<u64>,
+}
+
+enum Record {
+    Version(i64, PolicyVersionState, Value),
+    Batch(i64, Option<ArchiveRef>, Value),
+}
+
+fn record(body: &WorkerBody) -> Option<Record> {
+    match body {
+        WorkerBody::PolicyVersion(v)
+            if v.encoded_len() <= 65536
+                && (1..=7).contains(&v.state)
+                && v.probe_delta.is_finite() =>
+        {
+            Some(Record::Version(
+                v.policy_version.try_into().ok()?,
+                v.state(),
+                json!({
+                    "policy_version":v.policy_version,"parent_policy_version":v.parent_policy_version,
+                    "state":v.state().as_str_name(),"trainer_step":v.trainer_step,"fingerprint":v.fingerprint,
+                    "full_hash":v.full_hash,"checkpoint_id":v.checkpoint_id,"acked_workers":v.acked_workers,
+                    "transfer_ms":v.transfer_ms,"probe_delta":v.probe_delta,"abort_reason":v.abort_reason,
+                    "time":v.time.as_ref().map(|t|json!({"seconds":t.seconds,"nanos":t.nanos})),
+                    "optimizer_updates":v.optimizer_updates
+                }),
+            ))
+        }
+        WorkerBody::RolloutBatch(b)
+            if b.encoded_len() <= 65536
+                && (0.0..=1.0).contains(&b.truncated_frac)
+                && b.policy_version_min <= b.policy_version_max =>
+        {
+            Some(Record::Batch(
+                b.batch_no.try_into().ok()?,
+                b.archive_ref.parse().ok().map(|id| ArchiveRef {
+                    id,
+                    versions: b.policy_version_min..=b.policy_version_max,
+                }),
+                json!({
+                    "batch_no":b.batch_no,"trainer_step":b.trainer_step,"policy_version_min":b.policy_version_min,
+                    "policy_version_max":b.policy_version_max,"lag_histogram":b.lag_histogram,
+                    "n_prompts":b.n_prompts,"n_samples":b.n_samples,"tokens_generated":b.tokens_generated,
+                    "truncated_frac":b.truncated_frac,"reward_version_id":b.reward_version_id,"archive_ref":null
+                }),
+            ))
+        }
+        _ => None,
+    }
+}
+
+// Delivery can skip intermediate states, but it cannot cross between branches of the lifecycle.
+fn precedes(earlier: PolicyVersionState, later: PolicyVersionState) -> bool {
+    use PolicyVersionState::*;
+    matches!(
+        (earlier, later),
+        (
+            Proposed,
+            Transferring | Acked | Active | Superseded | Aborted | Orphaned
+        ) | (
+            Transferring,
+            Acked | Active | Superseded | Aborted | Orphaned
+        ) | (Acked, Active | Superseded | Orphaned)
+            | (Active, Superseded | Orphaned)
+            | (Superseded, Orphaned)
+    )
+}
+
+fn missing(v: &Value) -> bool {
+    v.is_null() || v.as_str() == Some("") || v.as_f64() == Some(0.0)
+}
+
+async fn store_version(
+    tx: &mut Tx,
+    run: Uuid,
+    attempt: AttemptId,
+    version: i64,
+    state: PolicyVersionState,
+    mut summary: Value,
+) -> Result<bool, JobsError> {
+    // The caller holds the run row lock across this read and write.
+    let current: Option<(Uuid, i16, Value)> = sqlx::query_as(
+        "SELECT attempt_id, state, summary FROM policy_versions WHERE run_id=$1 AND version=$2",
+    )
+    .bind(run)
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let mut next = state;
+    if let Some((owner, previous, mut kept)) = current {
+        let previous = PolicyVersionState::try_from(i32::from(previous)).ok();
+        let Some(previous) = previous.filter(|_| owner == attempt.as_uuid()) else {
+            return Ok(false);
+        };
+        let advance = precedes(previous, state);
+        if !advance && !precedes(state, previous) {
+            return Ok(false);
+        }
+        let before = kept.clone();
+        if let Some(incoming) = summary.as_object() {
+            for (field, value) in incoming {
+                // The wire uses proto3 defaults for fields a state event leaves out.
+                let state_data = matches!(
+                    field.as_str(),
+                    "state"
+                        | "time"
+                        | "acked_workers"
+                        | "transfer_ms"
+                        | "probe_delta"
+                        | "abort_reason"
+                );
+                if !missing(value) && (missing(&kept[field]) || advance && state_data) {
+                    kept[field] = value.clone();
+                }
+            }
+        }
+        if !advance {
+            if kept == before {
+                return Ok(false);
+            }
+            next = previous;
+        }
+        summary = kept;
+    }
+    sqlx::query(
+        "INSERT INTO policy_versions(run_id, attempt_id, version, state, summary)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT(run_id, version) DO UPDATE
+         SET state = EXCLUDED.state, summary = EXCLUDED.summary",
+    )
+    .bind(run)
+    .bind(attempt.as_uuid())
+    .bind(version)
+    .bind(next as i16)
+    .bind(summary)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
+// The worker supplies a P19 artifact ID. Only its checked Parquet file for this
+// batch, linked to this run and allowed by the dataset policy, can be indexed.
+async fn archived(
+    tx: &mut Tx,
+    run: Uuid,
+    org: Uuid,
+    project: ProjectId,
+    archive: &ArchiveRef,
+    batch: i64,
+) -> Result<bool, JobsError> {
+    let path: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT a.manifest->'files'->0->>'path'
+           FROM artifacts a
+           JOIN lineage_edges l ON l.org_id=a.org_id AND l.to_kind='art' AND l.to_id=a.id
+           JOIN run_configs c ON c.run_id=l.from_id AND c.org_id=$5
+          WHERE a.id=$1 AND a.org_id=$2 AND a.project_id=$3 AND a.kind='other'
+            AND a.state='COMMITTED' AND a.files_checked AND a.manifest->'files'->1 IS NULL
+            AND l.from_kind='run' AND l.from_id=$4 AND l.relation='produced'
+            AND NOT EXISTS (
+                SELECT 1 FROM unnest(c.dataset_version_ids) AS dataset(id)
+                LEFT JOIN dataset_versions v ON v.id=dataset.id AND v.org_id=c.org_id
+                WHERE v.id IS NULL OR dataset_version_is_restricted(v.id)
+            )",
+    )
+    .bind(archive.id.as_uuid())
+    .bind(crate::modules::telemetry::storage_org(org))
+    .bind(project.to_string())
+    .bind(run)
+    .bind(org)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(path) = path.flatten() else {
+        return Ok(false);
+    };
+    let batch_suffix = format!("/{batch}.parquet");
+    let version = path
+        .strip_prefix("rollouts/")
+        .and_then(|p| p.strip_suffix(&batch_suffix))
+        .and_then(|v| v.parse::<u64>().ok().filter(|n| n.to_string() == v));
+    Ok(version.is_some_and(|v| archive.versions.contains(&v)))
+}
+
+impl RolloutSink {
+    async fn store(&self, item: LaneItem, fenced: bool) -> Result<(), JobsError> {
+        let Some(Body::Worker(relay)) = item.message.body else {
+            return Ok(());
+        };
+        let Some(at) = relay.attempt else {
+            return Ok(());
+        };
+        let (Ok(attempt), Ok(job), Ok(epoch)) = (
+            at.attempt_id.parse::<AttemptId>(),
+            at.job_id.parse::<JobId>(),
+            i64::try_from(at.fencing_epoch),
+        ) else {
+            return Ok(());
+        };
+        let Some(record) = relay.message.and_then(|m| m.body).as_ref().and_then(record) else {
+            return Ok(());
+        };
+        let summary = match &record {
+            Record::Version(_, _, s) | Record::Batch(_, _, s) => s,
+        };
+        if crate::modules::jobs::scope::no_nul(summary).is_err() {
+            return Ok(());
+        }
+
+        let mut tx = self.0.begin().await?;
+        let owner = sqlx::query(
+            "SELECT r.id, r.org_id, r.project_id, j.current_attempt_id FROM job_attempts a
+          JOIN jobs j ON j.id=a.job_id JOIN runs r ON r.id=j.run_id
+          WHERE a.id=$1 AND j.id=$2 AND a.epoch=$3
+          AND ($5 OR j.epoch=$3 AND EXISTS(SELECT 1 FROM attempt_placements p
+                       WHERE p.attempt_id=a.id AND p.node_id=$4 AND p.role='trainer'))
+          FOR NO KEY UPDATE OF j,r",
+        )
+        .bind(attempt.as_uuid())
+        .bind(job.as_uuid())
+        .bind(epoch)
+        .bind(item.node_id)
+        .bind(fenced)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = owner else { return Ok(()) };
+        let run: Uuid = row.try_get("id")?;
+        let org: Uuid = row.try_get("org_id")?;
+        let project = ProjectId::from_uuid(row.try_get("project_id")?);
+        let (written, action) = match record {
+            Record::Version(version, state, summary) => (
+                store_version(&mut tx, run, attempt, version, state, summary).await?,
+                "worker.policy_version",
+            ),
+            Record::Batch(batch, archive, mut summary) => {
+                summary["archive_ref"] = match archive {
+                    Some(archive)
+                        if archived(&mut tx, run, org, project, &archive, batch).await? =>
+                    {
+                        json!(archive.id)
+                    }
+                    _ => Value::Null,
+                };
+                let result = sqlx::query(
+                    "INSERT INTO rollout_batches(run_id, attempt_id, batch_no, summary)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT(attempt_id, batch_no) DO UPDATE
+                       SET summary = jsonb_set(rollout_batches.summary, '{archive_ref}', EXCLUDED.summary->'archive_ref')
+                     WHERE rollout_batches.summary->>'archive_ref' IS NULL
+                       AND EXCLUDED.summary->>'archive_ref' IS NOT NULL
+                       AND rollout_batches.summary - 'archive_ref' = EXCLUDED.summary - 'archive_ref'",
+                )
+                .bind(run)
+                .bind(attempt.as_uuid())
+                .bind(batch)
+                .bind(summary)
+                .execute(&mut *tx)
+                .await?;
+                (result.rows_affected() != 0, "worker.rollout_batch")
+            }
+        };
+        let current: Option<Uuid> = row.try_get("current_attempt_id")?;
+        if let Some(current) = current.filter(|current| *current != attempt.as_uuid()) {
+            super::policy::orphan(&mut tx, run, current).await?;
+        }
+        if written {
+            PgAuditSink::new(self.0.clone())
+                .record_in(
+                    &mut tx,
+                    AuditEvent {
+                        at: time::OffsetDateTime::now_utc(),
+                        actor: format!("node_{}", item.node_id),
+                        org: org_text(org),
+                        project: Some(project.to_string()),
+                        action: action.into(),
+                        target: at.attempt_id,
+                        outcome: AuditOutcome::Success,
+                        trace_id: format!("{}:{}", item.stream as i32, item.seq),
+                    },
+                )
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl LaneSink for RolloutSink {
+    fn name(&self) -> &'static str {
+        "rollout"
+    }
+    fn lanes(&self) -> &'static [LaneKind] {
+        &[LaneKind::Control]
+    }
+    fn control_kinds(&self) -> &'static [&'static str] {
+        &["worker.policy_version", "worker.rollout_batch"]
+    }
+    async fn admit(
+        &self,
+        tx: &mut Tx,
+        node: Uuid,
+        msg: &mrl_proto::agent::v1::AgentMessage,
+    ) -> Result<Admission, sqlx::Error> {
+        let Some(Body::Worker(relay)) = &msg.body else {
+            return Ok(Admission::Refused);
+        };
+        let Some(at) = &relay.attempt else {
+            return Ok(Admission::Refused);
+        };
+        let (Ok(attempt), Ok(job), Ok(epoch)) = (
+            at.attempt_id.parse::<AttemptId>(),
+            at.job_id.parse::<JobId>(),
+            i64::try_from(at.fencing_epoch),
+        ) else {
+            return Ok(Admission::Refused);
+        };
+        if !matches!(relay.role_id.as_str(), "trainer" | "trainer.0") {
+            return Ok(Admission::Refused);
+        }
+        let live: Option<Uuid> = sqlx::query_scalar(
+            "SELECT j.id FROM jobs j JOIN job_attempts a ON a.job_id=j.id AND a.id=$1
+              WHERE j.id=$2 AND a.epoch=$3 AND j.epoch=$3 AND j.current_attempt_id=a.id
+                AND EXISTS (SELECT FROM attempt_placements p
+                             WHERE p.attempt_id=a.id AND p.node_id=$4 AND p.role='trainer')
+                AND EXISTS (SELECT FROM resource_reservations r WHERE r.attempt_id=a.id
+                             AND r.node_id=$4 AND r.epoch=$3 AND r.state='ACTIVE'
+                             AND r.lease_expires_at > clock_timestamp())
+              FOR NO KEY UPDATE OF j",
+        )
+        .bind(attempt.as_uuid())
+        .bind(job.as_uuid())
+        .bind(epoch)
+        .bind(node)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if live.is_none() {
+            return Ok(Admission::Refused);
+        }
+        let body = relay.message.as_ref().and_then(|m| m.body.as_ref());
+        if body.and_then(record).is_none() {
+            return Ok(Admission::Refused);
+        }
+        let bounds = match body {
+            Some(WorkerBody::PolicyVersion(v)) => Some((v.policy_version, v.policy_version, false)),
+            Some(WorkerBody::RolloutBatch(b)) => {
+                Some((b.policy_version_min, b.policy_version_max, true))
+            }
+            _ => None,
+        };
+        let Some((min, max, batch)) = bounds else {
+            return Ok(Admission::Refused);
+        };
+        let (Ok(min), Ok(max)) = (i64::try_from(min), i64::try_from(max)) else {
+            return Ok(Admission::Refused);
+        };
+        Ok(
+            if super::policy::admitted(tx, attempt.as_uuid(), min, max, batch).await? {
+                Admission::Fenced
+            } else {
+                Admission::Refused
+            },
+        )
+    }
+
+    async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.store(item, false).await.map_err(sink_error)
+    }
+
+    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.store(item, true).await.map_err(sink_error)
+    }
+}
+
+fn sink_error(error: JobsError) -> SinkError {
+    SinkError {
+        sink: "rollout",
+        detail: error.to_string(),
+    }
+}
