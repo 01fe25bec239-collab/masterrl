@@ -2293,6 +2293,118 @@ mod tests {
         );
     }
 
+    /// Records `(lane, role)` of every item it gets.
+    struct Rec(
+        &'static [mrl_server::modules::nodes::lanes::LaneKind],
+        &'static [&'static str],
+        std::sync::Mutex<Vec<(mrl_server::modules::nodes::lanes::LaneKind, String)>>,
+    );
+
+    #[async_trait::async_trait]
+    impl mrl_server::modules::nodes::lanes::LaneSink for Rec {
+        fn name(&self) -> &'static str {
+            "rec"
+        }
+        fn lanes(&self) -> &'static [mrl_server::modules::nodes::lanes::LaneKind] {
+            self.0
+        }
+        fn control_kinds(&self) -> &'static [&'static str] {
+            self.1
+        }
+        async fn deliver(
+            &self,
+            item: mrl_server::modules::nodes::lanes::LaneItem,
+        ) -> Result<(), mrl_server::modules::nodes::lanes::SinkError> {
+            let role = match &item.message.body {
+                Some(agent_message::Body::Worker(w)) => w.role_id.clone(),
+                _ => String::new(),
+            };
+            self.2.lock().unwrap().push((item.lane, role));
+            Ok(())
+        }
+    }
+
+    // P35 (A1): rollout batches are kept CONTROL messages: replayed from the spool after a
+    // reconnect, delivered once to the rl sink and then to the METRICS sink, and refused
+    // (journaled) from a role other than the trainer.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PostgreSQL (just test-integration)"]
+    async fn rollout_batches_are_kept_control_messages_from_the_trainer_only() {
+        use mrl_server::modules::nodes::lanes::LaneKind;
+        let router = LaneRouter::new();
+        let control = Arc::new(Rec(
+            &[LaneKind::Control],
+            &["worker.rollout_batch"],
+            Default::default(),
+        ));
+        let metrics = Arc::new(Rec(&[LaneKind::Metrics], &[], Default::default()));
+        router.register(control.clone());
+        router.register(metrics.clone());
+        let gw = GatewayHarness::start_with(
+            TestDb::new().await,
+            fast_config(),
+            Arc::new(InMemorySecretStore::default()),
+            router,
+        )
+        .await;
+        let a = TestAgent::new(1, |_| {});
+        let node = a.enroll(&gw, &gw.token(json!({})).await).await.unwrap();
+        let l = Link::of(&a.ctx).unwrap();
+        let batch = |role: &str| {
+            agent_message::Body::Worker(mrl_proto::agent::v1::WorkerRelay {
+                role_id: role.into(),
+                message: Some(mrl_proto::worker::v1::WorkerMessage {
+                    body: Some(mrl_proto::worker::v1::worker_message::Body::RolloutBatch(
+                        Default::default(),
+                    )),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        // Spooled while offline, replayed after connecting.
+        l.send_control(batch("trainer")).unwrap();
+        l.send_control(batch("rollout")).unwrap();
+        let run = a.run();
+        let refused = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM node_events WHERE node_id = $1 AND kind = 'control_unrouted'",
+            )
+            .bind(uuid_of(&node))
+            .fetch_one(gw.db.pool())
+            .await
+            .unwrap()
+        };
+        for _ in 0..100 {
+            if metrics.2.lock().unwrap().len() == 1 && refused().await == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(refused().await, 1, "the rollout role's batch is refused");
+        for _ in 0..50 {
+            if l.spooled() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(l.spooled(), 0, "acked messages leave the spool");
+        run.stop().await;
+        // A reconnect sends nothing again.
+        let run = a.run();
+        gw.wait_status(&node, "ONLINE").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        run.stop().await;
+        assert_eq!(
+            *control.2.lock().unwrap(),
+            [(LaneKind::Control, "trainer".to_owned())]
+        );
+        assert_eq!(
+            *metrics.2.lock().unwrap(),
+            [(LaneKind::Metrics, "trainer".to_owned())]
+        );
+    }
+
     /// A TCP proxy whose agent→core direction can be silently dropped, and whose connections can
     /// be cut (new connections still pass).
     struct Proxy {

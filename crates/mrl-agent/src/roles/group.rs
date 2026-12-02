@@ -163,9 +163,15 @@ async fn start_and_wait(
                 }
             };
             tokio::select! {
-                result = children.join_next() => return finished(result),
+                biased;
                 () = stop.cancelled() => return Err(RoleError::Stopped),
                 r = tokio::time::timeout(timeout, ready) => r.map_err(|_| RoleError::ModelTimeout(probe.model))?,
+                result = children.join_next() => {
+                    finished(result)?;
+                    return Err(RoleError::Process(format!(
+                        "The role exited before loading model {}.", probe.model
+                    )));
+                }
             }
         }
     }

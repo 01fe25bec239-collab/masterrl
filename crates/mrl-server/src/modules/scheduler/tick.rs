@@ -23,6 +23,7 @@ use super::reservations::{self, NewReservation};
 use super::{codes, pools, Core, SchedError, WAKE_CHANNEL};
 use crate::db::LeaderElection;
 use crate::modules::compute::NodeCapacity;
+use crate::modules::doctor::link::MeasuredLink;
 use crate::modules::jobs::{JobChange, JobRow, JobTransitions};
 use crate::modules::nodes::commands::NewCommand;
 use mrl_domain::failure::FailureClass;
@@ -241,7 +242,32 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
              AND c.attempt_id IN (SELECT id FROM job_attempts WHERE state IN ('LAUNCHING','RUNNING'))
            GROUP BY c.attempt_id, c.epoch) g
          WHERE g.attempt_id = a.id AND g.epoch = a.epoch AND a.state IN ('LAUNCHING','RUNNING')
-           AND (a.lease_expires_at IS NULL OR a.lease_expires_at < g.until)",
+           AND (a.lease_expires_at IS NULL OR a.lease_expires_at < g.until)
+           AND NOT EXISTS (SELECT 1 FROM attempt_placements ap
+                           WHERE ap.attempt_id = a.id AND ap.node_rank > 0)",
+    )
+    .execute(core.db.pool())
+    .await?;
+    // Machine heartbeats renew only their own lease. The group loses its lease as soon
+    // as any machine's lease runs out, even while the other machines are still online.
+    sqlx::query(
+        "UPDATE job_attempts a SET lease_expires_at = deadlines.until
+         FROM (
+           SELECT held.attempt_id, min(GREATEST(held.lease_expires_at, renewal.until)) AS until
+           FROM resource_reservations held
+           JOIN job_attempts live ON live.id = held.attempt_id AND live.state IN ('LAUNCHING','RUNNING')
+           JOIN compute_pools pool ON pool.id = held.pool_id
+           LEFT JOIN LATERAL (
+             SELECT max(cmd.updated_at + pool.attempt_lease_ttl) AS until
+             FROM agent_commands cmd
+             WHERE cmd.attempt_id = held.attempt_id AND cmd.epoch = held.epoch
+               AND cmd.node_id = held.node_id AND cmd.kind = 'LaunchAttempt'
+               AND cmd.state IN ('SENT','RECEIVED','COMPLETED')
+           ) renewal ON true
+           GROUP BY held.attempt_id HAVING count(*) > 1
+         ) deadlines
+         WHERE deadlines.attempt_id = a.id AND a.state IN ('LAUNCHING','RUNNING')
+           AND a.lease_expires_at IS DISTINCT FROM deadlines.until",
     )
     .execute(core.db.pool())
     .await?;
@@ -269,10 +295,12 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
                     return Ok(());
                 }
                 // A heartbeat can have renewed the command since the bulk mirror.
-                let grants: Vec<time::OffsetDateTime> = sqlx::query_scalar(
-                    "SELECT c.updated_at + p.attempt_lease_ttl FROM agent_commands c
+                let grants: Vec<(Uuid, time::OffsetDateTime)> = sqlx::query_as(
+                    "SELECT c.node_id, c.updated_at + p.attempt_lease_ttl FROM agent_commands c
                      JOIN compute_nodes n ON n.id = c.node_id
-                     JOIN compute_pools p ON p.id = n.pool_id
+                     LEFT JOIN resource_reservations r ON r.attempt_id = c.attempt_id
+                       AND r.node_id = c.node_id AND r.epoch = c.epoch
+                     JOIN compute_pools p ON p.id = COALESCE(r.pool_id, n.pool_id)
                      WHERE c.kind = 'LaunchAttempt' AND c.attempt_id = $1 AND c.epoch = $2
                        AND c.state IN ('SENT','RECEIVED','COMPLETED')
                      ORDER BY c.id FOR UPDATE OF c",
@@ -281,7 +309,17 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
                 .bind(a.epoch)
                 .fetch_all(&mut *tx)
                 .await?;
-                let until = grants.into_iter().chain(a.lease_expires_at).max();
+                let holds: Vec<(Uuid, time::OffsetDateTime)> = sqlx::query_as(
+                    "SELECT node_id, lease_expires_at FROM resource_reservations WHERE attempt_id = $1",
+                ).bind(id).fetch_all(&mut *tx).await?;
+                let until = if holds.len() <= 1 {
+                    grants.into_iter().map(|(_, until)| until).chain(a.lease_expires_at).max()
+                } else {
+                    holds.into_iter().map(|(node, held_until)| {
+                        grants.iter().filter(|(n, _)| *n == node)
+                            .map(|(_, until)| *until).fold(held_until, time::OffsetDateTime::max)
+                    }).min()
+                };
                 let still: Option<bool> = sqlx::query_scalar(
                     "SELECT $1::timestamptz < clock_timestamp() - make_interval(secs => $2)",
                 )
@@ -291,7 +329,7 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
                 .await?;
                 if still == Some(true) {
                     tracing::warn!(attempt = %AttemptId::from_uuid(id), "attempt lease ran out; it counts as lost");
-                    control::lease_ran_out(&mut tx, &a, "Contact with the machine was lost and the attempt's lease ran out.").await?;
+                    control::lease_ran_out(core, &mut tx, &a, "Contact with the machine was lost and the attempt's lease ran out.").await?;
                     let job = lock_job(&mut tx, org, a.job_id).await?;
                     core.audit_job(&mut tx, &job, "scheduler.lease_lost").await?;
                 }
@@ -364,14 +402,14 @@ async fn launches(core: &Core, leader_for: Duration) -> Result<(), SchedError> {
     Ok(())
 }
 
-/// The machine an attempt was placed on.
-async fn node_of(core: &Core, attempt: Uuid) -> Result<Option<Uuid>, SchedError> {
-    Ok(
-        sqlx::query_scalar("SELECT node_id FROM attempt_placements WHERE attempt_id = $1 LIMIT 1")
-            .bind(attempt)
-            .fetch_optional(core.db.pool())
-            .await?,
+/// The distinct machines an attempt was placed on.
+async fn nodes_of(core: &Core, attempt: Uuid) -> Result<Vec<Uuid>, SchedError> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT node_id FROM attempt_placements WHERE attempt_id = $1 ORDER BY node_id",
     )
+    .bind(attempt)
+    .fetch_all(core.db.pool())
+    .await?)
 }
 
 async fn controls(core: &Core) -> Result<(), SchedError> {
@@ -397,12 +435,13 @@ async fn controls(core: &Core) -> Result<(), SchedError> {
                 ) {
                     return Ok(());
                 }
-                let Some(node) = node_of(core, attempt.id).await? else {
+                let nodes = nodes_of(core, attempt.id).await?;
+                if nodes.is_empty() {
                     return Ok(());
-                };
+                }
                 match job.job_state()? {
-                    JobState::Cancelling => deliver_cancel(core, &attempt, node).await,
-                    JobState::Pausing => deliver_pause(core, &job, &attempt, node).await,
+                    JobState::Cancelling => deliver_cancel(core, &attempt, &nodes).await,
+                    JobState::Pausing => deliver_pause(core, &job, &attempt, &nodes).await,
                     _ => Ok(()),
                 }
             }
@@ -413,7 +452,7 @@ async fn controls(core: &Core) -> Result<(), SchedError> {
     let quarantined: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT r.node_id, a.id, a.org_id FROM resource_reservations r
          JOIN job_attempts a ON a.id = r.attempt_id WHERE r.state = 'QUARANTINED'
-            OR (r.state = 'RELEASING' AND a.state = 'LOST')",
+            OR (r.state = 'RELEASING' AND a.state IN ('LOST','KILLED','EXITED_OK','EXITED_ERROR'))",
     )
     .fetch_all(core.db.pool())
     .await?;
@@ -471,19 +510,28 @@ async fn controls(core: &Core) -> Result<(), SchedError> {
 async fn deliver_cancel(
     core: &Core,
     attempt: &crate::modules::jobs::AttemptRow,
-    node: Uuid,
+    nodes: &[Uuid],
 ) -> Result<(), SchedError> {
     if attempt.attempt_state()? == JobAttemptState::Pending {
-        let launch = latest_command(&core.db, "LaunchAttempt", attempt).await?;
-        if launch.as_ref().is_none_or(|row| {
-            !row.sent || (!row.accepted() && (!row.in_flight() || row.past_deadline))
-        }) {
-            let why = "Cancelled before the machine confirmed it started.".to_owned();
+        let mut launched = false;
+        for &node in nodes {
+            let launch = latest_command(&core.db, "LaunchAttempt", attempt, node).await?;
+            launched |= launch.is_some_and(|row| {
+                row.sent && (row.accepted() || (row.in_flight() && !row.past_deadline))
+            });
+        }
+        if !launched {
+            let why = "Cancelled before any machine confirmed it started.".to_owned();
             return end_unstarted(core, attempt, FailureClass::CancelledByUser, why).await;
         }
     }
     let grace = Duration::from_secs(u64::from(core.cfg.cancel_grace_seconds));
-    cancel(core, node, attempt_ref(attempt), "USER", grace).await?;
+    let mut result = Ok(());
+    for &node in nodes {
+        let sent = cancel(core, node, attempt_ref(attempt), "USER", grace).await;
+        result = result.and(sent);
+    }
+    result?;
     let mut tx = core.db.begin().await?;
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM resource_reservations WHERE attempt_id = $1 AND state = 'ACTIVE'",
@@ -508,7 +556,7 @@ async fn deliver_pause(
     core: &Core,
     job: &JobRow,
     attempt: &crate::modules::jobs::AttemptRow,
-    node: Uuid,
+    nodes: &[Uuid],
 ) -> Result<(), SchedError> {
     let refuse = |why: String| async move {
         let mut tx = core.db.begin().await?;
@@ -534,40 +582,48 @@ async fn deliver_pause(
         AttemptId::from_uuid(attempt.id),
         job.state_version
     );
-    // An expired pause never reached the machine (it was away): the job still asks, so it
-    // is sent again instead of refused (INT-4).
-    match latest_command(&core.db, "PauseAttempt", attempt)
-        .await?
-        .filter(|row| row.is_pause_request(&request_id) && row.state != "EXPIRED")
+    // An expired pause never reached the machine; deliver it again on this node (INT-4).
+    let mut unsent = Vec::new();
+    for &node in nodes {
+        match latest_command(&core.db, "PauseAttempt", attempt, node)
+            .await?
+            .filter(|row| row.is_pause_request(&request_id) && row.state != "EXPIRED")
+        {
+            None => unsent.push(node),
+            Some(row) if !row.in_flight() && !row.accepted() => {
+                return refuse(row.failure_message()).await;
+            }
+            Some(_) => {}
+        }
+    }
+    if unsent.is_empty() {
+        return Ok(());
+    }
+    // Publish all copies together while the job still asks this attempt to pause (INT-2).
+    let mut tx = core.db.begin().await?;
+    let row = lock_job(&mut tx, job.org_id, job.id).await?;
+    if row.job_state()? == JobState::Pausing
+        && row.state_version == job.state_version
+        && row.current_attempt_id == Some(attempt.id)
+        && row.epoch == attempt.epoch
     {
-        None => {
+        for node in unsent {
             let k = Kind::PauseAttempt(PauseAttempt {
                 attempt: Some(attempt_ref(attempt)),
-                request_id,
+                request_id: request_id.clone(),
                 deadline_s: core.cfg.pause_deadline_seconds,
                 reason: mrl_proto::worker::v1::PauseReason::User as i32,
             });
             let cmd = NewCommand::new(k)
                 .attempt(AttemptId::from_uuid(attempt.id), epoch)
                 .deadline(Duration::from_secs(core.cfg.cancel_deadline_seconds));
-            // Written only while the job still asks this attempt to pause (INT-2).
-            let mut tx = core.db.begin().await?;
-            let row = lock_job(&mut tx, job.org_id, job.id).await?;
-            if row.job_state()? == JobState::Pausing
-                && row.state_version == job.state_version
-                && row.current_attempt_id == Some(attempt.id)
-                && row.epoch == attempt.epoch
-            {
-                core.sender
-                    .send_in(&mut tx, NodeId::from_uuid(node), cmd)
-                    .await?;
-                tx.commit().await?;
-            }
-            Ok(())
+            core.sender
+                .send_in(&mut tx, NodeId::from_uuid(node), cmd)
+                .await?;
         }
-        Some(row) if !row.in_flight() && !row.accepted() => refuse(row.failure_message()).await,
-        Some(_) => Ok(()),
+        tx.commit().await?;
     }
+    Ok(())
 }
 
 async fn finalize_all(core: &Core) -> Result<(), SchedError> {
@@ -765,32 +821,57 @@ async fn place_one(
             .get(&pool.id)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        match strategy.place(&demand, nodes, &hints) {
-            Fit::Placed(p) => match hold_and_launch(core, job, pool, &p).await? {
-                Some((j, a)) => {
-                    if let Some(nodes) = capacity.get_mut(&pool.id) {
-                        take(nodes, &p);
+        let topology = topology(&job.resource_request, &demand);
+        let (fit, link) = if topology == Topology::AcrossNodes {
+            match across_fit(core, pool, &demand, nodes, &hints).await? {
+                Ok((placements, link)) => (Ok(placements), Some(link)),
+                Err(refused) => (Err(refused), None),
+            }
+        } else {
+            let one = if topology == Topology::SharedGpu {
+                shared_fit(&demand, nodes, &hints)
+            } else {
+                strategy.place(&demand, nodes, &hints)
+            };
+            (
+                match one {
+                    Fit::Placed(p) => Ok(vec![p]),
+                    refusal => Err(refusal),
+                },
+                None,
+            )
+        };
+        match fit {
+            Ok(placements) => {
+                match hold_and_launch(core, job, pool, &placements, link.as_ref()).await? {
+                    Some((j, a)) => {
+                        if let Some(nodes) = capacity.get_mut(&pool.id) {
+                            for p in &placements {
+                                take(nodes, p);
+                            }
+                        }
+                        tracing::info!(job = %JobId::from_uuid(j.id), machines = placements.len(), "job placed");
+                        let launched = async {
+                            super::failpoint("launch.after_placement", j.org_id)?;
+                            launch::ensure_launched(core, &j, &a, leader_for).await
+                        };
+                        log("launch", launched.await);
+                        return Ok(true);
                     }
-                    tracing::info!(job = %JobId::from_uuid(j.id), node = %NodeId::from_uuid(p.node_id), "job placed");
-                    let launched = async {
-                        super::failpoint("launch.after_placement", j.org_id)?;
-                        launch::ensure_launched(core, &j, &a, leader_for).await
-                    };
-                    log("launch", launched.await);
-                    return Ok(true);
+                    None => {
+                        // Taken meanwhile: read the pool again next time.
+                        capacity.remove(&pool.id);
+                        keep(
+                            3,
+                            codes::WAITING_FOR_MACHINE.to_string(),
+                            "Waiting for a machine: the one chosen was taken meanwhile.".into(),
+                        );
+                    }
                 }
-                None => {
-                    // Taken meanwhile: read the pool again next time.
-                    capacity.remove(&pool.id);
-                    keep(
-                        3,
-                        codes::WAITING_FOR_MACHINE.to_string(),
-                        "Waiting for a machine: the one chosen was taken meanwhile.".into(),
-                    );
-                }
-            },
-            Fit::Busy(msg) => keep(3, codes::WAITING_FOR_MACHINE.to_string(), msg),
-            Fit::Never(msg) => keep(2, codes::NEVER_FITS.to_string(), msg),
+            }
+            Err(Fit::Busy(msg)) => keep(3, codes::WAITING_FOR_MACHINE.to_string(), msg),
+            Err(Fit::Never(msg)) => keep(2, codes::NEVER_FITS.to_string(), msg),
+            Err(Fit::Placed(_)) => unreachable!("across_nodes returns only refusals on error"),
         }
     }
     let (_, code, msg) = why.unwrap_or((
@@ -802,14 +883,110 @@ async fn place_one(
     Ok(false)
 }
 
-/// One transaction: QUEUED → ALLOCATING (pool set), the hold, ALLOCATING → PREPARING with a
-/// new PENDING attempt at `epoch + 1`, the hold ACTIVE for it, and its placement rows.
+/// How a job's roles are laid out (P35). Roles share GPUs only when the request opts in
+/// (`gpu.shared` on a role). They go to different machines only when every role is pinned to
+/// one machine and the pins differ (an explicit topology).
+#[derive(Debug, PartialEq)]
+enum Topology {
+    Packed,
+    SharedGpu,
+    AcrossNodes,
+}
+
+fn topology(request: &serde_json::Value, demand: &Demand) -> Topology {
+    let pins: Option<std::collections::HashSet<Uuid>> = demand
+        .roles
+        .iter()
+        .map(|r| match r.node_ids.as_slice() {
+            [n] => Some(*n),
+            _ => None,
+        })
+        .collect();
+    if pins.is_some_and(|p| p.len() > 1) {
+        return Topology::AcrossNodes;
+    }
+    let shared = request["roles"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|r| r["gpu"]["shared"] == true));
+    if shared {
+        Topology::SharedGpu
+    } else {
+        Topology::Packed
+    }
+}
+
+/// The first machine the roles fit on while sharing GPUs. Machines to avoid go last.
+fn shared_fit(demand: &Demand, nodes: &[NodeCapacity], hints: &PlacementHints) -> Fit {
+    let mut order: Vec<&NodeCapacity> = nodes.iter().collect();
+    order.sort_by_key(|n| hints.avoid_nodes.contains(&n.node_id));
+    let mut best =
+        Fit::Never("No machine in the pool can hold these roles, even sharing GPUs.".into());
+    for node in order {
+        match super::roles::shared_on_node(demand, node) {
+            Fit::Placed(p) => return Fit::Placed(p),
+            Fit::Busy(m) => best = Fit::Busy(m),
+            Fit::Never(m) if matches!(best, Fit::Never(_)) => best = Fit::Never(m),
+            Fit::Never(_) => {}
+        }
+    }
+    best
+}
+
+/// The trainer dials the rollout on the route checked by Link Doctor.
+async fn across_fit(
+    core: &Core,
+    pool: &PoolInfo,
+    demand: &Demand,
+    nodes: &[NodeCapacity],
+    hints: &PlacementHints,
+) -> Result<Result<(Vec<Placement>, MeasuredLink), Fit>, SchedError> {
+    let pinned = |role: &str| {
+        demand
+            .roles
+            .iter()
+            .find(|r| r.role == role)
+            .and_then(|r| r.node_ids.first().copied())
+    };
+    let (Some(trainer), Some(rollout)) = (pinned("trainer"), pinned("rollout")) else {
+        return Ok(Err(Fit::Never(
+            "Pin the trainer and rollout to their machines.".into(),
+        )));
+    };
+    if trainer == rollout
+        || demand
+            .roles
+            .iter()
+            .any(|r| r.node_ids.len() != 1 || ![trainer, rollout].contains(&r.node_ids[0]))
+    {
+        return Ok(Err(Fit::Never(
+            "Cross-machine rollout uses a trainer and a rollout on two machines.".into(),
+        )));
+    }
+    let link = crate::modules::doctor::link::passed(
+        &core.db,
+        pool.org_id,
+        rollout,
+        trainer,
+        Duration::from_secs(7 * 86400),
+    )
+    .await?;
+    let Some(link) = link.filter(|link| link.listener == rollout && link.dialer == trainer) else {
+        return Ok(Err(Fit::Never(
+            "Run Link Doctor with the rollout machine listening and the trainer connecting.".into(),
+        )));
+    };
+    Ok(super::roles::across_nodes(demand, nodes, hints, true).map(|placements| (placements, link)))
+}
+
+/// One transaction: QUEUED → ALLOCATING (pool set), all holds, ALLOCATING → PREPARING with a
+/// new PENDING attempt at `epoch + 1`, its ACTIVE holds and placement rows.
 /// `None`: the job or the machine changed meanwhile (nothing written).
 async fn hold_and_launch(
     core: &Core,
     snapshot: &JobRow,
     pool: &PoolInfo,
-    p: &Placement,
+    placements: &[Placement],
+    link: Option<&MeasuredLink>,
 ) -> Result<Option<(JobRow, crate::modules::jobs::AttemptRow)>, SchedError> {
     let Some(provider) = core.pipeline.providers.get(pool.provider_kind.as_str()) else {
         return Ok(None);
@@ -835,25 +1012,31 @@ async fn hold_and_launch(
         .bind(pool.id)
         .execute(&mut *tx)
         .await?;
-    let new = NewReservation {
-        id: Uuid::now_v7(),
-        org_id: placed.org_id,
-        owner: ReservationOwner::Job(JobId::from_uuid(placed.id)),
-        pool_id: pool.id,
-        node_id: p.node_id,
-        gpus: p.gpu_ids(),
-        roles: launch::role_gpus(p),
-        cpu_millis: p.cpu_millis,
-        mem_bytes: p.mem_bytes,
-        epoch: placed.epoch + 1,
-        lease: pool.lease_ttl + Duration::from_secs(core.cfg.launch_deadline_seconds),
-    };
-    let held = match provider.place(&mut tx, &new).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return Ok(None),
-        Err(e) if e.is_unique_violation("one_holder_per_gpu") => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    // Lock nodes in the same order even when jobs request their roles in opposite orders.
+    let mut ordered: Vec<_> = placements.iter().collect();
+    ordered.sort_unstable_by_key(|p| p.node_id);
+    let mut held = Vec::with_capacity(ordered.len());
+    for p in ordered {
+        let new = NewReservation {
+            id: Uuid::now_v7(),
+            org_id: placed.org_id,
+            owner: ReservationOwner::Job(JobId::from_uuid(placed.id)),
+            pool_id: pool.id,
+            node_id: p.node_id,
+            gpus: p.gpu_ids(),
+            roles: launch::role_gpus(p),
+            cpu_millis: p.cpu_millis,
+            mem_bytes: p.mem_bytes,
+            epoch: placed.epoch + 1,
+            lease: pool.lease_ttl + Duration::from_secs(core.cfg.launch_deadline_seconds),
+        };
+        match provider.place(&mut tx, &new).await {
+            Ok(Some(r)) => held.push(r),
+            Ok(None) => return Ok(None),
+            Err(e) if e.is_unique_violation("one_holder_per_gpu") => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
     // A checkpoint an attempt couldn't stage (checksum mismatch, MRL-STORE-010) is skipped
     // until the checkpoints pass re-hashes it: CORRUPT, or verified again and usable.
     // INT-5: the attempt pins a verified COMMITTED checkpoint (verified at commit), the run's
@@ -882,16 +1065,44 @@ async fn hold_and_launch(
         None => None,
     };
     let (job, attempt) = JobTransitions::launch(&mut tx, &placed, resume).await?;
-    reservations::activate(&mut tx, &held, attempt.id, attempt.epoch).await?;
-    for (role, _) in &p.roles {
+    if job.kind == "TRAIN" {
+        if let Some(run) = job.run_id {
+            crate::modules::rl::policy::assign(&mut tx, run, &attempt).await?;
+        }
+    }
+    for r in &held {
+        reservations::activate(&mut tx, r, attempt.id, attempt.epoch).await?;
+    }
+    for (rank, p) in placements.iter().enumerate() {
+        let rank = i32::try_from(rank).map_err(|e| SchedError::internal(e.to_string()))?;
+        for (role, _) in &p.roles {
+            sqlx::query(
+                "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
+                 VALUES ($1, $2, $3, $4, $4, $4, $5)",
+            )
+            .bind(attempt.id)
+            .bind(p.node_id)
+            .bind(attempt.org_id)
+            .bind(rank)
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    if let Some(link) = link {
+        let endpoint = match link.address.parse::<std::net::IpAddr>() {
+            Ok(ip) => std::net::SocketAddr::new(ip, link.port).to_string(),
+            Err(_) => format!("{}:{}", link.address, link.port),
+        };
         sqlx::query(
-            "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
-             VALUES ($1, $2, $3, 0, 0, 0, $4)",
+            "INSERT INTO rollout_attempt_links (attempt_id, trainer, rollout, endpoint, peer_ip)
+                     VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(attempt.id)
-        .bind(p.node_id)
-        .bind(attempt.org_id)
-        .bind(role)
+        .bind(link.dialer)
+        .bind(link.listener)
+        .bind(endpoint)
+        .bind(link.peer_ip.to_string())
         .execute(&mut *tx)
         .await?;
     }
