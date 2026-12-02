@@ -343,6 +343,7 @@ impl Chains {
                     db.clone(),
                 )),
                 // <mrl:submission-resolvers P31> P31 resolvers go right below this line.
+                Arc::new(crate::modules::runs::branch::BranchLineage),
                 // <mrl:submission-resolvers P32> P32 resolvers go right below this line.
                 Arc::new(crate::modules::evals::submission::EvalSuites::new(
                     db.clone(),

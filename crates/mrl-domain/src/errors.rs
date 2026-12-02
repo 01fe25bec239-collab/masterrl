@@ -890,6 +890,14 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     ),
     (code(Env, 302), "The app is reconnecting to its core."),
     // <mrl:errors P31> rows for P31 go right below this line.
+    (
+        code(ErrorFamily::State, 310),
+        "Only a paused, failed or cancelled run can resume.",
+    ),
+    (
+        code(ErrorFamily::State, 311),
+        "This run has no committed checkpoint to start from.",
+    ),
     // <mrl:errors P32> rows for P32 go right below this line.
     (code(Val, 320), "The evaluation suite needs a change."),
     (

@@ -294,6 +294,20 @@ impl ArtifactStore {
         self.add_lineage_lookup("rwdv", rewards.clone());
         self.add_download_guard(rewards);
         // <mrl:lineage-lookups P31> P31 lookups go right below this line.
+        self.add_lineage_lookup(
+            "run",
+            Arc::new(crate::modules::runs::branch::RunLineage::new(
+                self.db.clone(),
+                false,
+            )),
+        );
+        self.add_lineage_lookup(
+            "ckpt",
+            Arc::new(crate::modules::runs::branch::RunLineage::new(
+                self.db.clone(),
+                true,
+            )),
+        );
         // <mrl:lineage-lookups P32> P32 lookups go right below this line.
         // <mrl:lineage-lookups P33> P33 lookups go right below this line.
         // <mrl:lineage-lookups P34> P34 lookups go right below this line.

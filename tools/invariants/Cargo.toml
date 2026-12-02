@@ -1,0 +1,20 @@
+# `just invariants`: P21's scheduler invariants plus P31's run and checkpoint rules, over a
+# database. Its own workspace (the root manifest isn't P31's); `src/lib.rs` is also compiled
+# into mrl-testkit, so the workspace lint and tests cover it.
+[package]
+name = "mrl-invariants"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "mrl-invariants"
+path = "src/main.rs"
+
+[dependencies]
+mrl-server = { path = "../../crates/mrl-server" }
+sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "uuid", "time", "json", "migrate", "macros"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

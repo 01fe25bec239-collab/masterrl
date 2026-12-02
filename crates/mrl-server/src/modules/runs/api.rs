@@ -1046,9 +1046,12 @@ pub async fn action(
     headers: HeaderMap,
     // The raw request body (may be empty): `:cancel` takes none, P31's actions parse theirs.
     body: axum::body::Bytes,
-) -> Result<Json<Run>, JobsError> {
+) -> Result<Response, JobsError> {
     // <mrl:run-actions P31> P31 actions (`:branch`, `:resume`) go right below this line.
-    let _ = (&body, &headers); // P31 replaces this line with its actions, which read both.
+    if let Some(answer) = super::branch::action(&state, &db, &ctx, &segment, &headers, &body).await
+    {
+        return answer;
+    }
     let Some(run) = segment.strip_suffix(":cancel") else {
         return Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into());
     };
@@ -1058,7 +1061,7 @@ pub async fn action(
     let row = find_run(&db, row.id)
         .await?
         .ok_or_else(|| JobsError::not_found("run"))?;
-    Ok(Json(row.view()))
+    Ok(Json(row.view()).into_response())
 }
 
 /// `GET /runs/{run}/config`

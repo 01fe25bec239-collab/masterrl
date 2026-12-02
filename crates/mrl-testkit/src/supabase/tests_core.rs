@@ -1727,6 +1727,18 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         // <mrl:roles-routes P31> P31 role-table rows go right below this line.
+        row(
+            Method::POST,
+            format!("/api/v1/runs/{run}:branch"),
+            Action::RunsSubmit,
+            Some(json!({"checkpoint_id": ckpt.to_string()})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/runs/{run}:resume"),
+            Action::RunsSubmit,
+            Some(json!({})),
+        ),
         // <mrl:roles-routes P32> P32 role-table rows go right below this line.
         // P32 routes: the first allowed role makes the suite, later ones meet its name (409);
         // the same spec answers the existing version (200). Each start makes an evaluation
@@ -1993,6 +2005,10 @@ async fn every_route_answers_by_role_in_team_mode() {
             (_, p) if p.starts_with("/api/v1/desktop/") => &[409],
             (_, p) if p.starts_with("/api/v1/sync/") => &[409],
             // <mrl:roles-expected P31> P31 expected-status arms go right below this line.
+            // P31 routes: a branch from the P23 checkpoint is a new (REJECTED) run, or 404 once
+            // that checkpoint is CORRUPT; the REJECTED P17 run can't resume (MRL-STATE-310).
+            ("POST", p) if p.ends_with(":branch") => &[200, 404],
+            ("POST", p) if p.ends_with(":resume") => &[409],
             // <mrl:roles-expected P32> P32 expected-status arms go right below this line.
             ("PATCH", p) if p.starts_with("/api/v1/eval-suites/") => &[200],
             ("DELETE", p) if p.starts_with("/api/v1/eval-suites/") => &[204],

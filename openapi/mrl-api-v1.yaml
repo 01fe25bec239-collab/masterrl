@@ -4393,6 +4393,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Page_TimelineEntry'
+  /api/v1/runs/{run}:branch:
+    post:
+      tags:
+      - runs
+      summary: '`POST /runs/{run}:branch`'
+      operationId: branch_run
+      parameters:
+      - name: run
+        in: path
+        description: Run id, `run_…`.
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        description: A retry with the same key gets the same run.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - $ref: '#/components/schemas/RunBranchRequest'
+              - type: 'null'
+      responses:
+        '200':
+          description: The new run, QUEUED or REJECTED (with every problem).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
+        '400':
+          description: The request body could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: You may read this run but not start runs in its project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such run, or no such committed checkpoint of it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: No committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The body or the patched config needs a change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/runs/{run}:cancel:
     post:
       tags:
@@ -4415,6 +4480,71 @@ paths:
                 $ref: '#/components/schemas/Run'
         '409':
           description: The run already finished (MRL-STATE-170).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/runs/{run}:resume:
+    post:
+      tags:
+      - runs
+      summary: '`POST /runs/{run}:resume`'
+      operationId: resume_run
+      parameters:
+      - name: run
+        in: path
+        description: Run id, `run_…`.
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        description: A retry with the same key gets the same answer.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - $ref: '#/components/schemas/RunResumeRequest'
+              - type: 'null'
+      responses:
+        '200':
+          description: 'The run that continues: this one (QUEUED) when it was paused, else a new run.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
+        '400':
+          description: The request body could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: You may read this run but not start runs in its project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such run, or no such committed checkpoint of it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The run can't resume in its state (MRL-STATE-310), no committed checkpoint is available (MRL-STATE-311), or the selected checkpoint changed or has missing or corrupt files.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The run's settings no longer pass the checks.
           content:
             application/json:
               schema:
@@ -12869,6 +12999,28 @@ components:
           type: string
           description: File path as listed in the artifact manifest.
       additionalProperties: false
+    RunBranchRequest:
+      type: object
+      description: '`POST /runs/{run}:branch` body.'
+      properties:
+        checkpoint_id:
+          type:
+          - string
+          - 'null'
+          description: The COMMITTED checkpoint of this run to start from, `ckpt_…`; default its latest.
+        config_patch:
+          type:
+          - object
+          - 'null'
+          description: |-
+            A JSON Merge Patch over the parent's submitted `config` (lists replace, `null` removes).
+            The new config is checked like a new submission.
+        name:
+          type:
+          - string
+          - 'null'
+          description: The new run's name; default `<parent name> (branch)`.
+      additionalProperties: false
     RunCompareDiff:
       type: object
       description: One config setting whose value differs between the runs.
@@ -13202,6 +13354,16 @@ components:
         run_id:
           type: string
           description: '`run_…`.'
+    RunResumeRequest:
+      type: object
+      description: '`POST /runs/{run}:resume` body (may be empty).'
+      properties:
+        checkpoint_id:
+          type:
+          - string
+          - 'null'
+          description: The COMMITTED checkpoint of this run to continue from, `ckpt_…`; default its latest.
+      additionalProperties: false
     RunSubmission:
       type: object
       description: '`POST /projects/{prj}/runs` body.'

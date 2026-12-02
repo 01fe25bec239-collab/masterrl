@@ -74,6 +74,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "branch_run": Operation(
+        "POST",
+        "/api/v1/runs/{run}:branch",
+        ("run",),
+        (),
+        ("Idempotency-Key",),
+        True,
+    ),
     "callback": Operation(
         "POST",
         "/api/v1/auth/callback",
@@ -1364,6 +1372,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         (),
         (),
+        True,
+    ),
+    "resume_run": Operation(
+        "POST",
+        "/api/v1/runs/{run}:resume",
+        ("run",),
+        (),
+        ("Idempotency-Key",),
         True,
     ),
     "revoke_token": Operation(
