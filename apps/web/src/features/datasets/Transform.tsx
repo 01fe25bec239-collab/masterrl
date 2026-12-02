@@ -1,8 +1,7 @@
 import { ColumnMapper, schemaFields } from './ColumnMapper';
-import { submitOnce } from '../models/submission';
+import { submitOnce, useRegistrySubmission } from '../models/submission';
 import { WorkReport, useWorkReport } from './WorkReport';
 import { useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
 import { Button } from '@mrl/ui';
 import { mrl } from '../../app/session';
 import { Failure, recordHref } from '../models/registry-ui';
@@ -30,17 +29,30 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
   const spec = transformSpec(target, columns, share);
   // OpenAPI describes this free-form JSON object as Record<string, never>.
   const body = { transform_spec: spec as unknown as Record<string, never> };
-  const preview = useMutation({
-    mutationFn: async () => ({
-      key: JSON.stringify(spec),
-      result: await mrl().POST('/api/v1/dataset-versions/{dsv}:transform-preview', {
-        path: { dsv: id },
+  const preview = useRegistrySubmission(
+    async ({
+      body,
+      fresh,
+    }: {
+      body: { transform_spec: Record<string, never> };
+      fresh?: boolean;
+    }) => {
+      const receipt = await submitOnce(
+        'transform preview:' + id,
         body,
-      }),
-    }),
-  });
-  const commit = useMutation({
-    mutationFn: () =>
+        (headers) =>
+          mrl().POST('/api/v1/dataset-versions/{dsv}:transform-preview', {
+            path: { dsv: id },
+            body,
+            headers,
+          }),
+        fresh ? 'new' : 'reuse',
+      );
+      return { value: { key: JSON.stringify(body.transform_spec), result: receipt.value } };
+    },
+  );
+  const commit = useRegistrySubmission(
+    (body: { transform_spec: Record<string, never> }) =>
       submitOnce('transform:' + id, body, (headers) =>
         mrl().POST('/api/v1/datasets/{ds}/versions', {
           path: { ds },
@@ -48,10 +60,8 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
           headers,
         }),
       ),
-    onSuccess: (v) => {
-      window.location.assign(recordHref('dataset-versions', v.id));
-    },
-  });
+    (v) => recordHref('dataset-versions', v.id),
+  );
   const ready = preview.data?.key === JSON.stringify(spec);
   const report = useWorkReport(id, ready ? preview.data?.result.job_id : undefined);
   return (
@@ -93,7 +103,7 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
             .size !== (schemaFields.get(target) ?? []).length
         }
         onClick={() => {
-          preview.mutate();
+          preview.mutate({ body });
         }}
       >
         Preview transform
@@ -103,10 +113,18 @@ export function Transform({ id, ds, schema }: { id: string; ds: string; schema: 
         <>
           <WorkReport query={report} />
           <Button
+            disabled={preview.isPending}
+            onClick={() => {
+              preview.mutate({ body, fresh: true });
+            }}
+          >
+            Queue another transform preview
+          </Button>
+          <Button
             variant="primary"
             disabled={commit.isPending || !report.data?.report || !!report.data.failure}
             onClick={() => {
-              commit.mutate();
+              commit.mutate(body);
             }}
           >
             Create transformed version

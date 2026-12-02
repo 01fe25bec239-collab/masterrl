@@ -1,6 +1,6 @@
-import { submitOnce } from '../models/submission';
+import { submitOnce, useRegistrySubmission } from '../models/submission';
 import { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { PageHeader, Button } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import {
@@ -23,16 +23,14 @@ function Dataset({ ds }: { ds: string }) {
     mrl().GET('/api/v1/datasets/{ds}/versions', { path: { ds }, query: { cursor } }),
   );
   const [source, setSource] = useState('upload');
-  const [files, setFiles] = useState<Record<string, string>>({});
-  const add = useMutation({
-    mutationFn: (body: Schemas['DatasetVersionSource']) =>
+  const [files, setFiles] = useState<Record<string, string> | null>(null);
+  const add = useRegistrySubmission(
+    (body: Schemas['DatasetVersionSource']) =>
       submitOnce('dataset version:' + ds, body, (headers) =>
         mrl().POST('/api/v1/datasets/{ds}/versions', { path: { ds }, body, headers }),
       ),
-    onSuccess: (v) => {
-      window.location.hash = recordHref('dataset-versions', v.id);
-    },
-  });
+    (v) => recordHref('dataset-versions', v.id),
+  );
   return (
     <>
       <PageHeader
@@ -51,11 +49,12 @@ function Dataset({ ds }: { ds: string }) {
               className="grid max-w-xl gap-4"
               onSubmit={(e) => {
                 e.preventDefault();
+                if (source === 'upload' && !files) return;
                 const data = new FormData(e.currentTarget);
                 const schema_id = formValue(data, 'schema');
                 add.mutate(
                   source === 'upload'
-                    ? { source: 'upload', schema_id, uploads: Object.values(files) }
+                    ? { source: 'upload', schema_id, uploads: Object.values(files ?? {}) }
                     : {
                         source: 'hub',
                         schema_id,
@@ -72,6 +71,7 @@ function Dataset({ ds }: { ds: string }) {
                   value={source}
                   onChange={(e) => {
                     setSource(e.target.value);
+                    setFiles(null);
                   }}
                 >
                   <option value="upload">Your files</option>
@@ -79,12 +79,7 @@ function Dataset({ ds }: { ds: string }) {
                 </select>
               </label>
               {source === 'upload' ? (
-                <UploadPanel
-                  project={info.data.project_id}
-                  onFile={(name, id) => {
-                    setFiles((prev) => ({ ...prev, [name]: id }));
-                  }}
-                />
+                <UploadPanel project={info.data.project_id} onFiles={setFiles} />
               ) : (
                 <>
                   <Field label="Repository (owner/name)" name="repo" />
@@ -94,7 +89,7 @@ function Dataset({ ds }: { ds: string }) {
               <Button
                 type="submit"
                 variant="primary"
-                disabled={add.isPending || (source === 'upload' && !Object.keys(files).length)}
+                disabled={add.isPending || (source === 'upload' && !files)}
               >
                 Prepare version
               </Button>

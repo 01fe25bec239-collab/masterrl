@@ -10,20 +10,54 @@ const page = z.object({
 });
 export function RecordViewer({ record }: { record: Record<string, unknown> }) {
   const messages = z
-    .array(z.object({ role: z.string(), content: z.string() }))
+    .array(z.looseObject({ role: z.string(), content: z.string() }))
     .safeParse(record.messages);
-  if (messages.success)
+  return (
+    <section aria-label="Selected record">
+      {messages.success && (
+        <dl>
+          {messages.data.map(({ role, content, ...fields }, index) => (
+            <div key={index}>
+              <dt className={role === 'assistant' ? 'font-semibold text-accent' : 'font-semibold'}>
+                {role}
+              </dt>
+              <dd className="whitespace-pre-wrap break-words">
+                {content.length <= 500 ? (
+                  content
+                ) : (
+                  <details>
+                    <summary>{content.slice(0, 500)}…</summary>
+                    {content}
+                  </details>
+                )}
+                <RecordFields record={fields} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <RecordFields record={record} omitMessages={messages.success} />
+    </section>
+  );
+}
+
+function RecordFields({
+  record,
+  omitMessages,
+}: {
+  record: Record<string, unknown>;
+  omitMessages?: boolean;
+}) {
+  return Object.entries(record).map(([name, value]) => {
+    if (omitMessages && name === 'messages') return null;
+    const text = JSON.stringify(value, null, 2);
     return (
-      <dl>
-        {messages.data.map((m, i) => (
-          <div key={i}>
-            <dt className="font-semibold text-accent">{m.role}</dt>
-            <dd>{m.content}</dd>
-          </div>
-        ))}
-      </dl>
+      <details key={name}>
+        <summary>{name}</summary>
+        <pre className="whitespace-pre-wrap break-all">{text}</pre>
+      </details>
     );
-  return <pre className="whitespace-pre-wrap break-all">{JSON.stringify(record, null, 2)}</pre>;
+  });
 }
 export function Records({ id }: { id: string }) {
   const [filter, setFilter] = useState('');

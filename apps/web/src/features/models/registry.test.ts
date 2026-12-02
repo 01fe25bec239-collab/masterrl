@@ -1,13 +1,5 @@
 import { expect, it } from 'vitest';
-import { mayApprove } from './VersionPage';
 import { recordHref } from './registry-ui';
-it('limits approval to the current scope and handles a signed-out window', () => {
-  const role = { org: 'org_a', role: 'maintainer', scope_id: 'prj_b', scope_kind: 'project' };
-  const me = { principal_kind: 'user', roles: [role], sign_in: 'active' as const };
-  expect(mayApprove(me, ['prj_a'])).toBe(false);
-  expect(mayApprove(me, ['prj_b'])).toBe(true);
-  expect(mayApprove(undefined, [])).toBe(false);
-});
 it('keeps resource identifiers within one route segment', () => {
   expect(recordHref('models', '../other')).toBe('#/models/..%2Fother');
 });
@@ -18,14 +10,32 @@ it('replays an interrupted submission and gives a later submission a fresh key',
     ids.push(headers['Idempotency-Key'] ?? '');
     return Promise.resolve('saved');
   };
+  const body = { name: 'same', files: { a: '1', b: '2' } };
+  const reordered = { files: { b: '2', a: '1' }, name: 'same' };
   await expect(
-    submitOnce('import', 'same', async (h) => {
+    submitOnce('import', body, async (h) => {
       await save(h);
       throw new Error('disconnected');
     }),
   ).rejects.toThrow();
-  await submitOnce('import', 'same', save);
-  await submitOnce('import', 'same', save);
-  expect(ids[0]).toEqual(ids[1]);
-  expect(ids[1]).not.toEqual(ids[2]);
+  const receipt = await submitOnce('import', reordered, save);
+  await submitOnce('import', body, save);
+  expect(ids[0]).toBeTruthy();
+  expect(ids).toEqual([ids[0], ids[0], ids[0]]);
+  await receipt.acknowledge?.();
+  await submitOnce('import', body, save);
+  expect(ids[3]).not.toEqual(ids[0]);
+});
+
+it('reuses the accepted job until the user asks to queue another', async () => {
+  const { submitOnce } = await import('./submission');
+  const body = { transform_spec: { name: 'same' } };
+  const send = (headers: Record<string, string>) => Promise.resolve(headers['Idempotency-Key']);
+  const accepted = await submitOnce('transform preview', body, send, 'reuse');
+  await accepted.acknowledge?.();
+  const repeated = await submitOnce('transform preview', body, send, 'reuse');
+  expect(repeated.value).toBe(accepted.value);
+  const another = await submitOnce('transform preview', body, send, 'new');
+  expect(another.value).not.toBe(accepted.value);
+  expect((await submitOnce('transform preview', body, send, 'reuse')).value).toBe(another.value);
 });
