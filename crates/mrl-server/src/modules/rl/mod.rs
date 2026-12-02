@@ -1,4 +1,8 @@
 //! Run-scoped policy versions and rollout batch summaries.
+//!
+//! An archive reference names a committed P19 artifact linked as `run produced art`.
+//! Its single Parquet file uses `rollouts/{policy_version}/{batch_no}.parquet`.
+//! The sink keeps the batch summary when the archive cannot be indexed.
 mod api;
 mod sink;
 

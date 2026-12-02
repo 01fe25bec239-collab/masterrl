@@ -1,7 +1,12 @@
 use crate::p22_telemetry::{relay, seed_run, World};
+use mrl_domain::ids::{ArtifactId, ProjectId};
 use mrl_proto::worker::v1::{worker_message::Body, PolicyVersionEvent, RolloutBatchSummary};
+use mrl_server::config::Mode;
+use mrl_server::modules::artifacts::{ArtifactsModule, NewArtifact};
+use mrl_server::modules::lineage::{LineageWriter, NodeRef, Relation};
 use mrl_server::modules::{audit::ensure_partitions, nodes::lanes::LaneKind, rl::RolloutModule};
-use serde_json::json;
+use mrl_server::seams::{Principal, RequestContext, RequestMeta};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -52,4 +57,173 @@ async fn p35_control_replay_reordering_and_foreign_node() {
     assert_eq!(batches, [8]);
     let audits:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action IN ('worker.policy_version','worker.rollout_batch')").fetch_one(w.db.pool()).await.unwrap();
     assert_eq!(audits, 2);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_control_keeps_policy_metadata_across_sparse_and_reordered_updates() {
+    let w = World::solo().await;
+    let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
+    ensure_partitions(w.db.db()).await.unwrap();
+    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let events = [
+        (1, 1, "allocated", ""),
+        (1, 4, "", ""),
+        (2, 4, "", ""),
+        (2, 1, "late", ""),
+        (3, 6, "", "transfer failed"),
+        (3, 7, "", ""),
+        (4, 2, "", ""),
+        (4, 6, "", "transfer failed"),
+        (4, 4, "", ""),
+    ];
+    for (i, (policy_version, state, fingerprint, abort_reason)) in events.into_iter().enumerate() {
+        let seq = i as u64 + 1;
+        let body = Body::PolicyVersion(PolicyVersionEvent {
+            policy_version,
+            state,
+            fingerprint: fingerprint.into(),
+            abort_reason: abort_reason.into(),
+            ..Default::default()
+        });
+        w.deliver(s.node, LaneKind::Control, seq, 0, relay(&s, seq, body))
+            .await;
+    }
+    let rows: Vec<(i16, Value)> =
+        sqlx::query_as("SELECT state, summary FROM policy_versions ORDER BY version")
+            .fetch_all(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [4, 4, 6, 6]);
+    assert_eq!(rows[0].1["fingerprint"], "allocated");
+    assert_eq!(rows[1].1["fingerprint"], "late");
+    assert_eq!(rows[1].1["state"], "POLICY_VERSION_STATE_ACTIVE");
+    assert_eq!(rows[2].1["abort_reason"], "transfer failed");
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_control_indexes_only_committed_run_archives_allowed_by_dataset_policy() {
+    let w = World::solo().await;
+    let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
+    ensure_partitions(w.db.db()).await.unwrap();
+    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let project = ProjectId::from_uuid(s.project).to_string();
+    let run = s.run_id();
+    let dataset = Uuid::now_v7();
+    let version = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO datasets (id, org_id, project_id, name, sensitivity, created_by)
+                 VALUES ($1, $2, $3, 'P35 data', 'internal', 'fixture')",
+    )
+    .bind(dataset)
+    .bind(s.org)
+    .bind(s.project)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO dataset_versions (id, org_id, dataset_id, seq, schema_id, state, source_kind, created_by)
+                 VALUES ($1, $2, $3, 1, 'fixture', 'INGESTING', 'generated', 'fixture')")
+        .bind(version).bind(s.org).bind(dataset).execute(w.db.pool()).await.unwrap();
+    let mut tx = w.db.pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE run_configs DISABLE TRIGGER run_configs_immutable")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE run_configs SET dataset_version_ids=ARRAY[$1] WHERE run_id=$2")
+        .bind(version)
+        .bind(s.run)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE run_configs ENABLE TRIGGER run_configs_immutable")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = ArtifactsModule::with_backend(
+        w.db.db().clone(),
+        mrl_storage::BackendConfig::Local {
+            root: dir.path().join("objects"),
+        },
+        Mode::Solo,
+        dir.path().join("scratch"),
+    )
+    .store();
+    let payload = b"rollout archive fixture";
+    let store = artifacts.org_store("local").await.unwrap();
+    let source = store.keys().rollout(&run, "7", "8").unwrap();
+    store.put(&source, payload.as_slice().into()).await.unwrap();
+    let artifact = artifacts.register(
+        &crate::seams::build(crate::seams::solo("fixture"), Mode::Solo),
+        &RequestContext::new(Principal::local_owner(), &RequestMeta {
+            trace_id: "00000000000000000000000000000001".into(),
+            request_id: "p35".into(),
+        }),
+        NewArtifact {
+            name: "rollouts-7-8".into(),
+            prefix: Some(format!("runs/{run}/")),
+            project_id: Some(project),
+            manifest: json!({
+                "schema_version": "artifact-manifest/v1", "kind": "other", "created_at": "2026-11-30T00:00:00Z",
+                    "files": [{"path": "rollouts/7/8.parquet", "size": payload.len(), "sha256": mrl_storage::sha256_hex(payload), "role": "other"}],
+            }),
+            links: vec![],
+            uploads: Default::default(),
+        },
+        None,
+    ).await.unwrap();
+    assert_eq!(artifact.state, "COMMITTED");
+    let deliver = |seq, batch_no, archive_ref| {
+        let body = Body::RolloutBatch(RolloutBatchSummary {
+            batch_no,
+            archive_ref,
+            policy_version_min: 7,
+            policy_version_max: 7,
+            ..Default::default()
+        });
+        w.deliver(s.node, LaneKind::Control, seq, 0, relay(&s, seq, body))
+    };
+    let reference = async |batch_no: i64| {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT summary->>'archive_ref' FROM rollout_batches WHERE batch_no=$1",
+        )
+        .bind(batch_no)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+    };
+    deliver(1, 8, "x".repeat(8192)).await;
+    deliver(2, 8, ArtifactId::new().to_string()).await;
+    deliver(3, 8, artifact.id.clone()).await;
+    assert_eq!(reference(8).await, None);
+    let mut tx = w.db.pool().begin().await.unwrap();
+    LineageWriter::link(
+        &mut tx,
+        "local",
+        NodeRef::parse(&run).unwrap(),
+        Relation::Produced,
+        NodeRef::parse(&artifact.id).unwrap(),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query("UPDATE datasets SET sensitivity='restricted-pii' WHERE id=$1")
+        .bind(dataset)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    deliver(4, 8, artifact.id.clone()).await;
+    assert_eq!(reference(8).await, None, "restricted data");
+    sqlx::query("UPDATE datasets SET sensitivity='internal' WHERE id=$1")
+        .bind(dataset)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    deliver(5, 7, artifact.id.clone()).await;
+    assert_eq!(reference(7).await, None, "wrong batch");
+    deliver(6, 8, artifact.id.clone()).await;
+    assert_eq!(reference(8).await, Some(artifact.id));
 }

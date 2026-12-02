@@ -3328,6 +3328,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RlHistoryPage'
+        '403':
+          description: You cannot read this run's history
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           description: No such run
   /api/v1/runs/{run}/resources:
@@ -3380,6 +3386,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RlHistoryPage'
+        '403':
+          description: You cannot read this run's history
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           description: No such run
   /api/v1/runs/{run}/samples:

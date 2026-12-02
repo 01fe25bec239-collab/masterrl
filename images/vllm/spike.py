@@ -5,6 +5,7 @@ import json
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 def gpu_used():
@@ -99,16 +100,18 @@ def main():
         while not stop.wait(0.25):
             measured.append(gpu_used())
 
-    sampler = threading.Thread(target=sample)
-    sampler.start()
-    try:
-        result = measure(args)
-    finally:
-        stop.set()
-        sampler.join()
-        print(
-            json.dumps({"mode": args.mode, "baseline_mib": measured[0], "peak_mib": max(measured)})
-        )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sampler = pool.submit(sample)
+        try:
+            result = measure(args)
+        finally:
+            stop.set()
+            sampler.result()
+            print(
+                json.dumps(
+                    {"mode": args.mode, "baseline_mib": measured[0], "peak_mib": max(measured)}
+                )
+            )
     print(json.dumps(result))
 
 

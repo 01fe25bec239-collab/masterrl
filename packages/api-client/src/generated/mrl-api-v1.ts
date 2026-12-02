@@ -10040,6 +10040,15 @@ export interface operations {
           'application/json': components['schemas']['RlHistoryPage'];
         };
       };
+      /** @description You cannot read this run's history */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['Problem'];
+        };
+      };
       /** @description No such run */
       404: {
         headers: {
@@ -10101,6 +10110,15 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['RlHistoryPage'];
+        };
+      };
+      /** @description You cannot read this run's history */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['Problem'];
         };
       };
       /** @description No such run */
