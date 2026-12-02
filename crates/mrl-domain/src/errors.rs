@@ -899,6 +899,53 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         "This run has no committed checkpoint to start from.",
     ),
     // <mrl:errors P32> rows for P32 go right below this line.
+    (code(Val, 320), "The evaluation suite needs a change."),
+    (
+        code(Conflict, 320),
+        "An evaluation suite with this name already exists in this project.",
+    ),
+    (
+        code(ErrorFamily::State, 320),
+        "This model version or checkpoint can't be evaluated yet.",
+    ),
+    (
+        code(ErrorFamily::State, 321),
+        "These evaluations can't be compared.",
+    ),
+    (code(Data, 320), "The evaluation's results can't be used."),
+    (code(Val, 321), "Judge metrics aren't available yet."),
+    (code(Val, 322), "The benchmark needs a change."),
+    (code(Val, 323), "The promotion policy needs a change."),
+    (
+        code(Conflict, 321),
+        "A benchmark with this name already exists in this project.",
+    ),
+    (
+        code(ErrorFamily::State, 322),
+        "This benchmark version isn't ready.",
+    ),
+    (
+        code(ErrorFamily::State, 323),
+        "This model version doesn't meet the promotion gates.",
+    ),
+    (
+        code(ErrorFamily::State, 324),
+        "This promotion can't be decided now.",
+    ),
+    (
+        code(Perm, 321),
+        "You can't approve a promotion you asked for.",
+    ),
+    (code(Data, 321), "The benchmark's data can't be read."),
+    (code(Data, 322), "A scoring step scored none of the items."),
+    (
+        code(ErrorFamily::Cap, 320),
+        "Scoring scripts need a Linux machine with bubblewrap.",
+    ),
+    (
+        code(Perm, 320),
+        "The items of this sealed suite are hidden from you.",
+    ),
     // <mrl:errors P33> rows for P33 go right below this line.
     // <mrl:errors P34> rows for P34 go right below this line.
     // <mrl:errors P35> rows for P35 go right below this line.

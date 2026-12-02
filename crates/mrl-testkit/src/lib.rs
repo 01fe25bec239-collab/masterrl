@@ -101,6 +101,9 @@ mod p31_branch;
 #[path = "../../../tests/chaos/ingest_load.rs"]
 mod p31_ingest_load;
 // <mrl:testkit P32> P32 `pub mod` lines go right below this line.
+#[cfg(test)]
+#[path = "../../mrl-server/src/modules/evals/integration_tests.rs"]
+mod p32_evals;
 // <mrl:testkit P33> P33 `pub mod` lines go right below this line.
 // <mrl:testkit P34> P34 `pub mod` lines go right below this line.
 // <mrl:testkit P35> P35 `pub mod` lines go right below this line.

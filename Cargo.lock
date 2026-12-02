@@ -2614,6 +2614,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mrl-invariants"
+version = "0.1.0"
+dependencies = [
+ "mrl-server",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "mrl-proto"
 version = "0.1.0"
 dependencies = [
@@ -2655,6 +2664,7 @@ dependencies = [
  "prost",
  "prost-types",
  "rcgen",
+ "regex",
  "reqwest",
  "russh",
  "rustls-webpki",

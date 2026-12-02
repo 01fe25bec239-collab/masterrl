@@ -326,6 +326,13 @@ impl Chains {
                 Arc::new(crate::modules::rewards::verifier::ReportVerifier::registered(db.clone())),
                 // <mrl:completion-verifiers P31> P31 verifiers go right below this line.
                 // <mrl:completion-verifiers P32> P32 verifiers go right below this line.
+                Arc::new(crate::modules::evals::verifier::EvalResults::new(
+                    db.clone(),
+                )),
+                Arc::new(crate::modules::evals::verifier::EvalScored::new(db.clone())),
+                Arc::new(
+                    crate::modules::evals::benchmarks::verifier::BenchmarkSteps::new(db.clone()),
+                ),
                 // <mrl:completion-verifiers P33> P33 verifiers go right below this line.
                 // <mrl:completion-verifiers P34> P34 verifiers go right below this line.
                 // <mrl:completion-verifiers P35> P35 verifiers go right below this line.
@@ -338,6 +345,9 @@ impl Chains {
                 // <mrl:submission-resolvers P31> P31 resolvers go right below this line.
                 Arc::new(crate::modules::runs::branch::BranchLineage),
                 // <mrl:submission-resolvers P32> P32 resolvers go right below this line.
+                Arc::new(crate::modules::evals::submission::EvalSuites::new(
+                    db.clone(),
+                )),
                 // <mrl:submission-resolvers P33> P33 resolvers go right below this line.
                 // <mrl:submission-resolvers P34> P34 resolvers go right below this line.
                 // <mrl:submission-resolvers P35> P35 resolvers go right below this line.

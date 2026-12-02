@@ -87,6 +87,8 @@ export interface WizardStep {
   id: string;
   title: string;
   render: () => ReactNode;
+  /** Keep work in progress, such as uploads, mounted while visiting other steps. */
+  keepMounted?: boolean;
   /** Return a plain message when the step is not ready, or null to continue. */
   validate?: () => string | null;
 }
@@ -156,7 +158,13 @@ export function Wizard({ title, steps, onFinish, finishLabel = 'Finish', onCance
         >
           Step {index + 1} of {steps.length}: {step.title}
         </h2>
-        <div className="mt-4">{step.render()}</div>
+        {steps
+          .filter((s) => s === step || s.keepMounted)
+          .map((s) => (
+            <div key={s.id} className="mt-4" hidden={s !== step}>
+              {s.render()}
+            </div>
+          ))}
         {problem?.step === step.id && (
           <p role="alert" className="mt-4 flex items-center gap-2 text-danger">
             <Icon name="alert" />

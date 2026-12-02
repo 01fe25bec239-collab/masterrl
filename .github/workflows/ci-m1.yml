@@ -49,7 +49,7 @@ jobs:
         run: cargo test -p mrl-testkit --locked --lib every_route_answers_by_role_in_team_mode -- --ignored
 
       - name: invariant checker lint
-        run: cargo clippy --locked --manifest-path tools/invariants/Cargo.toml --target-dir target/invariants -- -D warnings
+        run: cargo clippy --locked -p mrl-invariants -- -D warnings
 
       - name: just invariants on a migrated database
         run: |
@@ -94,7 +94,7 @@ jobs:
       - name: build the binaries and the fixtures
         run: |
           cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli --bins
-          cargo build --locked --manifest-path tools/invariants/Cargo.toml --target-dir target/invariants
+          cargo build --locked -p mrl-invariants
           uv sync --locked && uv run --locked python tools/fixtures/make_fixtures.py
 
       - name: E2E-1 (first run)
@@ -146,7 +146,7 @@ jobs:
       - name: build the binaries and the fixtures
         run: |
           cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli --bins
-          cargo build --locked --manifest-path tools/invariants/Cargo.toml --target-dir target/invariants
+          cargo build --locked -p mrl-invariants
           uv sync --locked && uv run --locked python tools/fixtures/make_fixtures.py
 
       - name: chaos suite
