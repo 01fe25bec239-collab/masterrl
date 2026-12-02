@@ -472,8 +472,8 @@ impl ServerModule for MachinesModule {
                     if let Err(e) = crate::modules::doctor::remote::prune(&m.db).await {
                         tracing::warn!(error = %e, "expired Doctor requests not removed yet");
                     }
-                    if let Err(e) = crate::modules::doctor::link::cancel_expired(&m.db).await {
-                        tracing::warn!(error = %e, "expired link checks not cancelled yet");
+                    if let Err(e) = crate::modules::doctor::link::settle_checks(&m.db).await {
+                        tracing::warn!(error = %e, "link checks not settled yet");
                     }
                     tokio::select! {
                         () = cancel.cancelled() => break,

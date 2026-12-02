@@ -552,6 +552,7 @@ pub async fn import(
                 ));
             }
             let org_text = super::outputs::storage_org(org);
+            let ctx = ctx.clone().with_project(prj.clone());
             for (path, up) in named {
                 if !safe_path(path) || pickle(path) {
                     return Err(invalid(
@@ -559,11 +560,12 @@ pub async fn import(
                         "Give a relative path inside the model folder; pickle files are never accepted.",
                     ));
                 }
-                let blob = crate::modules::uploads::finished(
+                let blob = crate::modules::uploads::finished_for_project(
                     &models.store,
                     &state.seams,
                     &ctx,
                     &org_text,
+                    &prj,
                     up,
                 )
                 .await
