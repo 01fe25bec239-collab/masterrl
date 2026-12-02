@@ -1,9 +1,10 @@
+import { submitOnce, useRegistrySubmission } from '../models/submission';
 import { ValidationReport, Statistics } from './Reports';
 import { WorkReport, useWorkReport } from './WorkReport';
 import { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { PageHeader, Button } from '@mrl/ui';
-import { mrl } from '../../app/session';
+import { mrl, type Schemas } from '../../app/session';
 import {
   Failure,
   Field,
@@ -17,6 +18,7 @@ import { Records } from './Records';
 import { Transform } from './Transform';
 function Version({ dsv }: { dsv: string }) {
   const [tab, setTab] = useState('Browse');
+  const [tokenizerSource, setTokenizerSource] = useState('model');
   const q = useQuery({
     queryKey: ['dataset version', dsv],
     queryFn: () => mrl().GET('/api/v1/dataset-versions/{dsv}', { path: { dsv } }),
@@ -39,13 +41,20 @@ function Version({ dsv }: { dsv: string }) {
     enabled: tab === 'Statistics',
     queryFn: () => mrl().GET('/api/v1/dataset-versions/{dsv}/stats', { path: { dsv } }),
   });
-  const tokenize = useMutation({
-    mutationFn: (artifact: string) =>
-      mrl().POST('/api/v1/dataset-versions/{dsv}:tokenize-preview', {
-        path: { dsv },
-        body: { tokenizer_artifact_id: artifact },
-      }),
-  });
+  const tokenize = useRegistrySubmission(
+    ({ body, fresh }: { body: Schemas['DatasetTokenizeRequest']; fresh: boolean }) =>
+      submitOnce(
+        'tokenize:' + dsv,
+        body,
+        (headers) =>
+          mrl().POST('/api/v1/dataset-versions/{dsv}:tokenize-preview', {
+            path: { dsv },
+            body,
+            headers,
+          }),
+        fresh ? 'new' : 'reuse',
+      ),
+  );
   const report = useWorkReport(dsv, tokenize.data?.job_id);
   return (
     <>
@@ -60,6 +69,9 @@ function Version({ dsv }: { dsv: string }) {
           <div className={panel}>
             <a href={recordHref('datasets', v.dataset_id)} className={linkClass}>
               All dataset versions
+            </a>
+            <a className={linkClass} href={recordHref('lineage', dsv)}>
+              View lineage
             </a>
             <p role="status">
               {v.state} · {v.row_count?.toLocaleString() ?? 'Pending'} records
@@ -104,13 +116,45 @@ function Version({ dsv }: { dsv: string }) {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  tokenize.mutate(formValue(new FormData(e.currentTarget), 'artifact'));
+                  const id = formValue(new FormData(e.currentTarget), 'tokenizer');
+                  if (!id) return;
+                  const submitter = e.nativeEvent.submitter;
+                  tokenize.mutate({
+                    body:
+                      tokenizerSource === 'model'
+                        ? { model_version_id: id }
+                        : { tokenizer_artifact_id: id },
+                    fresh: submitter instanceof HTMLButtonElement && submitter.value === 'new',
+                  });
                 }}
               >
-                <Field name="artifact" label="Tokenizer artifact ID" />
+                <label>
+                  Tokenizer source{' '}
+                  <select
+                    value={tokenizerSource}
+                    onChange={(e) => {
+                      setTokenizerSource(e.target.value);
+                    }}
+                  >
+                    <option value="model">Model version</option>
+                    <option value="artifact">Tokenizer artifact</option>
+                  </select>
+                </label>
+                <Field
+                  key={tokenizerSource}
+                  name="tokenizer"
+                  label={
+                    tokenizerSource === 'model' ? 'Ready model version ID' : 'Tokenizer artifact ID'
+                  }
+                />
                 <Button type="submit" disabled={tokenize.isPending}>
                   Preview tokens
                 </Button>
+                {tokenize.data && (
+                  <Button type="submit" value="new" disabled={tokenize.isPending}>
+                    Queue another token preview
+                  </Button>
+                )}
                 <Failure error={tokenize.error} />
                 {tokenize.data && <WorkReport query={report} />}
               </form>

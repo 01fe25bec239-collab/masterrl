@@ -12,6 +12,12 @@ export function formValue(data: FormData, key: string) {
 export function useRegistryId() {
   return useParams({ strict: false, select: (params) => params.id ?? '' });
 }
+export function retryableRequest(error: unknown): boolean {
+  return error instanceof ProblemError
+    ? error.status >= 500 || error.status === 429
+    : error instanceof TypeError;
+}
+
 export function Failure({ error }: { error: unknown }) {
   if (!error) return null;
   const info = describeError(error);

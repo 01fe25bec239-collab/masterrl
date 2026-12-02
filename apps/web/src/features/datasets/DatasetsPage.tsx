@@ -1,5 +1,4 @@
-import { submitOnce } from '../models/submission';
-import { useMutation } from '@tanstack/react-query';
+import { submitOnce, useRegistrySubmission } from '../models/submission';
 import { PageHeader, Button } from '@mrl/ui';
 import { mrl } from '../../app/session';
 import {
@@ -16,15 +15,13 @@ function Datasets({ prj }: { prj: string }) {
   const list = usePages(['datasets', prj], (cursor) =>
     mrl().GET('/api/v1/projects/{prj}/datasets', { path: { prj }, query: { cursor } }),
   );
-  const add = useMutation({
-    mutationFn: (name: string) =>
+  const add = useRegistrySubmission(
+    (name: string) =>
       submitOnce('dataset:' + prj, { name }, (headers) =>
         mrl().POST('/api/v1/projects/{prj}/datasets', { path: { prj }, body: { name }, headers }),
       ),
-    onSuccess: (ds) => {
-      window.location.hash = recordHref('datasets', ds.id);
-    },
-  });
+    (ds) => recordHref('datasets', ds.id),
+  );
   return (
     <div className="grid gap-4">
       <details className={panel}>

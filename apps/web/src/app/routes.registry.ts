@@ -17,6 +17,7 @@ export const pageRoutes: readonly PageRoute[] = [
   // <mrl:entries P32> P32 entries go right below this line.
   // <mrl:entries P33> P33 entries go right below this line.
   // <mrl:entries P34> P34 entries go right below this line.
+  { path: '/lineage/$id', load: () => import('../features/lineage/LineagePage') },
   { path: '/dataset-versions/$id', load: () => import('../features/datasets/VersionPage') },
   { path: '/datasets/$id', load: () => import('../features/datasets/DatasetPage') },
   { path: '/model-versions/$id', load: () => import('../features/models/VersionPage') },
