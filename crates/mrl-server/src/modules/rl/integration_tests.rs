@@ -444,6 +444,28 @@ async fn p35_control_indexes_only_committed_run_archives_allowed_by_dataset_poli
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
+    publishes_archive(ArchiveDelivery::Interrupted).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_archive_recovers_late_put_after_command_was_cleared() {
+    publishes_archive(ArchiveDelivery::Expired).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_archive_recovers_late_put_after_trainer_removal() {
+    publishes_archive(ArchiveDelivery::Removed).await;
+}
+
+enum ArchiveDelivery {
+    Interrupted,
+    Expired,
+    Removed,
+}
+
+async fn publishes_archive(delivery: ArchiveDelivery) {
     use axum::{body::Body as HttpBody, http::Method};
     use mrl_proto::agent::v1::{command::Kind, CommandResult, Lane};
     use mrl_proto::worker::v1::RolloutArchiveStaged;
@@ -575,60 +597,159 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
             ..Default::default()
         }),
     };
-    let mut tx = w.db.db().begin().await.unwrap();
-    store::command_result(&mut tx, s.node, &interrupted(id))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    publisher.pass(&seams).await.unwrap();
-    let pending: (Option<Uuid>, Option<time::OffsetDateTime>) =
-        sqlx::query_as("SELECT command_id, finished_at FROM rollout_archive_uploads")
-            .fetch_one(w.db.pool())
+    let remove = || async {
+        sqlx::query("UPDATE compute_nodes SET status='DECOMMISSIONED' WHERE id=$1")
+            .bind(s.node)
+            .execute(w.db.pool())
             .await
             .unwrap();
-    assert_eq!(
-        pending,
-        (None, None),
-        "interruption before PUT queues a retry"
-    );
-
-    sqlx::query("UPDATE rollout_archive_uploads SET retry_at=now()")
-        .execute(w.db.pool())
-        .await
-        .unwrap();
-    publisher.pass(&seams).await.unwrap();
-    let (retry, payload): (Uuid, Vec<u8>) = sqlx::query_as(
-        "SELECT c.id,c.payload FROM rollout_archive_uploads u JOIN agent_commands c ON c.id=u.command_id",
-    ).fetch_one(w.db.pool()).await.unwrap();
-    assert_ne!(retry, id);
-    let command = mrl_proto::agent::v1::Command::decode(payload.as_slice()).unwrap();
-    let Some(Kind::UploadArtifacts(upload)) = command.kind else {
-        panic!("retry upload command")
     };
-    sqlx::query("UPDATE agent_commands SET state='SENT' WHERE id=$1")
-        .bind(retry)
-        .execute(w.db.pool())
-        .await
-        .unwrap();
-    let response = srv
-        .request(
-            Method::PUT,
-            &upload.items[0].url,
-            &[("x-mrl-launch-secret", srv.secret.as_str())],
-            HttpBody::from(bytes.as_slice()),
+    let pending = || async {
+        sqlx::query_as::<_, (Option<Uuid>, Option<time::OffsetDateTime>)>(
+            "SELECT command_id, finished_at FROM rollout_archive_uploads",
         )
-        .await;
-    assert_eq!(response.status, 200, "{}", response.text());
-    let mut tx = w.db.db().begin().await.unwrap();
-    store::command_result(&mut tx, s.node, &interrupted(retry))
+        .fetch_one(w.db.pool())
         .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    sqlx::query("UPDATE compute_nodes SET status='DECOMMISSIONED' WHERE id=$1")
-        .bind(s.node)
-        .execute(w.db.pool())
-        .await
-        .unwrap();
+        .unwrap()
+    };
+    let put = |url: String| {
+        let srv = &srv;
+        async move {
+            let response = srv
+                .request(
+                    Method::PUT,
+                    &url,
+                    &[("x-mrl-launch-secret", srv.secret.as_str())],
+                    HttpBody::from(bytes.as_slice()),
+                )
+                .await;
+            assert_eq!(response.status, 200, "{}", response.text());
+        }
+    };
+    match delivery {
+        ArchiveDelivery::Interrupted => {
+            let mut tx = w.db.db().begin().await.unwrap();
+            store::command_result(&mut tx, s.node, &interrupted(id))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            publisher.pass(&seams).await.unwrap();
+            assert_eq!(
+                pending().await,
+                (None, None),
+                "interruption before PUT queues a retry"
+            );
+
+            sqlx::query("UPDATE rollout_archive_uploads SET retry_at=now()")
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+            publisher.pass(&seams).await.unwrap();
+            let (retry, payload): (Uuid, Vec<u8>) = sqlx::query_as(
+                "SELECT c.id,c.payload FROM rollout_archive_uploads u JOIN agent_commands c ON c.id=u.command_id",
+            ).fetch_one(w.db.pool()).await.unwrap();
+            assert_ne!(retry, id);
+            let command = mrl_proto::agent::v1::Command::decode(payload.as_slice()).unwrap();
+            let Some(Kind::UploadArtifacts(upload)) = command.kind else {
+                panic!("retry upload command")
+            };
+            sqlx::query("UPDATE agent_commands SET state='SENT' WHERE id=$1")
+                .bind(retry)
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+            put(upload.items[0].url.clone()).await;
+            let mut tx = w.db.db().begin().await.unwrap();
+            store::command_result(&mut tx, s.node, &interrupted(retry))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            remove().await;
+        }
+        ArchiveDelivery::Expired => {
+            sqlx::query("UPDATE agent_commands SET state='EXPIRED' WHERE id=$1")
+                .bind(id)
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+            publisher.pass(&seams).await.unwrap();
+            assert_eq!(pending().await, (None, None));
+            put(upload.items[0].url.clone()).await;
+            // Recover from storage even if the proxy's PUT receipt is missing.
+            sqlx::query("UPDATE rollout_archive_uploads SET put_ready=false")
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+            remove().await;
+        }
+        ArchiveDelivery::Removed => {
+            remove().await;
+            publisher.pass(&seams).await.unwrap();
+            assert_eq!(
+                pending().await,
+                (Some(id), None),
+                "issued ticket can still complete"
+            );
+
+            let mut wrong = bytes.to_vec();
+            wrong[0] ^= 1;
+            let headers = [("x-mrl-launch-secret", srv.secret.as_str())];
+            let bad = srv
+                .request(
+                    Method::PUT,
+                    &upload.items[0].url,
+                    &headers,
+                    HttpBody::from(wrong),
+                )
+                .await;
+            assert_eq!(bad.status, 200, "{}", bad.text());
+            publisher.pass(&seams).await.unwrap();
+            let archive: Option<String> =
+                sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
+                    .fetch_one(w.db.pool())
+                    .await
+                    .unwrap();
+            assert!(
+                archive.is_none(),
+                "the PUT receipt cannot bypass the P19 digest check"
+            );
+
+            // Park the body after ticket validation and let the publisher's deadline pass.
+            let (started, started_rx) = tokio::sync::oneshot::channel();
+            let (release, release_rx) = tokio::sync::oneshot::channel();
+            use tokio_stream::StreamExt as _;
+            let body = HttpBody::from_stream(tokio_stream::once((started, release_rx)).then(
+                move |(started, release_rx)| async move {
+                    started.send(()).unwrap();
+                    release_rx.await.unwrap();
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(bytes))
+                },
+            ));
+            let url = &upload.items[0].url;
+            let request = srv.request(Method::PUT, url, &headers, body);
+            let settle = async {
+                started_rx.await.unwrap();
+                sqlx::query(
+                    "UPDATE rollout_archive_uploads SET ticket_expires_at=now(), retry_at=now()",
+                )
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+                publisher.pass(&seams).await.unwrap();
+                assert!(
+                    pending().await.1.is_some(),
+                    "an empty issued transfer reaches its deadline"
+                );
+                release.send(()).unwrap();
+            };
+            let (response, ()) = tokio::join!(request, settle);
+            assert_eq!(response.status, 200, "{}", response.text());
+            assert!(
+                pending().await.1.is_none(),
+                "the acknowledged PUT wakes publication"
+            );
+        }
+    }
     publisher.pass(&seams).await.unwrap();
     publisher.pass(&seams).await.unwrap();
     let receipt: String = sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
@@ -648,7 +769,7 @@ async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
             .state,
         "COMMITTED"
     );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts WHERE state='COMMITTED'")
         .fetch_one(w.db.pool())
         .await
         .unwrap();

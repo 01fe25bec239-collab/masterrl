@@ -145,6 +145,9 @@ async fn receive(
         store.intend(st.keys().org_id(), &claims.key, None).await?;
     }
     crate::modules::uploads::store_file(st, tmp, &claims.key, size).await?;
+    if let Some(relative) = claims.key.strip_prefix(st.keys().prefix()) {
+        crate::modules::rl::archive::received_put(store.db(), st.keys().org_id(), relative).await?;
+    }
     Ok((size, sha))
 }
 

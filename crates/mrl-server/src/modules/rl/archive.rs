@@ -34,7 +34,10 @@ struct Pending {
     size_bytes: i64,
     sha256: String,
     command_id: Option<Uuid>,
-    retained: bool,
+    issued: bool,
+    ticket_live: bool,
+    put_revision: i64,
+    put_ready: bool,
     retryable: bool,
     scratch_retained: bool,
     node_removed: bool,
@@ -127,7 +130,9 @@ impl Publisher {
     pub async fn pass(&self, seams: &Seams) -> Result<(), JobsError> {
         let pending: Vec<Pending> = sqlx::query_as(
             "SELECT u.attempt_id,u.batch_no,u.node_id,u.policy_version,u.size_bytes,u.sha256,u.command_id,
-                    u.retained, COALESCE(c.state='EXPIRED' OR
+                    (u.ticket_expires_at IS NOT NULL OR u.command_id IS NOT NULL) AS issued,
+                    COALESCE(u.ticket_expires_at > now(),false) AS ticket_live,
+                    u.put_revision, u.put_ready, COALESCE(c.state='EXPIRED' OR
                         c.result #>> '{failure,class}' IN ('FAILURE_CLASS_INFRA_TRANSIENT', 'FAILURE_CLASS_NODE_LOST'), false) AS retryable,
                     (n.id IS NULL OR n.status='DECOMMISSIONED') AS node_removed,
                     COALESCE(a.ended_at > now() - make_interval(secs => $1), true) AS scratch_retained,
@@ -139,7 +144,7 @@ impl Publisher {
                LEFT JOIN compute_nodes n ON n.id=u.node_id
                LEFT JOIN agent_commands c ON c.id=u.command_id
               WHERE u.finished_at IS NULL AND u.retry_at <= now()
-                AND (u.command_id IS NULL OR n.id IS NULL OR n.status='DECOMMISSIONED' OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')
+                AND (u.put_ready OR u.command_id IS NULL OR n.id IS NULL OR n.status='DECOMMISSIONED' OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')
                      OR (c.state = 'COMPLETED' AND (u.retained OR c.outcome IS NOT NULL OR u.recorded_at < now() - interval '20 minutes')))
               ORDER BY u.retry_at,u.attempt_id,u.batch_no LIMIT 32",
         )
@@ -150,14 +155,18 @@ impl Publisher {
             if let Err(error) = self.advance(seams, &item).await {
                 tracing::warn!(attempt=%item.attempt_id, batch=item.batch_no, error=%error,
                     "rollout archive publication will retry");
-                self.defer(&item, false).await?;
+                self.defer(&item, false, false).await?;
             }
         }
         Ok(())
     }
 
     async fn advance(&self, seams: &Seams, item: &Pending) -> Result<(), JobsError> {
-        if !item.allowed || (item.command_id.is_none() && item.node_removed) {
+        if !item.allowed {
+            return self.finish(item, None).await;
+        }
+        let can_send = !item.node_removed && item.scratch_retained;
+        if !can_send && !item.issued && !item.put_ready {
             return self.finish(item, None).await;
         }
         let namespace = crate::modules::checkpoints::service::storage_org(item.org_id);
@@ -165,93 +174,47 @@ impl Publisher {
         let objects = self.store.org_store(&namespace).await.map_err(storage)?;
         let path = item.path();
         let key = format!("{}{}{path}", objects.keys().prefix(), item.prefix());
-        if item.command_id.is_some() {
-            let accepted = item.outcome.as_ref().is_some_and(|r| r["accepted"] == true);
-            let recover = item.retained && (item.retryable || item.node_removed);
-            if !accepted {
-                if !recover {
-                    return self.finish(item, None).await;
-                }
-                // An interrupted command may have completed the PUT before its result was saved.
-                match objects.head(&key).await {
-                    Ok(info) if info.size == item.size_bytes as u64 => {}
-                    Ok(_) | Err(mrl_storage::StorageError::NotFound { .. }) => {
-                        return self.retry_or_finish(item).await;
-                    }
-                    Err(error) => return Err(storage(error)),
-                }
+        let accepted = item.outcome.as_ref().is_some_and(|r| r["accepted"] == true);
+        let ready = if accepted || item.put_ready {
+            true
+        } else if item.issued {
+            match objects.head(&key).await {
+                Ok(info) => info.size == item.size_bytes as u64,
+                Err(mrl_storage::StorageError::NotFound { .. }) => false,
+                Err(error) => return Err(storage(error)),
             }
-            let manifest = json!({
-                "schema_version": "artifact-manifest/v1", "kind": "other",
-                "created_at": item.recorded_at.format(&time::format_description::well_known::Rfc3339).map_err(storage)?,
-                "files": [{"path":path,"size":item.size_bytes,"sha256":item.sha256,"role":"other"}]
-            });
-            // The request ID and digest remain fixed when registration committed before a crash.
-            let key_id = format!("rollout-{}-{}", item.attempt_id, item.batch_no);
-            let idem = Idempotency {
-                key: key_id.clone(),
-                request_sha256: mrl_storage::sha256_hex(manifest.to_string().as_bytes()),
-            };
-            let run = RunId::from_uuid(item.run_id).to_string();
-            let mut publication = seams.clone();
-            publication.authorizer = Arc::new(ArchiveScope {
-                org: crate::modules::jobs::scope::org_text(item.org_id),
-                project: ProjectId::from_uuid(item.project_id).to_string(),
-                run: run.clone(),
-            });
-            let artifact = self
-                .store
-                .register(
-                    &publication,
-                    &ctx,
-                    NewArtifact {
-                        name: key_id,
-                        project_id: ctx.project.clone(),
-                        prefix: Some(item.prefix()),
-                        manifest,
-                        links: vec![NewLink {
-                            relation: Relation::Produced,
-                            from: Some(run),
-                            to: None,
-                        }],
-                        uploads: Default::default(),
-                    },
-                    Some(&idem),
-                )
-                .await;
-            return match artifact {
-                Ok(artifact) => self.finish(item, Some(artifact.id)).await,
-                Err(e)
-                    if e.status().is_server_error()
-                        || e.code() == crate::error::ErrorCode::IdempotencyInProgress.as_str() =>
-                {
-                    Err(storage(e))
-                }
-                Err(e) if recover && e.code() == "MRL-STORE-011" => {
-                    self.retry_or_finish(item).await
-                }
-                Err(e) => {
-                    tracing::warn!(attempt=%item.attempt_id, batch=item.batch_no, code=e.code(),
-                        "rollout archive failed P19 verification");
-                    self.finish(item, None).await
-                }
-            };
+        } else {
+            false
+        };
+        if ready {
+            if let Some(artifact) = self.publish(seams, item, &ctx, &path).await? {
+                return self.finish(item, Some(artifact)).await;
+            }
         }
 
-        if item.retained && !item.scratch_retained {
+        if !can_send || (item.command_id.is_some() && !item.retryable) {
+            if item.ticket_live {
+                return self.defer(item, false, true).await;
+            }
             return self.finish(item, None).await;
         }
+        if item.command_id.is_some() {
+            return self.defer(item, true, true).await;
+        }
+
         let mut tx = self.db.begin().await?;
         // Admission already fenced the worker event. The retained file can outlive its trainer.
         let Some(allowed): Option<bool> = sqlx::query_scalar(
             "SELECT rollout_archive_allowed($3,$4) FROM rollout_archive_uploads
              WHERE attempt_id=$1 AND batch_no=$2 AND command_id IS NULL AND finished_at IS NULL
+               AND put_revision=$5
              FOR UPDATE",
         )
         .bind(item.attempt_id)
         .bind(item.batch_no)
         .bind(item.org_id)
         .bind(item.run_id)
+        .bind(item.put_revision)
         .fetch_optional(&mut *tx)
         .await?
         else {
@@ -280,7 +243,11 @@ impl Publisher {
                 .await?;
         if status.is_none_or(|status| status == "DECOMMISSIONED") {
             drop(tx);
-            return self.finish(item, None).await;
+            return if item.ticket_live {
+                self.defer(item, false, true).await
+            } else {
+                self.finish(item, None).await
+            };
         }
         let sent = self
             .commands
@@ -313,36 +280,102 @@ impl Publisher {
             .await
             .map_err(storage)?;
         sqlx::query(
-            "UPDATE rollout_archive_uploads SET command_id=$3, retained=true WHERE attempt_id=$1 AND batch_no=$2",
+            "UPDATE rollout_archive_uploads
+             SET command_id=$3, retained=true, put_ready=false,
+                 ticket_expires_at=GREATEST(ticket_expires_at,$4)
+             WHERE attempt_id=$1 AND batch_no=$2",
         )
         .bind(item.attempt_id)
         .bind(item.batch_no)
         .bind(sent.id)
+        .bind(ticket.expires_at)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(())
     }
 
-    async fn retry_or_finish(&self, item: &Pending) -> Result<(), JobsError> {
-        if item.node_removed || !item.scratch_retained {
-            return self.finish(item, None).await;
+    async fn publish(
+        &self,
+        seams: &Seams,
+        item: &Pending,
+        ctx: &RequestContext,
+        path: &str,
+    ) -> Result<Option<String>, JobsError> {
+        let manifest = json!({
+            "schema_version": "artifact-manifest/v1", "kind": "other",
+            "created_at": item.recorded_at.format(&time::format_description::well_known::Rfc3339).map_err(storage)?,
+            "files": [{"path":path,"size":item.size_bytes,"sha256":item.sha256,"role":"other"}]
+        });
+        // The request ID and digest remain fixed when registration committed before a crash.
+        let key_id = format!("rollout-{}-{}", item.attempt_id, item.batch_no);
+        let idem = Idempotency {
+            key: key_id.clone(),
+            request_sha256: mrl_storage::sha256_hex(manifest.to_string().as_bytes()),
+        };
+        let run = RunId::from_uuid(item.run_id).to_string();
+        let mut publication = seams.clone();
+        publication.authorizer = Arc::new(ArchiveScope {
+            org: crate::modules::jobs::scope::org_text(item.org_id),
+            project: ProjectId::from_uuid(item.project_id).to_string(),
+            run: run.clone(),
+        });
+        let artifact = self
+            .store
+            .register(
+                &publication,
+                ctx,
+                NewArtifact {
+                    name: key_id,
+                    project_id: ctx.project.clone(),
+                    prefix: Some(item.prefix()),
+                    manifest,
+                    links: vec![NewLink {
+                        relation: Relation::Produced,
+                        from: Some(run),
+                        to: None,
+                    }],
+                    uploads: Default::default(),
+                },
+                Some(&idem),
+            )
+            .await;
+        match artifact {
+            Ok(artifact) => Ok(Some(artifact.id)),
+            Err(e)
+                if e.status().is_server_error()
+                    || e.code() == crate::error::ErrorCode::IdempotencyInProgress.as_str() =>
+            {
+                Err(storage(e))
+            }
+            Err(e) => {
+                tracing::warn!(attempt=%item.attempt_id, batch=item.batch_no, code=e.code(),
+                    "rollout archive failed P19 verification");
+                Ok(None)
+            }
         }
-        self.defer(item, true).await
     }
 
-    async fn defer(&self, item: &Pending, upload_again: bool) -> Result<(), JobsError> {
+    async fn defer(
+        &self,
+        item: &Pending,
+        upload_again: bool,
+        checked_put: bool,
+    ) -> Result<(), JobsError> {
         sqlx::query(
             "UPDATE rollout_archive_uploads
              SET command_id=CASE WHEN $4 THEN NULL ELSE command_id END,
+                 put_ready=put_ready AND NOT $5,
                  retry_at=now()+interval '30 seconds'
              WHERE attempt_id=$1 AND batch_no=$2 AND command_id IS NOT DISTINCT FROM $3
-               AND finished_at IS NULL",
+               AND put_revision=$6 AND finished_at IS NULL",
         )
         .bind(item.attempt_id)
         .bind(item.batch_no)
         .bind(item.command_id)
         .bind(upload_again)
+        .bind(checked_put)
+        .bind(item.put_revision)
         .execute(self.db.pool())
         .await?;
         Ok(())
@@ -350,6 +383,20 @@ impl Publisher {
 
     async fn finish(&self, item: &Pending, artifact: Option<String>) -> Result<(), JobsError> {
         let mut tx = self.db.begin().await?;
+        let updated = sqlx::query(
+            "UPDATE rollout_archive_uploads SET finished_at=now()
+             WHERE attempt_id=$1 AND batch_no=$2 AND command_id IS NOT DISTINCT FROM $3
+               AND put_revision=$4 AND finished_at IS NULL",
+        )
+        .bind(item.attempt_id)
+        .bind(item.batch_no)
+        .bind(item.command_id)
+        .bind(item.put_revision)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(());
+        }
         if let Some(artifact) = artifact {
             sqlx::query(
                 "UPDATE rollout_batches
@@ -364,11 +411,55 @@ impl Publisher {
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query("UPDATE rollout_archive_uploads SET finished_at=now() WHERE attempt_id=$1 AND batch_no=$2")
-            .bind(item.attempt_id).bind(item.batch_no).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// A PUT can finish after its command expires. Record it before acknowledging the transfer.
+pub(crate) async fn received_put(db: &Db, org: &str, relative: &str) -> Result<(), sqlx::Error> {
+    if !relative.starts_with("jobs/") || !relative.contains("/rollout-archive/") {
+        return Ok(());
+    }
+    let parts: Vec<_> = relative.splitn(8, '/').collect();
+    let ["jobs", job, "rollout-archive", attempt, "rollouts", policy, file] = parts.as_slice()
+    else {
+        return Ok(());
+    };
+    let (Ok(job), Ok(attempt), Ok(policy), Some(batch)) = (
+        Uuid::parse_str(job),
+        Uuid::parse_str(attempt),
+        policy.parse::<i64>(),
+        file.strip_suffix(".parquet")
+            .and_then(|n| n.parse::<i64>().ok()),
+    ) else {
+        return Ok(());
+    };
+    let org_id = if org == crate::modules::artifacts::LOCAL_ORG {
+        Uuid::nil()
+    } else if let Ok(org) = org.parse::<mrl_domain::ids::OrgId>() {
+        org.as_uuid()
+    } else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE rollout_archive_uploads u
+         SET put_revision=put_revision+1, put_ready=true, retry_at=now(), finished_at=NULL
+         FROM rollout_batches b, job_attempts a
+         WHERE u.attempt_id=$1 AND u.batch_no=$2 AND u.policy_version=$3
+           AND u.ticket_expires_at IS NOT NULL
+           AND a.id=u.attempt_id AND a.job_id=$4 AND a.org_id=$5
+           AND b.attempt_id=u.attempt_id AND b.batch_no=u.batch_no
+           AND b.summary->>'archive_ref' IS NULL AND rollout_archive_allowed($5,b.run_id)",
+    )
+    .bind(attempt)
+    .bind(batch)
+    .bind(policy)
+    .bind(job)
+    .bind(org_id)
+    .execute(db.pool())
+    .await?;
+    Ok(())
 }
 
 fn storage(error: impl std::fmt::Display) -> JobsError {
