@@ -115,7 +115,7 @@ pub(crate) async fn in_use(
     }
     Ok(linked(tx, row.id)
         .await?
-        .then_some("another run or an attempt references it"))
+        .then_some("another run, attempt, or active evaluation references it"))
 }
 
 async fn linked(tx: &mut Tx, id: Uuid) -> Result<bool, JobsError> {
@@ -127,6 +127,10 @@ async fn linked(tx: &mut Tx, id: Uuid) -> Result<bool, JobsError> {
                  WHERE v.source_kind = 'checkpoint'
                    AND v.source_ref ->> 'checkpoint_id' = $2
                    AND j.state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'REJECTED')
+             )
+             OR EXISTS (
+                 SELECT 1 FROM evaluations
+                 WHERE checkpoint_id = $1 AND state IN ('PENDING', 'SCORING')
              )",
     )
     .bind(id)
