@@ -55,16 +55,32 @@ impl LaneKind {
             Some(Body::Telemetry(_)) => Self::Telemetry,
             Some(Body::Worker(w)) => match w.message.as_ref().and_then(|m| m.body.as_ref()) {
                 Some(WorkerBody::Log(_)) => Self::Logs,
+                // RolloutBatch is CONTROL (kept for the rl sink); its summary metrics still
+                // reach the METRICS sink after it ([`ControlFanout`]).
                 Some(
                     WorkerBody::Metrics(_)
                     | WorkerBody::Samples(_)
-                    | WorkerBody::RolloutBatch(_)
                     | WorkerBody::RewardBatchStats(_),
                 ) => Self::Metrics,
                 _ => Self::Control,
             },
             _ => Self::Control,
         }
+    }
+}
+
+/// Whether the relaying role may send this message. Policy versions and rollout batches come
+/// only from the attempt's trainer role (the primary: `trainer`, or `trainer.0` with replicas);
+/// the agent sets `role_id` from the worker's authenticated hello.
+pub fn role_may_send(msg: &AgentMessage) -> bool {
+    let Some(Body::Worker(w)) = &msg.body else {
+        return true;
+    };
+    match w.message.as_ref().and_then(|m| m.body.as_ref()) {
+        Some(WorkerBody::PolicyVersion(_) | WorkerBody::RolloutBatch(_)) => {
+            matches!(w.role_id.as_str(), "trainer" | "trainer.0")
+        }
+        _ => true,
     }
 }
 
@@ -98,6 +114,17 @@ pub struct SinkError {
     pub detail: String,
 }
 
+/// The result of an optional fence before a CONTROL message is acknowledged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// This sink uses its existing delivery checks.
+    Unchecked,
+    /// The fence passed inside the inbox transaction.
+    Fenced,
+    /// The message must be journaled without delivery.
+    Refused,
+}
+
 /// Where a later part takes the messages of some lanes.
 ///
 /// CONTROL items are kept in the database (only from the node's current session) before the
@@ -116,6 +143,19 @@ pub trait LaneSink: Send + Sync {
     /// Empty (the default): every CONTROL kind that no registered sink names.
     fn control_kinds(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// Fence the message before recording it. This runs before the node row is locked.
+    async fn admit(
+        &self,
+        _: &mut crate::Tx,
+        _: Uuid,
+        _: &AgentMessage,
+    ) -> Result<Admission, sqlx::Error> {
+        Ok(Admission::Unchecked)
+    }
+    /// Deliver an item whose admission fence passed in the inbox transaction.
+    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.deliver(item).await
     }
     /// Handles one item. Must be idempotent per `(node_id, stream, seq)`. Lossy delivery
     /// holds the node session fence. Keep lossy callbacks short and finish their writes before
@@ -153,21 +193,30 @@ impl LaneRouter {
     /// The sink for `lane`, if any. For CONTROL this hands each item to the sink that takes its
     /// kind ([`LaneRouter::control_sink`]).
     pub fn sink_for(&self, lane: LaneKind) -> Option<Arc<dyn LaneSink>> {
-        let sinks: Vec<Arc<dyn LaneSink>> = self
+        if lane == LaneKind::Control {
+            return self.control_dispatch(None);
+        }
+        self.sinks
+            .read()
+            .ok()?
+            .iter()
+            .find(|s| s.lanes().contains(&lane))
+            .cloned()
+    }
+
+    pub(crate) fn control_dispatch(
+        &self,
+        metrics: Option<Arc<LossyLane>>,
+    ) -> Option<Arc<dyn LaneSink>> {
+        let sinks: Vec<_> = self
             .sinks
             .read()
             .ok()?
             .iter()
-            .filter(|s| s.lanes().contains(&lane))
+            .filter(|s| s.lanes().contains(&LaneKind::Control))
             .cloned()
             .collect();
-        if lane != LaneKind::Control {
-            return sinks.into_iter().next();
-        }
-        if sinks.is_empty() {
-            return None;
-        }
-        Some(Arc::new(ControlFanout(sinks)))
+        (!sinks.is_empty()).then(|| Arc::new(ControlFanout(sinks, metrics)) as Arc<dyn LaneSink>)
     }
 
     /// The CONTROL sink that takes messages of this kind (a [`control_kind`]), if any.
@@ -194,8 +243,9 @@ fn pick<'a>(
         .cloned()
 }
 
-/// The CONTROL sinks, as one: each item goes to the sink that takes its kind.
-struct ControlFanout(Vec<Arc<dyn LaneSink>>);
+/// The CONTROL sinks, as one: each item goes to the sink that takes its kind. A delivered
+/// rollout batch also goes to the bounded METRICS queue.
+struct ControlFanout(Vec<Arc<dyn LaneSink>>, Option<Arc<LossyLane>>);
 
 #[async_trait::async_trait]
 impl LaneSink for ControlFanout {
@@ -208,9 +258,32 @@ impl LaneSink for ControlFanout {
     }
 
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.forward(item, false).await
+    }
+
+    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.forward(item, true).await
+    }
+}
+
+impl ControlFanout {
+    async fn forward(&self, item: LaneItem, fenced: bool) -> Result<(), SinkError> {
         let kind = control_kind(&item.message);
         match pick(self.0.iter(), kind) {
-            Some(sink) => sink.deliver(item).await,
+            Some(sink) => {
+                let metrics = self.1.as_ref().filter(|_| kind == "worker.rollout_batch");
+                let copy = metrics.map(|_| item.clone());
+                if fenced {
+                    sink.deliver_fenced(item).await?;
+                } else {
+                    sink.deliver(item).await?;
+                }
+                if let Some((queue, mut copy)) = metrics.zip(copy) {
+                    copy.lane = LaneKind::Metrics;
+                    queue.offer(copy);
+                }
+                Ok(())
+            }
             // Only reachable if a build kept messages for a sink this build no longer has.
             None => {
                 tracing::warn!(
@@ -433,8 +506,15 @@ impl LossyLane {
                         Some(item) => {
                             if let Some(o) = &owner {
                                 o.deliver(&session, sink.as_ref(), item).await;
-                            } else if let Err(e) = sink.deliver(item).await {
-                                tracing::warn!(lane = lane.as_str(), error = %e, "lane sink failed; item dropped");
+                            } else {
+                                tokio::select! {
+                                    () = session.cancelled() => return,
+                                    result = sink.deliver(item) => {
+                                        if let Err(e) = result {
+                                            tracing::warn!(lane = lane.as_str(), error = %e, "lane sink failed; item dropped");
+                                        }
+                                    }
+                                }
                             }
                         }
                         None => tokio::select! {
@@ -589,6 +669,33 @@ mod tests {
             LaneKind::of(&worker(WorkerBody::Heartbeat(Default::default()))),
             LaneKind::Control
         );
+        assert_eq!(
+            LaneKind::of(&worker(WorkerBody::RolloutBatch(Default::default()))),
+            LaneKind::Control
+        );
+    }
+
+    #[test]
+    fn only_the_trainer_sends_policy_versions_and_rollout_batches() {
+        let from = |role: &str, body: WorkerBody| {
+            let mut m = worker(body);
+            if let Some(Body::Worker(w)) = &mut m.body {
+                w.role_id = role.into();
+            }
+            m
+        };
+        let batch = || WorkerBody::RolloutBatch(Default::default());
+        let version = || WorkerBody::PolicyVersion(Default::default());
+        for role in ["trainer", "trainer.0"] {
+            assert!(role_may_send(&from(role, batch())));
+            assert!(role_may_send(&from(role, version())));
+        }
+        for role in ["rollout", "trainer.1", "reward", ""] {
+            assert!(!role_may_send(&from(role, batch())), "{role}");
+            assert!(!role_may_send(&from(role, version())), "{role}");
+        }
+        let metrics = WorkerBody::Metrics(MetricsBatch::default());
+        assert!(role_may_send(&from("rollout", metrics)));
     }
 
     /// A sink that blocks until released and records what it got.
@@ -768,6 +875,57 @@ mod tests {
             );
             assert_eq!(control_kind(&item.message), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn stalled_rollout_metrics_do_not_hold_control_delivery() {
+        struct Stalled(tokio::sync::Notify);
+        #[async_trait::async_trait]
+        impl LaneSink for Stalled {
+            fn name(&self) -> &'static str {
+                "metrics"
+            }
+            fn lanes(&self) -> &'static [LaneKind] {
+                &[LaneKind::Metrics]
+            }
+            async fn deliver(&self, _: LaneItem) -> Result<(), SinkError> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let router = LaneRouter::new();
+        let metrics = Arc::new(Stalled(tokio::sync::Notify::new()));
+        router.register(metrics.clone());
+        router.register(Arc::new(Taker("control", &[], got.clone())));
+        let stop = tokio_util::sync::CancellationToken::new();
+        let queue = Arc::new(LossyLane::start(
+            &router,
+            LaneKind::Metrics,
+            2,
+            stop.clone(),
+            None,
+        ));
+        let sink = router.control_dispatch(Some(queue)).unwrap();
+        let batch = Body::Worker(mrl_proto::agent::v1::WorkerRelay {
+            message: Some(mrl_proto::worker::v1::WorkerMessage {
+                body: Some(WorkerBody::RolloutBatch(Default::default())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            sink.deliver(control(1, batch)).await.unwrap();
+            metrics.0.notified().await;
+            sink.deliver(control(2, Body::AttemptStatus(Default::default())))
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("CONTROL must finish with metrics stalled");
+        assert_eq!(*got.lock().unwrap(), [("control", 1), ("control", 2)]);
+        stop.cancel();
     }
 
     #[tokio::test]

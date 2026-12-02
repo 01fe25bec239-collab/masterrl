@@ -58,4 +58,5 @@ pub mod machines;
 pub mod ssh_install;
 // <mrl:modules P34> P34 `pub mod` lines go right below this line.
 // <mrl:modules P35> P35 `pub mod` lines go right below this line.
+pub mod rl;
 // </mrl:modules>

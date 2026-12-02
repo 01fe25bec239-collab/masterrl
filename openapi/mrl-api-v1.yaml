@@ -4744,6 +4744,38 @@ paths:
           description: No such run
         '422':
           description: A parameter is out of range
+  /api/v1/runs/{run}/policy-versions:
+    get:
+      tags:
+      - rl
+      operationId: list_run_policy_versions
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: after
+        in: query
+        description: Last returned record id. Omit for the first page.
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RlHistoryPage'
+        '403':
+          description: You cannot read this run's history
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such run
   /api/v1/runs/{run}/resources:
     get:
       tags:
@@ -4770,6 +4802,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/runs/{run}/rollout-batches:
+    get:
+      tags:
+      - rl
+      operationId: list_run_rollout_batches
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: after
+        in: query
+        description: Last returned record id. Omit for the first page.
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RlHistoryPage'
+        '403':
+          description: You cannot read this run's history
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such run
   /api/v1/runs/{run}/samples:
     get:
       tags:
@@ -14361,6 +14425,33 @@ components:
           type: integer
           format: int32
           description: 1, 2, …
+    RlHistoryPage:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RlHistoryRecord'
+        next_after:
+          type:
+          - integer
+          - 'null'
+          format: int64
+    RlHistoryRecord:
+      type: object
+      required:
+      - id
+      - attempt_id
+      - summary
+      properties:
+        attempt_id:
+          type: string
+        id:
+          type: integer
+          format: int64
+        summary: {}
     RoleInfo:
       type: object
       description: One role a person holds.

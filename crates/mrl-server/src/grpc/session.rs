@@ -438,6 +438,10 @@ fn route_of(gw: &Gateway, node: Uuid, msg: &AgentMessage) -> Route {
     if own(&msg.body) {
         return Route::None;
     }
+    if !crate::modules::nodes::lanes::role_may_send(msg) {
+        tracing::warn!(node = %NodeId::from_uuid(node), body = body_name(msg), "a role that may not send this message sent it; journaled to node_events");
+        return Route::Journal;
+    }
     if gw
         .lanes
         .control_sink(crate::modules::nodes::lanes::control_kind(msg))
@@ -461,6 +465,12 @@ async fn record(
     route: Route,
     drain_offered: bool,
 ) -> Result<Accept, NodesError> {
+    let admission = (route == Route::Inbox)
+        .then(|| {
+            gw.lanes
+                .control_sink(crate::modules::nodes::lanes::control_kind(msg))
+        })
+        .flatten();
     let msg = msg.clone();
     let to_db = |e: NodesError| match e {
         NodesError::Db(d) => d,
@@ -470,7 +480,12 @@ async fn record(
         .db
         .transaction(move |tx| {
             let msg = msg.clone();
+            let sink = admission.clone();
             Box::pin(async move {
+                let admission = match sink {
+                    Some(sink) => sink.admit(tx, node, &msg).await?,
+                    None => crate::modules::nodes::lanes::Admission::Unchecked,
+                };
                 let accepted = store::accept(tx, node, epoch, msg.seq)
                     .await
                     .map_err(to_db)?;
@@ -497,9 +512,11 @@ async fn record(
                         store::command_result(tx, node, r).await.map_err(to_db)?
                     }
                     _ => match route {
-                        Route::Inbox => store::inbox(tx, node, epoch, Lane::Control, &msg)
-                            .await
-                            .map_err(to_db)?,
+                        Route::Inbox => {
+                            store::inbox(tx, node, epoch, Lane::Control, &msg, admission)
+                                .await
+                                .map_err(to_db)?
+                        }
                         Route::Journal => store::unrouted(tx, node, msg.seq, &msg)
                             .await
                             .map_err(to_db)?,
@@ -523,11 +540,21 @@ async fn record_on_data(
     route: Route,
 ) -> Result<bool, NodesError> {
     let mut tx = gw.db.begin().await?;
+    let sink = (route == Route::Inbox)
+        .then(|| {
+            gw.lanes
+                .control_sink(crate::modules::nodes::lanes::control_kind(msg))
+        })
+        .flatten();
+    let admission = match sink {
+        Some(sink) => sink.admit(&mut tx, node, msg).await?,
+        None => crate::modules::nodes::lanes::Admission::Unchecked,
+    };
     if !store::holds(&mut tx, node, epoch).await? {
         return Ok(false);
     }
     match route {
-        Route::Inbox => store::inbox(&mut tx, node, epoch, stream, msg).await?,
+        Route::Inbox => store::inbox(&mut tx, node, epoch, stream, msg, admission).await?,
         Route::Journal => store::unrouted(&mut tx, node, msg.seq, msg).await?,
         Route::None => {}
     }
@@ -539,7 +566,16 @@ async fn record_on_data(
 /// (or health pass) that kept them never waits for the sink. A sink error is logged; the messages
 /// stay kept and are retried (next message, or the health pass).
 pub fn deliver_kept(gw: &Gateway, node: Uuid) {
-    let Some(sink) = gw.lanes.sink_for(LaneKind::Control) else {
+    let metrics = gw.rollout_metrics.get_or_init(|| {
+        Arc::new(LossyLane::start(
+            &gw.lanes,
+            LaneKind::Metrics,
+            gw.config.lane_buffer,
+            gw.stop.clone(),
+            None,
+        ))
+    });
+    let Some(sink) = gw.lanes.control_dispatch(Some(metrics.clone())) else {
         return;
     };
     let db = gw.db.clone();

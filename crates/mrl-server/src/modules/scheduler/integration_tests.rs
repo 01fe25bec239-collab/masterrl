@@ -641,6 +641,7 @@ impl Script {
         });
         for kind in [
             "LaunchAttempt",
+            "StartAttempt",
             "CancelAttempt",
             "PauseAttempt",
             "StageArtifacts",
@@ -742,6 +743,18 @@ impl CommandHandler for Handler {
                     ExitKind::Unspecified,
                     None,
                 ));
+                if !l.barrier {
+                    s.send(status(
+                        &r,
+                        AttemptPhase::Running,
+                        ExitKind::Unspecified,
+                        None,
+                    ));
+                }
+                Ok(())
+            }
+            Some(Kind::StartAttempt(x)) => {
+                let r = x.attempt.unwrap_or_default();
                 s.send(status(
                     &r,
                     AttemptPhase::Running,
@@ -1717,6 +1730,349 @@ async fn a_pause_is_delivered_only_when_the_engine_can_pause() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn pause_reaches_each_placed_machine() {
+    control_reaches_each_placed_machine("PauseAttempt").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn cancel_reaches_each_placed_machine() {
+    control_reaches_each_placed_machine("CancelAttempt").await;
+}
+
+async fn control_reaches_each_placed_machine(kind: &str) {
+    let w = World::start(true).await;
+    let mut trainer = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let mut rollout = w.agent(1).await;
+    trainer.disconnect().await;
+    rollout.disconnect().await;
+    let mut tx = w.db.db().begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
+         VALUES ($1, $2, $3, 1, 1, 1, 'rollout')",
+    )
+    .bind(attempt)
+    .bind(rollout.node)
+    .bind(w.org)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let row = JobTransitions::lock(&mut tx, w.org, job)
+        .await
+        .unwrap()
+        .unwrap();
+    if kind == "CancelAttempt" {
+        JobTransitions::request_cancel(&mut tx, &row, "tester")
+            .await
+            .unwrap();
+    } else {
+        JobTransitions::apply(
+            &mut tx,
+            &row,
+            JobEvent::RequestPause,
+            Owner::Jobs,
+            JobChange::default(),
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let actual = loop {
+        let nodes: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT node_id FROM agent_commands
+             WHERE attempt_id = $1 AND kind = $2 ORDER BY node_id",
+        )
+        .bind(attempt)
+        .bind(kind)
+        .fetch_all(w.db.pool())
+        .await
+        .unwrap();
+        if nodes.len() == 2 || tokio::time::Instant::now() >= deadline {
+            break nodes;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let mut expected = [trainer.node, rollout.node];
+    expected.sort_unstable();
+    assert_eq!(actual, expected, "{kind}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn a_machine_exit_keeps_its_peers_hold_until_that_peer_stops() {
+    let w = World::start(false).await;
+    let trainer = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let rollout = w.agent(1).await;
+    let reference = trainer.script.launches()[0].attempt.clone().unwrap();
+    add_peer_hold(&w, attempt, rollout.node).await;
+
+    trainer.script.exit(
+        attempt,
+        ExitKind::Failed,
+        Some(FailureClass::InfraTransient),
+    );
+    w.wait_attempt(attempt, "EXITED_ERROR").await;
+    assert_eq!(
+        w.reservations(job).await,
+        [
+            ("RELEASED".into(), trainer.node),
+            ("QUARANTINED".into(), rollout.node)
+        ]
+    );
+    rollout.script.send(status(
+        &reference,
+        AttemptPhase::Exited,
+        ExitKind::Cancelled,
+        None,
+    ));
+    w.until("the second machine's reservation is released", || async {
+        w.reservations(job).await[1].0 == "RELEASED"
+    })
+    .await;
+    let reports: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM scheduler_attempt_reports WHERE attempt_id = $1")
+            .bind(attempt)
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(reports, 2, "each machine sequences its own reports");
+    w.invariants().await;
+}
+
+async fn add_peer_hold(w: &World, attempt: Uuid, node: Uuid) {
+    sqlx::query(
+        "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
+         VALUES ($1, $2, $3, 1, 1, 1, 'rollout')",
+    )
+    .bind(attempt)
+    .bind(node)
+    .bind(w.org)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO resource_reservations
+           (id, org_id, owner_kind, job_id, pool_id, node_id, attempt_id, state, epoch, lease_expires_at)
+         SELECT $1, org_id, 'job', job_id, pool_id, $2, attempt_id, 'ACTIVE', epoch, lease_expires_at
+           FROM resource_reservations WHERE attempt_id = $3",
+    )
+    .bind(Uuid::now_v7())
+    .bind(node)
+    .bind(attempt)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn a_live_machine_cannot_renew_its_peers_lease() {
+    let w = World::start(false).await;
+    let _trainer = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let rollout = w.agent(1).await;
+    add_peer_hold(&w, attempt, rollout.node).await;
+    sqlx::query(
+        "UPDATE resource_reservations SET lease_expires_at = now() - interval '1 minute'
+         WHERE attempt_id = $1 AND node_id = $2",
+    )
+    .bind(attempt)
+    .bind(rollout.node)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), w.wait_attempt(attempt, "LOST"))
+        .await
+        .expect("the connected trainer should not extend the rollout node's expired hold");
+    assert_eq!(w.reservations(job).await[1].0, "QUARANTINED");
+    w.invariants().await;
+}
+
+/// P35 (A1): two roles share one GPU only when the request opts in (held once, each role
+/// gets its own device list); roles pinned to different machines wait for the Link Doctor.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn roles_share_a_gpu_only_when_asked_and_cross_machine_roles_need_the_link_doctor() {
+    let w = World::start(false).await;
+    let m = w.agent(1).await;
+    let other = w.agent(1).await;
+    let role = |name: &str, shared: bool, node: Option<Uuid>| {
+        let mut r = json!({"role": name, "replicas": 1, "gpu_count": 1,
+            "gpu": {"shared": shared}, "cpu_millis": 100, "mem_bytes": 1 << 20});
+        if let Some(n) = node {
+            r["node_ids"] = json!([mrl_domain::ids::NodeId::from_uuid(n).to_string()]);
+        }
+        r
+    };
+    let pinned = |shared| json!({"roles": [role("trainer", shared, Some(m.node)), role("rollout", shared, Some(m.node))]});
+    let job = w.queue_with(pinned(true), Some(w.run().await)).await;
+    w.running(job).await;
+    let devices: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM reservation_devices d JOIN resource_reservations r ON r.id = d.reservation_id
+         WHERE r.job_id = $1 AND d.active",
+    )
+    .bind(job)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(devices, 1, "the shared GPU is held once");
+    let l = m.script.launches();
+    let l = l.last().unwrap();
+    let mut masks: Vec<(String, Vec<u32>)> = l
+        .roles
+        .iter()
+        .map(|r| (r.role_id.clone(), r.gpu_indices.clone()))
+        .collect();
+    masks.sort();
+    assert_eq!(
+        masks,
+        [
+            ("rollout".to_owned(), vec![0]),
+            ("trainer".to_owned(), vec![0])
+        ]
+    );
+    assert_eq!(l.allocation.as_ref().unwrap().gpu_indices, vec![0]);
+    w.invariants().await;
+
+    // Unshared, both on the 1-GPU machine: never fits.
+    let apart = w.queue_with(pinned(false), Some(w.run().await)).await;
+    w.until("a reason", || async {
+        w.job(apart).await.state_reason.is_some()
+    })
+    .await;
+    assert_eq!(
+        w.job(apart).await.state_reason.unwrap()["code"],
+        "MRL-CAP-210"
+    );
+
+    let across = w
+        .queue_with(
+            json!({"roles": [role("trainer", false, Some(m.node)), role("rollout", false, Some(other.node))]}),
+            Some(w.run().await),
+        )
+        .await;
+    w.until("a reason", || async {
+        w.job(across).await.state_reason.is_some()
+    })
+    .await;
+    let r = w.job(across).await.state_reason.unwrap();
+    assert!(
+        r["message"].as_str().unwrap().contains("Link Doctor"),
+        "{r}"
+    );
+    assert!(other.script.launches().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn trusted_link_launches_each_machine_and_waits_for_both_to_prepare() {
+    let w = World::start(false).await;
+    let trainer = w.agent(1).await;
+    let rollout = w.agent(1).await;
+    let run = w.run().await;
+    let role = |name, node| {
+        json!({
+            "role": name, "replicas": 1, "gpu_count": 1, "cpu_millis": 100,
+            "mem_bytes": 1 << 20, "node_ids": [mrl_domain::ids::NodeId::from_uuid(node)]
+        })
+    };
+    let job = w
+        .queue_with(
+            json!({"roles":[role("trainer",trainer.node), role("rollout",rollout.node)]}),
+            Some(run),
+        )
+        .await;
+    w.until("waiting for a Link Doctor result", || async {
+        w.job(job).await.state_reason.as_ref().is_some_and(|r| {
+            r["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("Link Doctor"))
+        })
+    })
+    .await;
+    sqlx::query(
+        r#"INSERT INTO link_checks
+          (id,org_id,project_id,node_a,node_b,address,port,state,job_a,side_a,result,created_by,finished_at)
+         SELECT $1,org_id,$2,$3,$4,'192.0.2.10',8000,'DONE',$5,
+                '{"role":"listen","connected":true,"peer":"192.0.2.11"}',
+                '{"ready":true,"method":"tcp"}','test',now()
+           FROM compute_pools WHERE id=$6"#,
+    )
+    .bind(Uuid::now_v7()).bind(w.project).bind(rollout.node).bind(trainer.node).bind(job).bind(w.pool)
+    .execute(w.db.pool()).await.unwrap();
+    w.until("each machine receives its launch", || async {
+        !trainer.script.launches().is_empty() && !rollout.script.launches().is_empty()
+    })
+    .await;
+    let trainer_launch = trainer.script.launches().remove(0);
+    let rollout_launch = rollout.script.launches().remove(0);
+    assert_eq!(trainer_launch.attempt, rollout_launch.attempt);
+    let reference = trainer_launch.attempt.clone().unwrap();
+    for (launch, expected) in [(&trainer_launch, "trainer"), (&rollout_launch, "rollout")] {
+        assert!(launch.barrier);
+        assert_eq!(launch.roles.len(), 1);
+        assert_eq!(launch.roles[0].role_id, expected);
+        let allocation = launch.allocation.as_ref().unwrap();
+        assert_eq!(allocation.role_endpoints["rollout"], "192.0.2.10:8000");
+        assert_eq!(allocation.role_endpoints["rollout_peer_ip"], "192.0.2.11");
+    }
+    assert_eq!(w.reservations(job).await.len(), 2);
+    let attempt = AttemptId::from_str(&reference.attempt_id)
+        .unwrap()
+        .as_uuid();
+    let prepared = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM scheduler_attempt_reports WHERE attempt_id=$1 AND prepared",
+        )
+        .bind(attempt)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+    };
+    trainer.script.send(status(
+        &reference,
+        AttemptPhase::Prepared,
+        ExitKind::Unspecified,
+        None,
+    ));
+    w.until("trainer is prepared", || async { prepared().await == 1 })
+        .await;
+    assert_eq!(w.job(job).await.state, "PREPARING");
+    let start_count = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM agent_commands WHERE attempt_id=$1 AND kind='StartAttempt'",
+        )
+        .bind(attempt)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+    };
+    assert_eq!(start_count().await, 0);
+    rollout.script.send(status(
+        &reference,
+        AttemptPhase::Prepared,
+        ExitKind::Unspecified,
+        None,
+    ));
+    assert_eq!(w.running(job).await, attempt);
+    assert_eq!(start_count().await, 2);
+    rollout.script.send(status(
+        &reference,
+        AttemptPhase::Exited,
+        ExitKind::Completed,
+        None,
+    ));
+    w.wait_attempt(attempt, "LOST").await;
+}
+
 /// A job no machine can run stays QUEUED with a plain reason; GET /queue shows its position.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
@@ -1780,6 +2136,41 @@ async fn one_holder_per_gpu_refuses_a_forced_double_allocation() {
     let e = r.expect_err("a second live holder of one GPU");
     assert!(e.to_string().contains("one_holder_per_gpu"), "{e}");
     w.invariants().await;
+}
+
+/// A cross-machine attempt can hold both machines, with one usable hold per node.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn a_job_can_hold_a_reservation_per_machine() {
+    let w = World::start(false).await;
+    let trainer = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let rollout = w.agent(1).await;
+    let insert = |node| {
+        sqlx::query(
+            "INSERT INTO resource_reservations
+               (id, org_id, owner_kind, job_id, pool_id, node_id, state, epoch, lease_expires_at)
+             SELECT $1, org_id, 'job', job_id, pool_id, $2, 'HELD', epoch, lease_expires_at
+               FROM resource_reservations WHERE attempt_id = $3",
+        )
+        .bind(Uuid::now_v7())
+        .bind(node)
+        .bind(attempt)
+    };
+    assert_eq!(
+        insert(rollout.node)
+            .execute(w.db.pool())
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+    let error = insert(trainer.node).execute(w.db.pool()).await.unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.constraint()),
+        Some("one_usable_reservation_per_job")
+    );
 }
 
 /// The generic reserve/release, for a deployment owner: holds GPUs and CPU/memory counters,

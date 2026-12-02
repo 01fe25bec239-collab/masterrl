@@ -39,6 +39,8 @@ pub struct ExitEvidence {
     pub cancel_requested: bool,
     /// The worker broke the protocol.
     pub protocol_error: Option<String>,
+    /// A required companion role exited before the primary.
+    pub required_role_exit: Option<String>,
     /// A final checkpoint was committed.
     pub final_committed: bool,
     /// The job must commit a final checkpoint when it completes (TRAIN, not a smoke run).
@@ -254,6 +256,14 @@ pub(super) fn evidence_failure(ev: &ExitEvidence) -> Option<Failure> {
             FailureClass::Stalled,
             "WORKER_SILENT",
             "The training worker stopped sending updates, so the agent stopped it.",
+            true,
+        ));
+    }
+    if let Some(role) = &ev.required_role_exit {
+        return Some(agent_failure(
+            FailureClass::HarnessError,
+            "REQUIRED_ROLE_EXITED",
+            format!("The required worker role {role} stopped before the main worker."),
             true,
         ));
     }

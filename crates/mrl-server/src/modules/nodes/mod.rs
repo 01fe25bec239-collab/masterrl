@@ -445,6 +445,7 @@ pub struct Gateway {
     pub(crate) pki: RwLock<Option<Arc<Pki>>>,
     pub(crate) sessions: Sessions,
     pub(crate) lanes: Arc<lanes::LaneRouter>,
+    pub(crate) rollout_metrics: OnceLock<Arc<lanes::LossyLane>>,
     pub(crate) addr: OnceLock<SocketAddr>,
     pub(crate) known_hosts: PathBuf,
     /// Revoked, unexpired certificate fingerprints; the TLS verifiers refuse them.
@@ -655,6 +656,7 @@ impl NodesModule {
                 pki: RwLock::new(None),
                 sessions: Sessions::default(),
                 lanes,
+                rollout_metrics: OnceLock::new(),
                 addr: OnceLock::new(),
                 known_hosts,
                 revoked: Arc::default(),

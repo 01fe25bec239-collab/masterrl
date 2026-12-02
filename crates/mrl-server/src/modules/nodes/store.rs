@@ -1115,19 +1115,25 @@ pub async fn inbox(
     epoch: i64,
     stream: pb::Lane,
     msg: &pb::AgentMessage,
+    admission: super::lanes::Admission,
 ) -> Result<(), NodesError> {
+    use super::lanes::Admission;
     use prost::Message;
+    if admission == Admission::Refused {
+        return unrouted(tx, node, msg.seq, msg).await;
+    }
     let seq = i64::try_from(msg.seq)
         .map_err(|_| NodesError::Protocol("message seq is too large".into()))?;
     sqlx::query(
-        "INSERT INTO node_control_inbox (node_id, stream, seq, session_epoch, message)
-         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (node_id, stream, seq) DO NOTHING",
+        "INSERT INTO node_control_inbox (node_id, stream, seq, session_epoch, message, admission_fenced)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (node_id, stream, seq) DO NOTHING",
     )
     .bind(node)
     .bind(stream as i16)
     .bind(seq)
     .bind(epoch)
     .bind(msg.encode_to_vec())
+    .bind(admission == Admission::Fenced)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1167,13 +1173,13 @@ pub async fn dispatch_with_lease(
     let secs = lease.as_secs_f64();
     loop {
         let token = Uuid::new_v4();
-        let row: Option<(i64, i16, i64, i64, Vec<u8>)> = sqlx::query_as(
+        let row: Option<(i64, i16, i64, i64, Vec<u8>, bool)> = sqlx::query_as(
             "UPDATE node_control_inbox
                 SET leased_until = now() + make_interval(secs => $2), lease_token = $3
              WHERE id = (SELECT id FROM node_control_inbox WHERE node_id = $1
                          ORDER BY id LIMIT 1 FOR UPDATE)
                AND (leased_until IS NULL OR leased_until < now())
-             RETURNING id, stream, seq, session_epoch, message",
+             RETURNING id, stream, seq, session_epoch, message, admission_fenced",
         )
         .bind(node)
         .bind(secs)
@@ -1181,7 +1187,7 @@ pub async fn dispatch_with_lease(
         .fetch_optional(db.pool())
         .await?;
         // Empty, or another dispatcher holds the oldest row (it continues with the rest).
-        let Some((id, stream, seq, epoch, bytes)) = row else {
+        let Some((id, stream, seq, epoch, bytes, admission_fenced)) = row else {
             return Ok(());
         };
         let message = pb::AgentMessage::decode(bytes.as_slice())
@@ -1195,7 +1201,11 @@ pub async fn dispatch_with_lease(
             dropped_before: 0,
             message,
         };
-        let deliver = sink.deliver(item);
+        let deliver = if admission_fenced {
+            sink.deliver_fenced(item)
+        } else {
+            sink.deliver(item)
+        };
         tokio::pin!(deliver);
         let mut renew = tokio::time::interval(lease / 3);
         renew.tick().await;

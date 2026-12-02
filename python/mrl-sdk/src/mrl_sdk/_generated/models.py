@@ -4561,6 +4561,20 @@ class RewardVersionSummary(TypedDict):
     """1, 2, …"""
 
 
+class RlHistoryPage(TypedDict):
+    items: list[RlHistoryRecord]
+
+    next_after: NotRequired[int | None]
+
+
+class RlHistoryRecord(TypedDict):
+    attempt_id: str
+
+    id: int
+
+    summary: dict[str, Any]
+
+
 class RoleInfo(TypedDict):
     """One role a person holds."""
 
@@ -5712,6 +5726,8 @@ __all__ = [
     "RewardVersion",
     "RewardVersionCreateRequest",
     "RewardVersionSummary",
+    "RlHistoryPage",
+    "RlHistoryRecord",
     "RoleInfo",
     "Run",
     "RunArtifactInput",
