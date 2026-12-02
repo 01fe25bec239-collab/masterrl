@@ -431,6 +431,47 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PostgreSQL (just test-integration)"]
+    async fn enrollment_token_write_rolls_back_with_its_transaction() {
+        use mrl_server::modules::nodes::store::{create_token_in, Lifecycle};
+
+        let gw = GatewayHarness::start(TestDb::new().await).await;
+        let pool = gw
+            .pool
+            .parse::<mrl_domain::ids::PoolId>()
+            .unwrap()
+            .as_uuid();
+        for commit in [false, true] {
+            let mut tx = gw.db.db().begin().await.unwrap();
+            let id = create_token_in(
+                &mut tx,
+                pool,
+                "fixture-token",
+                &json!({}),
+                Lifecycle::Static,
+                time::OffsetDateTime::now_utc() + time::Duration::minutes(1),
+                None,
+                "fixture",
+            )
+            .await
+            .unwrap();
+            if commit {
+                tx.commit().await.unwrap();
+            } else {
+                tx.rollback().await.unwrap();
+            }
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM node_enrollment_tokens WHERE id = $1)",
+            )
+            .bind(id)
+            .fetch_one(gw.db.pool())
+            .await
+            .unwrap();
+            assert_eq!(exists, commit);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PostgreSQL (just test-integration)"]
     async fn enrollment_is_single_use_and_rejects_bad_tokens() {
         let gw = GatewayHarness::start(TestDb::new().await).await;
         let token = gw.token(json!({ "labels": { "rack": "r1" } })).await;
@@ -1080,9 +1121,30 @@ mod tests {
             .unwrap();
         let grant = leases();
         tokio::pin!(grant);
-        assert!(tokio::time::timeout(Duration::from_millis(200), &mut grant)
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *sweep)
             .await
-            .is_err());
+            .unwrap();
+        let blocked = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                        WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(blocker)
+                .fetch_one(gw.db.pool())
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            done = &mut grant => panic!("grant finished before waiting for the lock: {done:?}"),
+            seen = tokio::time::timeout(Duration::from_secs(10), blocked) => seen.unwrap(),
+        }
         sweep.commit().await.unwrap();
         assert!(grant.await.unwrap().is_empty());
     }
