@@ -459,10 +459,17 @@ async fn p35_archive_recovers_late_put_after_trainer_removal() {
     publishes_archive(ArchiveDelivery::Removed).await;
 }
 
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_archive_reconciles_stored_bytes_after_losing_the_put_receipt() {
+    publishes_archive(ArchiveDelivery::LostReceipt).await;
+}
+
 enum ArchiveDelivery {
     Interrupted,
     Expired,
     Removed,
+    LostReceipt,
 }
 
 async fn publishes_archive(delivery: ArchiveDelivery) {
@@ -682,7 +689,8 @@ async fn publishes_archive(delivery: ArchiveDelivery) {
                 .unwrap();
             remove().await;
         }
-        ArchiveDelivery::Removed => {
+        ArchiveDelivery::Removed | ArchiveDelivery::LostReceipt => {
+            let lose_receipt = matches!(delivery, ArchiveDelivery::LostReceipt);
             remove().await;
             publisher.pass(&seams).await.unwrap();
             assert_eq!(
@@ -740,14 +748,31 @@ async fn publishes_archive(delivery: ArchiveDelivery) {
                     pending().await.1.is_some(),
                     "an empty issued transfer reaches its deadline"
                 );
+                if lose_receipt {
+                    w.db.seed(
+                        "CREATE FUNCTION test_fail_archive_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+                         BEGIN RAISE EXCEPTION 'test PUT receipt connection failure'; END $$;
+                         CREATE TRIGGER test_fail_archive_receipt BEFORE UPDATE ON rollout_archive_uploads
+                         FOR EACH ROW WHEN (NEW.put_ready AND NOT OLD.put_ready)
+                         EXECUTE FUNCTION test_fail_archive_receipt();",
+                    ).await;
+                }
                 release.send(()).unwrap();
             };
             let (response, ()) = tokio::join!(request, settle);
-            assert_eq!(response.status, 200, "{}", response.text());
-            assert!(
-                pending().await.1.is_none(),
-                "the acknowledged PUT wakes publication"
-            );
+            if lose_receipt {
+                assert_eq!(response.status, 500, "{}", response.text());
+                assert!(
+                    pending().await.1.is_some(),
+                    "the completion receipt never reopened the row"
+                );
+            } else {
+                assert_eq!(response.status, 200, "{}", response.text());
+                assert!(
+                    pending().await.1.is_none(),
+                    "the acknowledged PUT wakes publication"
+                );
+            }
         }
     }
     publisher.pass(&seams).await.unwrap();

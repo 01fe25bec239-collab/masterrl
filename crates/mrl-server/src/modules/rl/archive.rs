@@ -38,6 +38,7 @@ struct Pending {
     ticket_live: bool,
     put_revision: i64,
     put_ready: bool,
+    closed: bool,
     retryable: bool,
     scratch_retained: bool,
     node_removed: bool,
@@ -132,7 +133,7 @@ impl Publisher {
             "SELECT u.attempt_id,u.batch_no,u.node_id,u.policy_version,u.size_bytes,u.sha256,u.command_id,
                     (u.ticket_expires_at IS NOT NULL OR u.command_id IS NOT NULL) AS issued,
                     COALESCE(u.ticket_expires_at > now(),false) AS ticket_live,
-                    u.put_revision, u.put_ready, COALESCE(c.state='EXPIRED' OR
+                    u.put_revision, u.put_ready, u.finished_at IS NOT NULL AS closed, COALESCE(c.state='EXPIRED' OR
                         c.result #>> '{failure,class}' IN ('FAILURE_CLASS_INFRA_TRANSIENT', 'FAILURE_CLASS_NODE_LOST'), false) AS retryable,
                     (n.id IS NULL OR n.status='DECOMMISSIONED') AS node_removed,
                     COALESCE(a.ended_at > now() - make_interval(secs => $1), true) AS scratch_retained,
@@ -143,9 +144,12 @@ impl Publisher {
                JOIN job_attempts a ON a.id=u.attempt_id JOIN jobs j ON j.id=a.job_id
                LEFT JOIN compute_nodes n ON n.id=u.node_id
                LEFT JOIN agent_commands c ON c.id=u.command_id
-              WHERE u.finished_at IS NULL AND u.retry_at <= now()
-                AND (u.put_ready OR u.command_id IS NULL OR n.id IS NULL OR n.status='DECOMMISSIONED' OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')
-                     OR (c.state = 'COMPLETED' AND (u.retained OR c.outcome IS NOT NULL OR u.recorded_at < now() - interval '20 minutes')))
+              WHERE u.retry_at <= now()
+                AND ((u.finished_at IS NOT NULL AND u.reconcile_put AND b.summary->>'archive_ref' IS NULL)
+                     OR (u.finished_at IS NULL AND
+                         (u.put_ready OR u.command_id IS NULL OR n.id IS NULL OR n.status='DECOMMISSIONED'
+                          OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')
+                          OR (c.state = 'COMPLETED' AND (u.retained OR c.outcome IS NOT NULL OR u.recorded_at < now() - interval '20 minutes')))))
               ORDER BY u.retry_at,u.attempt_id,u.batch_no LIMIT 32",
         )
         .bind(mrl_agent::janitor::KEEP_ENDED.as_secs_f64())
@@ -165,7 +169,7 @@ impl Publisher {
         if !item.allowed {
             return self.finish(item, None).await;
         }
-        let can_send = !item.node_removed && item.scratch_retained;
+        let can_send = !item.closed && !item.node_removed && item.scratch_retained;
         if !can_send && !item.issued && !item.put_ready {
             return self.finish(item, None).await;
         }
@@ -192,6 +196,9 @@ impl Publisher {
             }
         }
 
+        if item.closed {
+            return self.defer(item, false, true).await;
+        }
         if !can_send || (item.command_id.is_some() && !item.retryable) {
             if item.ticket_live {
                 return self.defer(item, false, true).await;
@@ -366,9 +373,9 @@ impl Publisher {
             "UPDATE rollout_archive_uploads
              SET command_id=CASE WHEN $4 THEN NULL ELSE command_id END,
                  put_ready=put_ready AND NOT $5,
-                 retry_at=now()+interval '30 seconds'
+                 retry_at=now()+CASE WHEN finished_at IS NULL THEN interval '30 seconds' ELSE interval '5 minutes' END
              WHERE attempt_id=$1 AND batch_no=$2 AND command_id IS NOT DISTINCT FROM $3
-               AND put_revision=$6 AND finished_at IS NULL",
+               AND put_revision=$6 AND (finished_at IS NULL OR reconcile_put)",
         )
         .bind(item.attempt_id)
         .bind(item.batch_no)
@@ -384,14 +391,16 @@ impl Publisher {
     async fn finish(&self, item: &Pending, artifact: Option<String>) -> Result<(), JobsError> {
         let mut tx = self.db.begin().await?;
         let updated = sqlx::query(
-            "UPDATE rollout_archive_uploads SET finished_at=now()
+            "UPDATE rollout_archive_uploads
+             SET finished_at=COALESCE(finished_at,now()), reconcile_put=reconcile_put AND NOT $5
              WHERE attempt_id=$1 AND batch_no=$2 AND command_id IS NOT DISTINCT FROM $3
-               AND put_revision=$4 AND finished_at IS NULL",
+               AND put_revision=$4 AND (finished_at IS NULL OR reconcile_put)",
         )
         .bind(item.attempt_id)
         .bind(item.batch_no)
         .bind(item.command_id)
         .bind(item.put_revision)
+        .bind(artifact.is_some() || !item.allowed)
         .execute(&mut *tx)
         .await?;
         if updated.rows_affected() == 0 {
@@ -416,8 +425,15 @@ impl Publisher {
     }
 }
 
-/// A PUT can finish after its command expires. Record it before acknowledging the transfer.
-pub(crate) async fn received_put(db: &Db, org: &str, relative: &str) -> Result<(), sqlx::Error> {
+/// Record a verified staged body before writing to external storage, then wake publication on completion.
+pub(crate) async fn record_put(
+    db: &Db,
+    org: &str,
+    relative: &str,
+    size: u64,
+    sha256: &str,
+    completed: bool,
+) -> Result<(), sqlx::Error> {
     if !relative.starts_with("jobs/") || !relative.contains("/rollout-archive/") {
         return Ok(());
     }
@@ -444,19 +460,27 @@ pub(crate) async fn received_put(db: &Db, org: &str, relative: &str) -> Result<(
     };
     sqlx::query(
         "UPDATE rollout_archive_uploads u
-         SET put_revision=put_revision+1, put_ready=true, retry_at=now(), finished_at=NULL
+         SET put_revision=put_revision+1,
+             reconcile_put=reconcile_put OR NOT $6,
+             put_ready=put_ready OR $6,
+             retry_at=now(),
+             finished_at=CASE WHEN $6 THEN NULL ELSE finished_at END
          FROM rollout_batches b, job_attempts a
          WHERE u.attempt_id=$1 AND u.batch_no=$2 AND u.policy_version=$3
            AND u.ticket_expires_at IS NOT NULL
            AND a.id=u.attempt_id AND a.job_id=$4 AND a.org_id=$5
            AND b.attempt_id=u.attempt_id AND b.batch_no=u.batch_no
-           AND b.summary->>'archive_ref' IS NULL AND rollout_archive_allowed($5,b.run_id)",
+           AND b.summary->>'archive_ref' IS NULL AND rollout_archive_allowed($5,b.run_id)
+           AND ($6 OR (u.size_bytes=$7 AND u.sha256=$8))",
     )
     .bind(attempt)
     .bind(batch)
     .bind(policy)
     .bind(job)
     .bind(org_id)
+    .bind(completed)
+    .bind(i64::try_from(size).unwrap_or(i64::MAX))
+    .bind(sha256)
     .execute(db.pool())
     .await?;
     Ok(())

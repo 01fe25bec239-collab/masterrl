@@ -144,9 +144,29 @@ async fn receive(
     if size > mrl_storage::TransferOptions::default().part_size {
         store.intend(st.keys().org_id(), &claims.key, None).await?;
     }
+    let relative = claims.key.strip_prefix(st.keys().prefix());
+    if let Some(relative) = relative {
+        crate::modules::rl::archive::record_put(
+            store.db(),
+            st.keys().org_id(),
+            relative,
+            size,
+            &sha,
+            false,
+        )
+        .await?;
+    }
     crate::modules::uploads::store_file(st, tmp, &claims.key, size).await?;
-    if let Some(relative) = claims.key.strip_prefix(st.keys().prefix()) {
-        crate::modules::rl::archive::received_put(store.db(), st.keys().org_id(), relative).await?;
+    if let Some(relative) = relative {
+        crate::modules::rl::archive::record_put(
+            store.db(),
+            st.keys().org_id(),
+            relative,
+            size,
+            &sha,
+            true,
+        )
+        .await?;
     }
     Ok((size, sha))
 }
