@@ -22,8 +22,8 @@ jobs:
   rust:
     name: rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Windows cold builds can finish just before the cache upload runs out of time.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 30 }}
+    # Cold release builds, cross-target checks and cache uploads can exceed 30 minutes.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
