@@ -22,5 +22,10 @@ export const pageRoutes: readonly PageRoute[] = [
   // <mrl:entries P33> P33 entries go right below this line.
   { path: '/machines/$machineId', load: () => import('../features/machines/MachinePage') },
   // <mrl:entries P34> P34 entries go right below this line.
+  { path: '/lineage/$id', load: () => import('../features/lineage/LineagePage') },
+  { path: '/dataset-versions/$id', load: () => import('../features/datasets/VersionPage') },
+  { path: '/datasets/$id', load: () => import('../features/datasets/DatasetPage') },
+  { path: '/model-versions/$id', load: () => import('../features/models/VersionPage') },
+  { path: '/models/$id', load: () => import('../features/models/ModelPage') },
   // <mrl:entries P35> P35 entries go right below this line.
 ];

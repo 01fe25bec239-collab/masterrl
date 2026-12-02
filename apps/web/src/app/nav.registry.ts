@@ -79,4 +79,28 @@ export const navRegistry: readonly NavEntry[] = [
     load: () => import('../features/engines/EnginesPage'),
   },
   // <mrl:entries P34> P34 entries go right below this line.
+  {
+    id: 'lineage',
+    label: 'Lineage',
+    path: '/lineage',
+    icon: 'list',
+    section: 'project',
+    load: () => import('../features/lineage/LineagePage'),
+  },
+  {
+    id: 'datasets',
+    label: 'Dataset Studio',
+    path: '/datasets',
+    icon: 'file',
+    section: 'project',
+    load: () => import('../features/datasets/DatasetsPage'),
+  },
+  {
+    id: 'models',
+    label: 'Model Registry',
+    path: '/models',
+    icon: 'archive',
+    section: 'project',
+    load: () => import('../features/models/ModelsPage'),
+  },
 ];
