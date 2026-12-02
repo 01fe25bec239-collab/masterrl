@@ -2377,6 +2377,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CAP-320")),
+            ("title", Value::Str("Scoring scripts need a Linux machine with bubblewrap.")),
+            ("why", Value::Str("Custom scoring code runs only in the locked-down sandbox, which needs Linux with bubblewrap. This machine doesn't have it.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add a Linux machine with bubblewrap installed to this project's pool."),
+                    Value::Str("Or score with built-in metrics or a reward version instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CONFLICT-001")),
             ("title", Value::Str("Someone changed this item after you opened it.")),
             ("why", Value::Str("The version you edited is older than the saved one.")),
@@ -2527,6 +2538,28 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-320")),
+            ("title", Value::Str("An evaluation suite with this name already exists in this project.")),
+            ("why", Value::Str("Suite names are unique in a project, so results never mix two different suites.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add a new version to the existing suite instead."),
+                    Value::Str("Or pick another name."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-321")),
+            ("title", Value::Str("A benchmark with this name already exists in this project.")),
+            ("why", Value::Str("Benchmark names are unique in a project, so its versions and reuse count stay together.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add a new version to the existing benchmark instead."),
+                    Value::Str("Or pick another name."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-DATA-001")),
             ("title", Value::Str("Your dataset did not pass its checks.")),
             ("why", Value::Str("Some rows are empty, are missing fields, or don't match the chosen format.")),
@@ -2623,6 +2656,41 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Add the dataset version again."),
                     Value::Str("If this keeps happening, check the storage settings and free space on the machine that ran the job."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-320")),
+            ("title", Value::Str("The evaluation's results can't be used.")),
+            ("why", Value::Str("The saved results don't match the suite, or the file changed after it was saved. A task, metric or number may be missing, or an item listed twice.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the evaluation again."),
+                    Value::Str("If it fails again, open the run's logs and report the problem with the evaluation engine."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-321")),
+            ("title", Value::Str("The benchmark's data can't be read.")),
+            ("why", Value::Str("A row can't be mapped to an evaluation item, or a file or template can't be read. The message names the first rows with problems.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the preview and check how each column is mapped."),
+                    Value::Str("Fix or remove the rows the message names, then add a new version."),
+                    Value::Str("Use plain placeholders in templates, like a column name in double braces."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-322")),
+            ("title", Value::Str("A scoring step scored none of the items.")),
+            ("why", Value::Str("The scoring script or reward version failed on every item it tried. It may have stopped with an error or returned values out of range.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the scoring report to see the first problem."),
+                    Value::Str("Make the script return a number in its range for each answer."),
+                    Value::Str("Try the script on a few items with the trial run before you use it."),
                 ])),
             ])),
         ]),
@@ -3836,6 +3904,27 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-PERM-320")),
+            ("title", Value::Str("The items of this sealed suite are hidden from you.")),
+            ("why", Value::Str("A sealed suite shows only its scores, so its test items don't leak into training data. People who can approve promotions can see the items.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Use the suite's scores and intervals; they are shown to everyone in the project."),
+                    Value::Str("Ask a maintainer if you need to look at individual items."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-PERM-321")),
+            ("title", Value::Str("You can't approve a promotion you asked for.")),
+            ("why", Value::Str("In a team, someone other than the requester approves, so every promotion gets a second look.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Ask another person with the right to approve promotions."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-QUOTA-001")),
             ("title", Value::Str("Your team reached its limit on jobs or GPUs.")),
             ("why", Value::Str("Your org limits how many jobs and GPUs a project can use at once.")),
@@ -4321,6 +4410,85 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-STATE-310")),
+            ("title", Value::Str("Only a paused, failed or cancelled run can resume.")),
+            ("why", Value::Str("Resume picks up a run that stopped. A queued or running run continues by itself, and a completed or rejected one has nothing left.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Refresh to see the run's state."),
+                    Value::Str("To try other settings from one of its checkpoints, branch the run instead."),
+                    Value::Str("To start over, submit a new run."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-311")),
+            ("title", Value::Str("This run has no committed checkpoint to start from.")),
+            ("why", Value::Str("Branching and resuming continue from a saved checkpoint. This run stopped before it saved one, or its checkpoints were damaged or deleted.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the run's checkpoints to see what was saved."),
+                    Value::Str("Submit a new run with the same settings to start from the beginning."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-320")),
+            ("title", Value::Str("This model version or checkpoint can't be evaluated yet.")),
+            ("why", Value::Str("Only ready model versions and saved checkpoints can be evaluated, on ready datasets. Something is still importing, failed, or was removed.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait until the model version or dataset is ready, then try again."),
+                    Value::Str("Pick a saved checkpoint from the run's Checkpoints tab."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-321")),
+            ("title", Value::Str("These evaluations can't be compared.")),
+            ("why", Value::Str("Items pair up only between evaluations of the same suite version, and both need their results first.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait until both evaluations have results."),
+                    Value::Str("Compare evaluations that ran the same suite version, or run the baseline again on that version."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-322")),
+            ("title", Value::Str("This benchmark version isn't ready.")),
+            ("why", Value::Str("A benchmark version is ready after its import and its 5-item trial run both pass. This one is still being checked, or a check failed.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait for the checks, then try again."),
+                    Value::Str("If a check failed, open the version to see why, fix the data or script, and add a new version."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-323")),
+            ("title", Value::Str("This model version doesn't meet the promotion gates.")),
+            ("why", Value::Str("The project's promotion policy asks for results this model version doesn't have yet. Or one of its results is too low.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the promotion to see each gate and its result."),
+                    Value::Str("Run the missing evaluations, or train a better version."),
+                    Value::Str("Make sure one gate scores with something other than the training reward."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-324")),
+            ("title", Value::Str("This promotion can't be decided now.")),
+            ("why", Value::Str("The project has no promotion policy yet, or this promotion was already approved, rejected or blocked.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Ask a project admin to set up the promotion policy."),
+                    Value::Str("Or ask for a new promotion of the model version."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-STATE-330")),
             ("title", Value::Str("An install for this machine is already running.")),
             ("why", Value::Str("The app installs on one machine one at a time, so two installs don't change the same files.")),
@@ -4775,6 +4943,52 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Fix the test case named in the details."),
                     Value::Str("See the reward docs for the test case format."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-320")),
+            ("title", Value::Str("The evaluation suite needs a change.")),
+            ("why", Value::Str("A task, metric, dataset or setting in the suite can't be used as written. Every problem is listed with the field it is in.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("Use ready eval.v1 dataset versions of this project for every task."),
+                    Value::Str("Pick metrics the task's kind offers; the message lists them."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-321")),
+            ("title", Value::Str("Judge metrics aren't available yet.")),
+            ("why", Value::Str("A judge metric asks another model to grade each answer. That needs a connected model provider, which this version can't connect yet.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Score with a built-in metric, like exact match or token F1."),
+                    Value::Str("Or score with a published reward version, or with the benchmark's own scoring script."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-322")),
+            ("title", Value::Str("The benchmark needs a change.")),
+            ("why", Value::Str("The source, the column mapping or the scoring can't be used as written. Every problem is listed with the field it is in.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("Pin a Hugging Face source to a commit, not a branch."),
+                    Value::Str("Map at least the input column, and use the preview to check the first rows."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-323")),
+            ("title", Value::Str("The promotion policy needs a change.")),
+            ("why", Value::Str("A gate names a suite, task or metric the project doesn't have, or a number can't be used.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("Keep at least one gate, and ask for 1 to 5 approvals."),
                 ])),
             ])),
         ]),

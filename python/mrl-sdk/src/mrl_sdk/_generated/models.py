@@ -241,6 +241,220 @@ class AuditRecordPage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class Benchmark(TypedDict):
+    """A benchmark."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    description: str
+    """Description."""
+
+    id: str
+    """`bm_…`."""
+
+    name: str
+    """Name."""
+
+    project_id: str
+    """`prj_…`."""
+
+    reuse_count: int
+    """Promotion decisions that used its results; past a few, consider a fresh test set."""
+
+    versions: list[BenchmarkVersion]
+    """Versions, newest first."""
+
+
+class BenchmarkContamination(TypedDict):
+    """Training data that shares prompts with a benchmark version."""
+
+    overlap_ratio: float
+    """Their share of the benchmark (0-1)."""
+
+    overlapping_rows: int
+    """Benchmark items whose prompt is also in the training data."""
+
+    training_dataset_version_id: str
+    """The training dataset version, `dsv_…`."""
+
+
+class BenchmarkCreateRequest(TypedDict):
+    """`POST /projects/{prj}/benchmarks`."""
+
+    description: NotRequired[str]
+    """What it measures."""
+
+    name: str
+    """Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1-100)."""
+
+
+class BenchmarkMapping(TypedDict):
+    """How source columns become `eval.v1` items. Each field is a column name or a template with"""
+
+    choices: NotRequired[dict[str, Any]]
+
+    id: NotRequired[str | None]
+    """A unique item id (default: the row's position)."""
+
+    input: str
+    """The prompt."""
+
+    meta: NotRequired[list[str]]
+    """Columns kept as item metadata."""
+
+    reference: NotRequired[str | None]
+    """The expected answer (a whole number with `choices` picks that choice)."""
+
+
+BenchmarkOutput = Literal["generate", "multiple_choice"]
+"""How answers are asked for."""
+
+
+class BenchmarkPage(TypedDict):
+    """One page of results."""
+
+    items: list[Benchmark]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class BenchmarkPreview(TypedDict):
+    """A mapping preview."""
+
+    failure: NotRequired[str | None]
+    """Why it failed."""
+
+    id: str
+    """The preview job, `job_…`."""
+
+    report: NotRequired[dict[str, Any] | None]
+    """When done: `{passed, columns, rows, suggested, mapped, resolved}` or `{passed: false,"""
+
+    state: str
+    """The job's state (QUEUED … COMPLETED, FAILED)."""
+
+
+class BenchmarkPreviewRequest(TypedDict):
+    """`POST /projects/{prj}/benchmark-previews`."""
+
+    mapping: NotRequired[dict[str, Any]]
+
+    source: BenchmarkSource
+    """The source to read."""
+
+
+class BenchmarkResolved(TypedDict):
+    """What a version settled to after its import: the mapping, scoring and output in effect."""
+
+    mapping: NotRequired[dict[str, Any]]
+    """The mapping used."""
+
+    output: BenchmarkOutput
+    """How answers are asked for."""
+
+    scoring: BenchmarkScoring
+    """The scoring in effect."""
+
+
+class BenchmarkScoring(TypedDict):
+    """How answers are scored."""
+
+    higher_is_better: NotRequired[bool | None]
+    """Whether higher script scores are better (default true)."""
+
+    metrics: list[EvalMetricSpec]
+    """1-8 metrics: built-ins, `script` (the scoring script) or `reward`"""
+
+    primary_metric: NotRequired[str | None]
+    """The metric that decides comparisons (the first one when absent)."""
+
+    range: NotRequired[list[float] | None]
+    """The scores a script may return, `[low, high]` (default `[0, 1]`)."""
+
+    script: NotRequired[str | None]
+    """The script's file name in a folder source (set by `benchmark.yaml`)."""
+
+    script_upload_id: NotRequired[str | None]
+    """The scoring script: a completed `.py` upload with `def score(prediction, reference, item)`."""
+
+
+BenchmarkSource = dict[str, Any]
+"""Where the rows come from."""
+
+
+class BenchmarkSpec(TypedDict):
+    """`benchmark/v1`: what a version is built from."""
+
+    mapping: NotRequired[dict[str, Any]]
+
+    max_rows: NotRequired[int | None]
+    """Most rows to import (default and most: 100000)."""
+
+    output: NotRequired[dict[str, Any]]
+
+    scoring: NotRequired[dict[str, Any]]
+
+    source: BenchmarkSource
+    """The source."""
+
+
+class BenchmarkVersion(TypedDict):
+    """A benchmark version."""
+
+    benchmark_id: str
+    """`bm_…`."""
+
+    contamination: list[BenchmarkContamination]
+    """Training data that shares prompts with it."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    dry_run: NotRequired[dict[str, Any] | None]
+    """The trial run's summary per metric."""
+
+    has_script: bool
+    """It brings a scoring script."""
+
+    id: str
+    """`bmv_…`."""
+
+    preview: NotRequired[dict[str, Any] | None]
+    """The first mapped items."""
+
+    ready_at: NotRequired[str | None]
+    """When it became READY."""
+
+    resolved: NotRequired[dict[str, Any]]
+
+    row_count: NotRequired[int | None]
+    """Items."""
+
+    seq: int
+    """1, 2, …"""
+
+    spec: dict[str, Any]
+    """What it was built from (`benchmark/v1`)."""
+
+    spec_sha256: str
+    """Content hash of the request and its uploads."""
+
+    state: str
+    """IMPORTING, CHECKING (the 5-item trial run), READY or INVALID."""
+
+    state_reason: NotRequired[dict[str, Any] | None]
+    """Why INVALID: `{code, message, problems?}`."""
+
+
 class CalibrationView(TypedDict):
     """How the estimate was corrected."""
 
@@ -1355,6 +1569,476 @@ class EstimateRange(TypedDict):
 
     lo: float
     """Low end."""
+
+
+class EvalContamination(TypedDict):
+    """Training data that overlaps a suite's data."""
+
+    eval_dataset_version_id: str
+    """The suite's dataset version, `dsv_…`."""
+
+    overlap_ratio: float
+    """Share of the suite's items that also appear in the training data (0-1)."""
+
+    training_dataset_version_id: str
+    """The training dataset version, `dsv_…`."""
+
+
+class EvalGeneration(TypedDict):
+    """Generation settings. Deterministic by default (greedy, seed 0)."""
+
+    max_new_tokens: NotRequired[int]
+    """Longest answer, in tokens (1-4096)."""
+
+    seed: NotRequired[int]
+    """Random seed for sampling and resampling."""
+
+    temperature: NotRequired[float]
+    """0 is greedy (0-2)."""
+
+    use_chat_template: NotRequired[bool]
+    """Wrap text inputs as a user message when the model has a chat template."""
+
+
+class EvalLimits(TypedDict):
+    """Size limits."""
+
+    batch_size: NotRequired[int]
+    """Items per batch (1-256)."""
+
+    checkpoint_every: NotRequired[int]
+    """Save progress after this many items (1-100000), so a stopped run continues."""
+
+    max_samples: NotRequired[int]
+    """Most items per task unless the task says fewer."""
+
+
+class EvalMetricSpec(TypedDict):
+    """One metric of a task."""
+
+    name: str
+    """A built-in metric, like `exact_match`."""
+
+    params: NotRequired[dict[str, Any]]
+    """Its options (see the metric list)."""
+
+
+class EvalSuite(TypedDict):
+    """A suite."""
+
+    archived: bool
+    """This suite is unavailable for new runs and versions."""
+
+    contamination: list[EvalContamination]
+    """This project's training data that overlaps the latest version's datasets."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    description: str
+    """Description."""
+
+    id: str
+    """`evs_…`."""
+
+    name: str
+    """Name."""
+
+    project_id: str
+    """`prj_…`."""
+
+    reuse_count: int
+    """Promotion decisions that used its results; many uses risk tuning to the test set."""
+
+    sealed: bool
+    """Aggregates only."""
+
+    versions: list[EvalSuiteVersion]
+    """Versions, newest first."""
+
+
+class EvalSuiteCreateRequest(TypedDict):
+    """`POST /projects/{prj}/eval-suites`."""
+
+    description: NotRequired[str]
+    """What it measures."""
+
+    name: str
+    """Unique in the project: lowercase letters, digits, `.`, `_`, `-` (1-100)."""
+
+    sealed: NotRequired[bool]
+    """Show aggregates only; per-sample results need the right to approve promotions."""
+
+    spec: EvalSuiteSpec
+    """The first version's spec."""
+
+
+class EvalSuitePage(TypedDict):
+    """One page of results."""
+
+    items: list[EvalSuite]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class EvalSuiteSpec(TypedDict):
+    """A suite spec, as stored on a suite version (defaults filled in)."""
+
+    generation: NotRequired[EvalGeneration]
+    """Generation settings."""
+
+    limits: NotRequired[EvalLimits]
+    """Size limits."""
+
+    min_paired: NotRequired[int]
+    """Fewest paired items for a comparison to call a difference better or worse."""
+
+    schema_version: NotRequired[str]
+    """`eval-suite/v1`."""
+
+    tasks: list[EvalTaskSpec]
+    """1 or more tasks."""
+
+
+class EvalSuiteUpdateRequest(TypedDict):
+    """Changes to a suite's display metadata. Existing versions and results keep their identity."""
+
+    description: NotRequired[str | None]
+    """What it measures."""
+
+    name: NotRequired[str | None]
+    """A unique name within the project."""
+
+
+class EvalSuiteVersion(TypedDict):
+    """A suite version."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    dataset_version_ids: list[str]
+    """`dsv_…`, in staging order."""
+
+    id: str
+    """`evsv_…`."""
+
+    seq: int
+    """1, 2, …"""
+
+    spec: dict[str, Any]
+    """The spec."""
+
+    spec_sha256: str
+    """Its content hash."""
+
+    suite_id: str
+    """`evs_…`."""
+
+
+class EvalSuiteVersionCreateRequest(TypedDict):
+    """`POST /eval-suites/{evs}/versions`."""
+
+    spec: EvalSuiteSpec
+    """The spec."""
+
+
+EvalTaskOutput = Literal["multiple_choice", "generate_until"]
+"""How an `lmeval` task asks the model."""
+
+EvalTaskProvider = Literal["custom", "lmeval"]
+"""Who runs a task."""
+
+
+class EvalTaskSpec(TypedDict):
+    """One task."""
+
+    benchmark_version_id: NotRequired[str | None]
+    """A READY benchmark version of the project, `bmv_…` (or `dataset_version_id`)."""
+
+    dataset_version_id: NotRequired[str | None]
+    """The `eval.v1` dataset version, `dsv_…` (or `benchmark_version_id`)."""
+
+    id: str
+    """Unique in the suite: lowercase letters, digits, `.`, `_`, `-` (1-64)."""
+
+    max_samples: NotRequired[int | None]
+    """At most this many items (the first ones, in the dataset's order)."""
+
+    metrics: list[EvalMetricSpec]
+    """1-8 metrics."""
+
+    output: NotRequired[dict[str, Any]]
+
+    primary_metric: NotRequired[str | None]
+    """The metric that decides comparisons; the first metric when absent."""
+
+    provider: EvalTaskProvider
+    """`custom` or `lmeval`."""
+
+
+EvalVerdict = Literal["better", "worse", "inconclusive"]
+"""better, worse or inconclusive."""
+
+
+class Evaluation(TypedDict):
+    """An evaluation."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """`evr_…` to compare with."""
+
+    created_at: str
+    """Created."""
+
+    created_by: str
+    """Creator."""
+
+    finished_at: NotRequired[str | None]
+    """Finished."""
+
+    id: str
+    """`evr_…`."""
+
+    job_id: str
+    """Its job, `job_…`."""
+
+    job_state: str
+    """The job's state (QUEUED, RUNNING, …)."""
+
+    project_id: str
+    """`prj_…`."""
+
+    results: list[EvaluationResult]
+    """Aggregates with 95% intervals (READY only)."""
+
+    run_id: str
+    """The EVAL run, `run_…`."""
+
+    sealed: bool
+    """Aggregates only (sealed suite)."""
+
+    state: str
+    """PENDING, READY or FAILED."""
+
+    state_reason: NotRequired[dict[str, Any] | None]
+    """Why it failed: `{code?, message}`."""
+
+    subject: EvaluationSubject
+    """What was evaluated."""
+
+    suite_id: str
+    """`evs_…`."""
+
+    suite_name: str
+    """The suite's name."""
+
+    suite_seq: int
+    """The version's seq."""
+
+    suite_version_id: str
+    """`evsv_…`."""
+
+    warnings: list[dict[str, Any]]
+    """Plain warnings, like `contaminated_eval` (training data overlaps the suite's data)."""
+
+
+class EvaluationCompareRequest(TypedDict):
+    """`POST /evaluations:compare`."""
+
+    baseline_evaluation_id: str
+    """The baseline, `evr_…` (same suite version)."""
+
+    candidate_evaluation_id: str
+    """The candidate, `evr_…`."""
+
+
+class EvaluationCompareRow(TypedDict):
+    """One metric's paired comparison."""
+
+    baseline: float
+    """Baseline mean over paired items."""
+
+    candidate: float
+    """Candidate mean over paired items."""
+
+    delta: float
+    """Mean change (candidate - baseline)."""
+
+    delta_ci_hi: float
+    """High end."""
+
+    delta_ci_lo: float
+    """95% bootstrap interval of the change, low end."""
+
+    higher_is_better: bool
+    """Higher is better."""
+
+    metric: str
+    """Metric."""
+
+    n_paired: int
+    """Items in both."""
+
+    primary: bool
+    """The task's primary metric."""
+
+    reason: str
+    """Why, in plain words."""
+
+    task: str
+    """Task."""
+
+    unpaired_baseline: int
+    """Items only the baseline has."""
+
+    unpaired_candidate: int
+    """Items only the candidate has."""
+
+    verdict: EvalVerdict
+    """better, worse or inconclusive."""
+
+
+class EvaluationComparison(TypedDict):
+    """A paired comparison."""
+
+    baseline_evaluation_id: str
+    """`evr_…`."""
+
+    candidate_evaluation_id: str
+    """`evr_…`."""
+
+    caution: NotRequired[str | None]
+    """`multiple_comparisons` when more than 5 metrics are compared (no correction applied)."""
+
+    rows: list[EvaluationCompareRow]
+    """Per task and metric."""
+
+    suite_version_id: str
+    """`evsv_…`."""
+
+
+class EvaluationCreateRequest(TypedDict):
+    """`POST /projects/{prj}/evaluations` (send `Idempotency-Key` to make retries safe)."""
+
+    baseline_checkpoint_id: NotRequired[str | None]
+    """Checkpoint to evaluate as the baseline if none is available yet."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """An earlier evaluation of the same suite version to compare with (`evr_…`)."""
+
+    baseline_model_version_id: NotRequired[str | None]
+    """Model version to evaluate as the baseline if none is available yet."""
+
+    checkpoint_id: NotRequired[str | None]
+    """A COMMITTED checkpoint of a run in this project (`ckpt_…`)."""
+
+    model_version_id: NotRequired[str | None]
+    """The model version to evaluate (`mv_…`); give this or `checkpoint_id`."""
+
+    name: NotRequired[str | None]
+    """The run's name; a default names the suite."""
+
+    priority: NotRequired[int]
+    """Higher runs first, -1000 to 1000."""
+
+    suite_version_id: str
+    """`evsv_…`."""
+
+    use_gpu: NotRequired[bool]
+    """Run on one GPU (default) or on CPU only."""
+
+
+class EvaluationPage(TypedDict):
+    """One page of results."""
+
+    items: list[Evaluation]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class EvaluationResult(TypedDict):
+    """One aggregate result."""
+
+    ci_hi: float
+    """95% bootstrap interval, high end."""
+
+    ci_lo: float
+    """95% bootstrap interval, low end."""
+
+    higher_is_better: bool
+    """Higher is better (false for losses)."""
+
+    metric: str
+    """Metric."""
+
+    n: int
+    """Items scored."""
+
+    primary: bool
+    """The task's primary metric."""
+
+    task: str
+    """Task id."""
+
+    value: float
+    """Mean over items."""
+
+
+class EvaluationSample(TypedDict):
+    """One item's result."""
+
+    input: str
+    """Input."""
+
+    position: int
+    """Position in the task."""
+
+    prediction: str
+    """The model's answer or chosen option."""
+
+    reference: NotRequired[str | None]
+    """Reference."""
+
+    sample_id: str
+    """Item id."""
+
+    scores: dict[str, Any]
+    """`{metric: value}`."""
+
+    task: str
+    """Task id."""
+
+
+class EvaluationSamplePage(TypedDict):
+    """One page of results."""
+
+    items: list[EvaluationSample]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class EvaluationSubject(TypedDict):
+    """What was evaluated."""
+
+    checkpoint_id: NotRequired[str | None]
+    """`ckpt_…`."""
+
+    kind: str
+    """`model_version` or `checkpoint`."""
+
+    model_version_id: str
+    """`mv_…` (the checkpoint's base for checkpoints)."""
 
 
 class Experiment(TypedDict):
@@ -3146,6 +3830,182 @@ class ProjectPage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class Promotion(TypedDict):
+    """A promotion request."""
+
+    approvals: list[PromotionApproval]
+    """Decisions so far."""
+
+    approvals_needed: int
+    """Approvals needed."""
+
+    decided_at: NotRequired[str | None]
+    """When."""
+
+    decided_by: NotRequired[str | None]
+    """Who decided (the last approver, or the rejecter)."""
+
+    gates: list[PromotionGateResult]
+    """Each gate's result when last checked."""
+
+    id: str
+    """`prm_…`."""
+
+    model_version_id: str
+    """`mv_…`."""
+
+    note: str
+    """The requester's note."""
+
+    project_id: str
+    """`prj_…`."""
+
+    reason: NotRequired[str | None]
+    """Why it's blocked, in plain words."""
+
+    requested_at: str
+    """When."""
+
+    requested_by: str
+    """Who asked."""
+
+    state: str
+    """REQUESTED (gates met, waiting for approvals), BLOCKED (a gate isn't met), APPROVED or"""
+
+
+class PromotionApproval(TypedDict):
+    """One approval or rejection."""
+
+    approver: str
+    """Who."""
+
+    comment: str
+    """Their comment."""
+
+    created_at: str
+    """When."""
+
+    decision: str
+    """APPROVE or REJECT."""
+
+
+class PromotionBaselineRule(TypedDict):
+    """How a candidate compares with its baseline."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """A READY evaluation of this gate's suite version, selected by the policy author."""
+
+    max_drop: NotRequired[float]
+    """The largest drop the interval may reach (0: no significant drop at all)."""
+
+
+class PromotionDecisionRequest(TypedDict):
+    """`POST /promotions/{prm}:approve` and `:reject`."""
+
+    comment: NotRequired[str]
+    """A comment kept with the decision."""
+
+
+class PromotionGate(TypedDict):
+    """One gate."""
+
+    metric: NotRequired[str | None]
+    """The metric (the task's primary metric when absent)."""
+
+    min_value: NotRequired[float | None]
+    """The mean must be at least this (at most, for lower-is-better metrics)."""
+
+    suite_id: str
+    """The suite, `evs_…`."""
+
+    suite_version_id: NotRequired[str | None]
+    """Immutable suite version selected by the policy author (the latest at save if omitted)."""
+
+    task: str
+    """A task of the suite."""
+
+    vs_baseline: NotRequired[dict[str, Any]]
+
+
+class PromotionGateResult(TypedDict):
+    """One gate's result."""
+
+    baseline_evaluation_id: NotRequired[str | None]
+    """The baseline evaluation compared with, `evr_…`."""
+
+    ci: NotRequired[list[float] | None]
+    """95% interval of the mean."""
+
+    delta: NotRequired[list[float] | None]
+    """Paired change (candidate - baseline) and its 95% interval."""
+
+    evaluation_id: NotRequired[str | None]
+    """The evaluation read, `evr_…`."""
+
+    independent: bool
+    """The gate doesn't score with a reward the model was trained on."""
+
+    metric: str
+    """Metric."""
+
+    passed: bool
+    """The gate is met."""
+
+    reason: str
+    """Why, in plain words."""
+
+    suite_id: str
+    """The suite, `evs_…`."""
+
+    task: str
+    """Task."""
+
+    value: NotRequired[float | None]
+    """Its mean."""
+
+
+class PromotionPage(TypedDict):
+    """One page of results."""
+
+    items: list[Promotion]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class PromotionPolicy(TypedDict):
+    """The project's policy."""
+
+    policy: NotRequired[dict[str, Any]]
+
+    updated_at: NotRequired[str | None]
+    """When."""
+
+    updated_by: NotRequired[str | None]
+    """Who set it."""
+
+
+class PromotionPolicySpec(TypedDict):
+    """A project's promotion policy."""
+
+    approvals: NotRequired[int]
+    """Approvals needed (1-5)."""
+
+    gates: list[PromotionGate]
+    """1-20 gates."""
+
+    schema_version: NotRequired[str]
+    """`promotion-policy/v1`."""
+
+
+class PromotionRequest(TypedDict):
+    """`POST /model-versions/{mv}:request-promotion`."""
+
+    note: NotRequired[str]
+    """Why this version should be promoted."""
+
+
 class PushRequest(TypedDict):
     """`POST /sync/push` body (optional)."""
 
@@ -3791,6 +4651,19 @@ class RunArtifactInput(TypedDict):
     """File path as listed in the artifact manifest."""
 
 
+class RunBranchRequest(TypedDict):
+    """`POST /runs/{run}:branch` body."""
+
+    checkpoint_id: NotRequired[str | None]
+    """The COMMITTED checkpoint of this run to start from, `ckpt_…`; default its latest."""
+
+    config_patch: NotRequired[dict[str, Any] | None]
+    """A JSON Merge Patch over the parent's submitted `config` (lists replace, `null` removes)."""
+
+    name: NotRequired[str | None]
+    """The new run's name; default `<parent name> (branch)`."""
+
+
 class RunCompareDiff(TypedDict):
     """One config setting whose value differs between the runs."""
 
@@ -4000,6 +4873,13 @@ class RunResources(TypedDict):
 
     run_id: str
     """`run_…`."""
+
+
+class RunResumeRequest(TypedDict):
+    """`POST /runs/{run}:resume` body (may be empty)."""
+
+    checkpoint_id: NotRequired[str | None]
+    """The COMMITTED checkpoint of this run to continue from, `ckpt_…`; default its latest."""
 
 
 class RunSubmission(TypedDict):
@@ -4594,6 +5474,19 @@ __all__ = [
     "AttemptPage",
     "AuditRecord",
     "AuditRecordPage",
+    "Benchmark",
+    "BenchmarkContamination",
+    "BenchmarkCreateRequest",
+    "BenchmarkMapping",
+    "BenchmarkOutput",
+    "BenchmarkPage",
+    "BenchmarkPreview",
+    "BenchmarkPreviewRequest",
+    "BenchmarkResolved",
+    "BenchmarkScoring",
+    "BenchmarkSource",
+    "BenchmarkSpec",
+    "BenchmarkVersion",
     "CalibrationView",
     "CallbackRequest",
     "CapabilityItem",
@@ -4659,6 +5552,31 @@ __all__ = [
     "EngineVersionDetail",
     "EngineVersionSummary",
     "EstimateRange",
+    "EvalContamination",
+    "EvalGeneration",
+    "EvalLimits",
+    "EvalMetricSpec",
+    "EvalSuite",
+    "EvalSuiteCreateRequest",
+    "EvalSuitePage",
+    "EvalSuiteSpec",
+    "EvalSuiteUpdateRequest",
+    "EvalSuiteVersion",
+    "EvalSuiteVersionCreateRequest",
+    "EvalTaskOutput",
+    "EvalTaskProvider",
+    "EvalTaskSpec",
+    "EvalVerdict",
+    "Evaluation",
+    "EvaluationCompareRequest",
+    "EvaluationCompareRow",
+    "EvaluationComparison",
+    "EvaluationCreateRequest",
+    "EvaluationPage",
+    "EvaluationResult",
+    "EvaluationSample",
+    "EvaluationSamplePage",
+    "EvaluationSubject",
     "Experiment",
     "ExperimentPage",
     "ExperimentPatch",
@@ -4757,6 +5675,16 @@ __all__ = [
     "Problem",
     "Project",
     "ProjectPage",
+    "Promotion",
+    "PromotionApproval",
+    "PromotionBaselineRule",
+    "PromotionDecisionRequest",
+    "PromotionGate",
+    "PromotionGateResult",
+    "PromotionPage",
+    "PromotionPolicy",
+    "PromotionPolicySpec",
+    "PromotionRequest",
     "PushRequest",
     "Pushed",
     "Readiness",
@@ -4787,6 +5715,7 @@ __all__ = [
     "RoleInfo",
     "Run",
     "RunArtifactInput",
+    "RunBranchRequest",
     "RunCompareDiff",
     "RunCompareRequest",
     "RunCompareResult",
@@ -4800,6 +5729,7 @@ __all__ = [
     "RunPreflight",
     "RunProgressView",
     "RunResources",
+    "RunResumeRequest",
     "RunSubmission",
     "SamplePage",
     "SampleView",

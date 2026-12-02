@@ -73,6 +73,10 @@ audit-ownership *ARGS:
 guidance-check:
     @if [ -f guidance/tools/build.py ]; then uv run --script guidance/tools/build.py --check; else echo "skipped: guidance not set up yet"; fi
 
+# Check the scheduler, run and checkpoint invariants over DATABASE_URL (or MRL_DATABASE__URL)
+invariants:
+    @cargo run -q -p mrl-invariants
+
 # Print the requirement -> tests report (needs the local registry)
 traceability:
     uv run --script tools/traceability/report.py

@@ -1,0 +1,106 @@
+# lm-eval engine manifest (engine-manifest/v1): the `eval` method that EVAL runs use (P32).
+# One environment per platform, all built from this adapter's uv.lock (PyPI torch: CUDA on
+# Linux, CPU/MPS on macOS). The file lives inside the package so a non-editable install (the
+# agent's) still finds it.
+apiVersion: mrl.dev/engine/v1
+kind: EngineManifest
+metadata:
+  name: lmeval
+  version: 0.1.0
+  displayName: Evaluation (lm-evaluation-harness)
+  description: Scores a model or checkpoint on an evaluation suite, with lm-evaluation-harness tasks and built-in metrics over your own data.
+  license: Apache-2.0
+  homepage: https://github.com/EleutherAI/lm-evaluation-harness
+  maintainers: [MasterRL core]
+spec:
+  adapter:
+    entrypoint: mrl_adapter_lmeval.engine:LmEvalEngine
+    adapterApi: ">=1.0,<2"
+    workerProtocol: ">=1.0,<2"
+  upstream:
+    - { name: lm-eval, version: 0.4.13, license: MIT, source: "https://github.com/EleutherAI/lm-evaluation-harness" }
+    - { name: transformers, version: 5.22.2, license: Apache-2.0, source: "https://github.com/huggingface/transformers" }
+    - { name: torch, version: 2.14.1, license: BSD-3-Clause, source: "https://github.com/pytorch/pytorch" }
+  runtime:
+    environments:
+      - id: cuda13-uv
+        kind: uv
+        lockfile: uv.lock
+        lockSha256: "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d"
+        python: "3.12"
+        platform: linux/amd64
+        accelerator: { vendor: nvidia, runtime: cuda13, minComputeCapability: "7.5" }
+        mrlRuntime: 0.1.0
+      - id: cpu-uv
+        kind: uv
+        lockfile: uv.lock
+        lockSha256: "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d"
+        python: "3.12"
+        platform: linux/amd64
+        accelerator: { vendor: cpu }
+        mrlRuntime: 0.1.0
+      - id: mps-uv
+        kind: uv
+        lockfile: uv.lock
+        lockSha256: "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d"
+        python: "3.12"
+        platform: darwin/arm64
+        accelerator: { vendor: apple, runtime: mps }
+        mrlRuntime: 0.1.0
+      - id: cpu-mac-uv
+        kind: uv
+        lockfile: uv.lock
+        lockSha256: "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d"
+        python: "3.12"
+        platform: darwin/arm64
+        accelerator: { vendor: cpu }
+        mrlRuntime: 0.1.0
+  runtimes:
+    - { role: trainer, runtime_ref: cuda13-uv }
+    - { role: trainer, runtime_ref: cpu-uv }
+    - { role: trainer, runtime_ref: mps-uv }
+    - { role: trainer, runtime_ref: cpu-mac-uv }
+  capabilities:
+    updateStrategies: [full]
+    precision: [bf16, fp16, fp32]
+    parallelism: [single]
+    multiNode: false
+    execution: { modes: [offline] }
+    resume: true
+    pause: true # pause = save progress after the current batch, then exit
+    onDemandCheckpoint: true
+    gradientCheckpointing: false
+    streamingDatasets: false
+    trustRemoteCode: never
+  topology:
+    roles:
+      - { id: trainer, kind: trainer, environment: cuda13-uv, count: 1, reportsVia: worker_protocol }
+    primary: trainer
+    network: none
+    launcher: inprocess
+  algorithms:
+    - id: eval
+      displayName: Evaluation
+      summary: Score a model on an evaluation suite, item by item, with 95% intervals.
+      objective: evaluation
+      parent: lm_eval.simple_evaluate
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [eval.v1], eval: [eval.v1] }
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      supports: { updateStrategies: [full], parallelism: [single] }
+      config: { schema: config/eval.schema.json }
+      metrics:
+        - { name: eval/items_scored, source: items_scored, kind: delayed, required: false }
+      samples: { emitted: false, fields: [] }
+      resume: true
+      pause: true
+  metrics:
+    namespaces: { "eval/": "eval/" }
+  checkpoint: { format: mrl-eval-progress-v1, resumable: true, portableWeights: false, stateFiles: keep }
+  exports: []
+  validate: { l1: true }
+  hardware: { os: [linux, macos], accelerators: [nvidia, apple, cpu], apple_silicon: true, wsl2: true }

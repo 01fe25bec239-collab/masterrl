@@ -56,6 +56,8 @@ push_dataset_to_hub = "mrl_runtime.builtin.materialize_dataset:PUSH_DATASET_TO_H
 reward_preview = "mrl_runtime.builtin.reward_preview:REWARD_PREVIEW"
 # <mrl:builtin-tasks P31> P31 tasks go right below this line.
 # <mrl:builtin-tasks P32> P32 tasks go right below this line.
+benchmark_import = "mrl_runtime.evals.benchmark:BENCHMARK_IMPORT"
+eval_score = "mrl_runtime.evals.scoring:EVAL_SCORE"
 # <mrl:builtin-tasks P33> P33 tasks go right below this line.
 link_check = "mrl_runtime.builtin.link_check:LINK_CHECK"
 # <mrl:builtin-tasks P34> P34 tasks go right below this line.
