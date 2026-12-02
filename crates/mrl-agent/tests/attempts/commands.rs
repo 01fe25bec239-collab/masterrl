@@ -879,6 +879,7 @@ async fn windows_reports_a_surviving_worker_lost() {
         uploads: Default::default(),
         results: Default::default(),
         adhoc_uploads: Default::default(),
+        peer_network: None,
         hw_events: Vec::new(),
     };
     let job = ctx.state.job_dir("att_win");

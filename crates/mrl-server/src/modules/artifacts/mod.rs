@@ -73,6 +73,7 @@ impl ArtifactsModule {
                     config.server.mode,
                     scratch::default_root(),
                 )
+                .with_agent_transfer(config.server.solo_transfer.as_ref())
                 .with_module_lookups()
                 .with_download_guards(),
             ),
@@ -129,6 +130,10 @@ impl ServerModule for ArtifactsModule {
     }
 
     fn public_routes(&self) -> Router<AppState> {
+        self.transfer_routes()
+    }
+
+    fn transfer_routes(&self) -> Router<AppState> {
         Router::new()
             .route(
                 "/transfer/{ticket}",
@@ -236,6 +241,7 @@ pub struct ArtifactStore {
     config: Result<BackendConfig, String>,
     mode: Mode,
     scratch: std::path::PathBuf,
+    agent_transfer_origin: Option<String>,
     plain: OnceCell<Backend>,
     signing: OnceCell<(Backend, TicketKey)>,
     lookups: std::sync::RwLock<HashMap<String, Arc<dyn NodeLookup>>>,
@@ -254,11 +260,20 @@ impl ArtifactStore {
             config,
             mode,
             scratch,
+            agent_transfer_origin: None,
             plain: OnceCell::new(),
             signing: OnceCell::new(),
             lookups: std::sync::RwLock::new(HashMap::new()),
             guards: std::sync::RwLock::new(Vec::new()),
         }
+    }
+
+    fn with_agent_transfer(mut self, transfer: Option<&crate::config::SoloTransferConfig>) -> Self {
+        if self.mode == Mode::Solo {
+            self.agent_transfer_origin =
+                transfer.map(|v| v.origin.trim_end_matches('/').to_owned());
+        }
+        self
     }
 
     /// Adds the lineage lookups other modules own, so every store (the one P19 serves and
@@ -355,6 +370,9 @@ impl ArtifactStore {
         // <mrl:download-guards P33> P33 guards go right below this line.
         // <mrl:download-guards P34> P34 guards go right below this line.
         // <mrl:download-guards P35> P35 guards go right below this line.
+        self.add_download_guard(Arc::new(crate::modules::rl::archive::RolloutDownloadGuard(
+            self.db.clone(),
+        )));
         self
     }
 
@@ -421,6 +439,24 @@ impl ArtifactStore {
     /// signing key; use [`ArtifactStore::ticket`] for those.
     pub async fn org_store(&self, org: &str) -> Result<Store, Error> {
         Ok(self.backend().await?.org(org)?)
+    }
+
+    /// Issues a worker ticket, with a reachable HTTPS URL when Solo transfer is configured.
+    pub(crate) async fn agent_ticket(
+        &self,
+        seams: &Seams,
+        ctx: &RequestContext,
+        key: &str,
+        method: TicketMethod,
+        max_size: u64,
+    ) -> Result<TransferTicket, Error> {
+        let mut ticket = self.ticket(seams, ctx, key, method, max_size).await?;
+        if let Some(origin) = &self.agent_transfer_origin {
+            if ticket.url.starts_with(crate::http::UNLIMITED_PUT_PREFIX) {
+                ticket.url = format!("{origin}{}", ticket.url);
+            }
+        }
+        Ok(ticket)
     }
 
     /// A transfer ticket for `key` in the caller's org, valid for [`TICKET_TTL`]. GET
@@ -541,7 +577,8 @@ impl ArtifactStore {
             .collect::<Result<Vec<_>, _>>()?;
         for (i, (from, _, to)) in links.iter().enumerate() {
             if let Some(n) = from.or(*to) {
-                self.check_link(seams, ctx, &org, i, n).await?;
+                self.check_link(seams, ctx, &org, i, n, new.prefix.is_some())
+                    .await?;
             }
         }
         let id = seams.ids.new_uuid();
@@ -893,8 +930,11 @@ impl ArtifactStore {
         org: &str,
         i: usize,
         node: NodeRef,
+        internal: bool,
     ) -> Result<(), Error> {
-        if !crate::modules::lineage::has_table(node.kind) {
+        // Only core modules can register from a prefix. Even their links still require
+        // the external kind's lookup to find and authorize the referenced record.
+        if !(crate::modules::lineage::has_table(node.kind) || internal && node.kind == "run") {
             return Err(field(
                 &format!("/links/{i}"),
                 &format!(

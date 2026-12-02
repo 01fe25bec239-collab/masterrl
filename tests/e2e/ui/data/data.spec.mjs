@@ -109,6 +109,124 @@ test('imports only a resolved Hub commit and honors the opened version’s appro
   await expect(page.getByRole('button', { name: 'Approve code for this revision' })).toHaveCount(0);
 });
 
+test('Hub drafts stay separate across tabs and survive closing the renderer', async ({
+  context,
+  page,
+}) => {
+  const sent = [];
+  const commits = { 'owner/first': 'ab'.repeat(20), 'owner/second': 'cd'.repeat(20) };
+  await context.route('http://127.0.0.1:7801/api/v1/**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    switch (url.pathname) {
+      case '/api/v1/auth/me':
+        return route.fulfill({
+          json: { principal_kind: 'local_owner', roles: [], sign_in: 'not_configured' },
+        });
+      case '/api/v1/me/scopes':
+        return route.fulfill({ json: { orgs: [] } });
+      case '/api/v1/projects/prj_a/models':
+        return route.fulfill({ json: { items: [] } });
+      case '/api/v1/projects/prj_a/models:resolve-hub':
+        return route.fulfill({ json: { commit: commits[url.searchParams.get('repo')] } });
+      case '/api/v1/projects/prj_a/models:import':
+        sent.push({ source: req.postDataJSON().source, key: req.headers()['idempotency-key'] });
+        if (sent.length === 4) return route.fulfill({ status: 202, json: { id: 'mv_accepted' } });
+        return route.abort('connectionreset');
+      default:
+        return route.fulfill({ status: 404, json: { title: 'Missing test route' } });
+    }
+  });
+  const prepare = async (tab, repo) => {
+    await tab.goto('/#/models');
+    await tab.getByLabel('Project ID', { exact: true }).fill('prj_a');
+    await tab.getByRole('button', { name: 'Open project' }).click();
+    await tab.getByText('Import model', { exact: true }).click();
+    await tab.getByLabel('Model name').fill(repo);
+    await tab.getByLabel('Repository (owner/name)').fill(repo);
+    await tab.getByRole('button', { name: 'Resolve revision' }).click();
+    await expect(tab.getByText(`Pinned commit · ${commits[repo]}`)).toBeVisible();
+  };
+  const other = await context.newPage();
+  await prepare(page, 'owner/first');
+  await prepare(other, 'owner/second');
+  await page.getByRole('button', { name: 'Start import' }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  await other.getByRole('button', { name: 'Start import' }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent.map((entry) => entry.source)).toEqual(
+    Object.entries(commits).map(([repo, revision]) => ({ kind: 'hub', repo, revision })),
+  );
+  expect(new Set(sent.map((entry) => entry.key)).size).toBe(2);
+  await page.close();
+  await other.close();
+  const replacement = await context.newPage();
+  await prepare(replacement, 'owner/second');
+  await replacement.getByRole('button', { name: 'Start import' }).click();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent[2]).toEqual(sent[1]);
+
+  const accepting = await context.newPage();
+  await prepare(accepting, 'owner/second');
+  await accepting.getByRole('button', { name: 'Start import' }).click();
+  await expect(accepting).toHaveURL(/model-versions\/mv_accepted/);
+  await expect
+    .poll(() =>
+      replacement.evaluate(
+        () => JSON.parse(localStorage.getItem('mrl.models.hub-import.prj_a')).length,
+      ),
+    )
+    .toBe(1);
+  await replacement.getByRole('button', { name: 'Retry saved Hub import' }).last().click();
+  await expect.poll(() => sent.length).toBe(5);
+  expect(sent[4]).toEqual(sent[1]);
+});
+
+test('the run detail Lineage tab has an accessible diagram and keyboard-operated table', async ({
+  page,
+}) => {
+  await page.route('http://127.0.0.1:7801/api/v1/**', async (route) => {
+    switch (new URL(route.request().url()).pathname) {
+      case '/api/v1/auth/me':
+        return route.fulfill({
+          json: { principal_kind: 'local_owner', roles: [], sign_in: 'not_configured' },
+        });
+      case '/api/v1/me/scopes':
+        return route.fulfill({ json: { orgs: [] } });
+      case '/api/v1/runs/run_fixture':
+        return route.fulfill({
+          json: { id: 'run_fixture', name: 'Fixture run', state: 'COMPLETED', algorithm_id: 'sft' },
+        });
+      case '/api/v1/lineage/run_fixture':
+        return route.fulfill({
+          json: {
+            root: 'run_fixture',
+            nodes: [
+              { id: 'run_fixture', kind: 'run', redacted: false },
+              { id: 'ckpt_fixture', kind: 'ckpt', redacted: false },
+            ],
+            edges: [{ from: 'run_fixture', to: 'ckpt_fixture', relation: 'produced' }],
+            truncated: false,
+          },
+        });
+      default:
+        return route.fulfill({ status: 404, json: { title: 'Missing test route' } });
+    }
+  });
+  await page.goto('/#/runs/run_fixture');
+  await expect(page.getByRole('heading', { name: 'Fixture run' })).toBeVisible();
+  await page
+    .getByRole('navigation', { name: 'Run sections' })
+    .getByRole('link', { name: 'Lineage' })
+    .click();
+  await expect(page.getByRole('img', { name: /Lineage connections/ })).toBeVisible();
+  await accessible(page);
+  await page.getByRole('button', { name: 'Show as table' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('row', { name: 'run_fixture produced ckpt_fixture' })).toBeVisible();
+  await accessible(page);
+});
+
 test('import, resume across a reload, preview a transform and trace its parent', async ({
   page,
 }) => {

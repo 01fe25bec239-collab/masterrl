@@ -197,6 +197,7 @@ pub struct Attempts {
     epochs: Mutex<HashMap<String, u64>>,
     draining: AtomicBool,
     launching: Mutex<()>,
+    preparing_environment: tokio::sync::Mutex<()>,
 }
 
 /// What the core sent for an attempt before launching it (`StageArtifacts`,
@@ -222,6 +223,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn rollout_archive_path(path: &str) -> bool {
+    let mut parts = path.split('/');
+    let number = |part: Option<&str>| {
+        part.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    parts.next() == Some("rollouts")
+        && number(parts.next())
+        && number(parts.next().and_then(|p| p.strip_suffix(".parquet")))
+        && parts.next().is_none()
+}
+
 impl Attempts {
     /// A manager sending its events to `events`. `progress` receives environment install lines.
     pub fn new(
@@ -243,6 +255,7 @@ impl Attempts {
             epochs: Mutex::default(),
             draining: AtomicBool::new(false),
             launching: Mutex::new(()),
+            preparing_environment: tokio::sync::Mutex::new(()),
         };
         // Inputs staged before a restart, for launches still to come.
         if let Ok(rd) = std::fs::read_dir(me.shared.ctx.state.root().join("pending")) {
@@ -345,6 +358,7 @@ impl Attempts {
             spec,
             phase: AttemptPhase::Unspecified as i32,
             workers: Vec::new(),
+            peer_network: None,
             prepared: Vec::new(),
             started: Vec::new(),
             last_step: 0,
@@ -994,6 +1008,9 @@ impl Attempts {
                 )
                 .await
             }
+            Kind::UploadArtifacts(u) if u.retained_rollout_archive => {
+                self.upload_retained_rollout(u).await
+            }
             Kind::UploadArtifacts(u) => {
                 match u
                     .items
@@ -1053,6 +1070,23 @@ impl Attempts {
                     Ok(())
                 })
             }
+            Kind::Probe(p) if p.environment.is_some() => {
+                let _one = self.preparing_environment.lock().await;
+                let update = crate::envs::doctor::run(
+                    &self.shared,
+                    &p.request_id,
+                    p.environment.as_ref().expect("matched"),
+                )
+                .await;
+                self.save_probe(
+                    &cmd.command_id,
+                    crate::envs::doctor::reply(&p.request_id, update),
+                )
+            }
+            Kind::Probe(p) if p.transfer.is_some() => {
+                crate::transfer::probe(&self.shared.ctx, p.transfer.as_ref().expect("matched"))
+                    .await
+            }
             Kind::Probe(p) => {
                 let facts = crate::doctor::Facts::gather(&self.shared.ctx, &self.shared.envs).await;
                 let report = crate::doctor::run(&facts);
@@ -1071,6 +1105,45 @@ impl Attempts {
             accepted: result.is_ok(),
             failure: result.err().map(|e| e.to_failure()),
         })
+    }
+
+    async fn upload_retained_rollout(
+        &self,
+        upload: &mrl_proto::agent::v1::UploadArtifacts,
+    ) -> Result<(), AttemptError> {
+        let invalid =
+            || AttemptError::Spec("The rollout archive does not match a saved attempt.".into());
+        let attempt = upload.attempt.as_ref().ok_or_else(invalid)?;
+        let [item] = upload.items.as_slice() else {
+            return Err(invalid());
+        };
+        if !upload.checkpoint_id.is_empty()
+            || !spec::safe_name(&attempt.attempt_id)
+            || !(1..=64 << 20).contains(&item.size)
+            || !rollout_archive_path(&item.local_path)
+        {
+            return Err(invalid());
+        }
+        let ctx = &self.shared.ctx;
+        let dir = ctx.state.job_dir(&attempt.attempt_id);
+        let saved = AttemptRecord::load(&dir)?.ok_or_else(invalid)?;
+        if saved.spec.attempt.attempt_id != attempt.attempt_id
+            || saved.spec.attempt.job_id != attempt.job_id
+            || saved.spec.attempt.fencing_epoch != attempt.fencing_epoch
+            || saved.spec.job_spec["rollout_archive_allowed"] != true
+        {
+            return Err(invalid());
+        }
+        let target = UploadTarget::from_item(item);
+        files::send(
+            ctx,
+            &runner::staging_dir(&dir),
+            &target.local_path,
+            target.size,
+            &target.sha256,
+            &files::Destination::Ticket(target.ticket()?),
+        )
+        .await
     }
 
     async fn cleanup(&self, c: &mrl_proto::agent::v1::Cleanup) -> Result<(), AttemptError> {

@@ -131,6 +131,7 @@ impl Outputs {
             attempt: Some(at.clone()),
             checkpoint_id: String::new(),
             items,
+            retained_rollout_archive: false,
         };
         let too_big = envelope_len(&Command {
             command_id: Uuid::nil().to_string(),
@@ -238,7 +239,7 @@ impl Outputs {
             }
             let t = self
                 .store
-                .ticket(seams, &ctx, &key, TicketMethod::Put, f.size)
+                .agent_ticket(seams, &ctx, &key, TicketMethod::Put, f.size)
                 .await
                 .map_err(seam)?;
             items.push(UploadItem {

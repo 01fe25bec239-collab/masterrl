@@ -258,16 +258,22 @@ async fn hub_grant(
     allowed_use: &str,
 ) -> Result<BuiltinGrant, JobsError> {
     let id: SecretId = scope::parse_id(secret, "secret")?;
-    let row: Option<(Option<String>, Vec<String>)> = sqlx::query_as(
-        "SELECT project_id, allowed_uses FROM secrets_metadata WHERE org_id=$1 AND id=$2
-         AND NOT deleting AND (project_id IS NULL OR project_id=$3)",
+    let org = storage_org(owner.0);
+    let legacy_org = (state.config.server.mode == crate::Mode::Solo
+        && ctx.principal.kind == crate::seams::PrincipalKind::LocalOwner)
+        .then_some(artifacts::LOCAL_ORG);
+    let row: Option<(String, Option<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT org_id, project_id, allowed_uses FROM secrets_metadata
+         WHERE id=$1 AND (org_id=$2 OR org_id=$3)
+         AND NOT deleting AND (project_id IS NULL OR project_id=$4)",
     )
-    .bind(storage_org(owner.0))
     .bind(id.as_uuid())
+    .bind(&org)
+    .bind(legacy_org)
     .bind(ProjectId::from_uuid(owner.1).to_string())
     .fetch_optional(svc.db.pool())
     .await?;
-    let (project, uses) = row.ok_or_else(|| JobsError::not_found("secret"))?;
+    let (secret_org, project, uses) = row.ok_or_else(|| JobsError::not_found("secret"))?;
     scope::authorize(
         state,
         ctx,
@@ -288,6 +294,7 @@ async fn hub_grant(
     }
     Ok(BuiltinGrant {
         secret: id,
+        storage_org: (secret_org != org).then_some(secret_org),
         allowed_use: allowed_use.into(),
         name: "HF_TOKEN".into(),
     })

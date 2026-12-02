@@ -1065,13 +1065,23 @@ async fn hold_and_launch(
         None => None,
     };
     let (job, attempt) = JobTransitions::launch(&mut tx, &placed, resume).await?;
-    if job.kind == "TRAIN" {
-        if let Some(run) = job.run_id {
-            crate::modules::rl::policy::assign(&mut tx, run, &attempt).await?;
-        }
-    }
     for r in &held {
         reservations::activate(&mut tx, r, attempt.id, attempt.epoch).await?;
+    }
+    if let Some(run) = job.run_id.filter(|_| job.kind == "TRAIN") {
+        if !crate::modules::rl::policy::assign(&mut tx, run, &attempt).await? {
+            control::end_before_launch(
+                core,
+                &mut tx,
+                &attempt,
+                FailureClass::UserConfig,
+                "This run has used all available policy version numbers.",
+                "scheduler.launch_ended",
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(None);
+        }
     }
     for (rank, p) in placements.iter().enumerate() {
         let rank = i32::try_from(rank).map_err(|e| SchedError::internal(e.to_string()))?;
@@ -1090,9 +1100,9 @@ async fn hold_and_launch(
         }
     }
     if let Some(link) = link {
-        let endpoint = match link.address.parse::<std::net::IpAddr>() {
-            Ok(ip) => std::net::SocketAddr::new(ip, link.port).to_string(),
-            Err(_) => format!("{}:{}", link.address, link.port),
+        let endpoint = match link.listener_ip.or_else(|| link.address.parse().ok()) {
+            Some(ip) => std::net::SocketAddr::new(ip, link.port).to_string(),
+            None => format!("{}:{}", link.address, link.port),
         };
         sqlx::query(
             "INSERT INTO rollout_attempt_links (attempt_id, trainer, rollout, endpoint, peer_ip)

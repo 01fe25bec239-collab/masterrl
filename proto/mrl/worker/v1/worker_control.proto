@@ -253,6 +253,14 @@ message RolloutBatchSummary {
   double truncated_frac = 9;
   string archive_ref = 10;
   string reward_version_id = 11;
+  // Optional file staged by the admitted trainer for attempt-scoped P19 publication.
+  RolloutArchiveStaged staged_archive = 12;
+}
+
+message RolloutArchiveStaged {
+  uint64 policy_version = 1;
+  uint64 size = 2;
+  string sha256 = 3;
 }
 
 // Reward statistics for one generation batch.
@@ -286,6 +294,8 @@ message CheckpointStaged {
   uint64 policy_version = 9;
   // CheckpointRequest ids this checkpoint answers (an emergency request finds its own).
   repeated string request_ids = 10;
+  // Distinguishes policy version zero from checkpoints that have no policy.
+  bool policy_version_present = 11;
 }
 
 enum CheckpointKind {

@@ -417,8 +417,9 @@ async fn launch(
     super::audit(&mut tx, state, ctx, "machines.install", &new.target).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
     let (m2, r2) = (m.clone(), row.clone());
+    let (state, ctx) = (state.clone(), ctx.clone());
     m.tasks.spawn(async move {
-        flow::install(&m2.installer, &r2, Credentials { password }).await;
+        flow::install(&m2, &r2, Credentials { password }, &state, &ctx).await;
     });
     Ok(view(row))
 }
@@ -697,8 +698,9 @@ pub async fn install_command(
         ));
     };
     let expires_at = OffsetDateTime::now_utc() + time::Duration::hours(1);
-    crate::modules::nodes::store::create_token(
-        &m.db,
+    let mut tx = m.db.begin().await?;
+    crate::modules::nodes::store::create_token_in(
+        &mut tx,
         pool,
         &token,
         &serde_json::json!({}),
@@ -709,7 +711,6 @@ pub async fn install_command(
     )
     .await
     .map_err(unavailable)?;
-    let mut tx = m.db.begin().await?;
     super::audit(
         &mut tx,
         &state,

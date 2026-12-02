@@ -52,6 +52,14 @@ errors:
         - Run `mrl-agent doctor` in a terminal on that machine to see its report there.
         - For a machine the app reaches with `ssh`, run the connection test and fix the step it names.
 
+  - code: MRL-ENV-333
+    title: The task environment request could not start.
+    why: The agent may be disconnected or still working on an earlier request.
+    what_to_do:
+      steps:
+        - Check that the machine is online.
+        - Wait for any current download or check to finish, then try again.
+
   - code: MRL-NODE-330
     title: A step of the agent install failed on the machine.
     why: A command on the machine stopped with an error. Details show the step and the machine's last message.

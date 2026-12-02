@@ -102,6 +102,11 @@ enum Command {
     // <mrl:cli-commands P20> P20 subcommands go right below this line.
     /// Check this machine: what it can train, and what to install to unlock more.
     Doctor(mrl_agent::doctor::DoctorArgs),
+    /// Prepare or check a task's environment.
+    Env {
+        #[command(subcommand)]
+        action: mrl_agent::envs::cli::EnvCommand,
+    },
     /// Debug: run one training attempt here without a server.
     Attempt {
         #[command(subcommand)]
@@ -306,6 +311,7 @@ async fn dispatch(config: Option<PathBuf>, command: Command) -> Result<ExitCode,
 
         // <mrl:cli-dispatch P20> P20 match arms go right below this line.
         Command::Doctor(args) => Ok(mrl_agent::doctor::cli(config.as_deref(), args).await),
+        Command::Env { action } => Ok(mrl_agent::envs::cli::cli(config.as_deref(), action).await),
         Command::Attempt { action } => {
             Ok(mrl_agent::attempts::local::cli(config.as_deref(), action).await)
         }

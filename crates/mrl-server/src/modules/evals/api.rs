@@ -1094,6 +1094,51 @@ async fn start(
         }
     }
     let req: CreateEvaluation = body(&raw)?;
+    let key = headers
+        .get(&crate::http::idempotency::IDEMPOTENCY_KEY)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .ok_or_else(|| ApiError::new(ErrorCode::FieldValue, "Use an ASCII idempotency key."))?;
+    use sha2::{Digest, Sha256};
+    let fingerprint = Sha256::new()
+        .chain_update(prj.as_bytes())
+        .chain_update(b"\n")
+        .chain_update(&raw)
+        .finalize()
+        .to_vec();
+    project_scope(&state, &ctx, &c, &prj, "runs.submit").await?;
+    let claim = crate::modules::runs::api::claim_submit_key(
+        &c.db,
+        org,
+        &ctx,
+        crate::modules::runs::api::Keyed {
+            key: key.clone(),
+            fingerprint: fingerprint.clone(),
+        },
+    )
+    .await?;
+    if let Some(existing) =
+        crate::modules::runs::api::find_by_key(&c.db, org, &ctx.principal.id, &key, &fingerprint)
+            .await?
+    {
+        let response = crate::modules::runs::api::replay(&existing, &fingerprint)?;
+        for checkpoint in [&req.checkpoint_id, &req.baseline_checkpoint_id]
+            .into_iter()
+            .flatten()
+        {
+            super::submission::checkpoint_model(&state, &ctx, &c.db, (org, project), checkpoint)
+                .await?;
+        }
+        super::submission::authorize_baseline_checkpoint(
+            &state,
+            &ctx,
+            &c.db,
+            (org, project),
+            req.baseline_evaluation_id.as_deref(),
+        )
+        .await?;
+        return evaluation_response(&c, response).await;
+    }
     let chains = c.chains.clone().ok_or_else(|| {
         EvalsError::from(ApiError::new(
             ErrorCode::Unavailable,
@@ -1253,33 +1298,29 @@ async fn start(
         "resources": {"roles": [{"role": "trainer", "replicas": 1, "gpu_count": gpus,
             "cpu_millis": 2000, "mem_bytes": 8u64 << 30}]},
     });
-    let key = headers
-        .get(&crate::http::idempotency::IDEMPOTENCY_KEY)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned)
-        .ok_or_else(|| ApiError::new(ErrorCode::FieldValue, "Use an ASCII idempotency key."))?;
-    use sha2::{Digest, Sha256};
-    let fingerprint = Sha256::new()
-        .chain_update(prj.as_bytes())
-        .chain_update(b"\n")
-        .chain_update(&raw)
-        .finalize()
-        .to_vec();
-    let res = crate::modules::runs::api::submit_keyed(
+    let res = crate::modules::runs::api::submit_claimed(
         &state,
         c.db.clone(),
         chains,
         c.projects.clone(),
         &ctx,
         &prj,
-        crate::modules::runs::api::Keyed { key, fingerprint },
+        claim,
         submission.to_string().as_bytes(),
     )
     .await?;
+    evaluation_response(&c, res).await
+}
+
+async fn evaluation_response(c: &Ctx, res: Response) -> Result<Response, EvalsError> {
     let status = res.status();
     if !status.is_success() {
         return Ok(res);
     }
+    let replayed = res
+        .headers()
+        .get(crate::http::idempotency::REPLAYED)
+        .cloned();
     let bytes = to_bytes(res.into_body(), 1 << 20)
         .await
         .map_err(|e| EvalsError::from(crate::seams::SeamError::new("evals", e.to_string())))?;
@@ -1296,7 +1337,13 @@ async fn start(
     let e = store::evaluation_of_run(&c.db, run.as_uuid())
         .await?
         .ok_or_else(|| JobsError::not_found("evaluation"))?;
-    Ok((status, Json(evaluation_view(&c, &e).await?)).into_response())
+    let mut response = (status, Json(evaluation_view(c, &e).await?)).into_response();
+    if let Some(value) = replayed {
+        response
+            .headers_mut()
+            .insert(crate::http::idempotency::REPLAYED, value);
+    }
+    Ok(response)
 }
 
 #[utoipa::path(get, path = "/evaluations/{evr}", tag = "evaluations", operation_id = "get_evaluation",

@@ -315,6 +315,9 @@ describe('machines', () => {
         },
       ],
     };
+    let preparation = '';
+    let preparationCount = 0;
+    let listed = false;
     server.use(
       http.get(url(`/nodes/${NODE_A}`), () =>
         json({
@@ -372,6 +375,42 @@ describe('machines', () => {
           ],
         }),
       ),
+      http.get(url(`/machines/${NODE_A}/doctor/environment`), () =>
+        json([
+          ...(listed
+            ? [
+                {
+                  operation: 'list',
+                  task: '',
+                  update: {
+                    phase: 'ready',
+                    profiles: [{ task: 'sft_lora', can_check_python: false }],
+                  },
+                },
+              ]
+            : []),
+          ...(preparation
+            ? [
+                {
+                  operation: 'prepare',
+                  task: 'sft_lora',
+                  update: { phase: preparation },
+                },
+              ]
+            : []),
+        ]),
+      ),
+      http.post(url(`/machines/${NODE_A}/doctor/environment`), async ({ request }) => {
+        const body = await request.json();
+        if (JSON.stringify(body) === '{"operation":"list"}') {
+          listed = true;
+        } else {
+          expect(body).toEqual({ operation: 'prepare', task: 'sft_lora' });
+          preparationCount += 1;
+          preparation = preparationCount === 1 ? 'failed' : 'installing';
+        }
+        return new HttpResponse(null, { status: 202 });
+      }),
       http.post(url(`/machines/${NODE_A}/doctor/run`), () => {
         refreshed = true;
         return json({
@@ -441,6 +480,14 @@ describe('machines', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Run the Doctor again' }));
     expect(await screen.findByText(/Updated fine-tuning report/)).toBeDefined();
     expect(screen.getByRole('button', { name: 'Run the Doctor again' })).toBeDefined();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Load task environments' }));
+    await user.click(await screen.findByRole('button', { name: 'Prepare this task' }));
+    await user.click(await screen.findByRole('button', { name: 'Resume download' }));
+    expect(await screen.findByText(/Downloading and installing/)).toBeDefined();
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Prepare this task' }).disabled,
+    ).toBe(true);
     await waitFor(async () => {
       expect(await axeViolations(container)).toEqual([]);
     });

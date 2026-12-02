@@ -14,8 +14,8 @@
 //!   Wi-Fi with a cable recommendation (MRL-LINK-003), clocks apart (MRL-LINK-005), or a link
 //!   that couldn't be measured (MRL-LINK-331).
 //!
-//! The measurement uses TCP: built-in jobs run without GPUs, so a GPU collective (NCCL
-//! all-reduce) can't run in them yet.
+//! TCP provides directional speeds and latency. An opted-in NVIDIA pair can also measure
+//! NCCL all-reduce throughput using one scheduled GPU on each machine.
 //!
 //! [`passed`] tells later parts (multi-machine placement) whether a pair passed recently.
 
@@ -146,6 +146,8 @@ pub struct LinkSide {
     pub connected: bool,
     /// Source IP observed by the authenticated listener.
     pub peer: Option<String>,
+    /// The listener's actual interface address, measured on the same socket.
+    pub local_ip: Option<String>,
     /// `refused`, `timeout`, `unreachable`, `unknown_host`, `closed`, `no_peer`,
     /// `port_in_use` or `cancelled`.
     pub error: Option<String>,
@@ -159,6 +161,8 @@ pub struct LinkSide {
     pub send_mbps: Option<f64>,
     /// The other machine to this one (Mbit/s).
     pub receive_mbps: Option<f64>,
+    /// NVIDIA collective throughput, when the local rank completed successfully.
+    pub nccl_mbps: Option<f64>,
     /// The extra ports tried.
     pub ports: Vec<LinkPort>,
     /// The network interface used.
@@ -219,6 +223,9 @@ impl LinkSide {
             return None;
         }
         side.peer = side.peer.filter(|p| p.parse::<std::net::IpAddr>().is_ok());
+        side.local_ip = side
+            .local_ip
+            .filter(|p| p.parse::<std::net::IpAddr>().is_ok());
         side.ports.truncate(16);
         Some(side)
     }
@@ -242,8 +249,10 @@ pub struct LinkResult {
     pub clock_offset_ms: Option<f64>,
     /// Machines on Wi-Fi.
     pub wifi: Vec<String>,
-    /// How it was measured: `tcp`.
+    /// How it was measured: `tcp` or `nccl` (in addition to the directional TCP figures).
     pub method: Option<String>,
+    /// Slower of the two ranks' all-reduce throughput measurements in Mbit/s.
+    pub nccl_mbps: Option<f64>,
     /// What was found, blocking first.
     pub findings: Vec<LinkFinding>,
     /// What to do instead when they can't share a job.
@@ -472,6 +481,12 @@ pub fn evaluate(
         method: Some("tcp".to_owned()),
         ..LinkResult::default()
     };
+    if let (Some(a), Some(b)) = (side_a.nccl_mbps, side_b.nccl_mbps) {
+        if a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 {
+            r.nccl_mbps = Some(a.min(b));
+            r.method = Some("nccl".to_owned());
+        }
+    }
     let (lo, hi) = ports(port);
     if side_a.connected
         && side_b.connected
@@ -1002,6 +1017,8 @@ pub struct MeasuredLink {
     pub port: u16,
     /// Numeric source IP observed by the listener.
     pub peer_ip: std::net::IpAddr,
+    /// The numeric listener address when the checking agent reported it.
+    pub listener_ip: Option<std::net::IpAddr>,
 }
 
 /// Reads the latest finished check for this pair in either order. A newer failed or
@@ -1027,7 +1044,10 @@ pub async fn passed(
     .fetch_optional(db.pool())
     .await?;
     Ok(row.and_then(|row| {
-        if row.state != "DONE" || row.result["ready"] != true || row.result["method"] != "tcp" {
+        if row.state != "DONE"
+            || row.result["ready"] != true
+            || !matches!(row.result["method"].as_str(), Some("tcp" | "nccl"))
+        {
             return None;
         }
         let side = side_of(row.side_a.as_ref())?;
@@ -1042,6 +1062,7 @@ pub async fn passed(
             address: row.address,
             port: row.port.try_into().ok()?,
             peer_ip: side.peer?.parse().ok()?,
+            listener_ip: side.local_ip.and_then(|ip| ip.parse().ok()),
         })
     }))
 }

@@ -1558,6 +1558,40 @@ class EngineVersionSummary(TypedDict):
     """Adapter version."""
 
 
+class EnvironmentAction(TypedDict):
+    operation: EnvironmentOperation
+
+    task: NotRequired[str | None]
+    """Task name from a locally configured profile. Omit it to list profiles."""
+
+
+EnvironmentOperation = Literal["list", "prepare", "check"]
+
+EnvironmentPhase = Literal["queued", "checking", "installing", "verifying", "ready", "failed"]
+
+
+class EnvironmentProfile(TypedDict):
+    can_check_python: bool
+
+    task: str
+
+
+class EnvironmentRequest(TypedDict):
+    operation: EnvironmentOperation
+
+    task: str
+
+    update: EnvironmentUpdate
+
+
+class EnvironmentUpdate(TypedDict):
+    detail: NotRequired[str | None]
+
+    phase: EnvironmentPhase
+
+    profiles: NotRequired[list[EnvironmentProfile] | None]
+
+
 class EstimateRange(TypedDict):
     """A low-expected-high range."""
 
@@ -2374,6 +2408,9 @@ class LinkCheckRequest(TypedDict):
     address: NotRequired[str | None]
     """Advanced: how B reaches A (name or address). Default: the address the app uses for A."""
 
+    nccl: NotRequired[bool]
+    """Use one NVIDIA GPU per machine for an additional NCCL measurement."""
+
     node_a: str
     """Machine A (`node_…`): it waits for B."""
 
@@ -2456,7 +2493,10 @@ class LinkResult(TypedDict):
     """What was found, blocking first."""
 
     method: NotRequired[str | None]
-    """How it was measured: `tcp`."""
+    """How it was measured: `tcp` or `nccl` (in addition to the directional TCP figures)."""
+
+    nccl_mbps: NotRequired[float | None]
+    """Slower of the two ranks' all-reduce throughput measurements in Mbit/s."""
 
     rating: NotRequired[str | None]
     """`good`, `usable` or `poor`; none when it couldn't be measured."""
@@ -5282,6 +5322,12 @@ class TokenInfoPage(TypedDict):
     """Pass as `cursor` for the next page; `null` on the last page."""
 
 
+class TransferCheck(TypedDict):
+    """A verified upload and download, including the multipart path."""
+
+    bytes: int
+
+
 class Transport(TypedDict):
     """How the app reaches a machine. Only these typed settings: keys and passwords stay in the"""
 
@@ -5565,6 +5611,12 @@ __all__ = [
     "EngineSummary",
     "EngineVersionDetail",
     "EngineVersionSummary",
+    "EnvironmentAction",
+    "EnvironmentOperation",
+    "EnvironmentPhase",
+    "EnvironmentProfile",
+    "EnvironmentRequest",
+    "EnvironmentUpdate",
     "EstimateRange",
     "EvalContamination",
     "EvalGeneration",
@@ -5769,6 +5821,7 @@ __all__ = [
     "TokenCreated",
     "TokenInfo",
     "TokenInfoPage",
+    "TransferCheck",
     "Transport",
     "TransportKind",
     "Upload",

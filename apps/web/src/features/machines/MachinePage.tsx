@@ -49,6 +49,9 @@ function Actions({ id, canUpdate, name }: { id: string; canUpdate: boolean; name
   const update = useMutation({
     mutationFn: () => mrl().POST('/api/v1/machines/{node}/update-agent', { path: { node: id } }),
   });
+  const transfer = useMutation({
+    mutationFn: () => mrl().POST('/api/v1/machines/{node}/transfer-check', { path: { node: id } }),
+  });
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-2">
@@ -69,6 +72,14 @@ function Actions({ id, canUpdate, name }: { id: string; canUpdate: boolean; name
             Update the agent
           </Button>
         )}
+        <Button
+          disabled={transfer.isPending}
+          onClick={() => {
+            transfer.mutate();
+          }}
+        >
+          {transfer.isPending ? 'Checking file transfers…' : 'Check file transfers'}
+        </Button>
         <Button
           variant="danger"
           onClick={() => {
@@ -106,7 +117,8 @@ function Actions({ id, canUpdate, name }: { id: string; canUpdate: boolean; name
         }}
       />
       {update.data && <InstallProgress key={update.data.id} id={update.data.id} />}
-      {[drain, remove, update].map(
+      {transfer.isSuccess && <p role="status">Upload and download verified.</p>}
+      {[drain, remove, update, transfer].map(
         (m, i) => m.isError && <RequestError key={i} error={describeError(m.error)} />,
       )}
     </div>

@@ -2,6 +2,7 @@
 
 import json
 import socket
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -31,9 +32,10 @@ def run(inputs: dict[str, Any], out: Path) -> dict[str, Any]:
 
 
 def both(
-    tmp_path: Path, port: int, ports: list[int], before: Any = None
+    tmp_path: Path, port: int, ports: list[int], before: Any = None, *, nccl: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     common = {"session": SESSION, "port": port, "ports": ports, "seconds": 20, "bytes": 2 << 20}
+    common["nccl"] = nccl
     got: dict[str, dict[str, Any]] = {}
     listener = threading.Thread(
         target=lambda: got.__setitem__("a", run({**common, "role": "listen"}, tmp_path / "a"))
@@ -69,6 +71,33 @@ def test_two_sides_measure_latency_bandwidth_clocks_and_ports(tmp_path: Path) ->
     if sys.platform.startswith("linux"):
         assert a["wifi"] is False
         assert a["interface"] == "lo"
+
+
+def test_nvidia_check_records_both_ranks_and_keeps_tcp_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def child(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        assert kwargs["timeout"] == 25
+        if args[5] == "1":
+            raise subprocess.TimeoutExpired(args, 25)
+        return subprocess.CompletedProcess(args, 0, stdout=b'{"mbps": 530.4}\n')
+
+    original = subprocess.run
+
+    def run_child(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if "mrl_runtime.builtin.link_nccl" in args:
+            return child(args, **kwargs)
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_child)
+    monkeypatch.setattr(sys, "platform", "linux")
+    a, b = both(tmp_path, free_port(), [], nccl=True)
+    assert a["nccl_mbps"] == 530.4
+    assert a["method"] == "nccl"
+    assert b["nccl_mbps"] is None
+    assert b["method"] == "tcp"
+    assert b["receive_mbps"] > 0
+    assert b["error"] is None
 
 
 def test_an_impostor_is_turned_away_and_the_real_peer_still_gets_in(tmp_path: Path) -> None:

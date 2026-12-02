@@ -34,6 +34,21 @@ class Sampling(unittest.TestCase):
             assert key == "rollouts/2/0.parquet"
             assert pq.read_table(root / key).to_pylist() == rows
 
+    def test_launch_policy_precedes_staging_and_descriptor_matches_file(self):
+        rows = [{"sample_id": "cpu", "reward_total": 1.0, "status": "OK", "completion": "test"}]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = RolloutArchive.from_launch(root, "run_1", {})
+            assert archive.stage_batch(rows, policy_version=9, batch_no=0) is None
+            assert list(root.iterdir()) == []
+            archive = RolloutArchive.from_launch(root, "run_1", {"rollout_archive_allowed": True})
+            descriptor = archive.stage_batch(rows, policy_version=9, batch_no=0)
+            path = root / "rollouts/9/0.parquet"
+            assert descriptor is not None
+            assert descriptor["size"] == path.stat().st_size
+            assert len(descriptor["sha256"]) == 64
+            assert pq.read_table(path).to_pylist() == rows
+
     def test_optional_fields_and_conflicting_replays(self):
         rows = [
             {"sample_id": "first", "components": {}},

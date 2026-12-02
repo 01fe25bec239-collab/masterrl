@@ -31,6 +31,9 @@ pub struct AttemptRecord {
     pub phase: i32,
     /// The started worker processes.
     pub workers: Vec<WorkerProc>,
+    /// The private peer network, saved before it can be created.
+    #[serde(default)]
+    pub peer_network: Option<crate::roles::network::PeerNetwork>,
     /// Roles whose `Prepared` came back ok.
     pub prepared: Vec<String>,
     /// Roles that were sent Start.

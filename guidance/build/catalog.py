@@ -1623,6 +1623,12 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                                       'its report there.',
                                       'For a machine the app reaches with `ssh`, run the '
                                       'connection test and fix the step it names.']}},
+            {'code': 'MRL-ENV-333',
+             'title': 'The task environment request could not start.',
+             'why': 'The agent may be disconnected or still working on an earlier request.',
+             'what_to_do': {'steps': ['Check that the machine is online.',
+                                      'Wait for any current download or check to finish, then try '
+                                      'again.']}},
             {'code': 'MRL-IDEM-001',
              'title': 'This request is already running.',
              'why': 'A request with the same request key started earlier and has not finished.',

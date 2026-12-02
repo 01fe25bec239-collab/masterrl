@@ -1013,6 +1013,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/machines/{node}/doctor/environment': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['machines_get_environment'];
+    put?: never;
+    post: operations['machines_start_environment'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/machines/{node}/doctor/run': {
     parameters: {
       query?: never;
@@ -1044,6 +1060,22 @@ export interface paths {
     get: operations['machines_live'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/machines/{node}/transfer-check': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['machine_transfer_check'];
     delete?: never;
     options?: never;
     head?: never;
@@ -4082,6 +4114,29 @@ export interface components {
       /** @description Adapter version. */
       version: string;
     };
+    EnvironmentAction: {
+      operation: components['schemas']['EnvironmentOperation'];
+      /** @description Task name from a locally configured profile. Omit it to list profiles. */
+      task?: string | null;
+    };
+    /** @enum {string} */
+    EnvironmentOperation: 'list' | 'prepare' | 'check';
+    /** @enum {string} */
+    EnvironmentPhase: 'queued' | 'checking' | 'installing' | 'verifying' | 'ready' | 'failed';
+    EnvironmentProfile: {
+      can_check_python: boolean;
+      task: string;
+    };
+    EnvironmentRequest: {
+      operation: components['schemas']['EnvironmentOperation'];
+      task: string;
+      update: components['schemas']['EnvironmentUpdate'];
+    };
+    EnvironmentUpdate: {
+      detail?: string | null;
+      phase: components['schemas']['EnvironmentPhase'];
+      profiles?: components['schemas']['EnvironmentProfile'][] | null;
+    };
     /** @description A low–expected–high range. */
     EstimateRange: {
       /**
@@ -4804,6 +4859,8 @@ export interface components {
     LinkCheckRequest: {
       /** @description Advanced: how B reaches A (name or address). Default: the address the app uses for A. */
       address?: string | null;
+      /** @description Use one NVIDIA GPU per machine for an additional NCCL measurement. */
+      nccl?: boolean;
       /** @description Machine A (`node_…`): it waits for B. */
       node_a: string;
       /** @description Machine B (`node_…`): it connects to A. */
@@ -4890,10 +4947,16 @@ export interface components {
        */
       findings: components['schemas']['LinkFinding'][];
       /**
-       * @description How it was measured: `tcp`.
+       * @description How it was measured: `tcp` or `nccl` (in addition to the directional TCP figures).
        * @default null
        */
       method: string | null;
+      /**
+       * Format: double
+       * @description Slower of the two ranks' all-reduce throughput measurements in Mbit/s.
+       * @default null
+       */
+      nccl_mbps: number | null;
       /**
        * @description `good`, `usable` or `poor`; none when it couldn't be measured.
        * @default null
@@ -8164,6 +8227,11 @@ export interface components {
       /** @description Scopes. */
       scopes: string[];
     };
+    /** @description A verified upload and download, including the multipart path. */
+    TransferCheck: {
+      /** Format: int64 */
+      bytes: number;
+    };
     /**
      * @description How the app reaches a machine. Only these typed settings: keys and passwords stay in the
      *     keychain, named by `key_ref`; free-form options are refused (unknown fields).
@@ -10729,6 +10797,61 @@ export interface operations {
       };
     };
   };
+  machines_get_environment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Machine id. */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EnvironmentRequest'][];
+        };
+      };
+    };
+  };
+  machines_start_environment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Machine id. */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EnvironmentAction'];
+      };
+    };
+    responses: {
+      /** @description The agent action was queued. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   machines_run_doctor: {
     parameters: {
       query?: never;
@@ -10792,6 +10915,36 @@ export interface operations {
       };
       /** @description No such machine */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  machine_transfer_check: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Machine id. */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TransferCheck'];
+        };
+      };
+      422: {
         headers: {
           [name: string]: unknown;
         };

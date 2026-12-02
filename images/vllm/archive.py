@@ -10,6 +10,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+MAX_ARCHIVE_BYTES = 64 << 20
+
 
 def sampled(rows, *, batch_no, restricted_pii, run_id):
     """Select the first 50 batches, reward tails, failures and a stable 2% sample."""
@@ -43,6 +45,23 @@ class RolloutArchive:
     run_id: str
     restricted_pii: bool
 
+    @classmethod
+    def from_launch(cls, staging, run_id, job_spec):
+        """Honor the server's resolved dataset privacy before staging any sample text."""
+        return cls(staging, run_id, job_spec.get("rollout_archive_allowed") is not True)
+
+    def stage_batch(self, rows, *, policy_version, batch_no):
+        """Return the bounded file descriptor for RolloutBatchSummary.staged_archive."""
+        relative = self.stage(rows, policy_version=policy_version, batch_no=batch_no)
+        if relative is None:
+            return None
+        with (self.staging / relative).open("rb") as file:
+            size = (self.staging / relative).stat().st_size
+            if not 1 <= size <= MAX_ARCHIVE_BYTES:
+                raise ValueError("A rollout archive must fit in 64 MiB")
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        return {"policy_version": policy_version, "size": size, "sha256": digest}
+
     def stage(self, rows, *, policy_version, batch_no):
         """Stage an immutable archive and return its relative path for upload."""
         if (
@@ -74,6 +93,8 @@ class RolloutArchive:
                 }
             )
             pq.write_table(table, path)
+            if not 1 <= path.stat().st_size <= MAX_ARCHIVE_BYTES:
+                raise ValueError("A rollout archive must fit in 64 MiB")
             try:
                 dest.hardlink_to(path)
             except FileExistsError:

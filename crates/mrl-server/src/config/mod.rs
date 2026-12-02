@@ -137,9 +137,10 @@ pub struct ServerConfig {
     pub shutdown_grace_seconds: u64,
     /// Request rate limits.
     pub rate_limit: RateLimitConfig,
-    /// HTTPS for the team-mode api and grpc listeners. Unset: plain HTTP.
-    /// Solo mode ignores it (loopback only).
+    /// HTTPS for Team API and gRPC, or the optional Solo transfer listener.
     pub tls: Option<TlsConfig>,
+    /// Separate HTTPS endpoint for agent file transfers in Solo.
+    pub solo_transfer: Option<SoloTransferConfig>,
 }
 
 impl Default for ServerConfig {
@@ -151,8 +152,19 @@ impl Default for ServerConfig {
             shutdown_grace_seconds: 30,
             rate_limit: RateLimitConfig::default(),
             tls: None,
+            solo_transfer: None,
         }
     }
+}
+
+/// `[server.solo_transfer]`: an opt-in listener serving only scoped transfer tickets.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoloTransferConfig {
+    /// Local address to listen on.
+    pub listen: SocketAddr,
+    /// HTTPS origin that the agents can reach, without a path, query or credentials.
+    pub origin: String,
 }
 
 /// `[server.tls]`: PEM files for HTTPS.
@@ -411,6 +423,29 @@ impl Config {
             if clash(l.api, l.grpc) || clash(l.api, l.internal) || clash(l.grpc, l.internal) {
                 problems.push(
                     "server.listeners: api, grpc and internal need different addresses".to_owned(),
+                );
+            }
+        }
+        if let Some(transfer) = &s.solo_transfer {
+            if s.mode != Mode::Solo || s.tls.is_none() || !self.has_role(Role::Api) {
+                problems.push(
+                    "server.solo_transfer requires Solo mode, the API role and server.tls"
+                        .to_owned(),
+                );
+            }
+            let valid = reqwest::Url::parse(&transfer.origin).is_ok_and(|u| {
+                u.scheme() == "https"
+                    && u.host_str().is_some()
+                    && u.path() == "/"
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
+            });
+            if !valid || transfer.listen.port() == 0 {
+                problems.push(
+                    "server.solo_transfer requires a reachable HTTPS origin and a fixed listen port"
+                        .to_owned(),
                 );
             }
         }

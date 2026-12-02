@@ -304,7 +304,10 @@ pub async fn resolve_hub(
         let token = resolver
             .resolve(
                 state.seams.secrets.as_ref(),
-                &super::outputs::storage_org(org),
+                grant
+                    .storage_org
+                    .as_deref()
+                    .unwrap_or(&super::outputs::storage_org(org)),
                 grant.secret,
                 "model_download",
             )
@@ -359,19 +362,36 @@ async fn secret(
     let secret = id
         .parse::<SecretId>()
         .map_err(|_| invalid(path, "This is not a secret id (`sec_…`)."))?;
-    crate::modules::secrets::SecretResolver::new(models.db.clone(), state.config.server.mode)
-        .prepare_grant(
+    let resolver =
+        crate::modules::secrets::SecretResolver::new(models.db.clone(), state.config.server.mode);
+    let org = super::outputs::storage_org(org);
+    let grant_in = |namespace| {
+        resolver.prepare_grant(
             &state.seams,
             ctx,
-            &super::outputs::storage_org(org),
+            namespace,
             secret,
             "env",
             Some((ProjectId::from_uuid(project), allowed_use)),
         )
-        .await
-        .map_err(p19)?;
+    };
+    let legacy = crate::modules::artifacts::LOCAL_ORG;
+    let storage_org = match grant_in(&org).await {
+        Ok(_) => None,
+        Err(error)
+            if error.status() == StatusCode::NOT_FOUND
+                && org != legacy
+                && state.config.server.mode == crate::Mode::Solo
+                && ctx.principal.kind == crate::seams::PrincipalKind::LocalOwner =>
+        {
+            grant_in(legacy).await.map_err(p19)?;
+            Some(legacy.to_owned())
+        }
+        Err(error) => return Err(p19(error)),
+    };
     Ok(BuiltinGrant {
         secret,
+        storage_org,
         allowed_use: allowed_use.into(),
         name: name.into(),
     })

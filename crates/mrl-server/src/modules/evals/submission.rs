@@ -82,6 +82,33 @@ pub(super) async fn checkpoint_model(
     Ok(model)
 }
 
+/// Check a referenced evaluation's checkpoint under the current caller's grants.
+pub(super) async fn authorize_baseline_checkpoint(
+    state: &AppState,
+    ctx: &RequestContext,
+    db: &Db,
+    owner: (Uuid, Uuid),
+    baseline: Option<&str>,
+) -> Result<(), JobsError> {
+    if let Some(id) = baseline.and_then(|text| text.parse::<EvaluationId>().ok()) {
+        if let Some(checkpoint) = store::evaluation(db, id.as_uuid())
+            .await?
+            .filter(|e| e.org_id == owner.0 && e.project_id == owner.1)
+            .and_then(|e| e.checkpoint_id)
+        {
+            checkpoint_model(
+                state,
+                ctx,
+                db,
+                owner,
+                &CheckpointId::from_uuid(checkpoint).to_string(),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 fn field(path: &str, message: impl Into<String>, hint: impl Into<String>) -> FieldError {
     FieldError::new(path, ErrorCode::FieldValue, message, hint)
 }
@@ -318,25 +345,14 @@ impl SubmissionResolver for EvalSuites {
         if let Some(checkpoint) = pin["checkpoint_id"].as_str() {
             checkpoint_model(state, &ctx, &self.db, owner, checkpoint).await?;
         }
-        if let Some(id) = pin["baseline_evaluation_id"]
-            .as_str()
-            .and_then(|text| text.parse::<EvaluationId>().ok())
-        {
-            if let Some(checkpoint) = store::evaluation(&self.db, id.as_uuid())
-                .await?
-                .filter(|e| e.org_id == owner.0 && e.project_id == owner.1)
-                .and_then(|e| e.checkpoint_id)
-            {
-                checkpoint_model(
-                    state,
-                    &ctx,
-                    &self.db,
-                    owner,
-                    &CheckpointId::from_uuid(checkpoint).to_string(),
-                )
-                .await?;
-            }
-        }
+        authorize_baseline_checkpoint(
+            state,
+            &ctx,
+            &self.db,
+            owner,
+            pin["baseline_evaluation_id"].as_str(),
+        )
+        .await?;
         Ok(())
     }
 

@@ -617,7 +617,10 @@ pub(crate) fn body_name(msg: &AgentMessage) -> &'static str {
         Some(Body::ProbeResult(result))
             if result
                 .request_id
-                .starts_with(mrl_proto::DOCTOR_PROBE_PREFIX) =>
+                .starts_with(mrl_proto::DOCTOR_PROBE_PREFIX)
+                || result
+                    .request_id
+                    .starts_with(mrl_proto::ENVIRONMENT_PROBE_PREFIX) =>
         {
             "doctor_probe_result"
         }
@@ -865,6 +868,7 @@ mod tests {
         for (request_id, expected) in [
             ("engine-1", "probe_result"),
             ("doctor:1", "doctor_probe_result"),
+            ("doctor-env:1", "doctor_probe_result"),
         ] {
             let item = control(
                 1,

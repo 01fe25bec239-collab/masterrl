@@ -16,7 +16,7 @@ default:
 fmt: (_cargo "fmt" "--all") (_pnpm "run" "--if-present" "format") (_uv "run" "ruff" "format" ".")
 
 # Lint all code
-lint: (_cargo "clippy" "--workspace" "--all-targets" "--" "-D" "warnings") (_pnpm "-r" "--if-present" "run" "lint") (_uv "run" "ruff" "check" ".")
+lint: (_cargo "clippy" "--workspace" "--all-targets" "--" "-D" "warnings") (_pnpm "-r" "--if-present" "run" "lint") (_uv "run" "ruff" "check" ".") (_uv "run" "--locked" "pyright")
 
 # Run unit tests
 test: (_cargo "test" "--workspace") (_pnpm "-r" "--if-present" "run" "test") (_uv "run" "pytest")

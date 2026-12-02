@@ -672,6 +672,7 @@ class RolloutBatchSummary(_message.Message):
         "truncated_frac",
         "archive_ref",
         "reward_version_id",
+        "staged_archive",
     )
     class LagHistogramEntry(_message.Message):
         __slots__ = ("key", "value")
@@ -692,6 +693,7 @@ class RolloutBatchSummary(_message.Message):
     TRUNCATED_FRAC_FIELD_NUMBER: _ClassVar[int]
     ARCHIVE_REF_FIELD_NUMBER: _ClassVar[int]
     REWARD_VERSION_ID_FIELD_NUMBER: _ClassVar[int]
+    STAGED_ARCHIVE_FIELD_NUMBER: _ClassVar[int]
     batch_no: int
     trainer_step: int
     policy_version_min: int
@@ -703,6 +705,7 @@ class RolloutBatchSummary(_message.Message):
     truncated_frac: float
     archive_ref: str
     reward_version_id: str
+    staged_archive: RolloutArchiveStaged
     def __init__(
         self,
         batch_no: _Optional[int] = ...,
@@ -716,6 +719,22 @@ class RolloutBatchSummary(_message.Message):
         truncated_frac: _Optional[float] = ...,
         archive_ref: _Optional[str] = ...,
         reward_version_id: _Optional[str] = ...,
+        staged_archive: _Optional[_Union[RolloutArchiveStaged, _Mapping]] = ...,
+    ) -> None: ...
+
+class RolloutArchiveStaged(_message.Message):
+    __slots__ = ("policy_version", "size", "sha256")
+    POLICY_VERSION_FIELD_NUMBER: _ClassVar[int]
+    SIZE_FIELD_NUMBER: _ClassVar[int]
+    SHA256_FIELD_NUMBER: _ClassVar[int]
+    policy_version: int
+    size: int
+    sha256: str
+    def __init__(
+        self,
+        policy_version: _Optional[int] = ...,
+        size: _Optional[int] = ...,
+        sha256: _Optional[str] = ...,
     ) -> None: ...
 
 class RewardBatchStats(_message.Message):
@@ -793,6 +812,7 @@ class CheckpointStaged(_message.Message):
         "metrics_at_step",
         "policy_version",
         "request_ids",
+        "policy_version_present",
     )
     class MetricsAtStepEntry(_message.Message):
         __slots__ = ("key", "value")
@@ -812,6 +832,7 @@ class CheckpointStaged(_message.Message):
     METRICS_AT_STEP_FIELD_NUMBER: _ClassVar[int]
     POLICY_VERSION_FIELD_NUMBER: _ClassVar[int]
     REQUEST_IDS_FIELD_NUMBER: _ClassVar[int]
+    POLICY_VERSION_PRESENT_FIELD_NUMBER: _ClassVar[int]
     checkpoint_id: str
     step: int
     format: str
@@ -822,6 +843,7 @@ class CheckpointStaged(_message.Message):
     metrics_at_step: _containers.ScalarMap[str, float]
     policy_version: int
     request_ids: _containers.RepeatedScalarFieldContainer[str]
+    policy_version_present: bool
     def __init__(
         self,
         checkpoint_id: _Optional[str] = ...,
@@ -834,6 +856,7 @@ class CheckpointStaged(_message.Message):
         metrics_at_step: _Optional[_Mapping[str, float]] = ...,
         policy_version: _Optional[int] = ...,
         request_ids: _Optional[_Iterable[str]] = ...,
+        policy_version_present: _Optional[bool] = ...,
     ) -> None: ...
 
 class FileEntry(_message.Message):

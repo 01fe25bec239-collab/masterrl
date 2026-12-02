@@ -3107,6 +3107,95 @@ async fn solo_ticket_urls_still_need_the_launch_secret() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL (just dev)"]
+async fn solo_https_transfer_accepts_only_scoped_tickets() {
+    use mrl_server::config::{SoloTransferConfig, TlsConfig};
+    use mrl_server::seams::Principal;
+
+    let db = TestDb::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert_path = dir.path().join("cert.pem");
+    let key_path = dir.path().join("key.pem");
+    std::fs::write(&cert_path, cert.cert.pem()).unwrap();
+    std::fs::write(&key_path, cert.signing_key.serialize_pem()).unwrap();
+
+    let mut config = Config::default();
+    config.server.tls = Some(TlsConfig {
+        cert_path,
+        key_path,
+    });
+    config.server.solo_transfer = Some(SoloTransferConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        origin: "https://localhost".into(),
+    });
+    let artifacts = ArtifactsModule::with_backend(
+        db.db().clone(),
+        BackendConfig::Local {
+            root: dir.path().join("objects"),
+        },
+        Mode::Solo,
+        dir.path().join("scratch"),
+    );
+    let store = artifacts.store();
+    let secrets = ts::build(ts::solo(crate::server::TEST_SECRET), Mode::Solo);
+    let ctx = RequestContext::new(
+        Principal::local_owner(),
+        &RequestMeta {
+            trace_id: "0".repeat(32),
+            request_id: "test".into(),
+        },
+    );
+    let payload = vec![b'a'; 17 << 20];
+    let key = "orgs/local/runs/test/tmp.bin";
+    let put = store
+        .ticket(&secrets, &ctx, key, TicketMethod::Put, payload.len() as u64)
+        .await
+        .unwrap();
+    let srv = TestServer::start(config, secrets.clone(), vec![Box::new(artifacts)])
+        .await
+        .unwrap();
+    let addr = srv.running().transfer_addr().unwrap();
+    let base = format!("https://localhost:{}", addr.port());
+    let client = reqwest::Client::builder()
+        .resolve("localhost", addr)
+        .no_proxy()
+        .tls_certs_only([reqwest::Certificate::from_der(cert.cert.der()).unwrap()])
+        .build()
+        .unwrap();
+    for path in ["/healthz", "/api/v1/artifacts", "/api/v1/transfer"] {
+        let r = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(r.status(), 404, "{path}");
+    }
+    let wrong_method = client
+        .get(format!("{base}{}", put.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_method.status(), 403);
+    let written = client
+        .put(format!("{base}{}", put.url))
+        .body(payload.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(written.status(), 200, "{}", written.text().await.unwrap());
+    let get = store
+        .ticket(&secrets, &ctx, key, TicketMethod::Get, payload.len() as u64)
+        .await
+        .unwrap();
+    let read = client
+        .get(format!("{base}{}", get.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status(), 200);
+    assert_eq!(read.bytes().await.unwrap().as_ref(), payload.as_slice());
+    assert_eq!(srv.get(&get.url).await.status, 401);
+    srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (just dev)"]
 async fn creating_needs_the_destination_and_a_visible_source() {
     let e = Env::start(Kind::Fs).await.unwrap();
     let empty = json!({"schema_version": "artifact-manifest/v1", "kind": "eval", "created_at": "2026-11-16T00:00:00Z", "files": []});

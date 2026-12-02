@@ -34,7 +34,7 @@ pub struct MachineDoctorState {
     pub how: Option<String>,
 }
 
-fn unavailable(e: impl std::fmt::Display) -> JobsError {
+pub(super) fn unavailable(e: impl std::fmt::Display) -> JobsError {
     tracing::error!(error = %e, "doctor request failed");
     ApiError::new(ErrorCode::Unavailable, "The database did not answer.").into()
 }

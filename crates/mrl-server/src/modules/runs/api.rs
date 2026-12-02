@@ -474,7 +474,7 @@ fn created(row: &RunRow) -> Response {
 
 /// The same principal sent the same key again: the same request gets its run back,
 /// another request is refused.
-fn replay(row: &RunRow, fingerprint: &[u8]) -> Result<Response, JobsError> {
+pub(crate) fn replay(row: &RunRow, fingerprint: &[u8]) -> Result<Response, JobsError> {
     if row.submit_fingerprint != fingerprint {
         return Err(ApiError::new(
             ErrorCode::IdempotencyMismatch,
@@ -732,6 +732,42 @@ pub struct Keyed {
     pub fingerprint: Vec<u8>,
 }
 
+/// Owns the shared run submit key until submission or its preparation ends.
+pub(crate) struct SubmitClaim {
+    org: Uuid,
+    principal: String,
+    keyed: Keyed,
+    _connection: sqlx::PgConnection,
+}
+
+pub(crate) async fn claim_submit_key(
+    db: &Db,
+    org: Uuid,
+    ctx: &RequestContext,
+    keyed: Keyed,
+) -> Result<SubmitClaim, JobsError> {
+    // A dedicated connection releases the lock on every exit, including cancellation.
+    let mut connection = db.dedicated().await?;
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 32004))")
+            .bind(json!([org.to_string(), ctx.principal.id, keyed.key]).to_string())
+            .fetch_one(&mut connection)
+            .await?;
+    if !locked {
+        return Err(ApiError::new(
+            ErrorCode::IdempotencyInProgress,
+            "A run with this key is still being submitted.",
+        )
+        .into());
+    }
+    Ok(SubmitClaim {
+        org,
+        principal: ctx.principal.id.clone(),
+        keyed,
+        _connection: connection,
+    })
+}
+
 /// [`submit`] with the caller's key and fingerprint, for actions that submit a run on the
 /// caller's behalf (P31 `:branch`, `:resume`): their fingerprint covers their own request,
 /// not the derived submission. Every call checks `runs.submit` on the project first, a
@@ -744,11 +780,33 @@ pub async fn submit_keyed(
     projects: Projects,
     ctx: &RequestContext,
     prj: &str,
-    Keyed { key, fingerprint }: Keyed,
+    keyed: Keyed,
+    body: &[u8],
+) -> Result<Response, JobsError> {
+    let (org, _) = project_scope(state, ctx, &projects, prj, "runs.submit").await?;
+    let claim = claim_submit_key(&db, org, ctx, keyed).await?;
+    submit_claimed(state, db, chains, projects, ctx, prj, claim, body).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn submit_claimed(
+    state: &AppState,
+    db: Db,
+    chains: Chains,
+    projects: Projects,
+    ctx: &RequestContext,
+    prj: &str,
+    claim: SubmitClaim,
     body: &[u8],
 ) -> Result<Response, JobsError> {
     let (state, ctx) = (state.clone(), ctx.clone());
     let (org, project) = project_scope(&state, &ctx, &projects, prj, "runs.submit").await?;
+    if claim.org != org || claim.principal != ctx.principal.id {
+        return Err(
+            ApiError::new(ErrorCode::Forbidden, "The run submission scope changed.").into(),
+        );
+    }
+    let Keyed { key, fingerprint } = claim.keyed;
     let submitted: Value = serde_json::from_slice(body)
         .map_err(|e| bad_body(format!("The body is not JSON: {e}.")))?;
     scope::no_nul(&submitted)?;

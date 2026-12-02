@@ -83,6 +83,14 @@ pub fn api_router(state: AppState, modules: &[Box<dyn ServerModule>], solo: bool
     finish(root, state, solo)
 }
 
+/// Serves only ticket-authenticated transfers on the optional Solo HTTPS listener.
+pub(crate) fn transfer_router(state: AppState, modules: &[Box<dyn ServerModule>]) -> Router {
+    let routes = modules
+        .iter()
+        .fold(Router::new(), |router, m| router.merge(m.transfer_routes()));
+    finish(Router::new().nest(API_PREFIX, routes), state, false)
+}
+
 /// Builds the internal router (team mode, `:9090`): metrics and health, no auth.
 pub fn internal_router(state: AppState) -> Router {
     finish(

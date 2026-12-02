@@ -32,6 +32,9 @@ pub struct LinkCheckRequest {
     pub project_id: Option<String>,
     /// Advanced: how B reaches A (name or address). Default: the address the app uses for A.
     pub address: Option<String>,
+    /// Use one NVIDIA GPU per machine for an additional NCCL measurement.
+    #[serde(default)]
+    pub nccl: bool,
 }
 
 /// A machine in a check.
@@ -366,6 +369,12 @@ pub async fn start_link_check(
         .await
         .map_err(unavailable)?
         .unwrap_or_default();
+    if req.nccl && (fa.family != "nvidia" || fb.family != "nvidia") {
+        return Err(invalid(
+            "/nccl",
+            "Choose two NVIDIA machines for the GPU check.",
+        ));
+    }
     let findings = link::evaluate_machines(&fa, &fb, port);
     let refused = findings.iter().any(|f| f.code == "MRL-LINK-001");
     let mut new = NewLinkCheck {
@@ -391,7 +400,12 @@ pub async fn start_link_check(
     };
     if !refused {
         let session = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let (in_a, in_b) = link::inputs(&session, &address, port, m.config.link_check_seconds);
+        let (mut in_a, mut in_b) =
+            link::inputs(&session, &address, port, m.config.link_check_seconds);
+        if req.nccl {
+            in_a["nccl"] = json!(true);
+            in_b["nccl"] = json!(true);
+        }
         let mut jobs = Vec::new();
         for (node, inputs) in [(a, in_a), (b, in_b)] {
             let row = crate::modules::builtin::submit(

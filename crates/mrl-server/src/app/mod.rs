@@ -187,6 +187,13 @@ impl App {
         } else {
             None
         };
+        let transfer = match (&self.config.server.solo_transfer, &self.config.server.tls) {
+            (Some(transfer), Some(tls)) if solo && api_on => Some((
+                bind(transfer.listen).await?,
+                crate::http::tls::acceptor(tls)?,
+            )),
+            _ => None,
+        };
         let (open_services, on_listen) = match mtls {
             Some(t) => (t.open_services, Some(t.on_listen)),
             None => (Vec::new(), None),
@@ -266,6 +273,14 @@ impl App {
                 crate::http::api_router(state.clone(), &self.modules, solo),
                 "api",
                 acceptor.as_ref(),
+            )?;
+        }
+        if let Some((listener, tls)) = transfer {
+            addrs.transfer = serve(
+                listener,
+                crate::http::transfer_router(state.clone(), &self.modules),
+                "transfer",
+                Some(&tls),
             )?;
         }
         if let Some(l) = grpc_listener {
@@ -352,6 +367,7 @@ struct Addrs {
     api: Option<SocketAddr>,
     grpc: Option<SocketAddr>,
     internal: Option<SocketAddr>,
+    transfer: Option<SocketAddr>,
 }
 
 /// A started server.
@@ -373,6 +389,11 @@ impl Running {
     /// gRPC address (when a module registered a gRPC service and `gateway` is on).
     pub fn grpc_addr(&self) -> Option<SocketAddr> {
         self.addrs.grpc
+    }
+
+    /// The ticket-only HTTPS listener, when configured for Solo.
+    pub fn transfer_addr(&self) -> Option<SocketAddr> {
+        self.addrs.transfer
     }
 
     /// Internal address (team mode only).

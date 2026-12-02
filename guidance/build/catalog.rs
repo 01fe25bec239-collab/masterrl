@@ -3119,6 +3119,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-ENV-333")),
+            ("title", Value::Str("The task environment request could not start.")),
+            ("why", Value::Str("The agent may be disconnected or still working on an earlier request.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check that the machine is online."),
+                    Value::Str("Wait for any current download or check to finish, then try again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-IDEM-001")),
             ("title", Value::Str("This request is already running.")),
             ("why", Value::Str("A request with the same request key started earlier and has not finished.")),

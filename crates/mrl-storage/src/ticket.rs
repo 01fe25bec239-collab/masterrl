@@ -101,7 +101,7 @@ impl TicketClaims {
 
 /// A ticket handed to a client: a presigned URL (GET on presign backends) or a path on the
 /// server-proxied endpoint (every PUT, and GET elsewhere).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferTicket {
     /// Allowed method.
     pub method: TicketMethod,

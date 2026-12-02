@@ -197,7 +197,7 @@ function Version({ mv }: { mv: string }) {
           <p role="status">{action.data?.message}</p>
           {slots.map(({ id, Component }) => (
             <Suspense key={id} fallback="Loading actions…">
-              <Component modelVersionId={mv} />
+              <Component version={v} />
             </Suspense>
           ))}
         </div>

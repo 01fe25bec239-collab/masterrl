@@ -7,8 +7,11 @@ use super::{
     codes, parse_uname, sh_word, this_computer, Builds, InstallError, LocalShell, Os, Platform,
     Shell, SshShell, Wrap,
 };
+use crate::app::AppState;
 use crate::db::Db;
+use crate::modules::machines::Machines;
 use crate::modules::nodes::store::Lifecycle;
+use crate::seams::{AuditEvent, AuditOutcome, AuditSink, RequestContext};
 use crate::transports::ssh::SshTarget;
 use crate::transports::Endpoint;
 use std::path::PathBuf;
@@ -80,6 +83,9 @@ impl Target {
 struct Run<'a> {
     inst: &'a Installer,
     row: &'a InstallRow,
+    audit: &'a dyn AuditSink,
+    trace_id: &'a str,
+    transfer: Option<(&'a AppState, &'a Machines, &'a RequestContext)>,
 }
 
 impl Run<'_> {
@@ -181,7 +187,14 @@ fn new_token(ca: &str) -> Result<String, InstallError> {
 }
 
 /// Runs the install of `row` and records its outcome. Never fails: problems are in the row.
-pub async fn install(inst: &Installer, row: &InstallRow, creds: Credentials) {
+pub(crate) async fn install(
+    machines: &Machines,
+    row: &InstallRow,
+    creds: Credentials,
+    state: &AppState,
+    ctx: &RequestContext,
+) {
+    let inst = &machines.installer;
     // Keeps `alive_at` moving while a long step runs, so other replicas see it running.
     let beat = {
         let (db, id) = (inst.db.clone(), row.id);
@@ -194,7 +207,18 @@ pub async fn install(inst: &Installer, row: &InstallRow, creds: Credentials) {
             }
         })
     };
-    let run = Run { inst, row };
+    let run = Run {
+        inst,
+        row,
+        audit: state.seams.audit.as_ref(),
+        trace_id: &ctx.trace_id,
+        transfer: state
+            .config
+            .server
+            .solo_transfer
+            .is_some()
+            .then_some((state, machines, ctx)),
+    };
     let result = match Target::of(row) {
         Target::ThisComputer => install_here(&run).await,
         Target::Ssh { host, port, user } => {
@@ -217,7 +241,15 @@ pub async fn install_on(
     platform: &Platform,
     endpoint: Option<Endpoint>,
 ) -> Result<(), InstallError> {
-    let run = Run { inst, row };
+    let audit = crate::modules::audit::PgAuditSink::new(inst.db.clone());
+    let trace_id = row.id.simple().to_string();
+    let run = Run {
+        inst,
+        row,
+        audit: &audit,
+        trace_id: &trace_id,
+        transfer: None,
+    };
     let result = finish_install(&run, shell, platform, "", endpoint).await;
     if let Err(e) = store::finish(&inst.db, row.id, result.as_ref().err()).await {
         tracing::error!(error = %e, install = %row.id, "install outcome not saved");
@@ -486,6 +518,26 @@ async fn finish_install(
         Ok(verified)
     })
     .await?;
+    if endpoint.is_some() {
+        if let Some((state, machines, ctx)) = run.transfer {
+            run.step("transfer", async {
+                crate::modules::machines::transfer::verify(
+                    state,
+                    machines,
+                    ctx,
+                    known.node,
+                    run.row.org_id,
+                )
+                .await
+                .map_err(|e| InstallError::new(codes::COMMAND_FAILED, e.to_string()))?;
+                Ok((
+                    (),
+                    "Verified both directions with a 17 MiB file.".to_owned(),
+                ))
+            })
+            .await?;
+        }
+    }
     // The doctor is a report, not a gate: a failure is recorded, the install still worked.
     let doctor = shell
         .run(&format!("{BIN} {config}doctor --json"), None, limit)
@@ -607,8 +659,10 @@ async fn enroll(
     })?;
     let token = new_token(&ca)?;
     let ttl = run.inst.verify_limit + Duration::from_secs(300);
-    crate::modules::nodes::store::create_token(
-        db,
+    let error = |detail: String| InstallError::new(codes::COMMAND_FAILED, detail);
+    let mut tx = db.begin().await.map_err(|e| error(e.to_string()))?;
+    let token_id = crate::modules::nodes::store::create_token_in(
+        &mut tx,
         run.row.pool_id,
         &token,
         &serde_json::json!({}),
@@ -618,7 +672,29 @@ async fn enroll(
         &run.row.created_by,
     )
     .await
-    .map_err(|e| InstallError::new(codes::COMMAND_FAILED, format!("no join token: {e}")))?;
+    .map_err(|e| error(format!("no join token: {e}")))?;
+    run.audit
+        .record_in(
+            &mut tx,
+            AuditEvent {
+                at: OffsetDateTime::now_utc(),
+                actor: run.row.created_by.clone(),
+                org: run
+                    .row
+                    .org_id
+                    .and_then(crate::modules::jobs::scope::org_text),
+                project: None,
+                action: "machines.enrollment_token".to_owned(),
+                target: token_id.to_string(),
+                outcome: AuditOutcome::Success,
+                trace_id: run.trace_id.to_owned(),
+            },
+        )
+        .await
+        .map_err(|e| error(format!("could not audit the join token: {e}")))?;
+    tx.commit()
+        .await
+        .map_err(|e| error(format!("could not save the join token: {e}")))?;
     let how = match endpoint {
         // The core's dialer finishes the enrollment through SSH, to the agent's loopback port.
         Some(_) => format!("--listen 127.0.0.1:{}", run.inst.agent_port),

@@ -117,34 +117,45 @@ async fn p35_durable_rollout_admission_survives_retry() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let version = |seq, s: &crate::p22_telemetry::Seeded, policy_version| {
+    let version = |seq, s: &crate::p22_telemetry::Seeded, policy_version, state| {
         let mut msg = relay(
             s,
             seq,
             Body::PolicyVersion(PolicyVersionEvent {
                 policy_version,
-                state: 4,
+                state,
+                abort_reason: if state == 6 {
+                    "transfer stopped".into()
+                } else {
+                    String::new()
+                },
                 ..Default::default()
             }),
         );
         msg.seq = seq;
         msg
     };
-    for (seq, number) in [(3, 7), (4, 8)] {
+    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
+    for (seq, number, state) in [(3, 0, 4), (4, 1, 4), (5, 2, 1), (6, 2, 6)] {
         let mut tx = w.db.db().begin().await.unwrap();
-        let msg = version(seq, &s, number);
+        let msg = version(seq, &s, number, state);
         let accepted = control.admit(&mut tx, s.node, &msg).await.unwrap();
         assert_eq!(accepted, Admission::Fenced);
         store::inbox(&mut tx, s.node, 1, Lane::Control, &msg, accepted)
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        if state == 1 {
+            store::dispatch(w.db.db(), dispatch.as_ref(), s.node)
+                .await
+                .unwrap();
+        }
     }
 
     let checkpoint = Uuid::now_v7();
     sqlx::query("INSERT INTO checkpoints
         (id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,policy_version,kind,layout,state)
-        VALUES ($1,$2,'local',$3,$4,$5,1,10,7,'full_resume','hf-trainer-v1','COMMITTED')")
+        VALUES ($1,$2,'local',$3,$4,$5,1,10,0,'full_resume','hf-trainer-v1','COMMITTED')")
         .bind(checkpoint).bind(s.org).bind(s.run).bind(s.job).bind(s.attempt)
         .execute(w.db.pool()).await.unwrap();
     let next = crate::p22_telemetry::next_attempt(&w.db, &s).await;
@@ -166,9 +177,41 @@ async fn p35_durable_rollout_admission_survives_retry() {
             .await
             .unwrap()
             .unwrap();
-    mrl_server::modules::rl::policy::assign(&mut tx, s.run, &attempt)
+    for high in [i64::MAX - 1, i64::MAX] {
+        sqlx::query("UPDATE checkpoints SET policy_version=$2 WHERE id=$1")
+            .bind(checkpoint)
+            .bind(high)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            assert!(
+                !mrl_server::modules::rl::policy::assign(&mut tx, s.run, &attempt)
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+    sqlx::query("UPDATE checkpoints SET policy_version=0 WHERE id=$1")
+        .bind(checkpoint)
+        .execute(&mut *tx)
         .await
         .unwrap();
+    assert!(
+        mrl_server::modules::rl::policy::assign(&mut tx, s.run, &attempt)
+            .await
+            .unwrap()
+    );
+    let during: i16 =
+        sqlx::query_scalar("SELECT state FROM policy_versions WHERE run_id=$1 AND version=2")
+            .bind(s.run)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        during, 7,
+        "recovery runs before the admitted abort is dispatched"
+    );
     sqlx::query("UPDATE resource_reservations SET epoch=2, attempt_id=$2 WHERE attempt_id=$1")
         .bind(s.attempt)
         .bind(next.attempt)
@@ -182,17 +225,17 @@ async fn p35_durable_rollout_admission_survives_retry() {
             .fetch_one(w.db.pool())
             .await
             .unwrap();
-    assert_eq!(assigned, (9, 7));
+    assert_eq!(assigned, (3, 0));
 
     let mut tx = w.db.db().begin().await.unwrap();
     assert_eq!(
         control
-            .admit(&mut tx, next.node, &version(5, &next, 8))
+            .admit(&mut tx, next.node, &version(6, &next, 2, 4))
             .await
             .unwrap(),
         Admission::Refused
     );
-    let new = version(6, &next, 9);
+    let new = version(7, &next, 3, 4);
     let accepted = control.admit(&mut tx, next.node, &new).await.unwrap();
     assert_eq!(accepted, Admission::Fenced);
     store::inbox(&mut tx, next.node, 1, Lane::Control, &new, accepted)
@@ -205,7 +248,6 @@ async fn p35_durable_rollout_admission_survives_retry() {
     let refused = control.admit(&mut tx, s.node, &newer).await.unwrap();
     assert_eq!(refused, Admission::Refused);
     tx.rollback().await.unwrap();
-    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
     store::dispatch(w.db.db(), dispatch.as_ref(), s.node)
         .await
         .unwrap();
@@ -219,7 +261,15 @@ async fn p35_durable_rollout_admission_survives_retry() {
             .fetch_all(w.db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, [(7, 4), (8, 7), (9, 4)]);
+    assert_eq!(versions, [(0, 4), (1, 7), (2, 6), (3, 4)]);
+    let reason: String = sqlx::query_scalar(
+        "SELECT summary->>'abort_reason' FROM policy_versions WHERE run_id=$1 AND version=2",
+    )
+    .bind(s.run)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(reason, "transfer stopped");
 }
 
 #[tokio::test]
@@ -389,4 +439,481 @@ async fn p35_control_indexes_only_committed_run_archives_allowed_by_dataset_poli
     assert_eq!(reference(7).await, None, "wrong batch");
     deliver(6, 8, artifact.id.clone()).await;
     assert_eq!(reference(8).await, Some(artifact.id));
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_control_publishes_a_cpu_staged_archive_through_p19() {
+    publishes_archive(ArchiveDelivery::Interrupted).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_archive_recovers_late_put_after_command_was_cleared() {
+    publishes_archive(ArchiveDelivery::Expired).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_archive_recovers_late_put_after_trainer_removal() {
+    publishes_archive(ArchiveDelivery::Removed).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_archive_reconciles_stored_bytes_after_losing_the_put_receipt() {
+    publishes_archive(ArchiveDelivery::LostReceipt).await;
+}
+
+enum ArchiveDelivery {
+    Interrupted,
+    Expired,
+    Removed,
+    LostReceipt,
+}
+
+async fn publishes_archive(delivery: ArchiveDelivery) {
+    use axum::{body::Body as HttpBody, http::Method};
+    use mrl_proto::agent::v1::{command::Kind, CommandResult, Lane};
+    use mrl_proto::worker::v1::RolloutArchiveStaged;
+    use mrl_server::modules::nodes::{lanes::Admission, store, NodesModule};
+    use mrl_server::modules::rl::archive::Publisher;
+    use prost::Message;
+
+    let w = World::team().await;
+    let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
+    ensure_partitions(w.db.db()).await.unwrap();
+    let s = seed_run(&w.db, w.orgs[0], json!({})).await;
+    let pool = Uuid::now_v7();
+    sqlx::query("INSERT INTO compute_pools (id, org_id, name) VALUES ($1,$2,'archive fixture')")
+        .bind(pool)
+        .bind(s.org)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO compute_nodes (id,pool_id,hostname,lifecycle,status)
+        VALUES ($1,$2,'trainer','STATIC','ONLINE')",
+    )
+    .bind(s.node)
+    .bind(pool)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE jobs SET current_attempt_id=$1 WHERE id=$2")
+        .bind(s.attempt)
+        .bind(s.job)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO resource_reservations
+        (id,org_id,owner_kind,job_id,attempt_id,pool_id,node_id,state,epoch,lease_expires_at)
+        VALUES ($1,$2,'job',$3,$4,$5,$6,'ACTIVE',1,now()+interval '2 minutes')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(s.org)
+    .bind(s.job)
+    .bind(s.attempt)
+    .bind(pool)
+    .bind(s.node)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    let bytes =
+        include_bytes!("../../../../../tests/fixtures/p27/filtered/shards/train-00000.parquet");
+    let sha256 = mrl_storage::sha256_hex(bytes);
+    let mut msg = relay(
+        &s,
+        1,
+        Body::RolloutBatch(RolloutBatchSummary {
+            batch_no: 1,
+            policy_version_min: 7,
+            policy_version_max: 7,
+            staged_archive: Some(RolloutArchiveStaged {
+                policy_version: 7,
+                size: bytes.len() as u64,
+                sha256,
+            }),
+            ..Default::default()
+        }),
+    );
+    msg.seq = 1;
+    let sink = w.lanes.control_sink("worker.rollout_batch").unwrap();
+    let mut tx = w.db.db().begin().await.unwrap();
+    let admission = sink.admit(&mut tx, s.node, &msg).await.unwrap();
+    assert_eq!(admission, Admission::Fenced);
+    store::inbox(&mut tx, s.node, 1, Lane::Control, &msg, admission)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
+    store::dispatch(w.db.db(), dispatch.as_ref(), s.node)
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE jobs SET state='FINALIZING' WHERE id=$1")
+        .bind(s.job)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let module = ArtifactsModule::with_backend(
+        w.db.db().clone(),
+        mrl_storage::BackendConfig::Local {
+            root: dir.path().join("objects"),
+        },
+        Mode::Solo,
+        dir.path().join("scratch"),
+    );
+    let artifacts = module.store();
+    let config = mrl_server::Config::default();
+    let gateway = NodesModule::from_config(w.db.db().clone(), &config).gateway();
+    let publisher = Publisher::new(w.db.db().clone(), artifacts.clone(), &gateway);
+    let http = crate::seams::build(crate::seams::solo(crate::server::TEST_SECRET), Mode::Solo);
+    let mut seams = http.clone();
+    seams.authorizer = std::sync::Arc::new(mrl_server::modules::tenancy::Rbac::new(
+        w.db.db().clone(),
+        Mode::Team,
+    ));
+    let srv = crate::server::TestServer::start(config, http, vec![Box::new(module)])
+        .await
+        .unwrap();
+    publisher.pass(&seams).await.unwrap();
+    let (id, payload): (Uuid, Vec<u8>) = sqlx::query_as(
+        "SELECT c.id,c.payload FROM rollout_archive_uploads u JOIN agent_commands c ON c.id=u.command_id",
+    ).fetch_one(w.db.pool()).await.unwrap();
+    let command = mrl_proto::agent::v1::Command::decode(payload.as_slice()).unwrap();
+    let Some(Kind::UploadArtifacts(upload)) = command.kind else {
+        panic!("upload command")
+    };
+    assert!(upload.retained_rollout_archive);
+    assert_eq!(upload.attempt.unwrap().attempt_id, s.attempt_id());
+    assert_eq!(upload.items[0].local_path, "rollouts/7/1.parquet");
+    sqlx::query("UPDATE agent_commands SET state='SENT' WHERE id=$1")
+        .bind(id)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    let interrupted = |id: Uuid| CommandResult {
+        command_id: id.to_string(),
+        accepted: false,
+        failure: Some(mrl_proto::common::v1::Failure {
+            class: mrl_proto::common::v1::FailureClass::InfraTransient as i32,
+            sub_code: "interrupted".into(),
+            ..Default::default()
+        }),
+    };
+    let remove = || async {
+        sqlx::query("UPDATE compute_nodes SET status='DECOMMISSIONED' WHERE id=$1")
+            .bind(s.node)
+            .execute(w.db.pool())
+            .await
+            .unwrap();
+    };
+    let pending = || async {
+        sqlx::query_as::<_, (Option<Uuid>, Option<time::OffsetDateTime>)>(
+            "SELECT command_id, finished_at FROM rollout_archive_uploads",
+        )
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+    };
+    let put = |url: String| {
+        let srv = &srv;
+        async move {
+            let response = srv
+                .request(
+                    Method::PUT,
+                    &url,
+                    &[("x-mrl-launch-secret", srv.secret.as_str())],
+                    HttpBody::from(bytes.as_slice()),
+                )
+                .await;
+            assert_eq!(response.status, 200, "{}", response.text());
+        }
+    };
+    match delivery {
+        ArchiveDelivery::Interrupted => {
+            let mut tx = w.db.db().begin().await.unwrap();
+            store::command_result(&mut tx, s.node, &interrupted(id))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            publisher.pass(&seams).await.unwrap();
+            assert_eq!(
+                pending().await,
+                (None, None),
+                "interruption before PUT queues a retry"
+            );
+
+            sqlx::query("UPDATE rollout_archive_uploads SET retry_at=now()")
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+            publisher.pass(&seams).await.unwrap();
+            let (retry, payload): (Uuid, Vec<u8>) = sqlx::query_as(
+                "SELECT c.id,c.payload FROM rollout_archive_uploads u JOIN agent_commands c ON c.id=u.command_id",
+            ).fetch_one(w.db.pool()).await.unwrap();
+            assert_ne!(retry, id);
+            let command = mrl_proto::agent::v1::Command::decode(payload.as_slice()).unwrap();
+            let Some(Kind::UploadArtifacts(upload)) = command.kind else {
+                panic!("retry upload command")
+            };
+            sqlx::query("UPDATE agent_commands SET state='SENT' WHERE id=$1")
+                .bind(retry)
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+            put(upload.items[0].url.clone()).await;
+            let mut tx = w.db.db().begin().await.unwrap();
+            store::command_result(&mut tx, s.node, &interrupted(retry))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            remove().await;
+        }
+        ArchiveDelivery::Expired => {
+            sqlx::query("UPDATE agent_commands SET state='EXPIRED' WHERE id=$1")
+                .bind(id)
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+            publisher.pass(&seams).await.unwrap();
+            assert_eq!(pending().await, (None, None));
+            put(upload.items[0].url.clone()).await;
+            // Recover from storage even if the proxy's PUT receipt is missing.
+            sqlx::query("UPDATE rollout_archive_uploads SET put_ready=false")
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+            remove().await;
+        }
+        ArchiveDelivery::Removed | ArchiveDelivery::LostReceipt => {
+            let lose_receipt = matches!(delivery, ArchiveDelivery::LostReceipt);
+            remove().await;
+            publisher.pass(&seams).await.unwrap();
+            assert_eq!(
+                pending().await,
+                (Some(id), None),
+                "issued ticket can still complete"
+            );
+
+            let mut wrong = bytes.to_vec();
+            wrong[0] ^= 1;
+            let headers = [("x-mrl-launch-secret", srv.secret.as_str())];
+            let bad = srv
+                .request(
+                    Method::PUT,
+                    &upload.items[0].url,
+                    &headers,
+                    HttpBody::from(wrong),
+                )
+                .await;
+            assert_eq!(bad.status, 200, "{}", bad.text());
+            publisher.pass(&seams).await.unwrap();
+            let archive: Option<String> =
+                sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
+                    .fetch_one(w.db.pool())
+                    .await
+                    .unwrap();
+            assert!(
+                archive.is_none(),
+                "the PUT receipt cannot bypass the P19 digest check"
+            );
+
+            // Park the body after ticket validation and let the publisher's deadline pass.
+            let (started, started_rx) = tokio::sync::oneshot::channel();
+            let (release, release_rx) = tokio::sync::oneshot::channel();
+            use tokio_stream::StreamExt as _;
+            let body = HttpBody::from_stream(tokio_stream::once((started, release_rx)).then(
+                move |(started, release_rx)| async move {
+                    started.send(()).unwrap();
+                    release_rx.await.unwrap();
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(bytes))
+                },
+            ));
+            let url = &upload.items[0].url;
+            let request = srv.request(Method::PUT, url, &headers, body);
+            let settle = async {
+                started_rx.await.unwrap();
+                sqlx::query(
+                    "UPDATE rollout_archive_uploads SET ticket_expires_at=now(), retry_at=now()",
+                )
+                .execute(w.db.pool())
+                .await
+                .unwrap();
+                publisher.pass(&seams).await.unwrap();
+                assert!(
+                    pending().await.1.is_some(),
+                    "an empty issued transfer reaches its deadline"
+                );
+                if lose_receipt {
+                    w.db.seed(
+                        "CREATE FUNCTION test_fail_archive_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+                         BEGIN RAISE EXCEPTION 'test PUT receipt connection failure'; END $$;
+                         CREATE TRIGGER test_fail_archive_receipt BEFORE UPDATE ON rollout_archive_uploads
+                         FOR EACH ROW WHEN (NEW.put_ready AND NOT OLD.put_ready)
+                         EXECUTE FUNCTION test_fail_archive_receipt();",
+                    ).await;
+                }
+                release.send(()).unwrap();
+            };
+            let (response, ()) = tokio::join!(request, settle);
+            if lose_receipt {
+                assert_eq!(response.status, 500, "{}", response.text());
+                assert!(
+                    pending().await.1.is_some(),
+                    "the completion receipt never reopened the row"
+                );
+            } else {
+                assert_eq!(response.status, 200, "{}", response.text());
+                assert!(
+                    pending().await.1.is_none(),
+                    "the acknowledged PUT wakes publication"
+                );
+            }
+        }
+    }
+    publisher.pass(&seams).await.unwrap();
+    publisher.pass(&seams).await.unwrap();
+    let receipt: String = sqlx::query_scalar("SELECT summary->>'archive_ref' FROM rollout_batches")
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    let id = receipt.parse::<ArtifactId>().unwrap();
+    assert_eq!(
+        artifacts
+            .get(
+                &mrl_domain::ids::OrgId::from_uuid(s.org).to_string(),
+                id.as_uuid()
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "COMMITTED"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts WHERE state='COMMITTED'")
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_archive_dispatch_failures_cannot_starve_other_machines() {
+    use mrl_server::modules::nodes::NodesModule;
+    use mrl_server::modules::rl::archive::Publisher;
+
+    let w = World::solo().await;
+    let removed = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let blocked = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let healthy = seed_run(&w.db, Uuid::nil(), json!({})).await;
+
+    let pool = Uuid::now_v7();
+    sqlx::query("INSERT INTO compute_pools (id, name) VALUES ($1, 'archive retries')")
+        .bind(pool)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    for (source, host, status, count) in [
+        (&removed, "removed", "DECOMMISSIONED", 32_i64),
+        (&blocked, "dispatch-error", "ONLINE", 32),
+        (&healthy, "healthy", "ONLINE", 1),
+    ] {
+        sqlx::query(
+            "INSERT INTO compute_nodes (id,pool_id,hostname,lifecycle,status)
+             VALUES ($1,$2,$3,'STATIC',$4)",
+        )
+        .bind(source.node)
+        .bind(pool)
+        .bind(host)
+        .bind(status)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO rollout_batches(run_id,attempt_id,batch_no,summary)
+             SELECT $1,$2,n,'{}' FROM generate_series(1,$3) n",
+        )
+        .bind(source.run)
+        .bind(source.attempt)
+        .bind(count)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO rollout_archive_uploads
+             (attempt_id,batch_no,node_id,policy_version,size_bytes,sha256,retained)
+             SELECT attempt_id,batch_no,$2,0,1,repeat('0',64),true
+             FROM rollout_batches WHERE attempt_id=$1",
+        )
+        .bind(source.attempt)
+        .bind(source.node)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    }
+    w.db.seed(
+        "CREATE FUNCTION test_archive_dispatch_error() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF EXISTS (SELECT FROM compute_nodes WHERE id=NEW.node_id AND hostname='dispatch-error')
+             THEN RAISE EXCEPTION 'test dispatch failure'; END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER test_archive_dispatch_error BEFORE INSERT ON agent_commands
+         FOR EACH ROW EXECUTE FUNCTION test_archive_dispatch_error();",
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let module = ArtifactsModule::with_backend(
+        w.db.db().clone(),
+        mrl_storage::BackendConfig::Local {
+            root: dir.path().join("objects"),
+        },
+        Mode::Solo,
+        dir.path().join("scratch"),
+    );
+    let config = mrl_server::Config::default();
+    let gateway = NodesModule::from_config(w.db.db().clone(), &config).gateway();
+    let publisher = Publisher::new(w.db.db().clone(), module.store(), &gateway);
+    let seams = crate::seams::build(crate::seams::solo(crate::server::TEST_SECRET), Mode::Solo);
+
+    for _ in 0..3 {
+        publisher.pass(&seams).await.unwrap();
+    }
+    let finished: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rollout_archive_uploads WHERE node_id=$1 AND finished_at IS NOT NULL",
+    )
+    .bind(removed.node)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(finished, 32, "end retries for a removed trainer");
+    let deferred: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rollout_archive_uploads
+         WHERE node_id=$1 AND retry_at>now() AND finished_at IS NULL AND command_id IS NULL",
+    )
+    .bind(blocked.node)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        deferred, 32,
+        "defer the full batch of transient dispatch errors"
+    );
+    let sent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rollout_archive_uploads WHERE node_id=$1 AND command_id IS NOT NULL",
+    )
+    .bind(healthy.node)
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        sent, 1,
+        "the healthy trainer gets its upload on the next pass"
+    );
 }

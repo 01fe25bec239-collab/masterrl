@@ -216,6 +216,7 @@ pub async fn hub_grant(
     }
     Ok(BuiltinGrant {
         secret: id,
+        storage_org: None,
         allowed_use: "hub_import".into(),
         name: "HF_TOKEN".into(),
     })

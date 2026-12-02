@@ -2223,6 +2223,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/doctor/environment:
+    get:
+      tags:
+      - machines
+      operationId: machines_get_environment
+      parameters:
+      - name: node
+        in: path
+        description: Machine id.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EnvironmentRequest'
+    post:
+      tags:
+      - machines
+      operationId: machines_start_environment
+      parameters:
+      - name: node
+        in: path
+        description: Machine id.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvironmentAction'
+        required: true
+      responses:
+        '202':
+          description: The agent action was queued.
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/machines/{node}/doctor/run:
     post:
       tags:
@@ -2278,6 +2323,29 @@ paths:
                 $ref: '#/components/schemas/MachineLiveSample'
         '404':
           description: No such machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/transfer-check:
+    post:
+      tags:
+      - machines
+      operationId: machine_transfer_check
+      parameters:
+      - name: node
+        in: path
+        description: Machine id.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferCheck'
+        '422':
           content:
             application/json:
               schema:
@@ -8327,6 +8395,74 @@ components:
         version:
           type: string
           description: Adapter version.
+    EnvironmentAction:
+      type: object
+      required:
+      - operation
+      properties:
+        operation:
+          $ref: '#/components/schemas/EnvironmentOperation'
+        task:
+          type:
+          - string
+          - 'null'
+          description: Task name from a locally configured profile. Omit it to list profiles.
+      additionalProperties: false
+    EnvironmentOperation:
+      type: string
+      enum:
+      - list
+      - prepare
+      - check
+    EnvironmentPhase:
+      type: string
+      enum:
+      - queued
+      - checking
+      - installing
+      - verifying
+      - ready
+      - failed
+    EnvironmentProfile:
+      type: object
+      required:
+      - task
+      - can_check_python
+      properties:
+        can_check_python:
+          type: boolean
+        task:
+          type: string
+    EnvironmentRequest:
+      type: object
+      required:
+      - operation
+      - task
+      - update
+      properties:
+        operation:
+          $ref: '#/components/schemas/EnvironmentOperation'
+        task:
+          type: string
+        update:
+          $ref: '#/components/schemas/EnvironmentUpdate'
+    EnvironmentUpdate:
+      type: object
+      required:
+      - phase
+      properties:
+        detail:
+          type:
+          - string
+          - 'null'
+        phase:
+          $ref: '#/components/schemas/EnvironmentPhase'
+        profiles:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/EnvironmentProfile'
     EstimateRange:
       type: object
       description: A low–expected–high range.
@@ -9542,6 +9678,9 @@ components:
           - string
           - 'null'
           description: 'Advanced: how B reaches A (name or address). Default: the address the app uses for A.'
+        nccl:
+          type: boolean
+          description: Use one NVIDIA GPU per machine for an additional NCCL measurement.
         node_a:
           type: string
           description: 'Machine A (`node_…`): it waits for B.'
@@ -9677,7 +9816,14 @@ components:
           type:
           - string
           - 'null'
-          description: 'How it was measured: `tcp`.'
+          description: 'How it was measured: `tcp` or `nccl` (in addition to the directional TCP figures).'
+          default: null
+        nccl_mbps:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Slower of the two ranks' all-reduce throughput measurements in Mbit/s.
           default: null
         rating:
           type:
@@ -15516,6 +15662,16 @@ components:
           items:
             type: string
           description: Scopes.
+    TransferCheck:
+      type: object
+      description: A verified upload and download, including the multipart path.
+      required:
+      - bytes
+      properties:
+        bytes:
+          type: integer
+          format: int64
+          minimum: 0
     Transport:
       type: object
       description: |-

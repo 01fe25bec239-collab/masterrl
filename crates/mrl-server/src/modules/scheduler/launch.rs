@@ -163,7 +163,7 @@ impl Transfer {
         for f in std::mem::take(&mut plan.inputs) {
             let t = self
                 .store
-                .ticket(seams, &ctx, &f.key, mrl_storage::TicketMethod::Get, f.size)
+                .agent_ticket(seams, &ctx, &f.key, mrl_storage::TicketMethod::Get, f.size)
                 .await
                 .map_err(p19)?;
             plan.stage.push(StageItem {
@@ -202,7 +202,12 @@ impl Transfer {
         for g in builtin {
             let value = self
                 .resolver
-                .resolve(seams.secrets.as_ref(), &org, g.secret, &g.allowed_use)
+                .resolve(
+                    seams.secrets.as_ref(),
+                    g.storage_org.as_deref().unwrap_or(&org),
+                    g.secret,
+                    &g.allowed_use,
+                )
                 .await
                 .map_err(p19)?;
             plan.credentials.push(Credential {
@@ -530,13 +535,43 @@ pub(crate) async fn plan(
             "No training engine or environment is chosen for this job yet, so it can't start. Submit it again once its method has an installed engine.".into(),
         )));
     }
+    if let Some(run) = job.run_id.filter(|_| {
+        plan.launch.barrier
+            || plan
+                .launch
+                .roles
+                .iter()
+                .any(|r| matches!(r.kind.as_str(), "rollout" | "rollout_server"))
+    }) {
+        let allowed: bool = sqlx::query_scalar("SELECT rollout_archive_allowed($1, $2)")
+            .bind(job.org_id)
+            .bind(run)
+            .fetch_one(core.db.pool())
+            .await?;
+        let Ok(mut spec) = serde_json::from_str::<Map<String, Value>>(&plan.launch.job_spec_json)
+        else {
+            return Ok(Err(LaunchError::Fail(
+                FailureClass::UserConfig,
+                "The rollout launch settings could not be read.".into(),
+            )));
+        };
+        spec.insert("rollout_archive_allowed".into(), Value::Bool(allowed));
+        plan.launch.job_spec_json = Value::Object(spec).to_string();
+    }
+    // The rollout companion only serves the model. It never needs run credentials.
+    let needs_credentials = plan
+        .launch
+        .roles
+        .iter()
+        .any(|role| !matches!(role.kind.as_str(), "rollout" | "rollout_server"));
     let done = (
         latest_command(&core.db, "StageArtifacts", attempt, res.node_id)
             .await?
             .is_some(),
-        latest_command(&core.db, "UpdateCredentials", attempt, res.node_id)
-            .await?
-            .is_some(),
+        !needs_credentials
+            || latest_command(&core.db, "UpdateCredentials", attempt, res.node_id)
+                .await?
+                .is_some(),
     );
     if let Err(e) = core
         .transfer
@@ -825,9 +860,8 @@ async fn start_group(
     core: &Core,
     job: &JobRow,
     attempt: &AttemptRow,
-    mut nodes: [Uuid; 2],
+    nodes: [Uuid; 2],
 ) -> Result<(), SchedError> {
-    nodes.sort_unstable();
     for node in nodes {
         if let Some(status) = latest_command(&core.db, "StartAttempt", attempt, node).await? {
             if !status.accepted() && (!status.in_flight() || status.past_deadline) {
@@ -839,6 +873,11 @@ async fn start_group(
                 )
                 .await;
             }
+            if !status.accepted() {
+                return Ok(());
+            }
+        } else {
+            break;
         }
     }
     let mut tx = core.db.begin().await?;
@@ -867,16 +906,20 @@ async fn start_group(
         return Ok(());
     }
     for node in nodes {
-        let already: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM agent_commands
-             WHERE attempt_id=$1 AND epoch=$2 AND node_id=$3 AND kind='StartAttempt')",
+        let accepted: Option<bool> = sqlx::query_scalar(
+            "SELECT COALESCE(state='COMPLETED' AND result->>'accepted'='true',false)
+             FROM agent_commands WHERE attempt_id=$1 AND epoch=$2 AND node_id=$3 AND kind='StartAttempt'
+             ORDER BY seq DESC LIMIT 1",
         )
         .bind(a.id)
         .bind(a.epoch)
         .bind(node)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if !already {
+        if accepted == Some(false) {
+            break;
+        }
+        if accepted.is_none() {
             let cmd = NewCommand::new(Kind::StartAttempt(StartAttempt {
                 attempt: Some(attempt_ref(&a)),
             }))
@@ -888,6 +931,7 @@ async fn start_group(
             core.sender
                 .send_in(&mut tx, NodeId::from_uuid(node), cmd)
                 .await?;
+            break;
         }
     }
     tx.commit().await?;

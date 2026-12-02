@@ -783,19 +783,43 @@ async fn p32_scoped_tokens_are_checked_before_submitting_or_replaying_evaluation
     assert_eq!(status, 201, "{token}");
     let auth = Auth::Bearer(token["token"].as_str().unwrap().to_string());
     let token: TokenId = token["id"].as_str().unwrap().parse().unwrap();
+    let (status, baseline) = env
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{}/evaluations", env.prj),
+            &env.owner,
+            Some(json!({"suite_version_id":version, "checkpoint_id":checkpoint})),
+        )
+        .await;
+    assert_eq!(status, 201, "{baseline}");
     let requests = [
         (
             "runs",
+            "checkpoint-run",
             json!({"name":"eval", "kind":"EVAL", "algorithm_id":"eval",
             "base_model_version_id":env.model, "config":{"eval":{
                 "suite_version_id":version, "checkpoint_id":checkpoint}}}),
         ),
         (
             "evaluations",
+            "checkpoint-evaluation",
             json!({"suite_version_id":version, "checkpoint_id":checkpoint}),
         ),
+        (
+            "runs",
+            "baseline-run",
+            json!({"name":"eval", "kind":"EVAL", "algorithm_id":"eval",
+            "base_model_version_id":env.model, "config":{"eval":{
+                "suite_version_id":version, "baseline_evaluation_id":baseline["id"]}}}),
+        ),
+        (
+            "evaluations",
+            "baseline-evaluation",
+            json!({"suite_version_id":version,
+            "model_version_id":env.model, "baseline_evaluation_id":baseline["id"]}),
+        ),
     ];
-    for (route, body) in &requests {
+    for (route, saved_key, body) in &requests {
         let path = format!("/api/v1/projects/{}/{route}", env.prj);
         let first = env
             .core
@@ -804,7 +828,7 @@ async fn p32_scoped_tokens_are_checked_before_submitting_or_replaying_evaluation
                 &path,
                 &auth,
                 Some(body.clone()),
-                &[("idempotency-key", route)],
+                &[("idempotency-key", saved_key)],
             )
             .await;
         assert!((200..300).contains(&first.status), "{}", first.text());
@@ -815,11 +839,33 @@ async fn p32_scoped_tokens_are_checked_before_submitting_or_replaying_evaluation
                 &path,
                 &auth,
                 Some(body.clone()),
-                &[("idempotency-key", route)],
+                &[("idempotency-key", saved_key)],
             )
             .await;
         assert_eq!(again.json()["id"], first.json()["id"]);
     }
+    // The same in-flight claim must block both paths before either can create work.
+    let mut lock = env.core.db.db().dedicated().await.unwrap();
+    let contested = "cross-route-key";
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 32004))")
+        .bind(json!([env.org.as_uuid().to_string(), token.to_string(), contested]).to_string())
+        .execute(&mut lock)
+        .await
+        .unwrap();
+    for (route, _, body) in &requests {
+        let result = env
+            .core
+            .call_with(
+                Method::POST,
+                &format!("/api/v1/projects/{}/{route}", env.prj),
+                &auth,
+                Some(body.clone()),
+                &[("idempotency-key", contested)],
+            )
+            .await;
+        assert_eq!(result.status, 409, "{route}: {}", result.text());
+    }
+    drop(lock);
     for scopes in [
         vec!["runs:write", "evaluations:write"],
         vec!["runs:write", "checkpoints:read"],
@@ -830,9 +876,9 @@ async fn p32_scoped_tokens_are_checked_before_submitting_or_replaying_evaluation
             .execute(env.core.db.pool())
             .await
             .unwrap();
-        for (route, body) in &requests {
+        for (route, saved_key, body) in &requests {
             let path = format!("/api/v1/projects/{}/{route}", env.prj);
-            for key in [*route, "new-evaluation"] {
+            for key in [*saved_key, "new-evaluation"] {
                 let r = env
                     .core
                     .call_with(
@@ -884,6 +930,47 @@ async fn p32_start_schedules_and_reuses_a_model_baseline() {
     assert_eq!(status, 201, "{second}");
     assert_ne!(second["id"], first["id"]);
     assert_eq!(second["baseline_evaluation_id"], baseline);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_replay_precedes_baseline_side_effects_and_suite_archival() {
+    let env = env().await;
+    let suite = env.suite("replay-archive", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (_, candidate) = env.trained_model(env.data).await;
+    let path = format!("/api/v1/projects/{}/evaluations", env.prj);
+    let body = json!({"suite_version_id": version, "model_version_id": candidate});
+    let call = |body| {
+        env.core.call_with(
+            Method::POST,
+            &path,
+            &env.owner,
+            Some(body),
+            &[("idempotency-key", "baseline-replay")],
+        )
+    };
+    let first = call(body.clone()).await;
+    assert_eq!(first.status, 201, "{}", first.text());
+    let mut changed = body.clone();
+    changed["baseline_model_version_id"] = json!(env.model);
+    let mismatch = call(changed).await;
+    assert_eq!(mismatch.status, 422, "{}", mismatch.text());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluations")
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    let suite_path = format!("/api/v1/eval-suites/{}", suite["id"].as_str().unwrap());
+    assert_eq!(
+        env.call(Method::DELETE, &suite_path, &env.owner, None)
+            .await
+            .0,
+        204
+    );
+    let replay = call(body).await;
+    assert_eq!(replay.status, 201, "{}", replay.text());
+    assert_eq!(replay.json()["id"], first.json()["id"]);
 }
 
 // ---- M2: benchmarks, sandboxed scoring, promotion ----

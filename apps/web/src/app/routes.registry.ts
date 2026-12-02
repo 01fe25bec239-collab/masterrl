@@ -17,8 +17,6 @@ export const pageRoutes: readonly PageRoute[] = [
   // <mrl:entries P32> P32 entries go right below this line.
   { path: '/evals/$evaluationId', load: () => import('../features/evals/EvaluationPage') },
   { path: '/benchmarks/$benchmarkId', load: () => import('../features/benchmarks/BenchmarkPage') },
-  // Promotion view of a model version; moves into P34's model version slot later.
-  { path: '/promotion/$modelVersionId', load: () => import('../features/promotion/PromotionPage') },
   // <mrl:entries P33> P33 entries go right below this line.
   { path: '/machines/$machineId', load: () => import('../features/machines/MachinePage') },
   // <mrl:entries P34> P34 entries go right below this line.

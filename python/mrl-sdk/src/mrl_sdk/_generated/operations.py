@@ -1180,6 +1180,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "machine_transfer_check": Operation(
+        "POST",
+        "/api/v1/machines/{node}/transfer-check",
+        ("node",),
+        (),
+        (),
+        False,
+    ),
     "machines_attempts": Operation(
         "GET",
         "/api/v1/machines/{node}/attempts",
@@ -1199,6 +1207,14 @@ OPERATIONS: dict[str, Operation] = {
     "machines_get_doctor": Operation(
         "GET",
         "/api/v1/machines/{node}/doctor",
+        ("node",),
+        (),
+        (),
+        False,
+    ),
+    "machines_get_environment": Operation(
+        "GET",
+        "/api/v1/machines/{node}/doctor/environment",
         ("node",),
         (),
         (),
@@ -1275,6 +1291,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         (),
         False,
+    ),
+    "machines_start_environment": Operation(
+        "POST",
+        "/api/v1/machines/{node}/doctor/environment",
+        ("node",),
+        (),
+        (),
+        True,
     ),
     "machines_start_install": Operation(
         "POST",

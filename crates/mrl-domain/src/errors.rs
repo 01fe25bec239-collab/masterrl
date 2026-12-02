@@ -965,6 +965,10 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         "The app couldn't run the Environment Doctor on this machine.",
     ),
     (
+        code(Env, 333),
+        "The task environment request could not start.",
+    ),
+    (
         code(ErrorFamily::Node, 330),
         "A step of the agent install failed on the machine.",
     ),

@@ -194,6 +194,61 @@ async fn upload_sink() -> (String, Uploads) {
     (format!("http://{addr}/up"), got)
 }
 
+#[tokio::test]
+async fn an_admitted_archive_uploads_from_a_saved_attempt_after_exit() {
+    use mrl_proto::common::v1::AttemptRef;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path(), None);
+    let (attempts, _seen) = manager(&ctx);
+    let mut attempt = spec("att_archive", serde_json::json!({}), serde_json::json!({}));
+    attempt.job_spec["rollout_archive_allowed"] = serde_json::Value::Bool(true);
+    let wrong = format!("uv:sha256:{}", "0".repeat(64));
+    attempt.runtimes[0].runtime_ref.clone_from(&wrong);
+    attempt.roles[0].runtime_ref = wrong;
+    attempts.launch(attempt).unwrap();
+    tokio::time::timeout(WAIT, attempts.wait("att_archive"))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let job = ctx.state.job_dir("att_archive");
+    let staging = job.join("staging/rollouts/0");
+    std::fs::create_dir_all(&staging).unwrap();
+    let content = b"retained rollout archive";
+    std::fs::write(staging.join("1.parquet"), content).unwrap();
+    let (url, saved) = upload_sink().await;
+    let (restarted, _seen) = manager(&ctx);
+    assert!(restarted.running().is_empty());
+    let command = |epoch| Command {
+        command_id: format!("archive-{epoch}"),
+        kind: Some(Kind::UploadArtifacts(UploadArtifacts {
+            attempt: Some(AttemptRef {
+                job_id: "job_t".into(),
+                attempt_id: "att_archive".into(),
+                fencing_epoch: epoch,
+            }),
+            checkpoint_id: String::new(),
+            retained_rollout_archive: true,
+            items: vec![UploadItem {
+                local_path: "rollouts/0/1.parquet".into(),
+                url: format!("{url}/archive.parquet"),
+                sha256: mrl_storage::sha256_hex(content),
+                size: content.len() as u64,
+                expires_at: Some(prost_types::Timestamp {
+                    seconds: time::OffsetDateTime::now_utc().unix_timestamp() + 60,
+                    nanos: 0,
+                }),
+            }],
+        })),
+    };
+    assert!(!restarted.handle(&command(2)).await.unwrap().accepted);
+    assert!(saved.lock().unwrap().is_empty());
+    let sent = restarted.handle(&command(1)).await.unwrap();
+    assert!(sent.accepted, "{sent:?}");
+    assert_eq!(saved.lock().unwrap()["archive.parquet"], content);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs uv; runs in ci-attempts"]
 async fn a_builtin_job_uploads_its_outputs_before_it_exits() {
@@ -262,6 +317,7 @@ async fn a_builtin_job_uploads_its_outputs_before_it_exits() {
     let cmd = Command {
         command_id: "up-outputs".into(),
         kind: Some(Kind::UploadArtifacts(UploadArtifacts {
+            retained_rollout_archive: false,
             attempt: Some(mrl_proto::common::v1::AttemptRef {
                 job_id: "job_t".into(),
                 attempt_id: "att_builtin".into(),
@@ -338,6 +394,7 @@ async fn fake_engine_full_lifecycle_with_ticket_uploads() {
                     let cmd = Command {
                         command_id: format!("up-{}", c.checkpoint_id),
                         kind: Some(Kind::UploadArtifacts(UploadArtifacts {
+                            retained_rollout_archive: false,
                             attempt: Some(mrl_proto::common::v1::AttemptRef {
                                 job_id: "job_t".into(),
                                 attempt_id: "att_life".into(),
@@ -837,6 +894,7 @@ async fn orphaned_job(
         uploads: Default::default(),
         results: Default::default(),
         adhoc_uploads: Default::default(),
+        peer_network: None,
         hw_events: Vec::new(),
     };
     (rec, orphan)
@@ -1170,6 +1228,7 @@ fn old_record(
         uploads: Default::default(),
         results: Default::default(),
         adhoc_uploads: Default::default(),
+        peer_network: None,
         hw_events: Vec::new(),
     }
 }

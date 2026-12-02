@@ -322,8 +322,17 @@ export function fakeEvals(initial: Partial<FakeEvalsState> = {}) {
       return HttpResponse.json(s.policy);
     }),
     http.get(url('/model-versions/:mv'), ({ params }) =>
-      HttpResponse.json({ id: params.mv, seq: 3, stage: s.stage, state: 'READY' }),
+      HttpResponse.json({
+        id: params.mv,
+        model_id: 'mdl_qa',
+        seq: 3,
+        stage: s.stage,
+        state: 'READY',
+        license: { acknowledged: true },
+        scope: { project_id: PRJ },
+      }),
     ),
+    http.get(url('/model-versions/:mv/source-docs'), () => HttpResponse.json({})),
     http.post(url('/model-versions/:action'), async ({ request, params }) => {
       if (!String(params.action).endsWith(':request-promotion'))
         return problem(404, 'MRL-NOTFOUND-001', 'No endpoint has this path.');

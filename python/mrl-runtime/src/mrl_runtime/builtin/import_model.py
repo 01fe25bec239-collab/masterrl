@@ -254,6 +254,8 @@ def _node_path(ctx: TaskContext, src: Mapping[str, Any], convert: bool) -> Itera
     if root.is_symlink() or any(parent.is_symlink() for parent in root.parents):
         raise MrlError(UNREADABLE, "Choose a model folder without symbolic links.")
     root = root.resolve()
+    if not root.is_dir():
+        raise MrlError(UNREADABLE, "Choose an existing model folder on the selected machine.")
     paths: list[str] = []
     for p in sorted(root.rglob("*")):
         # A link could point anywhere on the machine: only real files inside the folder.

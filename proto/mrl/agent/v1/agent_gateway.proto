@@ -324,6 +324,8 @@ message UploadArtifacts {
   mrl.common.v1.AttemptRef attempt = 1;
   string checkpoint_id = 2;
   repeated UploadItem items = 3;
+  // One admitted rollout archive from a saved attempt. Result means upload finished.
+  bool retained_rollout_archive = 4;
 }
 
 message UploadItem {
@@ -384,6 +386,22 @@ message Probe {
   repeated ProbeCheck checks = 2;
   // For LINK checks: the peer node to measure against.
   string peer_node_id = 3;
+  // Optional byte-for-byte preflight on the agent's HTTPS transfer path.
+  TransferProbe transfer = 4;
+  // Run a locally configured Environment Doctor operation.
+  EnvironmentProbe environment = 5;
+}
+
+message EnvironmentProbe {
+  // Empty lists the task profiles on this machine.
+  string task = 1;
+  bool check_python = 2;
+}
+
+message TransferProbe {
+  bytes download_ticket_json = 1;
+  bytes upload_ticket_json = 2;
+  string sha256 = 3;
 }
 
 enum ProbeCheck {

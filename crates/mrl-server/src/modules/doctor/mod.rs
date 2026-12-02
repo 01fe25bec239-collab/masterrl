@@ -9,6 +9,7 @@
 //! - [`wsl`]: turning on WSL2 mirrored networking and the ports over SSH, once confirmed.
 
 pub mod api;
+pub(crate) mod environment;
 pub mod link;
 pub mod link_api;
 pub(crate) mod remote;
