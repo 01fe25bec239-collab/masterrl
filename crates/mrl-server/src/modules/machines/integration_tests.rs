@@ -1441,10 +1441,18 @@ async fn link_job(core: &Core, job: Uuid) -> (String, Value, Value) {
 async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix() {
     use mrl_server::modules::doctor::link::{passed, LinkCheckVerifier};
     let org = OrgId::new();
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port() // nobody listens here: a firewall that turns it away
-    };
+    // Keep the three probe ports out of the runner's outbound ephemeral range.
+    let (port, reserved) = (24_000..24_500)
+        .step_by(3)
+        .find_map(|port| {
+            let [Ok(main), Ok(first), Ok(second)] = [port, port + 1, port + 2]
+                .map(|port| std::net::TcpListener::bind(("0.0.0.0", port)))
+            else {
+                return None;
+            };
+            Some((port, (main, first, second)))
+        })
+        .expect("three adjacent Link Doctor test ports");
     let core = Core::start(Mode::Team, org, |cfg, _| {
         cfg.machines.link_check_port = port;
         cfg.machines.link_check_seconds = 5;
@@ -1590,6 +1598,8 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
         assert!(verifier.verify(&row).await.is_err(), "no outputs yet: wait");
     }
     let python = task_python();
+    let (main, probes_a, probes_b) = reserved;
+    drop(main); // the first connect sees the same refusal as a rejecting firewall
     let blocked = match &python {
         Some(py) => run_link_task(py, &in_b).await,
         None => side_json(
@@ -1673,6 +1683,7 @@ async fn the_link_doctor_pins_a_job_to_each_machine_and_shows_the_firewall_fix()
     let (_, in_b, _) = link_job(&core, job_b).await;
     let (side_a, side_b) = match &python {
         Some(py) => {
+            drop((probes_a, probes_b));
             let listener = tokio::spawn({
                 let (py, in_a) = (py.clone(), in_a.clone());
                 async move { run_link_task(&py, &in_a).await }
