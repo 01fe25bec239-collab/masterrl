@@ -32,14 +32,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e" / "m1"))
 from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]  (on sys.path above)
-from stack import ROOT, Stack, StackError, fresh_work, log  # pyright: ignore[reportMissingImports]  (on sys.path above)
+from stack import Stack, StackError, db_id, fresh_work, log  # pyright: ignore[reportMissingImports]  (on sys.path above)
 
 STEPS = 150
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "REJECTED"}
-CATALOG = {
-    e["code"]: e
-    for e in json.loads((ROOT / "guidance" / "build" / "catalog.json").read_text())["errors"]
-}
 
 
 class Chaos:
@@ -74,13 +70,13 @@ class Chaos:
             f"run {run} to finish",
         )
 
-    def recover(self, run: str, allow_resume: bool) -> dict:
+    def recover(self, run: str, allow_resume: bool, timeout: float = 1200) -> dict:
         """The run's outcome: COMPLETED by itself, or (when allowed) after `:resume`."""
-        end = self.settle(run)
+        end = self.settle(run, timeout)
         facts = {
             "ended": end["state"],
             "failure_class": end.get("failure_class"),
-            "ux": self.ux(run),
+            "ux": self.stack.failure_ux(run),
         }
         if end["state"] != "COMPLETED":
             if not allow_resume:
@@ -90,66 +86,65 @@ class Chaos:
             if end["state"] != "COMPLETED":
                 raise StackError(f"resumed {child} ended {end['state']}: {end.get('state_reason')}")
             facts["resumed_as"] = child
+            facts["ux"].extend(self.stack.failure_ux(child))
         facts["attempts"] = [
             (a["attempt_no"], a["state"], a.get("failure_class"))
             for a in self.stack.api("GET", f"/runs/{run}/attempts")["items"]
         ]
         return facts
 
-    def ux(self, run: str) -> list[dict]:
-        """What the API tells the user about each failed attempt of `run`: the failure class
-        and sub-code, the reason (timeline) with its guidance entry (what happened, why, what
-        to do), and estimate vs actual (`/resources`). `missing` names what isn't there."""
-        s = self.stack
-        timeline = s.api("GET", f"/runs/{run}/timeline?limit=200")["items"]
-        reasons = [
-            (e["payload"].get("epoch"), e["payload"].get("reason") or {})
-            for e in timeline
-            if e["type"] in ("job.retry_scheduled", "job.failed")
-        ]
-        res = s.api("GET", f"/runs/{run}/resources")
-        out = []
-        for a in s.api("GET", f"/runs/{run}/attempts")["items"]:
-            if not a.get("failure_class"):
-                continue
-            reason = next((r for epoch, r in reasons if epoch == a["epoch"]), {})
-            code = reason.get("code") or a["failure_class"]
-            entry = CATALOG.get(code) or CATALOG.get(code.split("/")[0])
-            seen = {
-                "attempt": a["attempt_no"],
-                "failure_class": a["failure_class"],
-                "sub_code": a["failure_class"].split("/", 1)[1]
-                if "/" in a["failure_class"]
-                else None,
-                "reason": code,
-                "message": reason.get("message"),
-                "guidance": entry["title"]
-                if entry and entry.get("why") and entry.get("what_to_do")
-                else None,
-                "estimate": (res.get("estimate") or {}).get("verdict"),
-                "actual_peaks": len(res.get("actual") or []),
-            }
-            seen["missing"] = [k for k, v in seen.items() if v in (None, 0)]
-            out.append(seen)
-        return out
-
-    def worker_pids(self) -> list[int]:
-        r = subprocess.run(
-            ["pgrep", "-f", "mrl-worker"], check=False, capture_output=True, text=True
+    @staticmethod
+    def worker_alive(pid: int, start: int) -> bool:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart=", "-o", "state="],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "LC_ALL": "C"},
+            check=False,
         )
-        return [int(p) for p in r.stdout.split()]
+        value = result.stdout.strip()
+        if not value or value[25:].strip().startswith("Z"):
+            return False
+        return int(time.mktime(time.strptime(value[:24], "%a %b %d %H:%M:%S %Y"))) == start
 
-    def kill_workers(self) -> int:
-        pids = self.worker_pids()
-        for p in pids:
-            os.kill(p, signal.SIGKILL)
-        return len(pids)
+    def worker_pids(self, run: str) -> list[tuple[int, int]]:
+        attempts = self.stack.api("GET", f"/runs/{run}/attempts")["items"]
+        live = {a["id"] for a in attempts if a["state"] == "RUNNING"}
+        workers = []
+        for record in (self.stack.work / "agent-state" / "jobs").glob("*/attempt.json"):
+            saved = json.loads(record.read_text())
+            if saved["spec"]["attempt"]["attempt_id"] not in live:
+                continue
+            for worker in saved["workers"]:
+                identity = worker["identity"]
+                if identity["kind"] == "pid":
+                    pid, start = identity["pid"], identity["start_time"]
+                    if self.worker_alive(pid, start):
+                        workers.append((pid, start))
+        if not workers:
+            raise StackError(f"{run} has no identifiable live worker to kill")
+        return workers
+
+    def kill_workers(self, workers: list[tuple[int, int]]) -> int:
+        killed = []
+        for pid, start in workers:
+            if self.worker_alive(pid, start):
+                os.kill(pid, signal.SIGKILL)
+                killed.append((pid, start))
+        if not killed:
+            raise StackError("all intended workers exited before fault injection")
+        self.stack.wait(
+            lambda: not any(self.worker_alive(pid, start) for pid, start in killed),
+            30,
+            "the signalled workers to exit",
+        )
+        return len(killed)
 
     # ---- cases -----------------------------------------------------------------------
     def worker_kill(self) -> dict:
         run = self.submit("worker-kill")
         self.committed(run)
-        killed = self.kill_workers()
+        killed = self.kill_workers(self.worker_pids(run))
         return {"killed_workers": killed, **self.recover(run, allow_resume=True)}
 
     def agent_kill(self) -> dict:
@@ -159,7 +154,16 @@ class Chaos:
         self.stack.agent.wait()
         time.sleep(3)
         self.stack.start_agent()
-        return self.recover(run, allow_resume=False)
+        try:
+            return self.recover(run, allow_resume=False, timeout=300)
+        except StackError as error:
+            decisions = self.stack.sql(
+                "SELECT c.seq, c.result FROM agent_commands c "
+                "JOIN job_attempts a ON a.id = c.attempt_id JOIN jobs j ON j.id = a.job_id "
+                "WHERE j.run_id = :'run' AND c.kind = 'CheckpointDecision' AND c.state = 'FAILED'",
+                run=db_id(run),
+            )
+            raise StackError(f"{error}. Failed checkpoint decisions: {decisions}") from error
 
     def core_kill(self) -> dict:
         run = self.submit("core-kill")
@@ -173,8 +177,9 @@ class Chaos:
         """The agent service stops with everything it started, then starts again."""
         run = self.submit("reboot")
         self.committed(run)
-        self.stack.stop_agent()
-        self.kill_workers()
+        workers = self.worker_pids(run)
+        self.stack.stop_agent(kill=True)
+        self.kill_workers(workers)
         time.sleep(5)
         self.stack.start_agent()
         return self.recover(run, allow_resume=True)
@@ -195,15 +200,15 @@ class Chaos:
         latest = self.stack.run_state(run)["latest_committed_checkpoint_id"]
         key = self.object_key(latest)
         s3_put(self.stack.storage_port, "masterrl-dev", key, b"not the checkpoint any more")
-        checked = self.stack.api("POST", f"/checkpoints/{latest}:verify")
+        child = self.stack.api("POST", f"/runs/{run}:resume", key=str(uuid.uuid4()))
+        checked = self.stack.api("GET", f"/checkpoints/{latest}")
         if checked["state"] != "CORRUPT":
             raise StackError(f"the changed checkpoint is {checked['state']}")
         fallback = self.stack.run_state(run)["latest_committed_checkpoint_id"]
-        if fallback in (None, latest):
-            raise StackError(f"the run's latest checkpoint is {fallback} after the corruption")
-        child = self.stack.api("POST", f"/runs/{run}:resume", key=str(uuid.uuid4()))
-        if child["parent_checkpoint_id"] != fallback:
-            raise StackError(f"resume started from {child['parent_checkpoint_id']}, not {fallback}")
+        if fallback in (None, latest) or child["parent_checkpoint_id"] != fallback:
+            raise StackError(
+                f"resume selected {child['parent_checkpoint_id']}, expected {fallback}"
+            )
         end = self.settle(child["id"])
         if end["state"] != "COMPLETED":
             raise StackError(
@@ -215,66 +220,59 @@ class Chaos:
             "corrupt_reason": checked.get("corrupt_reason"),
             "resumed_from": fallback,
             "resumed_as": child["id"],
+            "ux": self.stack.failure_ux(run) + self.stack.failure_ux(child["id"]),
         }
 
     def storage_pause(self) -> dict:
         run = self.submit("storage-pause")
         self.committed(run)
-        self.stack.pause_storage(30)
+        with self.stack.paused_storage():
+            time.sleep(30)
         return self.recover(run, allow_resume=False)
 
     def cancel_during_upload(self) -> dict:
         """Cancel while a checkpoint is still being saved: it is never COMMITTED."""
         run = self.submit("cancel-upload")
-        writing = self.stack.wait(
-            lambda: [
-                c
-                for c in self.run.checkpoints(run)
-                if c["state"] in ("WRITING", "UPLOADED", "VERIFYING")
-            ],
-            900,
-            "a checkpoint being saved",
-            every=0.1,
-        )
-        self.stack.api("POST", f"/runs/{run}:cancel")
+        self.committed(run)
+        with self.stack.paused_storage():
+            writing = self.stack.wait(
+                lambda: [c for c in self.run.checkpoints(run) if c["state"] == "WRITING"],
+                900,
+                "a checkpoint being saved",
+                every=0.1,
+            )
+            self.stack.api("POST", f"/runs/{run}:cancel")
         end = self.settle(run, 300)
         if end["state"] != "CANCELLED":
             raise StackError(f"the cancelled run is {end['state']}")
         caught = writing[0]["id"]
         after = self.stack.api("GET", f"/checkpoints/{caught}")
         # Nothing of this run is committed after its cancel was asked for.
-        late = self.sql(
+        late = self.stack.sql(
             "SELECT count(*) FROM checkpoints c JOIN runs r ON r.id = c.run_id "
             "JOIN jobs j ON j.run_id = r.id JOIN outbox_events e ON e.aggregate_id = j.id "
             "AND e.type = 'job.cancel_requested' "
-            "WHERE r.name = :'a' AND c.committed_at > e.created_at",
-            "chaos-cancel-upload",
+            "WHERE r.name = :'name' AND c.committed_at > e.created_at",
+            name="chaos-cancel-upload",
         )
-        if late != "0":
+        if after["state"] == "COMMITTED" or late != "0":
             raise StackError(f"{late} checkpoint(s) were committed after the cancel")
         return {
             "caught": caught,
             "caught_state_then": writing[0]["state"],
             "caught_state_now": after["state"],
+            "ux": self.stack.failure_ux(run),
         }
-
-    def sql(self, query: str, *args: str) -> str:
-        """One value from this stack's database (`args` bound as psql variables a, b, …)."""
-        binds = [arg for n, v in zip("abcdefg", args, strict=False) for arg in ("-v", f"{n}={v}")]
-        # psql binds :'a' only in scripts it reads, not in -c.
-        cmd = ["psql", self.stack.db_url, "-At", "-v", "ON_ERROR_STOP=1", *binds]
-        r = subprocess.run(cmd, input=query, check=True, capture_output=True, text=True)
-        return r.stdout.strip()
 
     def object_key(self, ckpt: str) -> str:
         """The stored object of one data file of checkpoint `ckpt`."""
         info = self.stack.api("GET", f"/checkpoints/{ckpt}")
         path = next(f["path"] for f in info["files"] if f["role"] != "manifest")
-        key = self.sql(
-            "SELECT object_key FROM checkpoint_files WHERE path = :'a' "
-            "AND object_key LIKE '%/checkpoints/' || :'b' || '/%' LIMIT 1",
-            path,
-            ckpt,
+        key = self.stack.sql(
+            "SELECT object_key FROM checkpoint_files WHERE path = :'path' "
+            "AND object_key LIKE '%/checkpoints/' || :'checkpoint' || '/%' LIMIT 1",
+            path=path,
+            checkpoint=ckpt,
         )
         if not key:
             raise StackError(f"no stored object for {ckpt}/{path}")
