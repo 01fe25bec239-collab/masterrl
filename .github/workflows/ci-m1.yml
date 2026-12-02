@@ -1,0 +1,165 @@
+name: ci-m1
+
+# P31 M1 acceptance. Job `m1`: `:branch` and `:resume` through the production-wired submit path
+# (access, resolvers, validators, Idempotency-Key, lineage, audit), the invariant checker
+# (`tools/invariants`, `just invariants`) and the role table. Job `e2e1`: E2E-1 on real binaries
+# (mrl-server, an enrolled mrl-agent, the mrl CLI, TRL on CPU), run twice in a row. Job `chaos`:
+# the M1 chaos suite (`tests/chaos/chaos.py`) on the same stack with its own SeaweedFS container,
+# `just invariants` after every case.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-m1-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  UV_VERSION: "0.11.28"
+
+jobs:
+  m1:
+    name: m1 (postgres)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DATABASE_URL: postgres://mrl:mrl-dev-only@127.0.0.1:55432/masterrl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          components: clippy
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+
+      - name: start PostgreSQL
+        run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
+
+      - name: P31 integration tests (branch, resume, invariants)
+        run: cargo test -p mrl-testkit --locked --lib p31_ -- --ignored --test-threads 4
+
+      - name: role table (every route, team mode)
+        run: cargo test -p mrl-testkit --locked --lib every_route_answers_by_role_in_team_mode -- --ignored
+
+      - name: invariant checker lint
+        run: cargo clippy --locked --manifest-path tools/invariants/Cargo.toml --target-dir target/invariants -- -D warnings
+
+      - name: just invariants on a migrated database
+        run: |
+          cargo build --locked -p mrl-server
+          psql "$DATABASE_URL" -c "CREATE DATABASE mrl_m1_invariants"
+          url="${DATABASE_URL%/*}/mrl_m1_invariants"
+          MRL_DATABASE__URL="$url" target/debug/mrl-server migrate
+          DATABASE_URL="$url" just invariants
+
+      - name: service logs
+        if: failure()
+        run: docker compose -f deploy/local/compose.yaml logs postgres
+
+  e2e1:
+    name: e2e1 (cpu, real binaries)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor; bubblewrap needs them.
+      - name: install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: start PostgreSQL and SeaweedFS
+        run: docker compose -f deploy/local/compose.yaml up -d --wait postgres seaweedfs
+
+      - name: build the binaries and the fixtures
+        run: |
+          cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli --bins
+          cargo build --locked --manifest-path tools/invariants/Cargo.toml --target-dir target/invariants
+          uv sync --locked && uv run --locked python tools/fixtures/make_fixtures.py
+
+      - name: E2E-1 (first run)
+        run: uv run --script tests/e2e/m1/e2e1.py
+
+      - name: E2E-1 (second run, a fresh stack)
+        run: uv run --script tests/e2e/m1/e2e1.py
+
+      - name: logs and summaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e1-logs
+          path: |
+            target/m1/*/summary.json
+            target/m1/*/*.log
+            target/m1/*/agent-state/jobs/*/logs/**
+            target/m1/*/agent-state/jobs/*/staging/failure/**
+          if-no-files-found: ignore
+
+  chaos:
+    name: chaos (cpu, real binaries)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor; bubblewrap needs them.
+      - name: install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: start PostgreSQL and SeaweedFS
+        run: docker compose -f deploy/local/compose.yaml up -d --wait postgres seaweedfs
+
+      - name: build the binaries and the fixtures
+        run: |
+          cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli --bins
+          cargo build --locked --manifest-path tools/invariants/Cargo.toml --target-dir target/invariants
+          uv sync --locked && uv run --locked python tools/fixtures/make_fixtures.py
+
+      - name: chaos suite
+        run: uv run --script tests/chaos/chaos.py --strict-ux
+
+      - name: logs and summaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chaos-logs
+          path: |
+            target/m1/*/summary.json
+            target/m1/*/*.log
+            target/m1/*/agent-state/jobs/*/logs/**
+            target/m1/*/agent-state/jobs/*/staging/failure/**
+          if-no-files-found: ignore
