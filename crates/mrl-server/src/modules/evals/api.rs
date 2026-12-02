@@ -1121,25 +1121,8 @@ async fn start(
     let (model, checkpoint) = match (&req.model_version_id, &req.checkpoint_id) {
         (Some(mv), None) => (mv.clone(), None),
         (None, Some(ck)) => {
-            let id: CheckpointId = scope::parse_id(ck, "checkpoint")?;
-            let row: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
-                "SELECT r.id, r.project_id, r.base_model_version_id FROM checkpoints k
-                   JOIN runs r ON r.id = k.run_id WHERE k.id = $1 AND k.org_id = $2 AND r.org_id = $2",
-            )
-            .bind(id.as_uuid())
-            .bind(org)
-            .fetch_optional(c.db.pool())
-            .await?;
-            let Some((run, run_project, base)) = row.filter(|r| r.1 == project) else {
-                return Err(JobsError::not_found("checkpoint").into());
-            };
-            let res = scope::resource(
-                "run",
-                Some(RunId::from_uuid(run).to_string()),
-                org,
-                run_project,
-            );
-            scope::authorize(&state, &ctx, "checkpoints.read", &res).await?;
+            let base = super::submission::checkpoint_model(&state, &ctx, &c.db, (org, project), ck)
+                .await?;
             (
                 ModelVersionId::from_uuid(base).to_string(),
                 Some(ck.clone()),
@@ -1190,6 +1173,8 @@ async fn start(
                 None,
             )
         } else {
+            super::submission::checkpoint_model(&state, &ctx, &c.db, (org, project), subject)
+                .await?;
             (
                 None,
                 Some(scope::parse_id::<CheckpointId>(subject, "baseline checkpoint")?.as_uuid()),

@@ -3,15 +3,22 @@
 # pyright: reportMissingImports=false
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-from helpers import EVR, TINY, attempt, fixture, samples, stage, suite
+from helpers import EVR, ROOT, TINY, attempt, fixture, samples, stage, suite
 
 from mrl_adapter_lmeval import manifest
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
+from mrl_runtime.builtin.tasks import TaskContext
+from mrl_runtime.evals.benchmark import BENCHMARK_IMPORT, REPORT
+from mrl_runtime.evals.scoring import REPORT as SCORE_REPORT
+from mrl_runtime.evals.scoring import SCORES
 
 pytestmark = pytest.mark.skipif(
     not TINY.is_dir(), reason="run tools/fixtures/make_fixtures.py first"
@@ -195,3 +202,80 @@ def test_answers_for_sandboxed_scoring_are_written_without_built_in_metrics(
     assert [s["position"] for s in got] == [0, 1, 2]
     assert all(isinstance(s["prediction"], str) and s["scores"] == {} for s in got)
     assert all(s["reference"] is None for s in got)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not os.environ.get("MRL_JAIL_SECCOMP"),
+    reason="the Linux Evaluation Lab jail job supplies the agent seccomp filter",
+)
+def test_csv_benchmark_scores_real_model_answers_in_the_jail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MRL_SANDBOX_PROFILE", "code_exec")
+    monkeypatch.setenv("MRL_USER_CODE_ALLOWED", "1")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "items.csv").write_text(
+        "question,answer,level\nWhat is 2 + 2?,4,2\nWhat is 3 + 3?,6,3\n", encoding="utf-8"
+    )
+    script = tmp_path / "score.py"
+    script.write_text(
+        "def score(prediction, reference, item):\n"
+        "    assert prediction is not None and reference in ('4', '6')\n"
+        "    return int(item['meta']['level']) / 10\n",
+        encoding="utf-8",
+    )
+    benchmark = tmp_path / "benchmark"
+    config = {
+        "mode": "import",
+        "source": {"kind": "file"},
+        "mapping": {"input": "question", "reference": "answer", "meta": ["level"]},
+    }
+    list(
+        BENCHMARK_IMPORT.run(
+            TaskContext(config, {"source": source, "script": script}, benchmark, lambda: False)
+        )
+    )
+    imported = json.loads((benchmark / REPORT).read_text())
+    assert imported["passed"] is True, imported
+    task = {
+        "id": "csv",
+        "provider": "custom",
+        "input": "benchmark_0",
+        "metrics": [],
+        "generate": True,
+    }
+    engine = {"evaluation_id": EVR, "subject": "model", "suite": suite([task])}
+    final = _final(attempt(tmp_path, engine, {"model": TINY, "benchmark_0": benchmark}))
+    scored = tmp_path / "scores"
+    config = {
+        "mode": "evaluation",
+        "items": "items",
+        "evaluation_id": EVR,
+        "metrics": [{"task": "csv", "metric": "script", "kind": "script", "code": "script"}],
+    }
+    # Eval scoring runs in the built-in worker environment, which includes mrl-rewards.
+    subprocess.run(
+        [
+            str(ROOT / ".venv" / "bin" / "python"),
+            "-c",
+            "import json, sys; from pathlib import Path; "
+            "from mrl_runtime.builtin.tasks import TaskContext; "
+            "from mrl_runtime.evals.scoring import EVAL_SCORE; "
+            "config, items, script, output = sys.argv[1:]; "
+            "list(EVAL_SCORE.run(TaskContext(json.loads(config), "
+            "{'items': Path(items), 'script': Path(script)}, Path(output), lambda: False)))",
+            json.dumps(config),
+            str(final),
+            str(benchmark / "score.py"),
+            str(scored),
+        ],
+        check=True,
+    )
+    report = json.loads((scored / SCORE_REPORT).read_text())
+    assert report["passed"] is True, report
+    assert [json.loads(line)["value"] for line in (scored / SCORES).read_text().splitlines()] == [
+        0.2,
+        0.3,
+    ]

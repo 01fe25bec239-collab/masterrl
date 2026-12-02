@@ -10,14 +10,17 @@
 
 use super::spec::SuiteSpec;
 use super::{codes, ids, store};
+use crate::app::AppState;
 use crate::db::{Db, Tx};
 use crate::error::{ErrorCode, FieldError};
 use crate::modules::artifacts::LOCAL_ORG;
-use crate::modules::jobs::{scope, ResolveError, SubmissionResolver, SubmitScope};
+use crate::modules::checkpoints::service::{lock_row, lock_run};
+use crate::modules::jobs::{scope, JobsError, ResolveError, SubmissionResolver, SubmitScope};
 use crate::modules::lineage::{LineageWriter, NodeRef, Relation};
-use crate::seams::SeamError;
+use crate::modules::runs::api::{RunKind, RunSubmission};
+use crate::seams::{RequestContext, SeamError};
 use async_trait::async_trait;
-use mrl_domain::ids::{CheckpointId, DatasetVersionId, EvaluationId};
+use mrl_domain::ids::{CheckpointId, DatasetVersionId, EvaluationId, ProjectId, RunId};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -52,6 +55,33 @@ impl EvalSuites {
     }
 }
 
+pub(super) async fn checkpoint_model(
+    state: &AppState,
+    ctx: &RequestContext,
+    db: &Db,
+    (org, project): (Uuid, Uuid),
+    checkpoint: &str,
+) -> Result<Uuid, JobsError> {
+    let id: CheckpointId = scope::parse_id(checkpoint, "checkpoint")?;
+    let (run, model): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT r.id, r.base_model_version_id FROM checkpoints k
+           JOIN runs r ON r.id = k.run_id
+          WHERE k.id=$1 AND k.org_id=$2 AND r.org_id=$2 AND r.project_id=$3",
+    )
+    .bind(id.as_uuid())
+    .bind(org)
+    .bind(project)
+    .fetch_optional(db.pool())
+    .await?
+    .ok_or_else(|| JobsError::not_found("checkpoint"))?;
+    let res = scope::resource("run", Some(RunId::from_uuid(run).to_string()), org, project);
+    let ctx = ctx
+        .clone()
+        .with_project(ProjectId::from_uuid(project).to_string());
+    scope::authorize(state, &ctx, "checkpoints.read", &res).await?;
+    Ok(model)
+}
+
 fn field(path: &str, message: impl Into<String>, hint: impl Into<String>) -> FieldError {
     FieldError::new(path, ErrorCode::FieldValue, message, hint)
 }
@@ -81,6 +111,7 @@ struct Decided {
     evaluation: Uuid,
     suite_version: Uuid,
     checkpoint: Option<Uuid>,
+    checkpoint_run: Option<Uuid>,
     baseline: Option<Uuid>,
     warnings: Value,
 }
@@ -91,6 +122,7 @@ impl Decided {
             "evaluation_id": self.evaluation.to_string(),
             "suite_version_id": self.suite_version.to_string(),
             "checkpoint_id": self.checkpoint.map(|c| c.to_string()),
+            "checkpoint_run_id": self.checkpoint_run.map(|r| r.to_string()),
             "baseline_evaluation_id": self.baseline.map(|b| b.to_string()),
             "warnings": self.warnings,
         })
@@ -106,6 +138,7 @@ impl Decided {
             evaluation: id("evaluation_id")?,
             suite_version: id("suite_version_id")?,
             checkpoint: id("checkpoint_id"),
+            checkpoint_run: id("checkpoint_run_id"),
             baseline: id("baseline_evaluation_id"),
             warnings: v.get("warnings").cloned().unwrap_or_else(|| json!([])),
         })
@@ -265,6 +298,46 @@ async fn benchmark_warnings(
 impl SubmissionResolver for EvalSuites {
     fn name(&self) -> &'static str {
         "eval-suites"
+    }
+
+    async fn authorize(
+        &self,
+        state: &AppState,
+        ctx: &RequestContext,
+        owner: (Uuid, Uuid),
+        submission: &RunSubmission,
+    ) -> Result<(), JobsError> {
+        if submission.kind != RunKind::Eval {
+            return Ok(());
+        }
+        let project = ProjectId::from_uuid(owner.1).to_string();
+        let ctx = ctx.clone().with_project(project.clone());
+        let res = scope::resource("project", Some(project), owner.0, owner.1);
+        scope::authorize(state, &ctx, "evaluations.run", &res).await?;
+        let pin = &submission.config["eval"];
+        if let Some(checkpoint) = pin["checkpoint_id"].as_str() {
+            checkpoint_model(state, &ctx, &self.db, owner, checkpoint).await?;
+        }
+        if let Some(id) = pin["baseline_evaluation_id"]
+            .as_str()
+            .and_then(|text| text.parse::<EvaluationId>().ok())
+        {
+            if let Some(checkpoint) = store::evaluation(&self.db, id.as_uuid())
+                .await?
+                .filter(|e| e.org_id == owner.0 && e.project_id == owner.1)
+                .and_then(|e| e.checkpoint_id)
+            {
+                checkpoint_model(
+                    state,
+                    &ctx,
+                    &self.db,
+                    owner,
+                    &CheckpointId::from_uuid(checkpoint).to_string(),
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     async fn resolve(
@@ -508,6 +581,7 @@ impl SubmissionResolver for EvalSuites {
             evaluation: Uuid::now_v7(),
             suite_version: version.id,
             checkpoint,
+            checkpoint_run: subject_run,
             baseline,
             warnings,
         };
@@ -571,7 +645,24 @@ impl SubmissionResolver for EvalSuites {
             )]));
         }
         let (subject_kind, subject) = match decided.checkpoint {
-            Some(c) => ("checkpoint", NodeRef::new("ckpt", c)),
+            Some(c) => {
+                let run = decided
+                    .checkpoint_run
+                    .ok_or_else(|| seam("the checkpoint's run was not resolved"))?;
+                // P23 locks the source run before the checkpoint when deleting either.
+                lock_run(tx, run).await.map_err(seam)?;
+                let current = lock_row(tx, c).await.map_err(seam)?;
+                if !current.is_some_and(|row| {
+                    row.org_id == scope.org_id && row.run_id == run && row.state == "COMMITTED"
+                }) {
+                    return Err(invalid(vec![coded(
+                        "/config/eval/checkpoint_id",
+                        codes::SUBJECT_UNUSABLE,
+                        "The checkpoint is no longer committed.",
+                    )]));
+                }
+                ("checkpoint", NodeRef::new("ckpt", c))
+            }
             None => (
                 "model_version",
                 NodeRef::new("mv", scope.base_model_version_id),
@@ -618,7 +709,8 @@ mod tests {
         let d = Decided {
             evaluation: Uuid::now_v7(),
             suite_version: Uuid::now_v7(),
-            checkpoint: None,
+            checkpoint: Some(Uuid::now_v7()),
+            checkpoint_run: Some(Uuid::now_v7()),
             baseline: Some(Uuid::now_v7()),
             warnings: json!([{"code": "contaminated_eval"}]),
         };
