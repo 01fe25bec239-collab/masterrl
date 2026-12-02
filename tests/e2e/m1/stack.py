@@ -1,5 +1,9 @@
 """A real MasterRL stack for M1 acceptance runs: `mrl-server` (solo) on the dev PostgreSQL and
-SeaweedFS, one enrolled `mrl-agent`, and the `mrl` CLI, all from `target/debug`.
+SeaweedFS (or a private SeaweedFS container), one enrolled `mrl-agent`, and the `mrl` CLI, all
+from `target/debug`.
+
+The agent and the CLI reach the core through two local TCP forwarders on fixed ports (a solo
+core binds a new API port at every start; the gRPC forwarder can also cut the link).
 
 Used by `e2e1.py` (E2E-1) and the chaos suite (`tests/chaos`). Standard library only.
 """
@@ -10,23 +14,30 @@ import contextlib
 import hashlib
 import json
 import os
-import shutil
+import secrets
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 BIN = ROOT / "target" / "debug"
-SECRET = "m1-acceptance"
 PG = os.environ.get("MRL_M1_PG", "postgres://mrl:mrl-dev-only@127.0.0.1:55432")
 # The TRL adapter project the agent runs in process mode (its runtime is `uv:sha256:<lock>`).
 TRL = ROOT / "python" / "adapters" / "mrl-adapter-trl"
+
+CATALOG = {
+    e["code"]: e
+    for e in json.loads((ROOT / "guidance" / "build" / "catalog.json").read_text())["errors"]
+}
 
 
 class StackError(RuntimeError):
@@ -43,6 +54,15 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def db_id(public_id: str) -> uuid.UUID:
+    """Decode a MasterRL public ID for database assertions."""
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    bits = 0
+    for digit in public_id.split("_", 1)[1].upper():
+        bits = (bits << 5) | alphabet.index(digit)
+    return uuid.UUID(int=bits)
+
+
 def log(msg: str) -> None:
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
@@ -53,12 +73,23 @@ class Stack:
 
     work: Path
     db_name: str
+    # A private SeaweedFS container (chaos pauses it) instead of the dev stack's.
+    own_storage: bool = False
+    # What the agent and the CLI use (the forwarders) and where the core listens.
     api_port: int = field(default_factory=free_port)
     grpc_port: int = field(default_factory=free_port)
+    core_grpc_port: int = field(default_factory=free_port)
     internal_port: int = field(default_factory=free_port)
+    storage_port: int = 8333
+    storage: str | None = None
     core: subprocess.Popen | None = None
     agent: subprocess.Popen | None = None
     node_id: str | None = None
+    api_link: Forwarder | None = None
+    grpc_link: Forwarder | None = None
+    # Extra core settings (tier G: the core's SSH known_hosts).
+    extra_env: dict[str, str] = field(default_factory=dict)
+    secret: str = field(default_factory=lambda: secrets.token_hex(32), repr=False)
 
     # ---- processes -------------------------------------------------------------------
     @property
@@ -74,22 +105,22 @@ class Stack:
         env.update(
             {
                 "MRL_DATABASE__URL": self.db_url,
-                "MRL_LAUNCH_SECRET": SECRET,
+                "MRL_LAUNCH_SECRET": self.secret,
                 "MRL_ENGINES__DEV_ENGINES": "true",
                 "MRL_KEYCHAIN__BACKEND": "file",
                 "MRL_PGBUNDLE__DATA_DIR": str(self.work / "core-data"),
                 "MRL_OBJECT_STORE__URL": "s3://masterrl-dev",
-                "MRL_OBJECT_STORE__ENDPOINT": "http://127.0.0.1:8333",
+                "MRL_OBJECT_STORE__ENDPOINT": f"http://127.0.0.1:{self.storage_port}",
                 "AWS_ACCESS_KEY_ID": "mrl-dev",
                 "AWS_SECRET_ACCESS_KEY": "mrl-dev-only",
                 "AWS_REGION": "us-east-1",
-                "MRL_SERVER__LISTENERS__API": f"127.0.0.1:{self.api_port}",
-                "MRL_SERVER__LISTENERS__GRPC": f"127.0.0.1:{self.grpc_port}",
+                "MRL_SERVER__LISTENERS__GRPC": f"127.0.0.1:{self.core_grpc_port}",
                 "MRL_SERVER__LISTENERS__INTERNAL": f"127.0.0.1:{self.internal_port}",
                 # CI runners have little free disk; a node under the default 5 GiB is DEGRADED.
                 "MRL_GATEWAY__MIN_DISK_FREE_BYTES": str(1 << 30),
             }
         )
+        env.update(self.extra_env)
         return env
 
     def cli_env(self) -> dict[str, str]:
@@ -97,7 +128,7 @@ class Stack:
         env.update(
             {
                 "MRL_SERVER": self.url,
-                "MRL_LAUNCH_SECRET": SECRET,
+                "MRL_LAUNCH_SECRET": self.secret,
                 "MRL_CONFIG": str(self.work / "cli.toml"),
                 "MRL_SEED_MODEL_DIR": str(
                     ROOT / "tests" / "fixtures" / "models" / ".cache" / "tiny-llama"
@@ -138,8 +169,11 @@ class Stack:
             ]
             if len(lines) <= seen:
                 return False
-            ev = json.loads(lines[-1])
-            self.api_port, self.grpc_port = ev["port"], ev.get("grpc_port", self.grpc_port)
+            port = json.loads(lines[-1])["port"]
+            if self.api_link is None:
+                self.api_link = Forwarder(self.api_port, port)
+                self.grpc_link = Forwarder(self.grpc_port, self.core_grpc_port)
+            self.api_link.target = port
             return True
 
         self.wait(listening, 90, "the core to listen")
@@ -163,7 +197,7 @@ class Stack:
         if not link.exists():
             link.symlink_to(TRL)
         (self.work / "export").mkdir(exist_ok=True)
-        (self.work / "launch-secret").write_text(SECRET)
+        (self.work / "launch-secret").write_text(self.secret)
         cfg = self.work / "agent.toml"
         allowed = [str(ROOT / "tests" / "fixtures"), str(self.work / "export")]
         cfg.write_text(
@@ -223,6 +257,8 @@ class Stack:
         """Database, core, enrolled agent, probed engines."""
         self.work.mkdir(parents=True, exist_ok=True)
         log(f"stack in {self.work} (db {self.db_name}, api {self.url})")
+        if self.own_storage:
+            self.start_storage()
         self.create_db()
         self.start_core()
         self.enroll_agent()
@@ -239,6 +275,66 @@ class Stack:
     def down(self) -> None:
         self.stop_agent()
         self.stop_core()
+        if self.storage:
+            subprocess.run(["docker", "rm", "-f", self.storage], check=False, capture_output=True)
+            self.storage = None
+
+    def start_storage(self) -> None:
+        """A private SeaweedFS (same image and S3 keys as the dev stack) with the bucket."""
+        self.storage_port = free_port()
+        name = self.storage = f"mrl-m1-s3-{self.db_name}"
+        s3 = ROOT / "deploy" / "local" / "seaweedfs" / "s3.json"
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                name,
+                "-p",
+                f"127.0.0.1:{self.storage_port}:8333",
+                "-v",
+                f"{s3}:/etc/seaweedfs/s3.json:ro",
+                "chrislusf/seaweedfs:4.52",
+                "server",
+                "-dir=/data",
+                "-ip.bind=0.0.0.0",
+                "-s3",
+                "-s3.config=/etc/seaweedfs/s3.json",
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+        def bucket() -> bool:
+            r = subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    name,
+                    "sh",
+                    "-c",
+                    "echo 's3.bucket.create -name masterrl-dev' | weed shell",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            return r.returncode == 0 and "error" not in (r.stdout + r.stderr).lower()
+
+        self.wait(bucket, 120, "the private SeaweedFS bucket", every=2)
+
+    @contextlib.contextmanager
+    def paused_storage(self) -> Iterator[None]:
+        """Freeze this stack's private object store and always thaw it."""
+        name = self.storage
+        if name is None:
+            raise StackError("this stack has no private object store to pause")
+        subprocess.run(["docker", "pause", name], check=True, capture_output=True)
+        try:
+            yield
+        finally:
+            subprocess.run(["docker", "unpause", name], check=True, capture_output=True)
 
     # ---- HTTP and CLI ----------------------------------------------------------------
     def api(
@@ -257,7 +353,7 @@ class Stack:
     def call(
         self, method: str, path: str, body: object | None = None, key: str | None = None
     ) -> tuple[int, dict]:
-        headers = {"x-mrl-launch-secret": SECRET}
+        headers = {"x-mrl-launch-secret": self.secret}
         data = None
         if body is not None:
             data = json.dumps(body).encode()
@@ -309,6 +405,51 @@ class Stack:
         if r.returncode == 1:
             return lines
         raise StackError(f"just invariants could not run:\n{r.stdout}\n{r.stderr}")
+
+    def sql(self, query: str, **bindings: object) -> str:
+        """Run SQL against this test's private database with psql variable bindings."""
+        options = [arg for name, value in bindings.items() for arg in ("-v", f"{name}={value}")]
+        return subprocess.run(
+            ["psql", self.db_url, "-XAt", "-v", "ON_ERROR_STOP=1", *options],
+            input=query,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def failure_ux(self, run: str) -> list[dict]:
+        """What the API tells the user about each failed attempt of `run`: the failure class
+        and sub-code, the reason (timeline) with its guidance entry (what happened, why, what
+        to do), and estimate vs actual (`/resources`). `missing` names what isn't there."""
+        timeline = self.api("GET", f"/runs/{run}/timeline?limit=200")["items"]
+        reasons = [
+            (e["payload"].get("epoch"), e["payload"].get("reason") or {})
+            for e in timeline
+            if e["type"] in ("job.retry_scheduled", "job.failed")
+        ]
+        res = self.api("GET", f"/runs/{run}/resources")
+        out = []
+        for a in self.api("GET", f"/runs/{run}/attempts")["items"]:
+            if a["state"] not in {"EXITED_ERROR", "LOST"} and not a.get("failure_class"):
+                continue
+            reason = next((r for epoch, r in reasons if epoch == a["epoch"]), {})
+            code = reason.get("code") or a.get("failure_class") or ""
+            entry = CATALOG.get(code) or CATALOG.get(code.split("/")[0])
+            seen = {
+                "attempt": a["attempt_no"],
+                "failure_class": a.get("failure_class"),
+                "sub_code": a.get("failure_sub_code"),
+                "reason": code,
+                "message": reason.get("message"),
+                "guidance": entry["title"]
+                if entry and entry.get("why") and entry.get("what_to_do")
+                else None,
+                "estimate": (res.get("estimate") or {}).get("verdict"),
+                "actual_peaks": sum(p["attempt_id"] == a["id"] for p in res.get("actual") or []),
+            }
+            seen["missing"] = [k for k, v in seen.items() if v in (None, 0)]
+            out.append(seen)
+        return out
 
     def failures(self) -> list[dict]:
         """Every failed job or attempt in this stack's database, with its reason and the
@@ -405,9 +546,10 @@ class Sse(threading.Thread):
         self.url = f"{stack.url}/api/v1/streams?topics={','.join(topics)}"
         self.events: list[tuple[str, dict]] = []
         self.error: str | None = None
+        self.secret = stack.secret
 
     def run(self) -> None:
-        req = urllib.request.Request(self.url, headers={"x-mrl-launch-secret": SECRET})
+        req = urllib.request.Request(self.url, headers={"x-mrl-launch-secret": self.secret})
         try:
             with urllib.request.urlopen(req, timeout=1800) as r:
                 event, data = "message", []
@@ -441,8 +583,59 @@ class Sse(threading.Thread):
 
 
 def fresh_work(name: str) -> Path:
-    work = ROOT / "target" / "m1" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
-    return work
+    root = ROOT / "target" / "m1"
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{name}-{time.strftime('%Y%m%d-%H%M%S')}-", dir=root))
+
+
+class Forwarder:
+    """Forwards TCP from `127.0.0.1:port` to `127.0.0.1:target`, one thread pair per
+    connection. `drop(seconds)` closes every connection and refuses new ones for a while."""
+
+    def __init__(self, port: int, target: int, upstream_host: str = "127.0.0.1"):
+        self.target = target
+        self.upstream_host = upstream_host
+        self.refuse_until = 0.0
+        self.lock = threading.Lock()
+        self.open: list[socket.socket] = []
+        self.listener = socket.create_server(("127.0.0.1", port))
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self) -> None:
+        while True:
+            client, _ = self.listener.accept()
+            if time.monotonic() < self.refuse_until:
+                client.close()
+                continue
+            try:
+                upstream = socket.create_connection((self.upstream_host, self.target), timeout=5)
+                upstream.settimeout(None)
+            except OSError:
+                client.close()
+                continue
+            with self.lock:
+                if time.monotonic() < self.refuse_until:
+                    client.close()
+                    upstream.close()
+                    continue
+                self.open += [client, upstream]
+            for a, b in ((client, upstream), (upstream, client)):
+                threading.Thread(target=pump, args=(a, b), daemon=True).start()
+
+    def drop(self, seconds: float) -> None:
+        with self.lock:
+            self.refuse_until = time.monotonic() + seconds
+            for sock in self.open:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+                sock.close()
+            self.open.clear()
+
+
+def pump(a: socket.socket, b: socket.socket) -> None:
+    with contextlib.suppress(OSError):
+        while data := a.recv(65536):
+            b.sendall(data)
+    for sock in (a, b):
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
