@@ -1823,6 +1823,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("HARNESS_ERROR/REQUIRED_ROLE_EXITED")),
+            ("title", Value::Str("A required worker stopped.")),
+            ("why", Value::Str("A companion worker exited while the main worker still needed it.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the stopped worker's logs in the run details."),
+                    Value::Str("Resume the run after fixing the reported problem."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("INFRA_TRANSIENT")),
             ("title", Value::Str("The run hit a short system problem.")),
             ("why", Value::Str("Something outside training, like the network or storage, failed for a moment.")),
@@ -3003,6 +3014,43 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-ENV-330")),
+            ("title", Value::Str("The agent can't run on this machine's system.")),
+            ("why", Value::Str("The agent runs on Linux and macOS with 64-bit processors, and on Windows inside WSL2. This machine has another system, or Windows without WSL2.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Use a machine with Linux, macOS, or Windows with WSL2."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("Open PowerShell as administrator and run `wsl --install`."),
+                    Value::Str("Restart the computer, then run the install again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-331")),
+            ("title", Value::Str("This computer doesn't have the agent program for that machine.")),
+            ("why", Value::Str("The app copies its own agent program to the machine. It has no copy built for that machine's system and processor.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Get the `mrl-agent` build named in Details, for example from the release page."),
+                    Value::Str("Put it in the folder set as `machines.agent_builds` in the core's settings."),
+                    Value::Str("Run the install again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-332")),
+            ("title", Value::Str("The app couldn't run the Environment Doctor on this machine.")),
+            ("why", Value::Str("The app runs the doctor itself only over `ssh` or on this computer. That link failed, or the machine uses another transport.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run `mrl-agent doctor` in a terminal on that machine to see its report there."),
+                    Value::Str("For a machine the app reaches with `ssh`, run the connection test and fix the step it names."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-IDEM-001")),
             ("title", Value::Str("This request is already running.")),
             ("why", Value::Str("A request with the same request key started earlier and has not finished.")),
@@ -3374,6 +3422,40 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-LINK-330")),
+            ("title", Value::Str("The machine refused the app's sign-in.")),
+            ("why", Value::Str("The machine didn't accept any `ssh` key this computer offered, or the password was wrong. The app signs in with your own keys and never stores a password.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the user name. It is the name you use with `ssh user@host`."),
+                    Value::Str("Add your public key to the machine with `ssh-copy-id user@host`, then try again."),
+                    Value::Str("Or type the password once. The app then adds your `ssh` key on the machine for later."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("On a Windows machine, put your public key in `C:\\Users\\<you>\\.ssh\\authorized_keys`."),
+                    Value::Str("For an administrator account, use `C:\\ProgramData\\ssh\\administrators_authorized_keys` instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-LINK-331")),
+            ("title", Value::Str("The Link Doctor couldn't measure the link between these machines.")),
+            ("why", Value::Str("One machine could not reach the other on the test port within the time limit. Often a firewall or a sleeping machine stops it.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check that both machines are online in Machines."),
+                    Value::Str("Allow the port shown in Details on both machines' firewalls."),
+                    Value::Str("Run the Link Doctor again."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("Turn on WSL2 mirrored networking, so other machines can reach the agent inside WSL2."),
+                ])),
+                ("linux", Value::List(&[
+                    Value::Str("If you use the ufw firewall, run `sudo ufw allow PORT/tcp` with the port from Details."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-MODEL-001")),
             ("title", Value::Str("The app did not load this model's files, to keep your computer safe.")),
             ("why", Value::Str("The weights use the pickle format, which can run hidden code. The app allows only safetensors files.")),
@@ -3689,6 +3771,29 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-NODE-330")),
+            ("title", Value::Str("A step of the agent install failed on the machine.")),
+            ("why", Value::Str("A command on the machine stopped with an error. Details show the step and the machine's last message.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Read the last message in Details and fix what it names, like free disk space."),
+                    Value::Str("Run the install again. It picks up where it stopped and skips finished steps."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-NODE-331")),
+            ("title", Value::Str("The agent was installed but didn't come online.")),
+            ("why", Value::Str("The agent runs on the machine, but this computer didn't hear from it in time. The link between them may be blocked.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the connection test for this machine and fix the step it names."),
+                    Value::Str("Check that the machine is awake and connected to the network."),
+                    Value::Str("Run the install again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-PERM-001")),
             ("title", Value::Str("Your role doesn't allow this action.")),
             ("why", Value::Str("Each project role can do a set list of things. This action needs a different role.")),
@@ -3867,6 +3972,26 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Refresh the list of backups."),
                     Value::Str("Pick one of the backups shown, then try again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RES-330")),
+            ("title", Value::Str("There is no install with this id.")),
+            ("why", Value::Str("The id is wrong, or the install belongs to a pool you can't see.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open Machines and start the install again from there."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RES-331")),
+            ("title", Value::Str("There is no link check with this id.")),
+            ("why", Value::Str("The id is wrong, or the check is between machines you can't see.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open Machines, pick two machines and run the Link Doctor from there."),
                 ])),
             ])),
         ]),
@@ -4203,6 +4328,52 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Open the MasterRL desktop app on your computer to change these."),
                     Value::Str("Ask whoever runs the team server about its backups and updates."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-330")),
+            ("title", Value::Str("An install for this machine is already running.")),
+            ("why", Value::Str("The app installs on one machine one at a time, so two installs don't change the same files.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait until the running install finishes, then try again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-331")),
+            ("title", Value::Str("The app can't update the agent on this machine itself.")),
+            ("why", Value::Str("The app reaches this machine without `ssh`, so it can't copy a new agent there.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Copy the new `mrl-agent` program to the machine."),
+                    Value::Str("Run the install command on the machine again. It keeps the machine's identity."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-332")),
+            ("title", Value::Str("A link check is already running on one of these machines.")),
+            ("why", Value::Str("Each machine takes part in one link check at a time, so the two checks don't measure each other.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait for the running check to finish. It takes about a minute once both machines start it."),
+                    Value::Str("Then run this check again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-333")),
+            ("title", Value::Str("This machine is running work, so WSL2 can't restart now.")),
+            ("why", Value::Str("Restarting WSL2 stops everything running inside it, including training.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Select Stop new work on the machine page and wait for all work to finish before restarting WSL2."),
+                    Value::Str("Or apply the change now and restart WSL2 later yourself."),
+                ])),
+                ("windows", Value::List(&[
+                    Value::Str("After work finishes, you can run `wsl --shutdown` in PowerShell and open WSL2 again."),
                 ])),
             ])),
         ]),

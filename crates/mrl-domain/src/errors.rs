@@ -892,6 +892,49 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     // <mrl:errors P31> rows for P31 go right below this line.
     // <mrl:errors P32> rows for P32 go right below this line.
     // <mrl:errors P33> rows for P33 go right below this line.
+    (code(Link, 330), "The machine refused the app's sign-in."),
+    (
+        code(Link, 331),
+        "The Link Doctor couldn't measure the link between these machines.",
+    ),
+    (
+        code(Env, 330),
+        "The agent can't run on this machine's system.",
+    ),
+    (
+        code(Env, 331),
+        "This computer doesn't have the agent program for that machine.",
+    ),
+    (
+        code(Env, 332),
+        "The app couldn't run the Environment Doctor on this machine.",
+    ),
+    (
+        code(ErrorFamily::Node, 330),
+        "A step of the agent install failed on the machine.",
+    ),
+    (
+        code(ErrorFamily::Node, 331),
+        "The agent was installed but didn't come online.",
+    ),
+    (
+        code(ErrorFamily::State, 330),
+        "An install for this machine is already running.",
+    ),
+    (
+        code(ErrorFamily::State, 331),
+        "The app can't update the agent on this machine itself.",
+    ),
+    (code(Res, 330), "There is no install with this id."),
+    (
+        code(ErrorFamily::State, 332),
+        "A link check is already running on one of these machines.",
+    ),
+    (code(Res, 331), "There is no link check with this id."),
+    (
+        code(ErrorFamily::State, 333),
+        "This machine is running work, so WSL2 can't restart now.",
+    ),
     // <mrl:errors P34> rows for P34 go right below this line.
     // <mrl:errors P35> rows for P35 go right below this line.
 ];

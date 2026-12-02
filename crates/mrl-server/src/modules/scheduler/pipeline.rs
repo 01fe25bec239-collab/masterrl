@@ -173,15 +173,20 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// Every chosen GPU.
+    /// Every chosen GPU, once: roles may share a GPU (P35 `shared_on_node`), which is
+    /// reserved once while each role keeps its own mask in `roles`.
     pub fn gpu_ids(&self) -> Vec<Uuid> {
-        self.roles
+        let mut v: Vec<Uuid> = self
+            .roles
             .iter()
             .flat_map(|(_, g)| g.iter().map(|g| g.id))
-            .collect()
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
-    /// Every chosen GPU index, sorted.
+    /// Every chosen GPU index, sorted, once.
     pub fn gpu_indices(&self) -> Vec<u32> {
         let mut v: Vec<u32> = self
             .roles
@@ -189,6 +194,7 @@ impl Placement {
             .flat_map(|(_, g)| g.iter().map(|g| g.index))
             .collect();
         v.sort_unstable();
+        v.dedup();
         v
     }
 }
@@ -430,6 +436,32 @@ impl Pipeline {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gpu_shared_by_two_roles_is_held_once_and_each_role_keeps_its_mask() {
+        let gpu = |n: u128, index| crate::modules::compute::GpuSlot {
+            id: Uuid::from_u128(n),
+            index,
+            vendor: "nvidia".into(),
+            model: "test".into(),
+            arch: String::new(),
+            vram_bytes: 4 << 30,
+            nvlink_peers: vec![],
+            free: true,
+        };
+        let p = Placement {
+            node_id: Uuid::nil(),
+            roles: vec![
+                ("trainer".into(), vec![gpu(1, 0), gpu(2, 1)]),
+                ("rollout".into(), vec![gpu(1, 0)]),
+            ],
+            cpu_millis: 0,
+            mem_bytes: 0,
+        };
+        assert_eq!(p.gpu_ids(), [Uuid::from_u128(1), Uuid::from_u128(2)]);
+        assert_eq!(p.gpu_indices(), [0, 1]);
+        assert_eq!(p.roles[1].1.len(), 1, "the rollout role keeps its own mask");
+    }
+
     use super::*;
     use serde_json::json;
 

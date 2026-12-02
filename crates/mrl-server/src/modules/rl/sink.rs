@@ -1,7 +1,7 @@
 use crate::db::{Db, Tx};
 use crate::modules::audit::PgAuditSink;
 use crate::modules::jobs::{scope::org_text, JobsError};
-use crate::modules::nodes::lanes::{LaneItem, LaneKind, LaneSink, SinkError};
+use crate::modules::nodes::lanes::{Admission, LaneItem, LaneKind, LaneSink, SinkError};
 use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
 use mrl_domain::ids::{ArtifactId, AttemptId, JobId, ProjectId};
 use mrl_proto::agent::v1::agent_message::Body;
@@ -199,7 +199,7 @@ async fn archived(
 }
 
 impl RolloutSink {
-    async fn store(&self, item: LaneItem) -> Result<(), JobsError> {
+    async fn store(&self, item: LaneItem, fenced: bool) -> Result<(), JobsError> {
         let Some(Body::Worker(relay)) = item.message.body else {
             return Ok(());
         };
@@ -225,16 +225,18 @@ impl RolloutSink {
 
         let mut tx = self.0.begin().await?;
         let owner = sqlx::query(
-            "SELECT r.id, r.org_id, r.project_id FROM job_attempts a
+            "SELECT r.id, r.org_id, r.project_id, j.current_attempt_id FROM job_attempts a
           JOIN jobs j ON j.id=a.job_id JOIN runs r ON r.id=j.run_id
-          WHERE a.id=$1 AND j.id=$2 AND a.epoch=$3 AND j.epoch=$3
-          AND EXISTS(SELECT 1 FROM attempt_placements p WHERE p.attempt_id=a.id AND p.node_id=$4)
+          WHERE a.id=$1 AND j.id=$2 AND a.epoch=$3
+          AND ($5 OR j.epoch=$3 AND EXISTS(SELECT 1 FROM attempt_placements p
+                       WHERE p.attempt_id=a.id AND p.node_id=$4 AND p.role='trainer'))
           FOR NO KEY UPDATE OF j,r",
         )
         .bind(attempt.as_uuid())
         .bind(job.as_uuid())
         .bind(epoch)
         .bind(item.node_id)
+        .bind(fenced)
         .fetch_optional(&mut *tx)
         .await?;
         let Some(row) = owner else { return Ok(()) };
@@ -273,6 +275,10 @@ impl RolloutSink {
                 (result.rows_affected() != 0, "worker.rollout_batch")
             }
         };
+        let current: Option<Uuid> = row.try_get("current_attempt_id")?;
+        if let Some(current) = current.filter(|current| *current != attempt.as_uuid()) {
+            super::policy::orphan(&mut tx, run, current).await?;
+        }
         if written {
             PgAuditSink::new(self.0.clone())
                 .record_in(
@@ -306,10 +312,85 @@ impl LaneSink for RolloutSink {
     fn control_kinds(&self) -> &'static [&'static str] {
         &["worker.policy_version", "worker.rollout_batch"]
     }
+    async fn admit(
+        &self,
+        tx: &mut Tx,
+        node: Uuid,
+        msg: &mrl_proto::agent::v1::AgentMessage,
+    ) -> Result<Admission, sqlx::Error> {
+        let Some(Body::Worker(relay)) = &msg.body else {
+            return Ok(Admission::Refused);
+        };
+        let Some(at) = &relay.attempt else {
+            return Ok(Admission::Refused);
+        };
+        let (Ok(attempt), Ok(job), Ok(epoch)) = (
+            at.attempt_id.parse::<AttemptId>(),
+            at.job_id.parse::<JobId>(),
+            i64::try_from(at.fencing_epoch),
+        ) else {
+            return Ok(Admission::Refused);
+        };
+        if !matches!(relay.role_id.as_str(), "trainer" | "trainer.0") {
+            return Ok(Admission::Refused);
+        }
+        let live: Option<Uuid> = sqlx::query_scalar(
+            "SELECT j.id FROM jobs j JOIN job_attempts a ON a.job_id=j.id AND a.id=$1
+              WHERE j.id=$2 AND a.epoch=$3 AND j.epoch=$3 AND j.current_attempt_id=a.id
+                AND EXISTS (SELECT FROM attempt_placements p
+                             WHERE p.attempt_id=a.id AND p.node_id=$4 AND p.role='trainer')
+                AND EXISTS (SELECT FROM resource_reservations r WHERE r.attempt_id=a.id
+                             AND r.node_id=$4 AND r.epoch=$3 AND r.state='ACTIVE'
+                             AND r.lease_expires_at > clock_timestamp())
+              FOR NO KEY UPDATE OF j",
+        )
+        .bind(attempt.as_uuid())
+        .bind(job.as_uuid())
+        .bind(epoch)
+        .bind(node)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if live.is_none() {
+            return Ok(Admission::Refused);
+        }
+        let body = relay.message.as_ref().and_then(|m| m.body.as_ref());
+        if body.and_then(record).is_none() {
+            return Ok(Admission::Refused);
+        }
+        let bounds = match body {
+            Some(WorkerBody::PolicyVersion(v)) => Some((v.policy_version, v.policy_version, false)),
+            Some(WorkerBody::RolloutBatch(b)) => {
+                Some((b.policy_version_min, b.policy_version_max, true))
+            }
+            _ => None,
+        };
+        let Some((min, max, batch)) = bounds else {
+            return Ok(Admission::Refused);
+        };
+        let (Ok(min), Ok(max)) = (i64::try_from(min), i64::try_from(max)) else {
+            return Ok(Admission::Refused);
+        };
+        Ok(
+            if super::policy::admitted(tx, attempt.as_uuid(), min, max, batch).await? {
+                Admission::Fenced
+            } else {
+                Admission::Refused
+            },
+        )
+    }
+
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.store(item).await.map_err(|e| SinkError {
-            sink: "rollout",
-            detail: e.to_string(),
-        })
+        self.store(item, false).await.map_err(sink_error)
+    }
+
+    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
+        self.store(item, true).await.map_err(sink_error)
+    }
+}
+
+fn sink_error(error: JobsError) -> SinkError {
+    SinkError {
+        sink: "rollout",
+        detail: error.to_string(),
     }
 }

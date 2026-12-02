@@ -277,6 +277,7 @@ impl SchedulerConfig {
 /// The command kinds this part sends.
 pub static KINDS: &[CommandKind] = &[
     CommandKind::LaunchAttempt,
+    CommandKind::StartAttempt,
     CommandKind::StageArtifacts,
     CommandKind::UpdateCredentials,
     CommandKind::CancelAttempt,

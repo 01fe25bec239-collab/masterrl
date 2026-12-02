@@ -48,6 +48,10 @@ pub struct GpuConstraints {
     /// Required node platform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,
+    /// Opt-in (P35 colocated rollout): when any role sets it, the job's roles may share GPUs
+    /// on one machine. The GPU is held once; each role still gets its own device list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 /// What a group of ranks does in a job.
@@ -384,6 +388,7 @@ mod tests {
             min_vram_bytes: Some(8 << 30),
             vendor: Some(GpuVendor::Apple),
             platform: Some(Platform::AppleSilicon),
+            shared: false,
         };
         let json =
             serde_json::to_value(ResourceRequest { roles: vec![r] }).map_err(|e| e.to_string());
