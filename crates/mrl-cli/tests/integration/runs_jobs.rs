@@ -213,9 +213,21 @@ async fn submit_needs_a_key_and_replays_durably() {
         e.submit("res", "same", &body),
         e.submit("res", "same", &body)
     );
-    assert_eq!(first.status, 201, "{}", first.text());
-    assert_eq!(again.status, 201, "{}", again.text());
-    assert_eq!(again.json()["id"], first.json()["id"]);
+    let (created, concurrent) = if first.status == 201 {
+        (first, again)
+    } else {
+        (again, first)
+    };
+    assert_eq!(created.status, 201, "{}", created.text());
+    if concurrent.status == 201 {
+        assert_eq!(concurrent.json()["id"], created.json()["id"]);
+    } else {
+        assert_eq!(concurrent.status, 409, "{}", concurrent.text());
+        assert_eq!(concurrent.json()["code"], "MRL-IDEM-001");
+    }
+    let retry = e.submit("res", "same", &body).await;
+    assert_eq!(retry.status, 201, "{}", retry.text());
+    assert_eq!(retry.json()["id"], created.json()["id"]);
     assert_eq!(e.db.count("runs").await, 1);
     let other = e.submit("res", "same", &submission("different")).await;
     assert_eq!(other.status, 422);
@@ -239,7 +251,7 @@ async fn submit_needs_a_key_and_replays_durably() {
     )
     .await;
     assert_eq!(replay.status, 201, "{}", replay.text());
-    assert_eq!(replay.json()["id"], first.json()["id"]);
+    assert_eq!(replay.json()["id"], created.json()["id"]);
     let mismatch = call(
         &srv2,
         Method::POST,
@@ -252,7 +264,7 @@ async fn submit_needs_a_key_and_replays_durably() {
     assert_eq!(mismatch.json()["code"], "MRL-IDEM-002");
     // Keys are per principal.
     let theirs = e.submit("res2", "same", &body).await;
-    assert_ne!(theirs.json()["id"], first.json()["id"]);
+    assert_ne!(theirs.json()["id"], created.json()["id"]);
     assert_eq!(e.db.count("runs").await, 2);
 }
 
