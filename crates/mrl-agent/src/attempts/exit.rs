@@ -208,6 +208,7 @@ pub(super) fn evidence_failure(ev: &ExitEvidence) -> Option<Failure> {
             false,
         ));
     }
+    // <mrl:exit-failure P38> P38 failures (the reward service's outcome) go right below this line.
     if ev.oom_killed {
         return Some(agent_failure(
             FailureClass::Oom,
