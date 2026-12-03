@@ -1064,7 +1064,23 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PostgreSQL (just test-integration)"]
     async fn a_long_running_attempt_keeps_its_lease_across_retention() {
-        let gw = GatewayHarness::start(TestDb::new().await).await;
+        // Hold the health loop's leadership: its first pass runs retention, which could delete
+        // the backdated launch below before the first heartbeat renews it. Retention runs only
+        // where this test calls it.
+        let db = TestDb::new().await;
+        let key = mrl_server::db::LeaderElection::new(
+            db.db().clone(),
+            "nodes.health",
+            Duration::from_secs(15),
+        )
+        .key();
+        let mut leader = db.pool().acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(key)
+            .execute(&mut *leader)
+            .await
+            .unwrap();
+        let gw = GatewayHarness::start(db).await;
         let a = TestAgent::new(1, |_| {});
         let node_s = a.enroll(&gw, &gw.token(json!({})).await).await.unwrap();
         let node = NodeId::from_str(&node_s).unwrap();
