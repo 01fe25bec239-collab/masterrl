@@ -795,6 +795,7 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
         }
         out.extend(best.unwrap_or_default());
     }
+    // <mrl:capability-rules P38> P38 rule calls (push to `out`) go right below this line.
     out
 }
 

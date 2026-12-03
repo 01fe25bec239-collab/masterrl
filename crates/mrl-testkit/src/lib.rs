@@ -110,6 +110,11 @@ mod p32_evals;
 mod p33_machines;
 // <mrl:testkit P34> P34 `pub mod` lines go right below this line.
 // <mrl:testkit P35> P35 `pub mod` lines go right below this line.
+// <mrl:testkit P36> P36 `pub mod` lines go right below this line.
+// <mrl:testkit P37> P37 `pub mod` lines go right below this line.
+// <mrl:testkit P38> P38 `pub mod` lines go right below this line.
+// <mrl:testkit P39> P39 `pub mod` lines go right below this line.
+// <mrl:testkit P40> P40 `pub mod` lines go right below this line.
 
 #[cfg(test)]
 #[path = "../../mrl-server/src/modules/rl/integration_tests.rs"]

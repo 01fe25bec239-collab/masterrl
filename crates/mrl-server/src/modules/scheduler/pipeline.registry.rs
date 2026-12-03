@@ -30,6 +30,11 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
             // <mrl:placement-strategies P34> P34 entries go right below this line.
             // <mrl:placement-strategies P35> P35 entries go right below this line.
             std::sync::Arc::new(crate::modules::scheduler::roles::MultiRolePlacement),
+            // <mrl:placement-strategies P36> P36 entries go right below this line.
+            // <mrl:placement-strategies P37> P37 entries go right below this line.
+            // <mrl:placement-strategies P38> P38 entries go right below this line.
+            // <mrl:placement-strategies P39> P39 entries go right below this line.
+            // <mrl:placement-strategies P40> P40 entries go right below this line.
         ],
         vec![
             Arc::new(RunConfigSpec::new(db.clone())),
@@ -66,6 +71,11 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
             // <mrl:launch-contributors P33> P33 launch contributors go right below this line.
             // <mrl:launch-contributors P34> P34 launch contributors go right below this line.
             // <mrl:launch-contributors P35> P35 launch contributors go right below this line.
+            // <mrl:launch-contributors P36> P36 launch contributors go right below this line.
+            // <mrl:launch-contributors P37> P37 launch contributors go right below this line.
+            // <mrl:launch-contributors P38> P38 launch contributors go right below this line.
+            // <mrl:launch-contributors P39> P39 launch contributors go right below this line.
+            // <mrl:launch-contributors P40> P40 launch contributors go right below this line.
         ],
         vec![
             // <mrl:pause-support> Engines that can pause go right below this line.

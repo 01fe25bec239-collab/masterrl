@@ -16,6 +16,7 @@ pub mod capability {
     pub mod codes;
     pub mod manifest;
     pub mod matcher;
+    // <mrl:capability P38> P38 `pub mod` lines go right below this line.
 }
 
 /// The version of this crate, taken from its `Cargo.toml`.

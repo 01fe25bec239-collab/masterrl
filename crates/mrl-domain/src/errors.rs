@@ -996,6 +996,11 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     ),
     // <mrl:errors P34> rows for P34 go right below this line.
     // <mrl:errors P35> rows for P35 go right below this line.
+    // <mrl:errors P36> rows for P36 go right below this line.
+    // <mrl:errors P37> rows for P37 go right below this line.
+    // <mrl:errors P38> rows for P38 go right below this line.
+    // <mrl:errors P39> rows for P39 go right below this line.
+    // <mrl:errors P40> rows for P40 go right below this line.
 ];
 
 /// Every code with its title: the registry plus every capability rejection.

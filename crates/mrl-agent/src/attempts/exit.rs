@@ -53,6 +53,7 @@ pub struct ExitEvidence {
     /// The agent itself stopped the workers (cancel, pause deadline, lease, stall, mismatch),
     /// so a signal or non-zero status is its own doing, not the worker's.
     pub agent_stopped: bool,
+    // <mrl:exit-evidence P38> P38 fields go right below this line.
 }
 
 /// The agent's verdict.

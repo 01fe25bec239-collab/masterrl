@@ -26,4 +26,7 @@ export interface WizardStepEntry {
  * One entry per feature (append-only, README §3.3). Example:
  *   { id: 'dataset', title: 'Choose your data', order: 20, load: () => import('./steps/DatasetStep') },
  */
-export const wizardSteps: readonly WizardStepEntry[] = [];
+export const wizardSteps: readonly WizardStepEntry[] = [
+  // <mrl:entries P36> P36 entries go right below this line.
+  // <mrl:entries P37> P37 entries go right below this line.
+];

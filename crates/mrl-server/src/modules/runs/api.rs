@@ -1110,6 +1110,7 @@ pub async fn action(
     {
         return answer;
     }
+    // <mrl:run-actions P36> P36 actions (`:pause`, `:checkpoint`) go right below this line.
     let Some(run) = segment.strip_suffix(":cancel") else {
         return Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into());
     };

@@ -67,6 +67,7 @@ pub struct AgentConfig {
     /// adapter distribution in `package`. Restart the agent after editing.
     pub task_environments: BTreeMap<String, TaskEnvironment>,
     // <mrl:config P20> P20 settings fields go right below this line.
+    // <mrl:config P37> P37 settings fields go right below this line.
     /// The file these settings were loaded from (`None`: built in code). A running agent
     /// follows its link settings there ([`live`]).
     #[serde(skip)]
@@ -87,6 +88,7 @@ impl Default for AgentConfig {
             gateway: crate::session::GatewaySettings::default(),
             task_environments: BTreeMap::new(),
             // <mrl:config-default P20> P20 defaults go right below this line.
+            // <mrl:config-default P37> P37 defaults go right below this line.
             source: None,
         }
     }

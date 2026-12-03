@@ -45,4 +45,6 @@ export const machinePanels: readonly MachinePanel[] = [
     level: 'advanced',
     load: () => import('./panels/WslPanel'),
   },
+  // <mrl:entries P37> P37 entries go right below this line.
+  // <mrl:entries P40> P40 entries go right below this line.
 ];
