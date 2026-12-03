@@ -2,7 +2,8 @@
 
 Train and improve AI models on your own computers, from one simple desktop app.
 
-**Status:** in development.
+**Status:** in development. To try it now, follow the [quickstart](docs/quickstart.md): train a
+tiny model on your CPU in about 30 minutes.
 
 ## How it works
 
