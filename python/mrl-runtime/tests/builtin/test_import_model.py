@@ -109,16 +109,55 @@ def test_license_classification(tmp_path: Path) -> None:
     assert license_of(tmp_path)["kind"] == "custom"
 
 
-def test_node_path_refuses_links(models: Path, tmp_path: Path) -> None:
-    src = Path(shutil.copytree(models / "tiny-llama", tmp_path / "src"))
+@pytest.mark.parametrize("link_location", ["root", "parent", "entry"])
+def test_node_path_refuses_links(tmp_path: Path, link_location: str) -> None:
     if os.name == "nt":
         pytest.skip("symbolic links need extra rights on Windows")
-    (src / "secret.json").symlink_to("/etc/hosts")
-    ctx = TaskContext(
-        {"source": {"kind": "node_path", "path": str(src)}}, {}, tmp_path / "o", lambda: False
+    source = tmp_path / "source"
+    source.mkdir()
+    weights = source / "model.safetensors"
+    weights.write_bytes(b"weights")
+    link = tmp_path / "link"
+    if link_location == "entry":
+        (source / "linked.safetensors").symlink_to(weights)
+        message = "Replace symbolic links inside the model folder with regular files."
+    else:
+        (source / "nested").mkdir()
+        link.symlink_to(source, target_is_directory=True)
+        source = link if link_location == "root" else link / "nested"
+        message = "Choose a model folder without symbolic links."
+    out = tmp_path / "out"
+
+    outputs = run({"source": {"kind": "node_path", "path": str(source)}}, {}, out)
+
+    assert [o.path for o in outputs] == [INSPECTION_FILE]
+    assert report(out) == {"error": {"code": "MRL-MODEL-150", "message": message}}
+    assert not (out / "model").exists()
+
+
+def test_missing_node_folder_reports_the_reason_through_the_builtin_engine(tmp_path: Path) -> None:
+    script = AgentScript(
+        job_spec={
+            "job_kind": "IMPORT",
+            "task": "import_model",
+            "inputs": {"source": {"kind": "node_path", "path": str(tmp_path / "missing")}},
+        },
+        staging_dir=tmp_path / "staging",
     )
-    with pytest.raises(Exception, match="link"):
-        list(IMPORT_MODEL.run(ctx))
+    result = asyncio.run(run_in_process(BuiltinEngine(), load_builtin_manifest().engine, script))
+
+    assert result.exit_report is not None
+    assert result.exit_report.kind == pb.EXIT_KIND_COMPLETED
+    out = tmp_path / "staging/outputs"
+    manifest = json.loads((out / "artifact-manifest.json").read_text())
+    assert schema_errors(manifest, "artifact-manifest/v1") == []
+    assert [f["path"] for f in manifest["files"]] == [INSPECTION_FILE]
+    assert report(out) == {
+        "error": {
+            "code": "MRL-MODEL-150",
+            "message": "Choose an existing model folder on the selected machine.",
+        }
+    }
 
 
 def test_pickle_only_is_refused_and_conversion_is_not_offered(models: Path, tmp_path: Path) -> None:

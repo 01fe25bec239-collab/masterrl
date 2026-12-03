@@ -85,8 +85,6 @@ def _validate(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> list[Iss
         path = src.get("path")
         if not isinstance(path, str) or not Path(path).is_absolute():
             out.append(_issue("Give the folder as an absolute path.", "/inputs/source/path"))
-        elif not Path(path).is_dir():
-            out.append(_issue("This folder does not exist on the machine.", "/inputs/source/path"))
     else:
         out.append(
             _issue(
@@ -250,20 +248,29 @@ def _hub(ctx: TaskContext, src: Mapping[str, Any], convert: bool) -> Iterator[Ta
 
 
 def _node_path(ctx: TaskContext, src: Mapping[str, Any], convert: bool) -> Iterator[TaskEvent]:
+    out = ctx.output_dir
     root = Path(str(src["path"]))
     if root.is_symlink() or any(parent.is_symlink() for parent in root.parents):
-        raise MrlError(UNREADABLE, "Choose a model folder without symbolic links.")
+        yield from write_refusal(out, UNREADABLE, "Choose a model folder without symbolic links.")
+        return
     root = root.resolve()
     if not root.is_dir():
-        raise MrlError(UNREADABLE, "Choose an existing model folder on the selected machine.")
+        yield from write_refusal(
+            out, UNREADABLE, "Choose an existing model folder on the selected machine."
+        )
+        return
     paths: list[str] = []
     for p in sorted(root.rglob("*")):
         # A link could point anywhere on the machine: only real files inside the folder.
         if p.is_symlink():
-            raise MrlError(UNREADABLE, f"{p.relative_to(root)} is a link; copy real files instead.")
+            yield from write_refusal(
+                out,
+                UNREADABLE,
+                "Replace symbolic links inside the model folder with regular files.",
+            )
+            return
         if p.is_file():
             paths.append(p.relative_to(root).as_posix())
-    out = ctx.output_dir
     refused = _gate(paths, convert)
     if refused:
         yield from write_refusal(out, *refused)
