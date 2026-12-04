@@ -16,6 +16,10 @@ class SyncError(RuntimeError):
     """The rollout peer could not prove which policy it was serving."""
 
 
+class SyncTimeoutError(SyncError):
+    """A stalled native operation may still be running. Stop the attempt before retrying."""
+
+
 class RolloutPeer(Protocol):
     """A rollout backend's native transfer and independent read-back operations."""
 
@@ -124,8 +128,12 @@ class PolicySync:
                 delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True))
                 if delta > PROBE_TOLERANCE_NATS:
                     raise SyncError("The rollout log-probabilities differ from the trainer's.")
+                if peer.label() != label:
+                    raise SyncError("The rollout changed its policy label during verification.")
             except SyncError as error:
                 emit(version, pb.POLICY_VERSION_STATE_ABORTED, abort_reason=str(error))
+                if isinstance(error, SyncTimeoutError):
+                    raise
                 continue
             proof = {
                 "acked_workers": 1,

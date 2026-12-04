@@ -2,9 +2,10 @@
 
 use super::codes::CapabilityRejection;
 use super::matcher::{Problem, Request};
+use crate::resources::{ResourceRequest, WorkloadRole};
 use serde_json::Value;
 
-/// Refuse rollout settings that cannot produce complete groups.
+/// Refuse incomplete groups and server-mode jobs without distinct devices.
 pub fn check(req: &Request, out: &mut Vec<Problem>) {
     if !matches!(
         req.algorithm.as_str(),
@@ -12,9 +13,8 @@ pub fn check(req: &Request, out: &mut Vec<Problem>) {
     ) {
         return;
     }
-    if let Some(problem) = check_groups(req.config.as_ref()) {
-        out.push(problem);
-    }
+    out.extend(check_groups(req.config.as_ref()));
+    out.extend(check_server(req.config.as_ref(), req.resources.as_ref()));
 }
 
 fn check_groups(config: Option<&Value>) -> Option<Problem> {
@@ -28,6 +28,23 @@ fn check_groups(config: Option<&Value>) -> Option<Problem> {
         path: Some("/config/engine/per_device_train_batch_size".into()),
         message: "The training batch must hold whole groups of at least two completions.".into(),
         hint: Some("Choose a batch size that is a multiple of the completions per prompt.".into()),
+    })
+}
+
+fn check_server(config: Option<&Value>, resources: Option<&ResourceRequest>) -> Option<Problem> {
+    if config?.pointer("/rollout/mode")?.as_str()? != "server" {
+        return None;
+    }
+    let roles = &resources?.roles;
+    let has_gpu = |role| roles.iter().any(|r| r.role == role && r.gpu_count > 0);
+    (!has_gpu(WorkloadRole::Trainer)
+        || !has_gpu(WorkloadRole::Rollout)
+        || roles.iter().any(|r| r.gpu.shared))
+    .then(|| Problem {
+        code: CapabilityRejection::GrpoServerNeedsSecondGpu.code(),
+        path: Some("/resources/roles".into()),
+        message: "Server rollout needs a separate GPU from the trainer.".into(),
+        hint: Some("Give the trainer and the rollout server each an unshared GPU.".into()),
     })
 }
 
@@ -46,5 +63,22 @@ mod tests {
             let actual = check_groups(case.get("config")).map(|p| p.code.to_string());
             assert_eq!(actual.as_deref(), case["expected"].as_str(), "{case}");
         }
+    }
+
+    #[test]
+    fn server_needs_a_gpu_on_both_roles_without_sharing() {
+        let case: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/rejections/rl/server-shared-gpu.json"
+        ))
+        .unwrap();
+        let config = case.get("config");
+        let mut resources: ResourceRequest =
+            serde_json::from_value(case["resources"].clone()).unwrap();
+        let actual = check_server(config, Some(&resources)).map(|p| p.code.to_string());
+        assert_eq!(actual.as_deref(), case["expected"].as_str());
+        resources.roles[1].gpu.shared = false;
+        assert!(check_server(config, Some(&resources)).is_none());
+        resources.roles[1].gpu_count = 0;
+        assert!(check_server(config, Some(&resources)).is_some());
     }
 }

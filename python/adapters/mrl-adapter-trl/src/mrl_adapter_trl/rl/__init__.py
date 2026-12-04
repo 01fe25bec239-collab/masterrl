@@ -5,7 +5,6 @@
 import json
 import os
 import tempfile
-import time
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -23,8 +22,20 @@ from mrl_adapter_trl.common import (
 from mrl_adapter_trl.config import CommonBlock
 from mrl_adapter_trl.failures import ConfigError, DatasetError, classify
 from mrl_adapter_trl.rl.config import METHODS, Settings, parse, rollout
-from mrl_adapter_trl.rl.peer import SharedModel, VllmPeer, fingerprint, score_model, server_url
-from mrl_adapter_trl.rl.rewards import Rewards
+from mrl_adapter_trl.rl.peer import (
+    SharedModel,
+    StaleRolloutError,
+    VllmPeer,
+    fingerprint,
+    score_model,
+    server_url,
+)
+from mrl_adapter_trl.rl.rewards import (
+    REWARD_POLICY_ERROR,
+    Rewards,
+    TrainingRewardClient,
+    reward_needs_reference,
+)
 from mrl_adapter_trl.sft import (
     TrlSftEngine,
     _device_for,
@@ -54,8 +65,14 @@ from mrl_runtime.estimate import DeviceSpec, Headroom, Topology, TrainConfig
 from mrl_runtime.estimate import estimate as estimate_memory
 from mrl_runtime.estimate.memory import DEFAULT_TARGETS, Estimate, RolloutConfig
 from mrl_runtime.model import ModelInspection, MrlError, inspect_model
-from mrl_runtime.rewards_client import RewardClient, RewardHashMismatchError, RewardInfraError
-from mrl_runtime.rl import SYNC_ERROR, PolicySync, RolloutPeer, SyncError
+from mrl_runtime.rewards_client import (
+    SANDBOX_VIOLATION,
+    RewardClient,
+    RewardClientError,
+    RewardHashMismatchError,
+    RewardInfraError,
+)
+from mrl_runtime.rl import SYNC_ERROR, PolicySync, RolloutPeer, SyncError, SyncTimeoutError
 
 STATE_FILE = "rl_state.json"
 SCHEMA = "rl.prompt.v1"
@@ -68,7 +85,9 @@ def installed_manifest() -> EngineManifest:
     return replace(original, entrypoint="mrl_adapter_trl.rl:TrlEngine")
 
 
-def _rows(path: Path, limit: int | None = None) -> Iterator[dict[str, Any]]:
+def _rows(
+    path: Path, limit: int | None = None, *, needs_reference: bool = False
+) -> Iterator[dict[str, Any]]:
     validator = RecordValidator(SCHEMA)
     for record in read_records(path, limits=Limits(max_records=limit)):
         defects = validator.defects(record.value)
@@ -79,7 +98,13 @@ def _rows(path: Path, limit: int | None = None) -> Iterator[dict[str, Any]]:
         prompt = row["prompt"]
         if isinstance(prompt, list) and any(not isinstance(m.get("content"), str) for m in prompt):
             raise DatasetError("MRL-DATA-001", "TRL online training only accepts text messages.")
-        yield {"prompt": prompt, "reference": row.get("reference")}
+        reference = row.get("reference")
+        if needs_reference and not reference:
+            raise DatasetError(
+                REWARD_POLICY_ERROR,
+                f"The reward needs a reference answer for record {record.number}.",
+            )
+        yield {"prompt": prompt, "reference": reference}
 
 
 def _resume_state(path: Path, cfg: ResolvedConfig, common: CommonBlock) -> dict[str, Any]:
@@ -102,7 +127,7 @@ def _resume_state(path: Path, cfg: ResolvedConfig, common: CommonBlock) -> dict[
             or state["policy_version"] != manifest_doc["policy_version"]
             or not isinstance(state["reward"], dict)
             or type(state["batch"]) is not int
-            or state["batch"] < 0
+            or not 0 <= state["batch"] <= 1_000_000
         ):
             raise ValueError
     except (OSError, ValueError, TypeError, KeyError) as error:
@@ -111,6 +136,8 @@ def _resume_state(path: Path, cfg: ResolvedConfig, common: CommonBlock) -> dict[
         ) from error
     if state.get("method") != cfg.algorithm or state.get("switch") != METHODS[cfg.algorithm]:
         raise ConfigError(RESUME_CHANGED, "This checkpoint uses a different RL method or loss.")
+    if state.get("seed", common.seed) != common.seed:
+        raise ConfigError("MRL-VAL-003", "This checkpoint uses a different training seed.")
     return state
 
 
@@ -176,8 +203,11 @@ class TrlEngine(TrlSftEngine):
             return super().validate(req)
         try:
             common, engine = parse(req.config)
-            rollout(req.config)
+            mode = rollout(req.config).get("mode")
             device = _device_for(req.hardware)
+            if mode in ("colocate", "server") and device.kind != "cuda":
+                raise ConfigError("MRL-CAP-381", "This vLLM setup needs an NVIDIA trainer.")
+            needs_reference = reward_needs_reference(req.config.raw.get("reward"))
             if common.update.strategy == "qlora" and device.kind != "cuda":
                 raise ConfigError("MRL-CAP-250", "QLoRA needs an NVIDIA GPU.")
             if "model" not in req.staged_paths:
@@ -191,7 +221,7 @@ class TrlEngine(TrlSftEngine):
                 paths = dataset_roles(req.staged_paths, Path(tmp), limit=1000)
                 if "train" not in paths:
                     raise ConfigError("MRL-VAL-002", "Stage a prompt dataset before training.")
-                for row in _rows(paths["train"], 1000):
+                for row in _rows(paths["train"], 1000, needs_reference=needs_reference):
                     if (
                         isinstance(row["prompt"], list)
                         and self._inspection.chat_template_sha256 is None
@@ -269,7 +299,13 @@ class TrlEngine(TrlSftEngine):
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
         paths = dataset_roles(ctx.staged_paths, ctx.scratch_dir)
-        data = list(_rows(paths["train"], 64 if ctx.dry_run else None))
+        data = list(
+            _rows(
+                paths["train"],
+                64 if ctx.dry_run else None,
+                needs_reference=reward_needs_reference(cfg.raw.get("reward")),
+            )
+        )
         if len(data) < engine.per_device_train_batch_size // engine.num_generations:
             raise DatasetError(
                 "MRL-DATA-001", "There are not enough prompts for one training batch."
@@ -429,6 +465,8 @@ class TrlEngine(TrlSftEngine):
             return FailureInfo(
                 common_pb.FAILURE_CLASS_REWARD_INFRA, exc.code, exc.message, retryable=True
             )
+        if isinstance(exc, RewardClientError) and exc.code == SANDBOX_VIOLATION:
+            return FailureInfo(common_pb.FAILURE_CLASS_SANDBOX_VIOLATION, exc.code, exc.message)
         if isinstance(exc, RewardHashMismatchError):
             return FailureInfo(common_pb.FAILURE_CLASS_USER_CONFIG, exc.code, exc.message)
         return classify(exc, exit_code, log_tail)
@@ -441,27 +479,19 @@ def _reward_client(ctx: JobContext) -> RewardClient:
     version, digest = reward.get("version_id"), reward.get("exec_sha256")
     if not isinstance(version, str) or not isinstance(digest, str) or len(digest) != 64:
         raise ConfigError("MRL-CAP-004", "The pinned reward is missing its version or bundle hash.")
-    client = RewardClient(
+    client = TrainingRewardClient(
         ctx.reward_socket,
         nonce=os.environ["MRL_WORKER_NONCE"],
         reward_version_id=version,
         attempt_id=ctx.attempt_id,
         expected_sha256=digest,
     )
-    # A supervisor may still be restarting when the worker reaches its first batch.
-    deadline = time.monotonic() + 30
-    while True:
-        try:
-            client.describe()
-            return client
-        except RewardInfraError:
-            if time.monotonic() >= deadline:
-                client.close()
-                raise
-            time.sleep(0.1)
-        except BaseException:
-            client.close()
-            raise
+    try:
+        client.describe()
+    except BaseException:
+        client.close()
+        raise
+    return client
 
 
 def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
@@ -490,19 +520,34 @@ def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
     def checked_generate(prompts: list[Any]) -> Any:
         nonlocal verified_step
         step = trainer.state.global_step
-        for _ in range(2):
+        # vLLM samples from a per-batch seed. Reserve 64 distinct sample seeds per batch.
+        seed = (trainer.args.seed << 31) | (rewards.batch << 6)
+        for attempt in range(2):
             verify(step)
-            before = peer.label()
-            if sync.count_stale([before]):
-                bridge.emit(Metrics(step, {"stale_dropped": float(len(prompts))}))
-                verified_step = None
-                continue
-            result = generate(prompts)
-            if not sync.count_stale([peer.label()]):
+            sampled = False
+            try:
+                if sync.count_stale([peer.label()]):
+                    raise StaleRolloutError(
+                        "The rollout reported a stale policy before generation."
+                    )
+                sampled = True
+                result = (
+                    peer.generate(lambda: generate(prompts), seed)
+                    if isinstance(peer, VllmPeer)
+                    else generate(prompts)
+                )
+                if sync.count_stale([peer.label()]):
+                    raise StaleRolloutError("The rollout changed policy during generation.")
                 return result
-            bridge.emit(Metrics(step, {"stale_dropped": float(len(prompts))}))
-            verified_step = None
-        raise SyncError("The rollout generated under an older or unknown policy.")
+            except SyncTimeoutError:
+                raise
+            except SyncError as error:
+                if sampled and isinstance(error, StaleRolloutError):
+                    bridge.emit(Metrics(step, {"stale_dropped": float(len(prompts))}))
+                verified_step = None
+                if attempt == 1:
+                    raise
+        raise SyncError("The rollout could not generate a verified batch.")
 
     def saved(args: Any, state: Any, control: Any, **kwargs: Any) -> None:
         step = int(state.global_step)
@@ -515,6 +560,7 @@ def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
             "switch": METHODS[method],
             "policy_version": sync.active,
             "batch": rewards.batch,
+            "seed": trainer.args.seed,
             "reward": rewards.client.state_dict(),
         }
         (folder / STATE_FILE).write_text(json.dumps(document, allow_nan=False), encoding="utf-8")

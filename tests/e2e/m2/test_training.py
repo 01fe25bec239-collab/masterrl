@@ -8,7 +8,10 @@ import json
 import logging
 import os
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,12 +25,23 @@ from mrl_adapter_trl.rl import TrlEngine, installed_manifest
 from mrl_adapter_trl.rl import config as rl_config
 from mrl_adapter_trl.rl.config import METHODS, parse, schema
 from mrl_adapter_trl.rl.peer import score_model
+from mrl_adapter_trl.rl.rewards import Rewards, TrainingRewardClient
 from mrl_rewards.exec.testkit import start_local
+from mrl_runtime._generated.mrl.common.v1 import common_pb2 as common_pb
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
-from mrl_runtime.adapter import Allocation, CheckpointReady, JobContext, Metrics, ResolvedConfig
+from mrl_runtime.adapter import (
+    Allocation,
+    CheckpointReady,
+    HardwareProfile,
+    JobContext,
+    Metrics,
+    ResolvedConfig,
+    ValidationRequest,
+)
 from mrl_runtime.adapter.events import RolloutBatch
 from mrl_runtime.harness.worker import Harness, HarnessOptions
-from mrl_runtime.rl import PolicyVersion, RewardStats
+from mrl_runtime.rewards_client import SANDBOX_VIOLATION, RewardClientError, Sample
+from mrl_runtime.rl import PolicySync, PolicyVersion, RewardStats
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
 
 FIXTURES = Path(os.environ.get("MRL_M2_FIXTURES", Path(__file__).parents[2] / "fixtures"))
@@ -90,7 +104,11 @@ def reward(tmp_path, monkeypatch):
             reward_version_id=version,
             allow_user_code=False,
         )
-        pin = {"version_id": version, "exec_sha256": service.bundle.content_sha256}
+        pin = {
+            "version_id": version,
+            "exec_sha256": service.bundle.content_sha256,
+            "policy": POLICY,
+        }
         try:
             yield socket, pin
         finally:
@@ -301,7 +319,7 @@ def test_stale_generation_is_discarded_before_scoring(tmp_path, reward, train, m
 
         def label(self):
             self.reads += 1
-            return "m2:99" if self.reads == 3 else super().label()
+            return "m2:99" if self.reads == 4 else super().label()
 
     monkeypatch.setattr(CpuEngine, "_peer", lambda self, trainer, *_: StaleOnce(trainer))
     events = run(tmp_path / "stale", config("grpo", 1, reward=reward[1]), reward, train)
@@ -362,3 +380,93 @@ def test_resume_replays_the_same_sample_stream(tmp_path, reward, train, monkeypa
     run(tmp_path / "resumed", resume_cfg, reward, train, resume=checkpoint.path)
     assert len(expected) == 2
     assert samples == expected
+
+
+def test_reward_scoring_survives_a_restart_between_batches(tmp_path, monkeypatch):
+    (tmp_path / "policy.json").write_text(json.dumps(POLICY), encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="m2-", dir="/tmp") as short:
+        socket = str(Path(short) / "reward.sock")
+
+        def start():
+            return start_local(tmp_path, address=f"unix:{socket}", allow_user_code=False)
+
+        with start() as first:
+            client = TrainingRewardClient(
+                socket,
+                nonce=first.nonce,
+                reward_version_id=first.reward_version_id,
+                attempt_id="m2-restart",
+                expected_sha256=first.bundle.content_sha256,
+                health_wait_s=5,
+            )
+            sample = Sample("One plus one is", "<answer>2</answer>", reference="2")
+            assert client.score([sample])[0].value == 1
+
+        original = client._wait_healthy
+        restarted = threading.Event()
+
+        def wait_healthy():
+            restarted.set()
+            original()
+
+        monkeypatch.setattr(client, "_wait_healthy", wait_healthy)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                waiting = pool.submit(client.score, [sample])
+                assert restarted.wait(3)
+                with start():
+                    assert waiting.result(timeout=5)[0].value == 1
+        finally:
+            client.close()
+
+
+def test_masked_reward_batch_reports_a_policy_error_without_becoming_a_rollout(reward):
+    socket, pin = reward
+    client = TrainingRewardClient(
+        socket,
+        nonce="m2-local-test",
+        reward_version_id=pin["version_id"],
+        attempt_id="m2-masked",
+        expected_sha256=pin["exec_sha256"],
+    )
+    events = []
+    sync = PolicySync("test", 1, None, events.append)
+    sync.active = 1
+    rewards = Rewards(client, sync, 2, 4, events.append)
+    try:
+        with pytest.raises(ConfigError, match="MRL-CAP-383"):
+            rewards.score(
+                ["One plus one is"] * 2,
+                ["<answer>2</answer>"] * 2,
+                [[1], [1]],
+                SimpleNamespace(global_step=0),
+                [None, None],
+            )
+    finally:
+        client.close()
+    (stats,) = events
+    assert isinstance(stats, RewardStats)
+    assert stats.message.groups_dropped == 1
+
+
+def test_tier_two_jail_violation_is_never_retried():
+    error = RewardClientError(SANDBOX_VIOLATION, "The sandbox stopped the reward code.")
+    failure = TrlEngine().classify_failure(error, None, "")
+    assert failure is not None
+    assert failure.failure_class == common_pb.FAILURE_CLASS_SANDBOX_VIOLATION
+    assert failure.sub_code == SANDBOX_VIOLATION
+    assert not failure.retryable
+
+
+@pytest.mark.parametrize("name", ["reward-engine-aggregation", "reward-missing-reference"])
+def test_pinned_reward_validation(tmp_path, train, name):
+    case = json.loads((FIXTURES / f"rejections/rl/{name}.json").read_text())
+    data = tmp_path / "input.jsonl"
+    data.write_text(json.dumps(case["row"]) + "\n", encoding="utf-8")
+    policy = copy.deepcopy(POLICY)
+    policy["spec"]["aggregation"]["where"] = case["aggregation"]
+    cfg = config("grpo", 1, reward={"policy": policy})
+    report = TrlEngine().validate(
+        ValidationRequest(cfg, {"model": MODEL, "train": data}, HardwareProfile())
+    )
+    assert [issue.code for issue in report.issues] == [case["expected"]]
