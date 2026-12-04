@@ -478,7 +478,9 @@ fn best_profile(
         .filter_map(|row| {
             let profile = catalog::hardware_profile(row.str("profile")?)?;
             let min = profile.get("memory_gb")?.get("min")?.as_f64()?;
-            (profile.str("family") == Some(family) && gib >= min).then_some((row, min))
+            // The CPU profile describes a typical host. The dry run checks its actual RAM.
+            (profile.str("family") == Some(family) && (family == "cpu" || gib >= min))
+                .then_some((row, min))
         })
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(row, _)| row)
@@ -627,6 +629,10 @@ mod tests {
             Some("nvidia-8gb")
         );
         assert!(best_profile(profiles, "nvidia", 2.0).is_none());
+        assert_eq!(
+            best_profile(profiles, "cpu", 7.0).unwrap().str("profile"),
+            Some("cpu")
+        );
         assert!(rank(Verdict::Fits) < rank(Verdict::Tight));
         assert!(rank(Verdict::Tight) < rank(Verdict::DoesNotFit));
     }

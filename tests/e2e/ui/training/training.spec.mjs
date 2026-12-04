@@ -81,7 +81,12 @@ test('Guided training through the saved model, with axe on every screen', async 
   await page.getByRole('button', { name: 'Use these examples' }).click({ timeout: 120_000 });
   await accessible(page);
   await page.getByRole('button', { name: 'Find a training plan' }).click();
-  await page.getByRole('button', { name: 'Use this plan' }).click({ timeout: 160_000 });
+  await page.getByRole('button', { name: 'Change plan' }).click({ timeout: 160_000 });
+  await page
+    .getByRole('article')
+    .filter({ hasText: 'Main processor' })
+    .getByRole('button', { name: 'Use this plan' })
+    .click();
   await accessible(page);
   await validate(page);
   await page.getByRole('button', { name: 'Review and start' }).click();

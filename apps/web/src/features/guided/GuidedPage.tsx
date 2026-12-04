@@ -19,6 +19,13 @@ export const verdictWords = {
   unknown: 'Needs a check',
 } as const;
 
+function processor(plan: Schemas['GuidedPlan']) {
+  const resources = object(plan.submission?.resources);
+  const roles = resources.roles;
+  const trainer = Array.isArray(roles) && roles.map(object).find((role) => role.role === 'trainer');
+  return trainer ? (trainer.gpu_count ? 'Graphics processor' : 'Main processor') : '';
+}
+
 function Guide() {
   const { project, draft, onChange } = useTrainingDraft();
   const [step, setStep] = useState(1);
@@ -152,6 +159,7 @@ function Guide() {
                 <p>
                   <strong>{plan.machine}</strong> · {verdictWords[plan.verdict]}
                 </p>
+                {processor(plan) && <p>{processor(plan)}</p>}
                 <p>{plan.fix}</p>
                 {plan.model_size_billions && (
                   <p>
