@@ -2245,6 +2245,85 @@ class Graph(TypedDict):
     """True when the walk stopped at the edge limit (1000)."""
 
 
+class GuidedPlan(TypedDict):
+    """One recipe on one machine, or the machine to add if none is connected."""
+
+    download_gb: NotRequired[dict[str, Any]]
+
+    engine: NotRequired[str | None]
+    """The engine that checked the plan, when available."""
+
+    explanation: str
+    """What the plan does."""
+
+    fix: str
+    """How to address a problem, or what was checked."""
+
+    machine: str
+    """Machine name or the kind of machine to add."""
+
+    method: str
+    """Training algorithm ID."""
+
+    minutes: NotRequired[dict[str, Any]]
+
+    model_size_billions: NotRequired[dict[str, Any]]
+
+    node_id: NotRequired[str | None]
+    """Machine this plan targets, if connected."""
+
+    recipe_id: str
+    """Guidance recipe ID."""
+
+    submission: NotRequired[dict[str, Any]]
+
+    title: str
+    """Name of the recipe in plain words."""
+
+    verdict: Verdict
+    """Result of checking the inputs and machine."""
+
+    verified: bool
+    """Whether the hardware profile was verified."""
+
+
+GuidedPlanData = dict[str, Any]
+"""Exactly one source of training examples."""
+
+
+class GuidedPlanRequest(TypedDict):
+    """The project, training goal and one source of examples."""
+
+    base_model_version_id: NotRequired[str | None]
+    """Use this ready model instead of the smallest ready model in the project."""
+
+    data: GuidedPlanData
+    """How to find the examples for the run."""
+
+    goal_id: str
+    """A goal from the guidance catalog."""
+
+    project_id: str
+    """Project that owns the training inputs."""
+
+
+class GuidedPlanResponse(TypedDict):
+    """Ranked plans, best first. Compare the verdict for each machine before starting."""
+
+    plans: list[GuidedPlan]
+    """Plans in stable recommendation order."""
+
+
+class GuidedRange(TypedDict):
+    """An estimated range from the guidance catalog."""
+
+    max: float
+    """Upper end of the estimate."""
+
+    min: float
+    """Lower end of the estimate."""
+
+
 class Health(TypedDict):
     """`/healthz` body."""
 
@@ -4808,6 +4887,10 @@ class RunConfig(TypedDict):
     """What was submitted (the whole request body)."""
 
 
+RunControlAnswer = dict[str, Any]
+"""The accepted pause state or the outcome of a save request."""
+
+
 class RunEstimate(TypedDict):
     """An estimate as the API shows it (Doc 09 §6.5 `Estimate`)."""
 
@@ -5651,6 +5734,11 @@ __all__ = [
     "FieldError",
     "GpuView",
     "Graph",
+    "GuidedPlan",
+    "GuidedPlanData",
+    "GuidedPlanRequest",
+    "GuidedPlanResponse",
+    "GuidedRange",
     "Health",
     "HubRevision",
     "ImportModel",
@@ -5790,6 +5878,7 @@ __all__ = [
     "RunCompareRun",
     "RunCompareSeries",
     "RunConfig",
+    "RunControlAnswer",
     "RunEstimate",
     "RunKind",
     "RunMetrics",

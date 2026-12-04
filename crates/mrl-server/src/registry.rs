@@ -158,6 +158,8 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
         // <mrl:register P35> P35 modules go right below this line.
         Box::new(crate::modules::rl::RolloutModule::new(db.clone(), config)),
         // <mrl:register P36> P36 modules go right below this line.
+        Box::new(crate::modules::guided::GuidedModule::new(db.clone(), config)),
+        Box::new(crate::modules::runs::control::ControlModule),
         // <mrl:register P37> P37 modules go right below this line.
         // <mrl:register P38> P38 modules go right below this line.
         // <mrl:register P39> P39 modules go right below this line.

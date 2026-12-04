@@ -893,6 +893,22 @@ export interface paths {
     patch: operations['update_experiment'];
     trace?: never;
   };
+  '/api/v1/guided/plan': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['plan_guided'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/jobs': {
     parameters: {
       query?: never;
@@ -2185,6 +2201,38 @@ export interface paths {
     put?: never;
     /** `POST /runs/{run}:cancel` (axum sees `/runs/{run}` with the action in the segment). */
     post: operations['cancel_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}:checkpoint': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['checkpoint_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}:pause': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['pause_run'];
     delete?: never;
     options?: never;
     head?: never;
@@ -4687,6 +4735,76 @@ export interface components {
       root: string;
       /** @description True when the walk stopped at the edge limit (1000). */
       truncated: boolean;
+    };
+    /** @description One recipe on one machine, or the machine to add if none is connected. */
+    GuidedPlan: {
+      download_gb?: components['schemas']['GuidedRange'] | null;
+      /** @description The engine that checked the plan, when available. */
+      engine?: string | null;
+      /** @description What the plan does. */
+      explanation: string;
+      /** @description How to address a problem, or what was checked. */
+      fix: string;
+      /** @description Machine name or the kind of machine to add. */
+      machine: string;
+      /** @description Training algorithm ID. */
+      method: string;
+      minutes?: components['schemas']['GuidedRange'] | null;
+      model_size_billions?: components['schemas']['GuidedRange'] | null;
+      /** @description Machine this plan targets, if connected. */
+      node_id?: string | null;
+      /** @description Guidance recipe ID. */
+      recipe_id: string;
+      submission?: components['schemas']['RunSubmission'] | null;
+      /** @description Name of the recipe in plain words. */
+      title: string;
+      /** @description Result of checking the inputs and machine. */
+      verdict: components['schemas']['Verdict'];
+      /** @description Whether the hardware profile was verified. */
+      verified: boolean;
+    };
+    /** @description Exactly one source of training examples. */
+    GuidedPlanData:
+      | {
+          /** @description Its version ID. */
+          dataset_version_id: string;
+        }
+      | {
+          /** @description The bundled sample ID. */
+          sample_id: string;
+        }
+      | {
+          /** @description The template ID. */
+          template_id: string;
+        };
+    /** @description The project, training goal and one source of examples. */
+    GuidedPlanRequest: {
+      /** @description Use this ready model instead of the smallest ready model in the project. */
+      base_model_version_id?: string | null;
+      /** @description How to find the examples for the run. */
+      data: components['schemas']['GuidedPlanData'];
+      /** @description A goal from the guidance catalog. */
+      goal_id: string;
+      /** @description Project that owns the training inputs. */
+      project_id: string;
+    };
+    /** @description Ranked plans, best first. Compare the verdict for each machine before starting. */
+    GuidedPlanResponse: {
+      /** @description Plans in stable recommendation order. */
+      plans: components['schemas']['GuidedPlan'][];
+    };
+    /** @description An estimated range from the guidance catalog. */
+    GuidedRange: {
+      /**
+       * Format: double
+       * @description Upper end of the estimate.
+       */
+      max: number;
+      /**
+       * Format: double
+       * @description Lower end of the estimate.
+       */
+      min: number;
     };
     /** @description `/healthz` body. */
     Health: {
@@ -7803,6 +7921,24 @@ export interface components {
       /** @description What was submitted (the whole request body). */
       submitted: Record<string, never>;
     };
+    /** @description The accepted pause state or the outcome of a save request. */
+    RunControlAnswer:
+      | {
+          /** @enum {string} */
+          outcome: 'pausing';
+        }
+      | {
+          /** @description The verified checkpoint's ID. */
+          checkpoint_id: string;
+          /** @enum {string} */
+          outcome: 'committed';
+        }
+      | {
+          /** @description How to resolve the problem in plain words. */
+          message: string;
+          /** @enum {string} */
+          outcome: 'refused';
+        };
     /** @description An estimate as the API shows it (Doc 09 §6.5 `Estimate`). */
     RunEstimate: {
       analytic_gpu_memory_gib?: components['schemas']['EstimateRange'] | null;
@@ -10538,6 +10674,57 @@ export interface operations {
       };
       /** @description `If-Match` is stale. */
       412: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  plan_guided: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GuidedPlanRequest'];
+      };
+    };
+    responses: {
+      /** @description Ranked training plans. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GuidedPlanResponse'];
+        };
+      };
+      /** @description You cannot start runs in this project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such project or training input. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The goal or training input could not be used. */
+      422: {
         headers: {
           [name: string]: unknown;
         };
@@ -13985,6 +14172,72 @@ export interface operations {
         };
       };
       /** @description The run already finished (MRL-STATE-170). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  checkpoint_run: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Checkpoint saved. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RunControlAnswer'];
+        };
+      };
+      /** @description The run could not save a checkpoint. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  pause_run: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Pause requested. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RunControlAnswer'];
+        };
+      };
+      /** @description This run cannot pause. */
       409: {
         headers: {
           [name: string]: unknown;
