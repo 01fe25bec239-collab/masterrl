@@ -136,7 +136,8 @@ def test_answers_are_read_from_each_shape_and_junk_is_none() -> None:
     assert parse_answer("gemini", {"candidates": [{"content": {"parts": [{"text": "x"}]}}]}) == (
         Answer("x")
     )
-    for junk in [None, [], {"choices": []}, {"choices": [{"message": {"content": 5}}]}]:
+    junks: list[object] = [None, [], {"choices": []}, {"choices": [{"message": {"content": 5}}]}]
+    for junk in junks:
         assert parse_answer("openai_compatible", junk) is None
 
 
