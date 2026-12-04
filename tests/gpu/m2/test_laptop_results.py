@@ -57,11 +57,19 @@ def test_rl4_constant_and_shuffled_rewards(results):
         assert 0 <= run["held_out_kl"] <= report["max_kl"]
 
 
+VERIFIED = {
+    "POLICY_VERSION_STATE_ACTIVE",
+    "POLICY_VERSION_STATE_SUPERSEDED",
+    "POLICY_VERSION_STATE_ORPHANED",
+}
+
+
 def verify_history(report):
     versions = report["policy_versions"]
     batches = report["rollout_batches"]
     assert len(versions) >= 2
     assert batches
+    attempts = {attempt["id"]: attempt for attempt in report["attempts"]}
     known = {item["summary"]["policy_version"]: item for item in versions}
     assert len(known) == len(versions)
     for batch in batches:
@@ -70,17 +78,15 @@ def verify_history(report):
         assert low == high
         sampled = known[low]
         assert sampled["attempt_id"] == batch["attempt_id"]
+        assert batch["attempt_id"] in attempts
         proof = sampled["summary"]
-        assert proof["state"] in {
-            "POLICY_VERSION_STATE_ACTIVE",
-            "POLICY_VERSION_STATE_SUPERSEDED",
-            "POLICY_VERSION_STATE_ORPHANED",
-        }
+        assert proof["state"] in VERIFIED
         assert proof["acked_workers"] >= 1
         assert math.isfinite(proof["probe_delta"])
         assert 0 <= proof["probe_delta"] <= 0.05
         assert entry["lag_histogram"] == {"0": entry["n_samples"]}
     assert report["invariants"] == []
+    return known
 
 
 @pytest.mark.parametrize("mode", ["colocate", "server"])
@@ -90,24 +96,57 @@ def test_weight_sync(results, mode):
 
 def test_rl5_resume_uses_the_committed_parent(results):
     report = results["resume"]
-    verify_history(report)
-    committed = report["checkpoint"]
+    history = verify_history(report)
+    manifest = report["resume_manifest"]
+    committed = next(row for row in report["checkpoints"] if row["id"] == manifest["checkpoint_id"])
+    assert committed["run_id"] == report["run_id"]
     assert committed["state"] == "COMMITTED"
-    first = report["first_recovered_policy"]["summary"]
-    assert first["parent_policy_version"] == committed["policy_version"]
-    assert first["policy_version"] > report["last_version_before_restart"]
+    assert committed["step"] == manifest["step"]
+    parent = history[manifest["policy_version"]]
+    assert parent["attempt_id"] == committed["attempt_id"]
+    assert parent["summary"]["trainer_step"] == committed["step"]
+    source, resumed = sorted(report["attempts"], key=lambda attempt: attempt["attempt_no"])[-2:]
+    assert source["id"] == committed["attempt_id"]
+    first = next(
+        item["summary"]
+        for _, item in sorted(history.items())
+        if item["attempt_id"] == resumed["id"]
+        and item["summary"]["state"] in VERIFIED
+        and item["summary"]["acked_workers"] > 0
+    )
+    assert first["parent_policy_version"] == manifest["policy_version"]
+    assert first["policy_version"] > max(
+        version for version, item in history.items() if item["attempt_id"] == source["id"]
+    )
     assert first["trainer_step"] == committed["step"]
-    assert report["resumed_final_step"] > committed["step"]
+    assert resumed["state"] == "EXITED_OK"
+    assert resumed["last_step"] > committed["step"]
 
 
 @pytest.mark.parametrize("fault", ["kill_rollout", "unplug_ethernet"])
 def test_rl6_no_unverified_rollouts_after_a_transfer_fault(results, fault):
     report = results["faults"][fault]
-    verify_history(report)
-    interrupted = report["interrupted_policy_version"]
+    history = verify_history(report)
+    observation = report["transfer_observation"]
+    assert observation["run_id"] == report["run_id"]
+    assert observation["observed_at"]
+    assert observation["summary"]["state"] == "POLICY_VERSION_STATE_TRANSFERRING"
+    interrupted = observation["summary"]["policy_version"]
+    interrupted_row = history[interrupted]
+    assert interrupted_row["id"] == observation["id"]
+    assert interrupted_row["attempt_id"] == observation["attempt_id"]
+    assert interrupted_row["summary"]["state"] in {
+        "POLICY_VERSION_STATE_ABORTED",
+        "POLICY_VERSION_STATE_ORPHANED",
+    }
     assert all(b["summary"]["policy_version_max"] != interrupted for b in report["rollout_batches"])
-    if report["recovered"]:
-        assert report["first_recovered_policy"]["summary"]["policy_version"] > interrupted
+    latest = max(report["attempts"], key=lambda attempt: attempt["attempt_no"])
+    if latest["state"] == "EXITED_OK":
+        assert any(
+            b["attempt_id"] == latest["id"] and b["summary"]["policy_version_min"] > interrupted
+            for b in report["rollout_batches"]
+        )
     else:
-        assert report["failure"]["class"] in {"ENGINE_ERROR", "HARDWARE", "NODE_LOST"}
-        assert report["failure"]["sub_code"]
+        assert latest["state"] in {"EXITED_ERROR", "LOST"}
+        assert latest["failure_class"] in {"ENGINE_ERROR", "HARDWARE", "NODE_LOST"}
+        assert latest["failure_sub_code"]

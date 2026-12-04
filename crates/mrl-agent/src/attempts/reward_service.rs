@@ -1,13 +1,14 @@
 //! Supervise the pinned reward beside the trainer, in P29's reward sandbox.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::attempts::spec::RuntimeSpec;
 use crate::attempts::{error::AttemptError, record::AttemptRecord, AttemptSpec};
 use crate::envs::{builtin, Materialized, WorkerCommand};
 use crate::sandbox::profiles::reward::{self, Outcome, RewardExecLaunch};
+use mrl_proto::common::v1::{Failure, FailureClass};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -29,15 +30,20 @@ impl Drop for RewardService {
 }
 
 /// Read evidence left by the host-side keeper if the supervisor stopped first.
-pub(in crate::attempts) fn saved_violation(
-    job_dir: &std::path::Path,
-    rec: &AttemptRecord,
-) -> Option<Outcome> {
+pub(in crate::attempts) fn saved_violation(job_dir: &Path, rec: &AttemptRecord) -> Option<Outcome> {
     if !RewardService::required(&rec.spec) {
         return None;
     }
-    let name = format!("{}-reward", &super::attempt_token(&rec.nonce)[..16]);
-    let status = std::fs::read_to_string(reward::launcher_status(job_dir, &name)).ok()?;
+    keeper_violation(job_dir, &rec.nonce)
+}
+
+fn reward_name(nonce: &str) -> String {
+    format!("{}-reward", &super::attempt_token(nonce)[..16])
+}
+
+fn keeper_violation(job_dir: &Path, nonce: &str) -> Option<Outcome> {
+    let status =
+        std::fs::read_to_string(reward::launcher_status(job_dir, &reward_name(nonce))).ok()?;
     (status.trim().parse::<i32>().ok()? == 128 + crate::sandbox::profiles::SIGSYS)
         .then(|| Outcome::Violation("the reward sandbox stopped the program".into()))
 }
@@ -64,7 +70,7 @@ fn host_runtime_ref() -> String {
 /// Materialize the host-only reward runtime during cancellable attempt preparation.
 pub(super) fn host_runtime(
     spec: &AttemptSpec,
-    state: &std::path::Path,
+    state: &Path,
 ) -> Result<Option<RuntimeSpec>, AttemptError> {
     if !RewardService::required(spec)
         || !spec
@@ -79,6 +85,53 @@ pub(super) fn host_runtime(
         project: builtin::project(state, &builtin::lock_hash())?,
         package: None,
     }))
+}
+
+fn socket_directory(
+    worker_socket: &Path,
+) -> Result<(PathBuf, Option<tempfile::TempDir>), AttemptError> {
+    let path = worker_socket
+        .parent()
+        .ok_or_else(|| invalid("The worker socket has no parent folder."))?
+        .join("r");
+    // Linux fits beside the worker socket. macOS has four fewer bytes and no bubblewrap mount.
+    if cfg!(target_os = "macos") && path.join(reward::SOCKET_FILE).as_os_str().len() >= 104 {
+        let dir = tempfile::Builder::new()
+            .prefix("mrl-r-")
+            .tempdir_in("/tmp")
+            .map_err(|e| crate::AgentError::state("/tmp", e))?;
+        return Ok((dir.path().to_path_buf(), Some(dir)));
+    }
+    Ok((path, None))
+}
+
+/// Map supervisor evidence to the attempt's classification.
+pub(in crate::attempts) fn failure(outcome: &Outcome) -> Option<Failure> {
+    use mrl_proto::common::v1::ClassifiedBy;
+
+    let (class, sub_code, message, retryable_hint) = match outcome {
+        Outcome::GaveUp { .. } => (
+            FailureClass::RewardInfra,
+            "MRL-RWD-293",
+            "The reward service stopped and could not restart.",
+            true,
+        ),
+        Outcome::Violation(_) => (
+            FailureClass::SandboxViolation,
+            "MRL-RWD-294",
+            "The reward sandbox stopped code that tried something it is not allowed to do.",
+            false,
+        ),
+        Outcome::Stopped => return None,
+    };
+    Some(Failure {
+        class: class as i32,
+        sub_code: sub_code.into(),
+        message: message.into(),
+        retryable_hint,
+        classified_by: ClassifiedBy::Agent as i32,
+        ..Failure::default()
+    })
 }
 
 impl RewardService {
@@ -151,12 +204,7 @@ impl RewardService {
         if (user_code || tier2) && (!backend.isolates() || backend.name() != "bubblewrap") {
             return Err(invalid("This reward needs the Linux bubblewrap sandbox."));
         }
-        let socket_dir = runner
-            .rec
-            .socket
-            .parent()
-            .ok_or_else(|| invalid("The worker socket has no parent folder."))?
-            .join("r");
+        let (socket_dir, short_socket_dir) = socket_directory(&runner.rec.socket)?;
         let job_dir = &runner.job_dir;
         let bundle = job_dir.join("reward-bundle");
         let policy = job_dir.join("reward-policy.json");
@@ -194,7 +242,7 @@ impl RewardService {
         let read_paths = serde_json::from_slice(&output.stdout)
             .map_err(|_| invalid("The reward runtime did not report its Python folders."))?;
         let launch = RewardExecLaunch {
-            name: format!("{}-reward", &super::attempt_token(&runner.rec.nonce)[..16]),
+            name: reward_name(&runner.rec.nonce),
             job_dir: job_dir.clone(),
             program: bin.join("mrl-reward-sandboxed"),
             read_paths,
@@ -219,7 +267,10 @@ impl RewardService {
                         crashes: 0,
                         last: error.to_string(),
                     });
-            let _ = std::fs::remove_dir_all(&launch.socket_dir);
+            if short_socket_dir.is_none() {
+                let _ = std::fs::remove_dir_all(&launch.socket_dir);
+            }
+            drop(short_socket_dir);
             outcome
         }));
         Ok(())
@@ -238,7 +289,7 @@ impl RewardService {
             && spec.workers().iter().any(|(_, _, primary)| *primary)
     }
 
-    pub(super) fn recover(&mut self, job_dir: &std::path::Path, rec: &AttemptRecord) {
+    pub(super) fn recover(&mut self, job_dir: &Path, rec: &AttemptRecord) {
         self.outcome = saved_violation(job_dir, rec);
     }
 
@@ -321,10 +372,122 @@ mod tests {
         assert!(service.task.is_none());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn four_process_exits_exhaust_the_reward_supervisor() {
+        use crate::config::ExecConfig;
+        use crate::exec::process::ProcessExecutor;
+        use crate::sandbox::NoSandbox;
+
+        let dir = tempfile::tempdir().unwrap();
+        let launch = RewardExecLaunch {
+            name: "test-reward-exits".into(),
+            job_dir: dir.path().to_path_buf(),
+            program: "/usr/bin/false".into(),
+            read_paths: vec![],
+            bundle: dir.path().join("bundle"),
+            socket_dir: dir.path().join("socket"),
+            reward_version_id: "rwdv_test".into(),
+            nonce: "test".into(),
+            limits: Default::default(),
+            user_code: false,
+            tier2: false,
+            attempt_token: None,
+        };
+        let executor = ProcessExecutor::new(&ExecConfig::default()).unwrap();
+        let mut service = RewardService::default();
+        let cancel = service.cancel.clone();
+        service.task = Some(tokio::spawn(async move {
+            reward::supervise_with(
+                &executor,
+                &NoSandbox,
+                &launch,
+                cancel,
+                Duration::from_millis(1),
+                |_| {},
+            )
+            .await
+            .unwrap()
+        }));
+        tokio::time::timeout(Duration::from_secs(10), service.wait())
+            .await
+            .unwrap();
+        let outcome = service.stop().await.unwrap();
+        assert!(matches!(outcome, Outcome::GaveUp { crashes: 4, .. }));
+        let failure = super::failure(&outcome).unwrap();
+        assert_eq!(failure.class, FailureClass::RewardInfra as i32);
+        assert_eq!(failure.sub_code, "MRL-RWD-293");
+        assert!(failure.retryable_hint);
+    }
+
     #[tokio::test]
     async fn without_a_service_the_worker_gets_no_socket() {
+        use mrl_proto::agent::v1::{LaunchAttempt, RoleLaunch};
+        use mrl_proto::common::v1::AttemptRef;
+
+        let dir = tempfile::tempdir().unwrap();
+        let launch = LaunchAttempt {
+            attempt: Some(AttemptRef {
+                job_id: "job_1".into(),
+                attempt_id: "att_1".into(),
+                fencing_epoch: 1,
+            }),
+            engine_name: "trl".into(),
+            job_spec_json: serde_json::json!({"job_kind": "TRAIN"}).to_string(),
+            roles: vec![RoleLaunch {
+                role_id: "trainer".into(),
+                kind: "trainer".into(),
+                primary: true,
+                count: 1,
+                runtime_ref: format!("uv:sha256:{}", "a".repeat(64)),
+                ..RoleLaunch::default()
+            }],
+            lease_duration_s: 30,
+            ..LaunchAttempt::default()
+        };
+        let mut spec = AttemptSpec::from_launch(&launch, &[], dir.path()).unwrap();
+        assert!(!RewardService::required(&spec));
+        spec.job_spec["reward"] = serde_json::json!({"version_id": "rwdv_test"});
+        assert!(RewardService::required(&spec));
+        spec.job_spec["job_kind"] = serde_json::json!("EVAL");
+        assert!(!RewardService::required(&spec));
         let mut service = RewardService::default();
         assert!(service.socket().is_empty());
         assert_eq!(service.stop().await, None);
+    }
+
+    #[test]
+    fn reward_keeper_preserves_only_its_attempt_violation() {
+        let dir = tempfile::tempdir().unwrap();
+        let nonce = "attempt-nonce";
+        let status = reward::launcher_status(dir.path(), &reward_name(nonce));
+        std::fs::create_dir_all(status.parent().unwrap()).unwrap();
+        std::fs::write(&status, "143\n").unwrap();
+        assert_eq!(keeper_violation(dir.path(), nonce), None);
+        std::fs::write(&status, "159\n").unwrap();
+        assert_eq!(keeper_violation(dir.path(), "another-attempt"), None);
+        let outcome = keeper_violation(dir.path(), nonce).unwrap();
+        let failure = super::failure(&outcome).unwrap();
+        assert_eq!(failure.class, FailureClass::SandboxViolation as i32);
+        assert_eq!(failure.sub_code, "MRL-RWD-294");
+        assert!(!failure.retryable_hint);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reward_socket_binds_when_the_worker_uses_the_full_path_budget() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let parent = dir
+            .path()
+            .join("x".repeat(92 - dir.path().as_os_str().len()));
+        std::fs::create_dir(&parent).unwrap();
+        let worker = parent.join("w.sock");
+        assert_eq!(worker.as_os_str().len(), 100);
+        let _worker = UnixListener::bind(&worker).unwrap();
+        let (reward, short_dir) = socket_directory(&worker).unwrap();
+        assert!(short_dir.is_some());
+        let _reward = UnixListener::bind(reward.join(reward::SOCKET_FILE)).unwrap();
     }
 }

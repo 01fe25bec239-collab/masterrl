@@ -2427,6 +2427,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CAP-383")),
+            ("title", Value::Str("The reward policy or dataset does not fit this TRL method.")),
+            ("why", Value::Str("TRL needs a scalar score from the platform for every completion in a training group.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Choose platform reward aggregation and a fallback score for failed completions."),
+                    Value::Str("Supply reference answers when the reward needs them."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CONFLICT-001")),
             ("title", Value::Str("Someone changed this item after you opened it.")),
             ("why", Value::Str("The version you edited is older than the saved one.")),

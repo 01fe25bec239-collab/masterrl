@@ -211,24 +211,12 @@ pub(super) fn evidence_failure(ev: &ExitEvidence) -> Option<Failure> {
         ));
     }
     // <mrl:exit-failure P38> P38 failures (the reward service's outcome) go right below this line.
-    match &ev.reward_outcome {
-        Some(crate::sandbox::profiles::reward::Outcome::GaveUp { .. }) => {
-            return Some(agent_failure(
-                mrl_proto::common::v1::FailureClass::RewardInfra,
-                "MRL-RWD-293",
-                "The reward service stopped and could not restart.",
-                true,
-            ));
-        }
-        Some(crate::sandbox::profiles::reward::Outcome::Violation(_)) => {
-            return Some(agent_failure(
-                mrl_proto::common::v1::FailureClass::SandboxViolation,
-                "SANDBOX_KILL",
-                "The reward sandbox stopped code that tried something it is not allowed to do.",
-                false,
-            ));
-        }
-        _ => {}
+    if let Some(failure) = ev
+        .reward_outcome
+        .as_ref()
+        .and_then(super::runner::reward_service::failure)
+    {
+        return Some(failure);
     }
     if ev.oom_killed {
         return Some(agent_failure(
