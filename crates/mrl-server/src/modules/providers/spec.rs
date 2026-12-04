@@ -293,9 +293,14 @@ fn check_limits(l: &Limits, out: &mut Vec<FieldError>) {
     }
 }
 
+/// A full Linux path (commands run only in the Linux sandbox, whatever OS checks the
+/// template).
+fn unix_absolute(p: &str) -> bool {
+    p.starts_with('/') && !p.contains('\0')
+}
+
 fn check_command(c: &CommandTemplate, out: &mut Vec<FieldError>) {
-    let program = std::path::Path::new(&c.program);
-    if !program.is_absolute() || c.program.contains('\0') || c.program.len() > 1024 {
+    if !unix_absolute(&c.program) || c.program.len() > 1024 {
         out.push(problem(
             "/command/program",
             "Give the program's full path.",
@@ -309,11 +314,7 @@ fn check_command(c: &CommandTemplate, out: &mut Vec<FieldError>) {
             "The prompt goes to the command's standard input, not its arguments.",
         ));
     }
-    if c.read_paths.len() > 16
-        || c.read_paths
-            .iter()
-            .any(|p| !std::path::Path::new(p).is_absolute() || p.contains('\0'))
-    {
+    if c.read_paths.len() > 16 || c.read_paths.iter().any(|p| !unix_absolute(p)) {
         out.push(problem(
             "/command/read_paths",
             "Use at most 16 full folder paths.",
@@ -660,6 +661,11 @@ mod tests {
         let c = check(&ok).unwrap();
         assert!(!c.open_weight);
         assert!(c.base_url.is_none());
+        // The same answer on every OS: a Windows path is never a Linux program.
+        if let Some(cmd) = ok.command.as_mut() {
+            cmd.program = r"C:\tools\ai.exe".into();
+        }
+        assert_eq!(paths(check(&ok)), vec!["/command/program"]);
     }
 
     #[test]
