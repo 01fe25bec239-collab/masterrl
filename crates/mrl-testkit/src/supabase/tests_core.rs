@@ -2111,6 +2111,32 @@ async fn every_route_answers_by_role_in_team_mode() {
         ),
         // <mrl:roles-routes P36> P36 role-table rows go right below this line.
         // <mrl:roles-routes P37> P37 role-table rows go right below this line.
+        row(
+            Method::GET,
+            "/api/v1/safety/monitor-schema".into(),
+            Action::RunsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/safety"),
+            Action::MetricsLogsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{p33_node}/guardian"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::PUT,
+            format!("/api/v1/machines/{p33_node}/guardian"),
+            Action::ComputeManage,
+            Some(
+                json!({"memory_headroom": 0.08, "auto_resume": true, "battery_pause_percent": 15}),
+            ),
+        ),
         // <mrl:roles-routes P38> P38 role-table rows go right below this line.
         // <mrl:roles-routes P39> P39 role-table rows go right below this line.
         // <mrl:roles-routes P40> P40 role-table rows go right below this line.
@@ -2260,6 +2286,7 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P35> P35 expected-status arms go right below this line.
             // <mrl:roles-expected P36> P36 expected-status arms go right below this line.
             // <mrl:roles-expected P37> P37 expected-status arms go right below this line.
+            ("PUT", p) if p.ends_with("/guardian") => &[200],
             // <mrl:roles-expected P38> P38 expected-status arms go right below this line.
             // <mrl:roles-expected P39> P39 expected-status arms go right below this line.
             // <mrl:roles-expected P40> P40 expected-status arms go right below this line.

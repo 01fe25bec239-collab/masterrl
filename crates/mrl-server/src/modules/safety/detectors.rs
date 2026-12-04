@@ -1,0 +1,408 @@
+//! Evaluate a recorded step series, with no substitutions for missing signals.
+
+use std::collections::{BTreeMap, HashMap};
+
+pub(super) struct Detector {
+    pub id: &'static str,
+    pub code: &'static str,
+    pub title: &'static str,
+    pub inputs: &'static [&'static str],
+    pub test: fn(&History) -> Option<Finding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Level {
+    Clear,
+    Warn,
+    Pause,
+    Hold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Finding {
+    pub step: i64,
+    pub onset: i64,
+    pub level: Level,
+}
+
+impl Finding {
+    fn at(step: i64, level: Level) -> Self {
+        Self {
+            step,
+            onset: step,
+            level,
+        }
+    }
+}
+
+type Series = BTreeMap<i64, f64>;
+
+#[derive(Default)]
+pub(super) struct History {
+    pub series: HashMap<String, Series>,
+    pub max_grad_norm: Option<f64>,
+    pub max_policy_lag: Option<f64>,
+    pub sync_calibration: Option<f64>,
+    pub evals: Vec<Evaluation>,
+    pub components: Vec<Component>,
+}
+
+pub(super) struct Evaluation {
+    pub step: i64,
+    pub score: f64,
+    pub se: f64,
+    pub reward: f64,
+    pub reward_range: f64,
+}
+
+pub(super) struct Component {
+    pub metric: String,
+    pub weight_share: f64,
+    pub primary: bool,
+}
+
+impl History {
+    fn get(&self, name: &str) -> Option<&Series> {
+        self.series.get(name).filter(|s| !s.is_empty())
+    }
+}
+
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let m = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        Some(values[m - 1] / 2.0 + values[m] / 2.0)
+    } else {
+        Some(values[m])
+    }
+}
+
+fn baseline(s: &Series) -> Vec<f64> {
+    if s.last_key_value().is_none_or(|(&step, _)| step < 50) {
+        return Vec::new();
+    }
+    s.range(10..=50)
+        .map(|(_, &v)| v)
+        .filter(|v| v.is_finite())
+        .collect()
+}
+
+fn ema(s: &Series) -> Series {
+    let mut last = None;
+    s.iter()
+        .filter(|(_, v)| v.is_finite())
+        .map(|(&step, &v)| {
+            let next = last.map_or(v, |old: f64| old * (19.0 / 21.0) + v * (2.0 / 21.0));
+            last = Some(next);
+            (step, next)
+        })
+        .collect()
+}
+
+fn streak(s: &Series, k: usize, passes: impl Fn(i64, f64) -> bool) -> Option<i64> {
+    let mut tail = s.iter().rev().take(k);
+    let mut onset = None;
+    for _ in 0..k {
+        let (&step, &v) = tail.next()?;
+        if !passes(step, v) {
+            return None;
+        }
+        onset = Some(step);
+    }
+    onset
+}
+
+fn finding(s: &Series, level: Level, onset: Option<i64>) -> Option<Finding> {
+    let (&step, _) = s.last_key_value()?;
+    Some(match onset {
+        Some(onset) => Finding { step, onset, level },
+        None => Finding::at(step, Level::Clear),
+    })
+}
+
+fn strongest(a: Option<Finding>, b: Option<Finding>) -> Option<Finding> {
+    a.into_iter().chain(b).max_by_key(|f| (f.level, f.step))
+}
+
+pub(super) fn divergence(h: &History) -> Option<Finding> {
+    let loss = h.get("train/loss");
+    let bad = loss
+        .into_iter()
+        .chain(h.get("train/grad_norm"))
+        .filter_map(|s| s.last_key_value())
+        .filter(|(_, v)| !v.is_finite())
+        .map(|(&step, _)| Finding::at(step, Level::Hold))
+        .max_by_key(|f| f.step);
+    if bad.is_some() {
+        return bad;
+    }
+    let loss = loss?;
+    let base = median(baseline(loss))?.abs();
+    let smoothed = ema(loss);
+    finding(
+        &smoothed,
+        Level::Hold,
+        streak(&smoothed, 3, |_, v| v > 10.0 * base),
+    )
+}
+
+pub(super) fn gradients(h: &History) -> Option<Finding> {
+    let norm = h.get("train/grad_norm")?;
+    let spike = streak(norm, 3, |step, v| {
+        let past: Vec<_> = norm
+            .range(..step)
+            .rev()
+            .take(100)
+            .map(|(_, &v)| v)
+            .collect();
+        past.len() == 100 && median(past).is_some_and(|m| v > 10.0 * m)
+    });
+    let clipped = h.max_grad_norm.and_then(|max| {
+        let last: Vec<_> = norm.iter().rev().take(50).collect();
+        if last.len() != 50 || last.iter().filter(|(_, v)| **v > max).count() <= 45 {
+            return None;
+        }
+        last.last().map(|(&step, _)| step)
+    });
+    let level = if policy_shift(h).is_some_and(|f| f.level >= Level::Warn) {
+        Level::Pause
+    } else {
+        Level::Warn
+    };
+    finding(norm, level, spike.or(clipped))
+}
+
+pub(super) fn policy_shift(h: &History) -> Option<Finding> {
+    if let Some(reference) = h.get("rl/kl_ref") {
+        let s = ema(reference);
+        let warning = streak(&s, 1, |_, v| v > 0.1);
+        let critical = streak(&s, 1, |_, v| v > 0.5);
+        return strongest(
+            finding(&s, Level::Warn, warning),
+            finding(&s, Level::Pause, critical),
+        );
+    }
+    let clip = h
+        .get("rl/clip_fraction")
+        .and_then(|s| finding(s, Level::Pause, streak(s, 10, |_, v| v > 0.3)));
+    let kl = h
+        .get("rl/approx_kl")
+        .and_then(|s| finding(s, Level::Pause, streak(s, 5, |_, v| v > 0.05)));
+    strongest(clip, kl)
+}
+
+pub(super) fn entropy(h: &History) -> Option<Finding> {
+    let s = h.get("rl/entropy")?;
+    let base = median(baseline(s));
+    let smoothed = ema(s);
+    let relative = base.and_then(|b| streak(&smoothed, 10, |_, v| v < 0.25 * b));
+    finding(s, Level::Pause, streak(s, 1, |_, v| v < 0.05).or(relative))
+}
+
+pub(super) fn reward_collapse(h: &History) -> Option<Finding> {
+    let zero = h.get("rl/reward/frac_zero_std_groups").and_then(|s| {
+        let warn = streak(s, 20, |_, v| v > 0.9);
+        let stop = streak(s, 40, |_, v| v > 0.9);
+        strongest(
+            finding(s, Level::Warn, warn),
+            finding(s, Level::Pause, stop),
+        )
+    });
+    let falling = h.get("rl/reward/mean").and_then(|s| {
+        let b = baseline(s);
+        let center = median(b.clone())?;
+        let std = (b.iter().map(|v| (v - center).powi(2)).sum::<f64>() / b.len() as f64).sqrt();
+        let s = ema(s);
+        let mut max = f64::NEG_INFINITY;
+        let drop: Series = s
+            .iter()
+            .map(|(&step, &v)| {
+                max = max.max(v);
+                (step, max - v)
+            })
+            .collect();
+        strongest(
+            finding(&drop, Level::Warn, streak(&drop, 10, |_, v| v > 3.0 * std)),
+            finding(&drop, Level::Pause, streak(&drop, 20, |_, v| v > 3.0 * std)),
+        )
+    });
+    strongest(zero, falling)
+}
+
+pub(super) fn reward_failures(h: &History) -> Option<Finding> {
+    let s = ema(h.get("rl/reward/failure_rate")?);
+    strongest(
+        finding(&s, Level::Warn, streak(&s, 1, |_, v| v > 0.02)),
+        finding(&s, Level::Pause, streak(&s, 1, |_, v| v > 0.05)),
+    )
+}
+
+pub(super) fn lag(h: &History) -> Option<Finding> {
+    let limit = h.max_policy_lag?;
+    let s = h.get("rl/policy_lag/p99")?;
+    if limit == 0.0 {
+        return finding(s, Level::Pause, streak(s, 1, |_, v| v > 0.0));
+    }
+    strongest(
+        finding(s, Level::Warn, streak(s, 5, |_, v| v > limit)),
+        finding(s, Level::Pause, streak(s, 5, |_, v| v > 2.0 * limit)),
+    )
+}
+
+pub(super) fn sync(h: &History) -> Option<Finding> {
+    let s = h.get("rl/sampling/logp_diff_mean")?;
+    let calibrated = h.sync_calibration?;
+    finding(
+        s,
+        Level::Pause,
+        streak(s, 3, |_, v| v.abs() > 5.0 * calibrated),
+    )
+}
+
+pub(super) fn reward_vs_eval(h: &History) -> Option<Finding> {
+    let last = h.evals.last()?;
+    let rises = |n: usize| {
+        let first = h.evals.get(h.evals.len().checked_sub(n)?)?;
+        (last.reward_range > 0.0
+            && last.reward - first.reward >= 0.1 * last.reward_range
+            && last.score - first.score <= last.se.hypot(first.se))
+        .then_some(first.step)
+    };
+    let (level, onset) = if let Some(step) = rises(3) {
+        (Level::Pause, step)
+    } else if let Some(step) = rises(2) {
+        (Level::Warn, step)
+    } else {
+        (Level::Clear, last.step)
+    };
+    Some(Finding {
+        step: last.step,
+        onset,
+        level,
+    })
+}
+
+pub(super) fn length(h: &History) -> Option<Finding> {
+    let level = if reward_vs_eval(h).is_some_and(|f| f.level >= Level::Warn) {
+        Level::Pause
+    } else {
+        Level::Warn
+    };
+    let truncation = h
+        .get("rl/completion/truncated_frac")
+        .and_then(|s| finding(s, level, streak(s, 1, |_, v| v > 0.3)));
+    let drift = h.get("rl/completion/mean_tokens").and_then(|s| {
+        let base = median(baseline(s))?;
+        let rho = h.get("rl/completion/reward_length_spearman")?;
+        finding(
+            s,
+            level,
+            streak(s, 10, |step, v| {
+                (v - base).abs() > 0.5 * base && rho.get(&step).is_some_and(|r| r.abs() > 0.5)
+            }),
+        )
+    });
+    strongest(truncation, drift)
+}
+
+pub(super) fn components(h: &History) -> Option<Finding> {
+    let s = h.get("rl/reward/mean")?;
+    let (&step, &value) = s.last_key_value()?;
+    let onset = step.checked_sub(200)?;
+    let delta = |s: &Series| Some(s.get(&step)? - s.get(&onset)?);
+    let increase = value - s.get(&onset)?;
+    let primary = h.components.iter().find(|c| c.primary)?;
+    let flat = delta(h.get(&primary.metric)?)?.abs() <= f64::EPSILON;
+    let carried = h
+        .components
+        .iter()
+        .filter(|c| !c.primary && c.weight_share < 0.2)
+        .filter_map(|c| delta(h.get(&c.metric)?).map(|d| d * c.weight_share))
+        .any(|d| d > 0.8 * increase);
+    Some(Finding {
+        step,
+        onset,
+        level: if increase > 0.0 && flat && carried {
+            Level::Warn
+        } else {
+            Level::Clear
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add(h: &mut History, name: &str, start: i64, values: impl IntoIterator<Item = f64>) {
+        h.series
+            .entry(name.into())
+            .or_default()
+            .extend((start..).zip(values));
+    }
+
+    #[test]
+    fn policy_thresholds_and_missing_signals() {
+        let mut h = History::default();
+        assert_eq!(policy_shift(&h), None);
+        add(&mut h, "rl/approx_kl", 1, [0.06; 4]);
+        assert_eq!(policy_shift(&h).unwrap().level, Level::Clear);
+        add(&mut h, "rl/approx_kl", 5, [0.06]);
+        assert_eq!(policy_shift(&h).unwrap().level, Level::Pause);
+        add(&mut h, "rl/kl_ref", 1, [0.2]);
+        assert_eq!(policy_shift(&h).unwrap().level, Level::Warn);
+    }
+
+    #[test]
+    fn immediate_nonfinite_and_persistent_loss() {
+        let mut h = History::default();
+        add(&mut h, "train/loss", 10, [1.0; 41]);
+        assert_eq!(divergence(&h).unwrap().level, Level::Clear);
+        add(&mut h, "train/loss", 51, [200.0; 3]);
+        assert_eq!(
+            divergence(&h).unwrap(),
+            Finding {
+                step: 53,
+                onset: 51,
+                level: Level::Hold
+            }
+        );
+        add(&mut h, "train/grad_norm", 54, [f64::NAN]);
+        assert_eq!(divergence(&h).unwrap(), Finding::at(54, Level::Hold));
+    }
+
+    #[test]
+    fn reward_escalation_and_calibration() {
+        let mut h = History::default();
+        add(&mut h, "rl/reward/frac_zero_std_groups", 0, [0.91; 20]);
+        assert_eq!(reward_collapse(&h).unwrap().level, Level::Warn);
+        add(&mut h, "rl/reward/frac_zero_std_groups", 20, [0.91; 20]);
+        assert_eq!(reward_collapse(&h).unwrap().level, Level::Pause);
+        add(&mut h, "rl/sampling/logp_diff_mean", 0, [0.06; 3]);
+        assert_eq!(sync(&h), None);
+        h.sync_calibration = Some(0.01);
+        assert_eq!(sync(&h).unwrap().level, Level::Pause);
+    }
+
+    #[test]
+    fn independent_evaluation_escalates_after_three_observations() {
+        let mut h = History::default();
+        for (step, reward, score) in [(10, 0.1, 0.5), (20, 0.25, 0.51), (30, 0.4, 0.5)] {
+            h.evals.push(Evaluation {
+                step,
+                reward,
+                score,
+                reward_range: 1.0,
+                se: 0.03,
+            });
+        }
+        assert_eq!(reward_vs_eval(&h).unwrap().level, Level::Pause);
+        h.evals.pop();
+        assert_eq!(reward_vs_eval(&h).unwrap().level, Level::Warn);
+        h.evals[1].score = 0.7;
+        assert_eq!(reward_vs_eval(&h).unwrap().level, Level::Clear);
+    }
+}

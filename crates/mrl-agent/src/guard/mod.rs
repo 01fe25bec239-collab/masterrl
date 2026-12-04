@@ -1,0 +1,404 @@
+//! Machine-side training guard. Uses the existing attempt command and durable control paths.
+
+mod power;
+mod threshold;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use mrl_proto::agent::v1::{
+    agent_message, command, AttemptPhase, CheckpointAttempt, Command, GuardAction, GuardEvent,
+    GuardLevel, GuardSignal,
+};
+use mrl_proto::common::v1::AttemptRef;
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::attempts::{record::AttemptRecord, Attempts};
+use crate::registry::AgentService;
+use crate::session::Link;
+use crate::{AgentContext, Result};
+use power::Power;
+use threshold::{Level, Threshold};
+
+/// Local defaults for agents and for jobs launched without machine overrides.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuardConfig {
+    /// Keep this percent of memory free at the hard limit.
+    pub memory_headroom_percent: u32,
+    /// Pause when unplugged at or below this percent.
+    pub battery_pause_percent: u32,
+    /// Conservative pause temperature in degrees Celsius.
+    pub thermal_limit_c: u32,
+    /// How long to allow continuous temperature above the limit.
+    pub thermal_pause_minutes: u32,
+    /// Hold an idle-sleep inhibitor during training on AC.
+    pub block_sleep: bool,
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self {
+            memory_headroom_percent: 8,
+            battery_pause_percent: 15,
+            thermal_limit_c: 85,
+            thermal_pause_minutes: 2,
+            block_sleep: true,
+        }
+    }
+}
+
+impl GuardConfig {
+    fn valid(&self) -> bool {
+        (4..=35).contains(&self.memory_headroom_percent)
+            && (15..=90).contains(&self.battery_pause_percent)
+            && (65..=95).contains(&self.thermal_limit_c)
+            && (1..=10).contains(&self.thermal_pause_minutes)
+    }
+}
+
+type Handles = Mutex<Vec<(Weak<AgentContext>, Weak<Attempts>)>>;
+static HANDLES: Handles = Mutex::new(Vec::new());
+
+/// Publishes the manager for this agent instance without extending its lifetime.
+pub fn attach(ctx: &Arc<AgentContext>, attempts: Arc<Attempts>) {
+    let mut handles = HANDLES.lock().unwrap_or_else(|p| p.into_inner());
+    handles.retain(|(context, manager)| context.strong_count() > 0 && manager.strong_count() > 0);
+    handles.push((Arc::downgrade(ctx), Arc::downgrade(&attempts)));
+}
+
+fn manager(ctx: &Arc<AgentContext>) -> Option<Arc<Attempts>> {
+    let handles = HANDLES.lock().unwrap_or_else(|p| p.into_inner());
+    let ctx = Arc::downgrade(ctx);
+    handles
+        .iter()
+        .rev()
+        .find(|(context, _)| context.ptr_eq(&ctx))
+        .and_then(|(_, manager)| manager.upgrade())
+}
+
+/// Samples live hardware and protects running training attempts.
+pub struct GuardService;
+
+struct Reading {
+    signal: GuardSignal,
+    value: f64,
+    soft: f64,
+    hard: f64,
+    clear: f64,
+    dwell: Duration,
+    checkpoint: bool,
+}
+
+fn memory(signal: GuardSignal, usage: f64, cfg: &GuardConfig) -> Reading {
+    let hard = 1.0 - f64::from(cfg.memory_headroom_percent) / 100.0;
+    Reading {
+        signal,
+        value: usage,
+        soft: hard - 0.10,
+        hard,
+        clear: hard - 0.14,
+        dwell: Duration::ZERO,
+        checkpoint: true,
+    }
+}
+
+#[derive(Default)]
+struct AttemptGuard {
+    signals: HashMap<GuardSignal, Threshold>,
+    pending: HashMap<GuardSignal, (GuardEvent, bool)>,
+}
+
+impl AttemptGuard {
+    fn measure(&mut self, a: &AttemptRef, reading: Reading, now: Instant) {
+        if self.pending.contains_key(&reading.signal) {
+            return;
+        }
+        let level = self.signals.entry(reading.signal).or_default().sample(
+            reading.value,
+            reading.soft,
+            reading.hard,
+            reading.clear,
+            reading.dwell,
+            now,
+        );
+        let (level, action, limit) = match level {
+            Some(Level::Soft) => (
+                GuardLevel::Soft,
+                if reading.checkpoint {
+                    GuardAction::EmergencyCheckpoint
+                } else {
+                    GuardAction::Warn
+                },
+                reading.soft,
+            ),
+            Some(Level::Hard) => (GuardLevel::Hard, GuardAction::Pause, reading.hard),
+            None => return,
+        };
+        let time = time::OffsetDateTime::now_utc();
+        let event = GuardEvent {
+            attempt: Some(a.clone()),
+            signal: reading.signal as i32,
+            level: level as i32,
+            action: action as i32,
+            value: reading.value,
+            threshold: limit,
+            message: String::new(),
+            time: Some(prost_types::Timestamp {
+                seconds: time.unix_timestamp(),
+                nanos: time.nanosecond() as i32,
+            }),
+        };
+        self.pending.insert(reading.signal, (event, false));
+    }
+
+    async fn dispatch(&mut self, attempts: &Arc<Attempts>, link: &Link) {
+        // Report to CONTROL and request emergency saves locally.
+        for (event, reported) in self.pending.values_mut() {
+            if !*reported {
+                match link.send_control(agent_message::Body::Guard(event.clone())) {
+                    Ok(_) => *reported = true,
+                    Err(err) => {
+                        eprintln!("mrl-agent: could not save guard event: {}", err.explain())
+                    }
+                }
+            }
+            if let Some(command) = command_for(event) {
+                let _ = attempts.handle(&command).await;
+            }
+        }
+        // Failed spool writes are retried. Checkpoint commands carry a stable id across retries.
+        self.pending.retain(|_, (_, saved)| !*saved);
+    }
+}
+
+fn command_for(event: &GuardEvent) -> Option<Command> {
+    let attempt = event.attempt.clone()?;
+    let time = event.time.as_ref()?;
+    let id = format!(
+        "guard-{}-{}-{}-{}-{}",
+        attempt.attempt_id, attempt.fencing_epoch, event.signal, time.seconds, time.nanos
+    );
+    let kind = match GuardAction::try_from(event.action).ok()? {
+        GuardAction::EmergencyCheckpoint => command::Kind::CheckpointAttempt(CheckpointAttempt {
+            attempt: Some(attempt),
+            request_id: id.clone(),
+            deadline_s: 120,
+            reason: "guard_soft_threshold".into(),
+        }),
+        _ => return None,
+    };
+    Some(Command {
+        command_id: id,
+        kind: Some(kind),
+        ..Command::default()
+    })
+}
+
+#[async_trait::async_trait]
+impl AgentService for GuardService {
+    fn name(&self) -> &'static str {
+        "guard"
+    }
+
+    async fn run(&self, ctx: Arc<AgentContext>, shutdown: CancellationToken) -> Result<()> {
+        let cfg = &ctx.config.guard;
+        if !cfg.valid() {
+            return Err(crate::AgentError::exec(
+                "Guardian",
+                "The memory, temperature or battery limits are outside the allowed range.",
+            ));
+        }
+        let link = Link::of(&ctx)?;
+        let mut tick = tokio::time::interval(Duration::from_millis(1500));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut guards = HashMap::<_, AttemptGuard>::new();
+        let mut inhibitor = None::<tokio::process::Child>;
+        let mut may_inhibit = true;
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return Ok(()),
+                _ = tick.tick() => {}
+            }
+            let Some(attempts) = manager(&ctx) else {
+                continue;
+            };
+            let running = attempts.running();
+            guards.retain(|id, _| running.iter().any(|a| &a.attempt_id == id));
+            let records: Vec<_> = running
+                .into_iter()
+                .filter_map(|a| {
+                    let r = AttemptRecord::load(&ctx.state.job_dir(&a.attempt_id)).ok()??;
+                    (r.spec.attempt.to_proto() == a
+                        && r.exit.is_none()
+                        && r.spec.trains()
+                        && r.phase == AttemptPhase::Running as i32)
+                        .then_some((a, r))
+                })
+                .collect();
+            if records.is_empty() {
+                inhibitor = None;
+                may_inhibit = true;
+                continue;
+            }
+            let hardware = ctx.clone();
+            let Ok(sample) = tokio::task::spawn_blocking(move || sample(&hardware)).await else {
+                continue;
+            };
+            if cfg.block_sleep && matches!(sample.power, Power::Ac) {
+                if may_inhibit {
+                    may_inhibit = false;
+                    match power::inhibit() {
+                        Ok(child) => inhibitor = child,
+                        Err(e) => eprintln!("mrl-agent: could not keep the machine awake: {e}"),
+                    }
+                }
+            } else {
+                inhibitor = None;
+                may_inhibit = true;
+            }
+            // Reap an inhibitor refused by the OS. A new AC interval can try again.
+            if let Some(child) = &mut inhibitor {
+                if let Ok(Some(status)) = child.try_wait() {
+                    eprintln!("mrl-agent: sleep inhibitor exited ({status})");
+                    inhibitor = None;
+                }
+            }
+            let now = Instant::now();
+            for (a, r) in records {
+                let guard = guards.entry(a.attempt_id.clone()).or_default();
+                for reading in sample.readings(&r, cfg) {
+                    guard.measure(&a, reading, now);
+                }
+                tokio::select! {
+                    () = shutdown.cancelled() => return Ok(()),
+                    () = guard.dispatch(&attempts, &link) => {}
+                }
+            }
+        }
+    }
+}
+
+struct Sample {
+    gpus: Vec<crate::hw::GpuSample>,
+    memory: crate::hw::cpu::MemoryInfo,
+    pressure: Option<f64>,
+    free_disk: Option<u64>,
+    power: Power,
+}
+
+fn sample(ctx: &AgentContext) -> Sample {
+    Sample {
+        // The attempts runtime owns the hardware-event drain.
+        gpus: ctx
+            .hw
+            .iter()
+            .filter_map(|b| b.sample().ok())
+            .flatten()
+            .collect(),
+        memory: crate::hw::cpu::memory(),
+        pressure: crate::hw::apple::memory_pressure(),
+        free_disk: crate::hw::cpu::volume_of(ctx.state.root()).map(|(_, free)| free),
+        power: power::power(),
+    }
+}
+
+fn ratio(used: u64, total: u64) -> Option<f64> {
+    (total > 0).then(|| used as f64 / total as f64)
+}
+
+impl Sample {
+    fn readings(&self, r: &AttemptRecord, cfg: &GuardConfig) -> Vec<Reading> {
+        let mut out = Vec::new();
+        let mem = &self.memory;
+        if let Some(usage) = ratio(
+            mem.total_bytes.saturating_sub(mem.available_bytes),
+            mem.total_bytes,
+        )
+        .into_iter()
+        .chain(ratio(mem.swap_used_bytes, mem.swap_total_bytes))
+        .chain(self.pressure)
+        .reduce(f64::max)
+        {
+            out.push(memory(GuardSignal::HostMemory, usage, cfg));
+        }
+        let assigned = self
+            .gpus
+            .iter()
+            .filter(|g| r.spec.roles.iter().any(|role| role.gpus.contains(&g.index)));
+        if let Some(usage) = assigned
+            .clone()
+            .filter_map(|g| {
+                ratio(
+                    g.memory_used_bytes,
+                    g.memory_used_bytes.saturating_add(g.memory_free_bytes),
+                )
+            })
+            .reduce(f64::max)
+        {
+            out.push(memory(GuardSignal::GpuMemory, usage, cfg));
+        }
+        let hard = f64::from(cfg.thermal_limit_c);
+        if let Some(value) = assigned
+            .filter_map(|g| {
+                let temperature = g.temperature_c.map(f64::from);
+                if g.thermal_throttling {
+                    Some(temperature.unwrap_or(0.0).max(hard - 5.0))
+                } else {
+                    temperature
+                }
+            })
+            .reduce(f64::max)
+        {
+            out.push(Reading {
+                signal: GuardSignal::GpuTemperature,
+                value,
+                soft: hard - 5.0,
+                hard,
+                clear: hard - 9.0,
+                dwell: Duration::from_secs(u64::from(cfg.thermal_pause_minutes) * 60),
+                checkpoint: false,
+            });
+        }
+        let last_size = r
+            .checkpoints
+            .values()
+            .filter(|c| c.state == Some(mrl_proto::worker::v1::CommitState::Committed as i32))
+            .max_by_key(|c| c.step)
+            .map(|c| {
+                c.files
+                    .iter()
+                    .fold(0u64, |sum, f| sum.saturating_add(f.size))
+            });
+        if let Some((free, bytes)) = self.free_disk.zip(last_size.filter(|s| *s > 0)) {
+            out.push(Reading {
+                signal: GuardSignal::DiskFree,
+                value: -(free as f64),
+                soft: -(bytes as f64 * 2.0),
+                hard: -(bytes as f64),
+                clear: -(bytes as f64 * 2.2),
+                dwell: Duration::ZERO,
+                checkpoint: false,
+            });
+        }
+        let battery = match self.power {
+            Power::Ac => Some(0.0),
+            Power::Battery(percent) => Some(101.0 - f64::from(percent.unwrap_or(100))),
+            Power::Unknown => None,
+        };
+        if let Some(value) = battery {
+            out.push(Reading {
+                signal: GuardSignal::Battery,
+                value,
+                soft: 1.0,
+                hard: 101.0 - f64::from(cfg.battery_pause_percent),
+                clear: 0.0,
+                dwell: Duration::ZERO,
+                checkpoint: false,
+            });
+        }
+        out
+    }
+}

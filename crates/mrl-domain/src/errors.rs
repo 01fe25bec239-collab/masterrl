@@ -998,6 +998,76 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     // <mrl:errors P35> rows for P35 go right below this line.
     // <mrl:errors P36> rows for P36 go right below this line.
     // <mrl:errors P37> rows for P37 go right below this line.
+    (code(ErrorFamily::Model, 370), "Training loss is unstable."),
+    (
+        code(ErrorFamily::Model, 371),
+        "Training gradients are unusually large.",
+    ),
+    (
+        code(ErrorFamily::Model, 372),
+        "The model is changing too quickly.",
+    ),
+    (
+        code(ErrorFamily::Model, 373),
+        "The model is giving less varied answers.",
+    ),
+    (
+        code(ErrorFamily::Model, 374),
+        "The reward no longer gives a useful training signal.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 370),
+        "Some answers could not be scored.",
+    ),
+    (
+        code(ErrorFamily::Model, 375),
+        "Training is using answers from older model versions.",
+    ),
+    (
+        code(ErrorFamily::Model, 376),
+        "The trainer and sampler disagree about the model weights.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 371),
+        "Rewards are rising without better independent test results.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 372),
+        "Answer length may be driving the reward.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 373),
+        "A minor part of the reward accounts for most of its rise.",
+    ),
+    (
+        code(ErrorFamily::Model, 377),
+        "This checkpoint needs a safety review.",
+    ),
+    (
+        code(ErrorFamily::Env, 370),
+        "Training is using most of the GPU memory.",
+    ),
+    (
+        code(ErrorFamily::Env, 371),
+        "Training is using most of the computer’s memory.",
+    ),
+    (
+        code(ErrorFamily::Env, 372),
+        "There is very little room to save a checkpoint.",
+    ),
+    (code(ErrorFamily::Env, 373), "A GPU is getting too hot."),
+    (
+        code(ErrorFamily::Env, 374),
+        "The training machine is running on battery.",
+    ),
+    (
+        code(ErrorFamily::Env, 375),
+        "The training machine is about to sleep.",
+    ),
+    (
+        code(ErrorFamily::Node, 370),
+        "The training worker stopped answering.",
+    ),
     // <mrl:errors P38> rows for P38 go right below this line.
     // <mrl:errors P39> rows for P39 go right below this line.
     // <mrl:errors P40> rows for P40 go right below this line.

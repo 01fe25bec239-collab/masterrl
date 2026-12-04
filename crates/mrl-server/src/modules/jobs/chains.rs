@@ -367,6 +367,7 @@ impl Chains {
                 // <mrl:submission-resolvers P35> P35 resolvers go right below this line.
                 // <mrl:submission-resolvers P36> P36 resolvers go right below this line.
                 // <mrl:submission-resolvers P37> P37 resolvers go right below this line.
+                std::sync::Arc::new(crate::modules::safety::MonitorSettings),
                 // <mrl:submission-resolvers P38> P38 resolvers go right below this line.
                 // <mrl:submission-resolvers P39> P39 resolvers go right below this line.
                 // <mrl:submission-resolvers P40> P40 resolvers go right below this line.

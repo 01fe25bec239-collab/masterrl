@@ -3130,6 +3130,66 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-ENV-370")),
+            ("title", Value::Str("Training is using most of the GPU memory.")),
+            ("why", Value::Str("The GPU has little memory available for another training step.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Lower the batch size or select a machine with more GPU memory."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-371")),
+            ("title", Value::Str("Training is using most of the computer’s memory.")),
+            ("why", Value::Str("Training shares memory with other software on this computer.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Close other memory-heavy apps or resume with smaller batches."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-372")),
+            ("title", Value::Str("There is very little room to save a checkpoint.")),
+            ("why", Value::Str("The training disk needs enough free space for the next save.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Free disk space before continuing."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-373")),
+            ("title", Value::Str("A GPU is getting too hot.")),
+            ("why", Value::Str("The GPU may slow down while it cools.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Let the machine cool and check its airflow before continuing."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-374")),
+            ("title", Value::Str("The training machine is running on battery.")),
+            ("why", Value::Str("Training can drain the battery quickly. The machine pauses at its configured limit.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Plug the machine in to keep training."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-375")),
+            ("title", Value::Str("The training machine is about to sleep.")),
+            ("why", Value::Str("Training cannot continue while the machine is asleep.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Plug it in and allow the app to keep it awake."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-IDEM-001")),
             ("title", Value::Str("This request is already running.")),
             ("why", Value::Str("A request with the same request key started earlier and has not finished.")),
@@ -3690,6 +3750,86 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-370")),
+            ("title", Value::Str("Training loss is unstable.")),
+            ("why", Value::Str("Loss or gradient readings became unstable.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review the loss and resume from an earlier committed checkpoint with a lower learning rate."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-371")),
+            ("title", Value::Str("Training gradients are unusually large.")),
+            ("why", Value::Str("Large or repeatedly clipped gradients can make training unstable.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review the learning rate and gradient clipping settings before you continue."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-372")),
+            ("title", Value::Str("The model is changing too quickly.")),
+            ("why", Value::Str("The model is moving away from the reference or its previous weights faster than expected.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review the learning rate and policy settings before you continue."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-373")),
+            ("title", Value::Str("The model is giving less varied answers.")),
+            ("why", Value::Str("Low variety can prevent the model from exploring better answers.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review recent samples and sampling settings."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-374")),
+            ("title", Value::Str("The reward no longer gives a useful training signal.")),
+            ("why", Value::Str("Rewards are falling or many answers are receiving the same score.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review the reward rules and check a sample of answers."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-375")),
+            ("title", Value::Str("Training is using answers from older model versions.")),
+            ("why", Value::Str("The sampler used an older copy of the weights than training allows.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the sampler’s connection and weight update rate."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-376")),
+            ("title", Value::Str("The trainer and sampler disagree about the model weights.")),
+            ("why", Value::Str("The sampler and trainer report different scores for the same weights.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check that the sampler is running the same weights and settings as the trainer."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-377")),
+            ("title", Value::Str("This checkpoint needs a safety review.")),
+            ("why", Value::Str("Training became unstable before this checkpoint was saved.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Choose an earlier committed checkpoint."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-NODE-121")),
             ("title", Value::Str("The agent could not save or read its local files.")),
             ("why", Value::Str("The disk may be full, or the agent may not have permission to use its state folder.")),
@@ -3869,6 +4009,16 @@ pub static CATALOG: Value = Value::Map(&[
                     Value::Str("Run the connection test for this machine and fix the step it names."),
                     Value::Str("Check that the machine is awake and connected to the network."),
                     Value::Str("Run the install again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-NODE-370")),
+            ("title", Value::Str("The training worker stopped answering.")),
+            ("why", Value::Str("The machine could not confirm that training is still progressing.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review the run logs before resuming from a committed checkpoint."),
                 ])),
             ])),
         ]),
@@ -4307,6 +4457,46 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Make the command finish sooner, or print less."),
                     Value::Str("Raise the limit in the provider settings if the command needs more."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-370")),
+            ("title", Value::Str("Some answers could not be scored.")),
+            ("why", Value::Str("The reward scorer failed for part of the training data.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the reward scorer and its recent failures."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-371")),
+            ("title", Value::Str("Rewards are rising without better independent test results.")),
+            ("why", Value::Str("The scores from a separate evaluation are flat or falling as training rewards rise.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Compare recent outputs using the independent evaluation."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-372")),
+            ("title", Value::Str("Answer length may be driving the reward.")),
+            ("why", Value::Str("Training may be learning to change answer lengths to get higher rewards.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review short and long answers and check how the scorer treats them."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-373")),
+            ("title", Value::Str("A minor part of the reward accounts for most of its rise.")),
+            ("why", Value::Str("The main part of the reward stayed about the same while a less important part improved.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Review the reward weights and score each component separately."),
                 ])),
             ])),
         ]),
