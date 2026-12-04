@@ -51,7 +51,10 @@ export function Overview({ runId }: RunTabProps) {
             <>
               <dt>Started from</dt>
               <dd>
-                <a className={linkClass} href={recordHref('runs', run.data.parent_run_id)}>
+                <a
+                  className={linkClass}
+                  href={recordHref('runs', run.data.parent_run_id) + '/dashboard'}
+                >
                   View parent run
                 </a>
               </dd>
@@ -105,7 +108,12 @@ export function Metrics({ runId }: RunTabProps) {
         <>
           <label>
             Metric{' '}
-            <select value={selection} onChange={(e) => choose(e.target.value)}>
+            <select
+              value={selection}
+              onChange={(e) => {
+                choose(e.target.value);
+              }}
+            >
               {series.map((item) => (
                 <option key={item.series_id} value={item.series_id}>
                   {seriesLabel(item.name)} · {item.split}
@@ -196,6 +204,8 @@ export function Logs({ runId }: RunTabProps) {
       {rows.length ? (
         <pre
           aria-label="Run log"
+          role="region"
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users need to scroll this region.
           tabIndex={0}
           className="max-h-96 overflow-auto rounded border border-border p-3 whitespace-pre-wrap break-words"
         >
@@ -266,6 +276,8 @@ export function Config({ runId }: RunTabProps) {
       {config.data && (
         <pre
           aria-label="Resolved training settings"
+          role="region"
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users need to scroll this region.
           tabIndex={0}
           className="max-h-96 overflow-auto rounded border border-border p-3"
         >

@@ -32,7 +32,12 @@ describe('training draft', () => {
   });
 
   it('orders extension steps and keeps registry IDs unique', () => {
-    const extension = { id: 'safety', title: 'Safety', order: 60, load: wizardSteps[0]!.load };
+    const extension = {
+      id: 'safety',
+      title: 'Safety',
+      order: 60,
+      load: () => import('./AdvancedPage'),
+    };
     const steps = ordered([...wizardSteps, extension]).map((entry) => entry.id);
     expect(steps.indexOf('settings')).toBeLessThan(steps.indexOf('safety'));
     expect(steps.indexOf('safety')).toBeLessThan(steps.indexOf('preflight'));

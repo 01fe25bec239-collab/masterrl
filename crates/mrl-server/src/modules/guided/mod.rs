@@ -283,7 +283,7 @@ async fn plan(
                             "engine": engine.engine_ref(),
                             "update_strategy": strategy,
                             "update": {"strategy": strategy},
-                            "precision": precision,
+                            "precision": precision.map(|setting| if setting == "nf4-bf16" { "bf16" } else { setting }),
                         });
                         let engine_settings =
                             recipe_settings(recipe, profile, engine.schema.as_ref());
@@ -487,8 +487,18 @@ fn recipe_settings(
     schema: Option<&Value>,
 ) -> Map<String, Value> {
     let mut settings = Map::new();
+    let engine_schema = schema.and_then(|root| {
+        let Some(engine) = root.pointer("/properties/engine") else {
+            return Some(root);
+        };
+        engine["$ref"]
+            .as_str()
+            .and_then(|r| r.strip_prefix('#'))
+            .and_then(|path| root.pointer(path))
+            .or(Some(engine))
+    });
     let accepts = |key: &str| {
-        schema
+        engine_schema
             .and_then(|s| s.get("properties"))
             .is_some_and(|p| p.get(key).is_some())
     };

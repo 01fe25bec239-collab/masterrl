@@ -321,7 +321,7 @@ async fn wait(
     })?;
     loop {
         let done: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM checkpoints WHERE job_id = $1 AND state = 'COMMITTED'
+            "SELECT id FROM checkpoints WHERE job_id = $1 AND committed_at IS NOT NULL
                AND attempt_id = $2 AND attempt_epoch = $3 AND committed_at <= $6
                AND ($4 = ANY(request_ids) OR (request_ids = '{}' AND created_at >= $5))
              ORDER BY ($4 = ANY(request_ids)) DESC, global_step DESC, id LIMIT 1",

@@ -22,7 +22,9 @@ function Select({
       <select
         className="rounded border border-border bg-bg p-2 text-fg"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          onChange(e.target.value);
+        }}
       >
         <option value="">Choose…</option>
         {value && !options.some((entry) => entry.id === value) && (
@@ -110,7 +112,9 @@ export function ProjectPicker({
         label={kind === 'model' ? 'Model' : 'Dataset'}
         value={parent}
         options={records.data?.pages.flatMap((page) => page.items) ?? []}
-        onChange={(id) => onChange(id, '')}
+        onChange={(id) => {
+          onChange(id, '');
+        }}
       />
       <Failure error={records.error} />
       {records.hasNextPage && (
@@ -121,7 +125,9 @@ export function ProjectPicker({
           kind={kind}
           parent={parent}
           value={value}
-          onChange={(version) => onChange(parent, version)}
+          onChange={(version) => {
+            onChange(parent, version);
+          }}
         />
       )}
       <a className="text-accent underline" href={kind === 'model' ? '#/models' : '#/datasets'}>

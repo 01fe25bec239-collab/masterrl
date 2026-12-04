@@ -11,7 +11,7 @@ function Checkpoints({ project }: { project: string }) {
     <PageHeader title="Checkpoints" description="Find saved progress and see when old checkpoints are removed." />
     <Failure error={runs.error} />
     <div className="flex gap-3">
-      <label>Training run{' '}<select value={selected} onChange={(e) => select(e.target.value)}>
+      <label>Training run{' '}<select value={selected} onChange={(e) => { select(e.target.value); }}>
         <option value="">Choose a run</option>
         {runs.data?.pages.flatMap((p) => p.items).map((run) => <option key={run.id} value={run.id}>{run.name}</option>)}
       </select></label>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button, SchemaForm, YamlEditor, type JsonSchema } from '@mrl/ui';
+import { Button, resolveRef, SchemaForm, YamlEditor, type JsonSchema } from '@mrl/ui';
 import { mrl } from '../../app/session';
 import { Failure } from '../models/registry-ui';
 import { object, text } from './draft';
@@ -16,7 +16,9 @@ export function ModelStep({ draft, onChange }: WizardStepProps) {
       project={project}
       parent={text(draft.model)}
       value={text(draft.base_model_version_id)}
-      onChange={(model, version) => onChange({ ...draft, model, base_model_version_id: version })}
+      onChange={(model, version) => {
+        onChange({ ...draft, model, base_model_version_id: version });
+      }}
     />
   );
 }
@@ -31,9 +33,9 @@ export function DatasetStep({ draft, onChange }: WizardStepProps) {
       value={text(
         Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
       )}
-      onChange={(dataset, version) =>
-        onChange({ ...draft, dataset, dataset_version_ids: version ? [version] : [] })
-      }
+      onChange={(dataset, version) => {
+        onChange({ ...draft, dataset, dataset_version_ids: version ? [version] : [] });
+      }}
     />
   );
 }
@@ -123,7 +125,7 @@ export function MachineStep({ draft, onChange }: WizardStepProps) {
     mem_bytes: 2147483648,
   };
   const node = text(Array.isArray(trainer.node_ids) ? trainer.node_ids[0] : undefined);
-  const set = (next: typeof trainer) =>
+  const set = (next: typeof trainer) => {
     onChange({
       ...draft,
       resources: {
@@ -131,19 +133,20 @@ export function MachineStep({ draft, onChange }: WizardStepProps) {
         roles: [...roles.filter((role) => object(role).role !== 'trainer'), next],
       },
     });
+  };
   return (
     <div className="grid gap-3">
       <label>
         Machine{' '}
         <select
           value={node}
-          onChange={(e) =>
+          onChange={(e) => {
             set({
               ...trainer,
               node_ids: e.target.value ? [e.target.value] : [],
               gpu_count: Number(trainer.gpu_count ?? 0),
-            })
-          }
+            });
+          }}
         >
           <option value="">Any compatible machine</option>
           {machines.data?.items.map((machine) => (
@@ -161,7 +164,9 @@ export function MachineStep({ draft, onChange }: WizardStepProps) {
           min={0}
           max={128}
           value={Number(trainer.gpu_count ?? 0)}
-          onChange={(e) => set({ ...trainer, gpu_count: e.target.valueAsNumber || 0 })}
+          onChange={(e) => {
+            set({ ...trainer, gpu_count: e.target.valueAsNumber || 0 });
+          }}
         />
       </label>
       <p>Use zero for training on the main processor.</p>
@@ -171,12 +176,47 @@ export function MachineStep({ draft, onChange }: WizardStepProps) {
         </a>
       )}
       {!draft.resources && (
-        <Button variant="secondary" onClick={() => set({ ...trainer, gpu_count: 0 })}>
+        <Button
+          variant="secondary"
+          onClick={() => {
+            set({ ...trainer, gpu_count: 0 });
+          }}
+        >
           Use main processor
         </Button>
       )}
     </div>
   );
+}
+
+type SchemaHints = JsonSchema & {
+  'x-mrl-ui'?: { tier?: 'beginner' | 'advanced'; group?: string; help?: string; unit?: string };
+  anyOf?: JsonSchema[];
+};
+
+function withHints(schema: SchemaHints): JsonSchema {
+  const hints = schema['x-mrl-ui'];
+  const numeric = schema.anyOf?.find(
+    (choice) => choice.type === 'number' || choice.type === 'integer',
+  );
+  return {
+    ...schema,
+    'x-mrl-level': schema['x-mrl-level'] ?? hints?.tier,
+    'x-mrl-group': schema['x-mrl-group'] ?? hints?.group,
+    'x-mrl-help': schema['x-mrl-help'] ?? hints?.help,
+    'x-mrl-unit': schema['x-mrl-unit'] ?? hints?.unit,
+    'x-mrl-widget': schema['x-mrl-widget'] ?? (numeric ? 'number' : undefined),
+    properties:
+      schema.properties &&
+      Object.fromEntries(
+        Object.entries(schema.properties).map(([key, value]) => [key, withHints(value)]),
+      ),
+    $defs:
+      schema.$defs &&
+      Object.fromEntries(
+        Object.entries(schema.$defs).map(([key, value]) => [key, withHints(value)]),
+      ),
+  };
 }
 
 export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
@@ -195,7 +235,15 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
         query: { engine_version: engine || undefined },
       }),
   });
-  const shape = schema.data?.config_schema as JsonSchema | undefined;
+  const raw = schema.data?.config_schema as JsonSchema | undefined;
+  const engineBlock = raw?.properties?.engine;
+  const shape =
+    raw &&
+    withHints(
+      engineBlock
+        ? { ...resolveRef(engineBlock, raw), $defs: raw.$defs, $schema: raw.$schema }
+        : raw,
+    );
   const value = object(config.engine);
   return (
     <div className="grid gap-3">
@@ -229,15 +277,20 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
                   Settings level{' '}
                   <select
                     value={formLevel}
-                    onChange={(e) =>
-                      setFormLevel(e.target.value === 'advanced' ? 'advanced' : 'beginner')
-                    }
+                    onChange={(e) => {
+                      setFormLevel(e.target.value === 'advanced' ? 'advanced' : 'beginner');
+                    }}
                   >
                     <option value="beginner">Beginner</option>
                     <option value="advanced">Advanced</option>
                   </select>
                 </label>
-                <Button variant="secondary" onClick={() => setYaml(!yaml)}>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setYaml(!yaml);
+                  }}
+                >
                   {yaml ? 'Use the form' : 'Edit YAML'}
                 </Button>
               </div>
@@ -247,7 +300,9 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
                   schema={shape}
                   value={value}
                   level={formLevel}
-                  onChange={(engine) => onChange({ ...draft, config: { ...config, engine } })}
+                  onChange={(engine) => {
+                    onChange({ ...draft, config: { ...config, engine } });
+                  }}
                 />
               </div>
               <div hidden={!yaml}>
@@ -256,7 +311,9 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
                     label="Training settings YAML"
                     schema={shape}
                     value={value}
-                    onChange={(engine) => onChange({ ...draft, config: { ...config, engine } })}
+                    onChange={(engine) => {
+                      onChange({ ...draft, config: { ...config, engine } });
+                    }}
                   />
                 )}
               </div>
@@ -280,7 +337,9 @@ export function ReviewStep({ draft, onChange }: WizardStepProps) {
         <input
           maxLength={200}
           value={text(draft.name)}
-          onChange={(e) => onChange({ ...draft, name: e.target.value })}
+          onChange={(e) => {
+            onChange({ ...draft, name: e.target.value });
+          }}
         />
       </label>
       <StartRun />

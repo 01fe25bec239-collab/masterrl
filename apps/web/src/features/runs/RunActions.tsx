@@ -33,18 +33,20 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
         await once(scope, (headers) => mrl().POST('/api/v1/runs/{run}:pause', { path, headers }));
         return 'Pause requested.';
       }
-      if (kind === 'checkpoint' || kind === 'save and stop') {
-        const answer = await once(scope, (headers) =>
-          mrl().POST('/api/v1/runs/{run}:checkpoint', { path, headers }),
-        );
-        if (answer.outcome !== 'committed') throw new Error('The run did not save a checkpoint.');
-        if (kind === 'checkpoint') return 'Checkpoint saved.';
-      }
-      if (kind === 'stop' || kind === 'save and stop') {
-        const latest = await mrl().GET('/api/v1/runs/{run}', { path });
-        if (!['CANCELLING', 'CANCELLED'].includes(latest.state))
-          await mrl().POST('/api/v1/runs/{run}:cancel', { path });
-        return 'Stop requested.';
+      if (kind === 'checkpoint' || kind === 'stop' || kind === 'save and stop') {
+        await once(scope, async (headers) => {
+          if (kind !== 'checkpoint') {
+            const latest = await mrl().GET('/api/v1/runs/{run}', { path });
+            if (['CANCELLING', 'CANCELLED'].includes(latest.state)) return;
+          }
+          if (kind !== 'stop') {
+            const answer = await mrl().POST('/api/v1/runs/{run}:checkpoint', { path, headers });
+            if (answer.outcome !== 'committed')
+              throw new Error('The run did not save a checkpoint.');
+          }
+          if (kind !== 'checkpoint') await mrl().POST('/api/v1/runs/{run}:cancel', { path });
+        });
+        return kind === 'checkpoint' ? 'Checkpoint saved.' : 'Stop requested.';
       }
       const next =
         kind === 'branch'
@@ -54,11 +56,13 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
           : await once(scope, (headers) =>
               mrl().POST('/api/v1/runs/{run}:resume', { path, headers, body: {} }),
             );
-      if (next.id !== run.id) window.location.hash = recordHref('runs', next.id);
+      if (next.id !== run.id) window.location.hash = recordHref('runs', next.id) + '/dashboard';
       return kind === 'branch' ? 'New run started.' : 'Resume requested.';
     },
     onSettled: () => void query.invalidateQueries({ queryKey: runKey(run.id) }),
-    onSuccess: () => setDialog(false),
+    onSuccess: () => {
+      setDialog(false);
+    },
   });
   const running = run.state === 'RUNNING';
   const canStop = !['COMPLETED', 'FAILED', 'REJECTED', 'CANCELLED', 'CANCELLING'].includes(
@@ -71,7 +75,9 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
           <Button
             variant="secondary"
             disabled={action.isPending}
-            onClick={() => action.mutate('pause')}
+            onClick={() => {
+              action.mutate('pause');
+            }}
           >
             Pause
           </Button>
@@ -80,7 +86,9 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
           <Button
             variant="secondary"
             disabled={action.isPending}
-            onClick={() => action.mutate('checkpoint')}
+            onClick={() => {
+              action.mutate('checkpoint');
+            }}
           >
             Checkpoint now
           </Button>
@@ -101,29 +109,49 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
           <Button
             variant="secondary"
             disabled={action.isPending}
-            onClick={() => action.mutate('branch')}
+            onClick={() => {
+              action.mutate('branch');
+            }}
           >
             Branch from checkpoint
           </Button>
         )}
         {run.state === 'PAUSED' && (
-          <Button disabled={action.isPending} onClick={() => action.mutate('resume')}>
+          <Button
+            disabled={action.isPending}
+            onClick={() => {
+              action.mutate('resume');
+            }}
+          >
             Resume
           </Button>
         )}
       </div>
-      <Dialog open={dialog} onClose={() => setDialog(false)} title="Stop this run?">
+      <Dialog
+        open={dialog}
+        onClose={() => {
+          setDialog(false);
+        }}
+        title="Stop this run?"
+      >
         <div className="grid gap-3">
           {running && <p>Save a checkpoint first to keep the progress made so far.</p>}
           {running && (
-            <Button disabled={action.isPending} onClick={() => action.mutate('save and stop')}>
+            <Button
+              disabled={action.isPending}
+              onClick={() => {
+                action.mutate('save and stop');
+              }}
+            >
               Save first and stop
             </Button>
           )}
           <Button
             variant="secondary"
             disabled={action.isPending}
-            onClick={() => action.mutate('stop')}
+            onClick={() => {
+              action.mutate('stop');
+            }}
           >
             {running ? 'Stop without saving' : 'Stop run'}
           </Button>

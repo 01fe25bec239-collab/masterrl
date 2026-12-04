@@ -43,8 +43,12 @@ export function useRunFeed(
   }, [id, feed, enabled, stream.status, eventCount, query]);
   useEffect(() => {
     if (!enabled) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
   }, [enabled]);
   const age = Math.max(0, Math.floor((now - updated) / 1000));
   return stream.status !== 'live'

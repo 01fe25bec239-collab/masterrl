@@ -52,7 +52,7 @@ export function RunCheck() {
   const query = useQueryClient();
   const validation = useMutation({
     mutationFn: async (settings: Schemas['RunSubmission']) =>
-      query.fetchQuery({
+      query.query({
         queryKey: checkKey(project, settings),
         queryFn: () =>
           mrl().POST('/api/v1/projects/{prj}/runs:validate', {
@@ -70,7 +70,9 @@ export function RunCheck() {
       <div>
         <Button
           disabled={!body || validation.isPending}
-          onClick={() => body && validation.mutate(body)}
+          onClick={() => {
+            if (body) validation.mutate(body);
+          }}
         >
           Check settings
         </Button>
@@ -119,7 +121,7 @@ export function StartRun({ guided = false }: { guided?: boolean }) {
       submitOnce('training:' + project, run, (headers) =>
         mrl().POST('/api/v1/projects/{prj}/runs', { path: { prj: project }, body: run, headers }),
       ),
-    (run) => recordHref('runs', run.id) + (guided ? '?guided=1' : ''),
+    (run) => recordHref('runs', run.id) + '/dashboard' + (guided ? '?guided=1' : ''),
   );
   return (
     <div className="grid gap-3">
@@ -141,9 +143,9 @@ export function StartRun({ guided = false }: { guided?: boolean }) {
       <div>
         <Button
           disabled={!checked?.ok || start.isPending}
-          onClick={() =>
-            body && checked?.ok && start.mutate({ ...body, config: checked.resolved_config })
-          }
+          onClick={() => {
+            if (body && checked?.ok) start.mutate({ ...body, config: checked.resolved_config });
+          }}
         >
           {start.isPending ? 'Starting…' : 'Start training'}
         </Button>

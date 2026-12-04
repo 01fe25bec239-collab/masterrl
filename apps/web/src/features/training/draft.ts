@@ -27,7 +27,10 @@ export function submission(draft: JsonObject): Schemas['RunSubmission'] | null {
   const data = draft.dataset_version_ids;
   if (!model || !method || !Array.isArray(data) || !data.length) return null;
   const result = { ...draft, name: text(draft.name).trim() || 'Training run' };
-  for (const key of ['guided', 'model', 'dataset']) delete (result as JsonObject)[key];
+  const request: JsonObject = result;
+  delete request.guided;
+  delete request.model;
+  delete request.dataset;
   return result as unknown as Schemas['RunSubmission'];
 }
 

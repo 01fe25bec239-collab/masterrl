@@ -33,13 +33,13 @@ function Checkpoint({ row, queryKey }: { row: Schemas['CheckpointInfo']; queryKe
     {row.committed_at && <p>{new Date(row.committed_at).toLocaleString()}</p>}
     <div className="flex flex-wrap gap-2">
       {row.state === 'COMMITTED' && <>
-        <Button variant="secondary" disabled={action.isPending} onClick={() => action.mutate('verify')}>Verify</Button>
-        <Button variant="secondary" disabled={action.isPending} onClick={() => action.mutate('promote')}>Promote to Model Registry</Button>
+        <Button variant="secondary" disabled={action.isPending} onClick={() => { action.mutate('verify'); }}>Verify</Button>
+        <Button variant="secondary" disabled={action.isPending} onClick={() => { action.mutate('promote'); }}>Promote to Model Registry</Button>
       </>}
-      {!row.is_final && <Button variant="secondary" disabled={action.isPending} onClick={() => setConfirm(true)}>Remove</Button>}
+      {!row.is_final && <Button variant="secondary" disabled={action.isPending} onClick={() => { setConfirm(true); }}>Remove</Button>}
     </div>
     <ConfirmDialog open={confirm} title="Remove this checkpoint?" description="The files will be removed if no run is using them."
-      actionLabel="Remove checkpoint" danger onCancel={() => setConfirm(false)}
+      actionLabel="Remove checkpoint" danger onCancel={() => { setConfirm(false); }}
       onConfirm={() => { setConfirm(false); action.mutate('delete'); }} />
     <Failure error={action.error} />
     {action.data && <p role="status">{action.data.message}{action.data.version && (
@@ -69,7 +69,7 @@ export function CheckpointList({ runId, retention = false }: { runId: string; re
       <h2 className="font-semibold">Retention</h2>
       <p>The core always keeps the final checkpoint and checkpoints that runs still need.</p>
       {config.isSuccess && (Object.keys(settings).length ? <dl>
-        {Object.entries(settings).map(([key, value]) => <div key={key}><dt>{wording[key] ?? key}</dt><dd>{String(value)}</dd></div>)}
+        {Object.entries(settings).map(([key, value]) => <div key={key}><dt>{wording[key] ?? key}</dt><dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd></div>)}
       </dl> : <p>This run uses the core’s default retention settings.</p>)}
     </section>}
     <Failure error={list.error ?? config.error} />

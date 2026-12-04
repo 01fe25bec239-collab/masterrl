@@ -23,7 +23,9 @@ function Run({ runId }: { runId: string }) {
       setGuided(search().get('guided') === '1');
     };
     window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
+    return () => {
+      window.removeEventListener('hashchange', update);
+    };
   }, []);
   const run = useRun(runId);
   const progress = useProgress(runId);
@@ -33,7 +35,7 @@ function Run({ runId }: { runId: string }) {
   const visible = tabs.filter((tab) => tab.level !== 'advanced' || mode === 'advanced');
   const tab = visible.find((tab) => tab.id === active) ?? visible[0];
   const href = (id: string) =>
-    recordHref('runs', runId) + '?tab=' + id + (guided ? '&guided=1' : '');
+    recordHref('runs', runId) + '/dashboard?tab=' + id + (guided ? '&guided=1' : '');
   return (
     <>
       <PageHeader

@@ -56,13 +56,13 @@ function Compare({ project }: { project: string }) {
                 type="checkbox"
                 checked={selected.includes(run.id)}
                 disabled={!selected.includes(run.id) && selected.length >= 10}
-                onChange={(e) =>
+                onChange={(e) => {
                   select(
                     e.target.checked
                       ? [...selected, run.id]
                       : selected.filter((id) => id !== run.id),
-                  )
-                }
+                  );
+                }}
               />{' '}
               {run.name}
             </label>
@@ -76,7 +76,9 @@ function Compare({ project }: { project: string }) {
         )}
         <Button
           disabled={selected.length < 2 || result.isPending}
-          onClick={() => result.mutate(selected)}
+          onClick={() => {
+            result.mutate(selected);
+          }}
         >
           Compare selected runs
         </Button>
@@ -87,7 +89,7 @@ function Compare({ project }: { project: string }) {
           <ul>
             {data.runs.map((run) => (
               <li key={run.run_id}>
-                <a className={linkClass} href={recordHref('runs', run.run_id)}>
+                <a className={linkClass} href={recordHref('runs', run.run_id) + '/dashboard'}>
                   {run.name}
                 </a>
               </li>
@@ -115,7 +117,7 @@ function Compare({ project }: { project: string }) {
                   <tr key={diff.path}>
                     <th scope="row">{diff.path}</th>
                     {data.runs.map((run) => (
-                      <td key={run.run_id}>{JSON.stringify(diff.values[run.run_id]) ?? 'Unset'}</td>
+                      <td key={run.run_id}>{JSON.stringify(diff.values[run.run_id])}</td>
                     ))}
                   </tr>
                 ))}

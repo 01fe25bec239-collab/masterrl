@@ -74,8 +74,9 @@ export function GuidedData({ goal }: { goal: Goal }) {
   const current = text(
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
   );
-  const save = (id: string, ready: string) =>
+  const save = (id: string, ready: string) => {
     onChange({ ...draft, dataset: id, dataset_version_ids: ready ? [ready] : [] });
+  };
 
   const prepare = useMutation({
     mutationFn: async () => {
@@ -185,9 +186,9 @@ export function GuidedData({ goal }: { goal: Goal }) {
                 rows={6}
                 className="rounded border border-border bg-bg p-2 text-fg"
                 value={edited || JSON.stringify(template.example)}
-                onChange={(e) =>
-                  onChange({ ...draft, guided: { ...guided, template: e.target.value } })
-                }
+                onChange={(e) => {
+                  onChange({ ...draft, guided: { ...guided, template: e.target.value } });
+                }}
               />
             </label>
           )}

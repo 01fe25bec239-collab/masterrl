@@ -119,7 +119,12 @@ function Guide() {
           <>
             <GuidedData key={goal.id} goal={goal} />
             <div>
-              <Button disabled={!dataset} onClick={() => go(3)}>
+              <Button
+                disabled={!dataset}
+                onClick={() => {
+                  go(3);
+                }}
+              >
                 Find a training plan
               </Button>
             </div>
@@ -175,14 +180,25 @@ function Guide() {
                 )}
                 {plan.submission && (
                   <div>
-                    <Button onClick={() => choose(plan)}>Use this plan</Button>
+                    <Button
+                      onClick={() => {
+                        choose(plan);
+                      }}
+                    >
+                      Use this plan
+                    </Button>
                   </div>
                 )}
               </article>
             ))}
             {options.length > 0 && (
               <div>
-                <Button variant="secondary" onClick={() => change(!changing)}>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    change(!changing);
+                  }}
+                >
                   {changing ? 'Show recommendation' : 'Change plan'}
                 </Button>
               </div>
@@ -210,14 +226,25 @@ function Guide() {
             </ul>
             <RunCheck />
             <div>
-              <Button onClick={() => go(5)}>Review and start</Button>
+              <Button
+                onClick={() => {
+                  go(5);
+                }}
+              >
+                Review and start
+              </Button>
             </div>
           </>
         )}
         {step === 5 && <StartRun guided />}
         {step > 1 && (
           <div>
-            <Button variant="secondary" onClick={() => go(step - 1)}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                go(step - 1);
+              }}
+            >
               Back
             </Button>
           </div>
