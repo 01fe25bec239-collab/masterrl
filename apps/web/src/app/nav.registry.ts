@@ -104,6 +104,30 @@ export const navRegistry: readonly NavEntry[] = [
     load: () => import('../features/models/ModelsPage'),
   },
   // <mrl:entries P36> P36 entries go right below this line.
+  {
+    id: 'guided',
+    label: 'Guided training',
+    path: '/guided',
+    icon: 'play',
+    section: 'project',
+    load: () => import('../routes/guided'),
+  },
+  {
+    id: 'runs',
+    label: 'Training runs',
+    path: '/runs',
+    icon: 'chart',
+    section: 'project',
+    load: () => import('../features/runs/RunsPage'),
+  },
+  {
+    id: 'checkpoints',
+    label: 'Checkpoints',
+    path: '/checkpoints',
+    icon: 'archive',
+    section: 'project',
+    load: () => import('../features/checkpoints/CheckpointsPage'),
+  },
   // <mrl:entries P37> P37 entries go right below this line.
   // <mrl:entries P38> P38 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.
