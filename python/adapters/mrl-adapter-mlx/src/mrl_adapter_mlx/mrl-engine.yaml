@@ -1,0 +1,66 @@
+# MLX engine manifest (engine-manifest/v1): fine-tuning on Apple Silicon Macs with Apple's MLX.
+# The base file holds what every MLX method shares: identity, upstream pins, the environment,
+# capabilities, topology, checkpoint and export formats. Methods live in mrl-engine.d/ (one
+# file per family, same convention as the TRL engine). The file lives inside the package so a
+# non-editable install (the agent's) still finds it.
+#
+# Only what the P40 spike proved on an M4 Pro is declared: SFT with LoRA, QLoRA (4- or 8-bit
+# MLX quantization done on load) and full updates. mlx-lm 0.32.2 has no preference method
+# (no DPO, ORPO or similar), so none is offered.
+apiVersion: mrl.dev/engine/v1
+kind: EngineManifest
+metadata:
+  name: mlx
+  version: 0.1.0
+  displayName: Apple MLX
+  description: Fine-tuning on Apple Silicon Macs with MLX, with LoRA, QLoRA or full updates.
+  license: Apache-2.0
+  homepage: https://github.com/ml-explore/mlx-lm
+  maintainers: [MasterRL core]
+spec:
+  adapter:
+    entrypoint: mrl_adapter_mlx.engine:MlxEngine
+    adapterApi: ">=1.0,<2"
+    workerProtocol: ">=1.0,<2"
+  upstream:
+    - { name: mlx, version: 0.32.4, license: MIT, source: "https://github.com/ml-explore/mlx" }
+    - { name: mlx-lm, version: 0.32.2, license: MIT, source: "https://github.com/ml-explore/mlx-lm" }
+    - { name: transformers, version: 5.23.0, license: Apache-2.0, source: "https://github.com/huggingface/transformers" }
+  runtime:
+    # Process mode: the agent builds it from this project's uv.lock (checked by hash).
+    environments:
+      - id: mlx-uv
+        kind: uv
+        lockfile: uv.lock
+        lockSha256: afc7edc1bc2a6962b9f2ad625152bf852aa17ce72594be8c4a5d22b4dc61a93d
+        python: "3.12"
+        platform: darwin/arm64
+        accelerator: { vendor: apple, runtime: mlx }
+        mrlRuntime: 0.1.0
+  runtimes:
+    - { role: trainer, runtime_ref: mlx-uv }
+  capabilities:
+    updateStrategies: [full, lora, qlora]
+    precision: [bf16, fp32]
+    parallelism: [single]
+    multiNode: false
+    execution: { modes: [offline] }
+    resume: true
+    pause: true # pause = checkpoint at the next step boundary, then exit
+    onDemandCheckpoint: true
+    gradientCheckpointing: true
+    streamingDatasets: false
+    trustRemoteCode: never
+  topology:
+    roles:
+      - { id: trainer, kind: trainer, environment: mlx-uv, count: 1, reportsVia: worker_protocol }
+    primary: trainer
+    network: none
+    launcher: inprocess
+  algorithms: []
+  checkpoint: { format: mlx-sft-v1, resumable: true, portableWeights: true, stateFiles: keep }
+  # mlx: the fused model, 4-bit, in MLX's own layout. It answers prompts on a Mac but can't be
+  # trained again (inference only).
+  exports: [hf-safetensors, hf-peft-adapter, merged-safetensors, mlx]
+  validate: { l1: true }
+  hardware: { os: [macos], accelerators: [apple], apple_silicon: true, wsl2: false }
