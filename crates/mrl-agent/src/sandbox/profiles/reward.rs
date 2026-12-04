@@ -32,6 +32,11 @@ const STARTUP_LIMIT: Duration = Duration::from_secs(60);
 /// Socket file inside the socket folder.
 pub const SOCKET_FILE: &str = "reward.sock";
 
+/// Saved outside the reward sandbox so a restarted agent can recover seccomp evidence.
+pub(crate) fn launcher_status(job_dir: &std::path::Path, name: &str) -> PathBuf {
+    job_dir.join("logs").join(name).join("launcher.status")
+}
+
 /// Tier 1: no network, no GPU, no secrets; bundle read-only; writes only to its socket folder.
 pub fn profile() -> SandboxProfile {
     SandboxProfile {
@@ -90,6 +95,8 @@ pub struct RewardExecLaunch {
     /// The reward has code-running (Tier-2) components: the service runs in the
     /// [`code_exec`](super::code_exec) profile and may start one jail per execution.
     pub tier2: bool,
+    /// A training attempt's ownership token, used to reclaim the sibling after agent loss.
+    pub attempt_token: Option<String>,
 }
 
 impl RewardExecLaunch {
@@ -230,8 +237,19 @@ pub async fn supervise_with(
     loop {
         // The socket of a crashed run is removed so the next one can bind it.
         let _ = std::fs::remove_file(launch.socket());
-        let spec = spec(backend, launch)?;
-        let mut run = executor.spawn(spec).await?;
+        let mut command = spec(backend, launch)?;
+        if let Some(token) = &launch.attempt_token {
+            command
+                .env
+                .insert(crate::exec::TOKEN_ENV.into(), token.clone());
+            #[cfg(unix)]
+            {
+                let status = launcher_status(&launch.job_dir, &launch.name);
+                let _ = std::fs::remove_file(&status);
+                command = crate::attempts::runner::keep_alive(command, &status);
+            }
+        }
+        let mut run = executor.spawn(command).await?;
         on_event(Event::Started(crashes));
         let socket = launch.socket();
         let ready = async {
@@ -298,6 +316,7 @@ mod tests {
             limits: Limits::default(),
             user_code,
             tier2: false,
+            attempt_token: None,
         }
     }
 
@@ -715,6 +734,7 @@ mod escape {
                 limits: Limits::default(),
                 user_code: case["user_code"].as_bool().unwrap(),
                 tier2: case["tier"].as_u64() == Some(2),
+                attempt_token: None,
             };
             std::fs::create_dir_all(&launch.socket_dir).unwrap();
             let mut s = spec(backend.as_ref(), &launch).unwrap();

@@ -183,6 +183,11 @@ async fn prepare(
             envs.insert(rt.runtime_ref.clone(), m);
         }
     }
+    // <mrl:runner-prepare P38> P38 prepares any host-only reward runtime here.
+    if let Some(runtime) = reward_service::host_runtime(&spec, &sh.ctx.config.state_dir)? {
+        let materialized = sh.envs.materialize(&runtime, &id, &say).await?;
+        envs.insert(runtime.runtime_ref, materialized);
+    }
     Ok((staged, envs))
 }
 
@@ -272,8 +277,9 @@ pub struct Runner {
     // <mrl:runner-fields P38> P38 fields go right below this line.
     reward_service: reward_service::RewardService,
 }
+// <mrl:runner-modules P38> P38 module declarations go right below this line.
 #[path = "reward_service.rs"]
-mod reward_service;
+pub(super) mod reward_service;
 
 /// Folders of an attempt.
 pub fn inputs_dir(job_dir: &Path) -> PathBuf {
@@ -458,6 +464,8 @@ impl Runner {
     /// Re-attaches to live workers after an agent restart.
     pub async fn readopt(mut self, mut control: mpsc::Receiver<Control>) -> Option<ExitDecision> {
         self.gpu_uuids = self.lookup_gpus();
+        // <mrl:runner-recover P38> P38 restores reward exit evidence here.
+        self.reward_service.recover(&self.job_dir, &self.rec);
         if self.rec.workers.len() != self.rec.spec.workers().len() {
             let error =
                 AttemptError::state(self.id(), "the agent stopped before all roles launched");
@@ -2545,7 +2553,7 @@ const UPLOAD_DRAIN: Duration = Duration::from_secs(60);
 
 /// Runs `spec` under [`KEEPER`] (see there), which writes the exit status to `status`.
 #[cfg(unix)]
-fn keep_alive(spec: ExecSpec, status: &Path) -> ExecSpec {
+pub(crate) fn keep_alive(spec: ExecSpec, status: &Path) -> ExecSpec {
     let mut args = vec![
         "-c".to_owned(),
         KEEPER.to_owned(),

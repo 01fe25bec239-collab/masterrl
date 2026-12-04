@@ -372,7 +372,7 @@ pub async fn sweep(db: &Db) -> Result<usize, JobsError> {
     Ok(jobs.len())
 }
 
-fn probe_estimate(job: &JobRow) -> Option<Uuid> {
+pub(crate) fn probe_estimate(job: &JobRow) -> Option<Uuid> {
     if !crate::modules::jobs::is_probe(job) {
         return None;
     }
@@ -451,7 +451,8 @@ impl LaunchContributor for ProbeLaunch {
             Ok(Value::Object(m)) => m,
             _ => serde_json::Map::new(),
         };
-        if let Value::Object(resolved) = spec.resolved {
+        if let Value::Object(mut resolved) = spec.resolved {
+            crate::modules::scheduler::launch::strip_launch_fields(&mut resolved);
             job_spec.extend(resolved);
         }
         for (k, v) in [

@@ -1,0 +1,207 @@
+"""Exercise RL launch, policy/reward relay, checkpoint and resume on the real CPU stack."""
+
+import hashlib
+import sys
+import urllib.request
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m1"))
+from e2e1 import Run, submission
+from stack import TRL, Stack, db_id, fresh_work, log, sha256_file
+
+
+def prompt_dataset(stack: Stack, project: str) -> str:
+    data = b'{"prompt":"1+1?","reference":"2"}\n{"prompt":"2+2?","reference":"4"}\n'
+    dataset = stack.api("POST", f"/projects/{project}/datasets", {"name": "m2 prompts"})["id"]
+    upload = stack.api(
+        "POST",
+        "/uploads",
+        {
+            "project_id": project,
+            "filename": "prompts.jsonl",
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        },
+    )["id"]
+    ticket = stack.api("POST", f"/uploads/{upload}:presign")["tickets"][0]["ticket"]["url"]
+    assert ticket.startswith("/api/v1/transfer/")
+    request = urllib.request.Request(
+        stack.url + ticket, method="PUT", data=data, headers={"x-mrl-launch-secret": stack.secret}
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert 200 <= response.status < 300
+    stack.api("POST", f"/uploads/{upload}:complete")
+    version = stack.api(
+        "POST",
+        f"/datasets/{dataset}/versions",
+        {"source": "upload", "schema_id": "rl.prompt.v1", "uploads": [upload]},
+    )["id"]
+
+    def ready():
+        result = stack.api("GET", f"/dataset-versions/{version}")
+        assert result["state"] != "INVALID", result
+        return result["state"] == "READY"
+
+    stack.wait(ready, 180, "RL prompt dataset validation")
+    return version
+
+
+def published_reward(stack: Stack, project: str) -> str:
+    policy = {
+        "apiVersion": "mrl.dev/reward/v1",
+        "kind": "RewardPolicy",
+        "metadata": {"name": "m2-math", "signal": "scalar.sequence"},
+        "spec": {
+            "components": [{"id": "correct", "use": "builtin/math.verify@1", "weight": 1.0}],
+            "aggregation": {"method": "weighted_sum", "where": "platform"},
+            "failure": {
+                "on_timeout": {"action": "mask"},
+                "on_error": {"action": "mask"},
+                "max_failure_rate": 0.2,
+            },
+            "tests": "tests.yaml",
+        },
+    }
+    cases = [
+        {
+            "name": name,
+            "sample": {
+                "prompt": "1+1?",
+                "completion": f"<think>x</think><answer>{answer}</answer>",
+                "reference": "2",
+            },
+            "expect": {"components": {"correct": wanted}},
+        }
+        for name, answer, wanted in [("right", "2", 1.0), ("wrong", "3", 0.0)]
+    ]
+    reward = stack.api(
+        "POST",
+        f"/projects/{project}/rewards",
+        {"name": "m2-math", "version": {"policy": policy, "test_cases": cases}},
+    )["versions"][0]["id"]
+    report = stack.api("POST", f"/reward-versions/{reward}:test")
+    stack.wait_job(report["job_id"])
+
+    def publishable():
+        version = stack.api("GET", f"/reward-versions/{reward}")
+        if version["state"] == "FAILED_TESTS":
+            raise RuntimeError(f"The M2 reward checks failed: {version}")
+        return version["publishable"]["ok"]
+
+    stack.wait(publishable, 30, "the reward test report to settle")
+    result = stack.api("POST", f"/reward-versions/{reward}:publish")
+    assert result["state"] == "PUBLISHED", result
+    return reward
+
+
+def install_mock_rollout(stack: Stack) -> None:
+    """Replace only the peer in the isolated agent's installed worker entry point."""
+    digest = sha256_file(TRL / "uv.lock")
+    envs = stack.work / "agent-state" / "envs"
+    (worker,) = envs.glob(f"uv-sha256-{digest}-*/bin/mrl-worker")
+    source = worker.read_text(encoding="utf-8")
+    body = Path(__file__).with_name("mock_rollout.py").read_text(encoding="utf-8")
+    inject = (
+        body
+        + """
+from mrl_adapter_trl.rl import TrlEngine
+
+def mock_peer(self, trainer, use_vllm, url):
+    print("M2 independent CPU rollout ready", flush=True)
+    return MockRollout(trainer)
+
+TrlEngine._peer = mock_peer
+"""
+    )
+    marker = 'if __name__ == "__main__":'
+    assert source.count(marker) == 1, worker
+    patched = worker.with_name("mrl-worker-m2")
+    patched.write_text(source.replace(marker, inject + "\n" + marker), encoding="utf-8")
+    patched.chmod(worker.stat().st_mode & 0o777)
+    patched.replace(worker)
+
+
+def check_run(stack: Stack, run: str, step: int) -> tuple[str, int]:
+    result = stack.wait_run(run, {"COMPLETED"}, 300)
+    final = result["final_checkpoint_id"]
+    row = stack.api("GET", f"/checkpoints/{final}")
+    assert row["state"] == "COMMITTED", row
+    assert row["step"] == step, row
+    policy = int(
+        stack.sql("SELECT policy_version FROM checkpoints WHERE id=:'id'", id=db_id(final))
+    )
+
+    def recorded():
+        return (
+            stack.sql(
+                """SELECT EXISTS (SELECT FROM policy_versions
+                                WHERE run_id=:'run' AND version=:'policy')
+                    AND EXISTS (SELECT FROM metric_points p JOIN metric_series s ON p.series_id=s.id
+                                WHERE s.run_id=:'run' AND s.name='reward/mean')""",
+                run=db_id(run),
+                policy=policy,
+            )
+            == "t"
+        )
+
+    stack.wait(recorded, 30, "stored policy versions and reward metrics")
+    return final, policy
+
+
+def main() -> None:
+    stack = Stack(work=fresh_work("m2"), db_name=f"mrl_m2_{uuid.uuid4().hex[:8]}")
+    try:
+        stack.up()
+        project, model, _ = Run(stack).seed()
+        dataset = prompt_dataset(stack, project)
+        reward = published_reward(stack, project)
+        sub = submission(model, dataset)
+        sub.update(
+            name="m2-grpo",
+            algorithm_id="grpo",
+            reward_version_id=reward,
+            config={
+                "common": {"engine": "trl@0.2.0", "seed": 173},
+                "engine": {
+                    "max_steps": 1,
+                    "num_generations": 2,
+                    "per_device_train_batch_size": 2,
+                    "max_completion_length": 4,
+                    "save_steps": 1,
+                },
+                "rollout": {"mode": "hf"},
+            },
+        )
+        checked = stack.api("POST", f"/projects/{project}/runs:validate", sub)
+        assert checked["ok"], checked
+        assert checked["checked"] == "l1", checked
+        install_mock_rollout(stack)
+        run = stack.api("POST", f"/projects/{project}/runs", sub, key="m2-first")["id"]
+        checkpoint, policy = check_run(stack, run, 1)
+        branch = stack.api(
+            "POST",
+            f"/runs/{run}:branch",
+            {"checkpoint_id": checkpoint, "config_patch": {"engine": {"max_steps": 2}}},
+            key="m2-resume",
+        )
+        assert branch["parent_checkpoint_id"] == checkpoint, branch
+        final, newer = check_run(stack, branch["id"], 2)
+        assert newer > policy, (policy, newer)
+        jobs = stack.work / "agent-state" / "jobs"
+        mock_runs = [
+            path
+            for path in jobs.glob("*/staging/logs/*.stdout.log")
+            if "M2 independent CPU rollout ready" in path.read_text(errors="replace")
+        ]
+        assert len(mock_runs) == 2, mock_runs
+        violations = stack.invariants()
+        assert not violations, violations
+        log(f"M2 PASS: {run} committed {checkpoint} and {branch['id']} resumed to {final}")
+    finally:
+        stack.down()
+        log(f"M2 evidence: {stack.work}")
+
+
+if __name__ == "__main__":
+    main()

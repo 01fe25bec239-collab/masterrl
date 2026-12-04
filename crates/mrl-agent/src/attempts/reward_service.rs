@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::attempts::{error::AttemptError, AttemptSpec};
-use crate::envs::{Materialized, WorkerCommand};
+use crate::attempts::spec::RuntimeSpec;
+use crate::attempts::{error::AttemptError, record::AttemptRecord, AttemptSpec};
+use crate::envs::{builtin, Materialized, WorkerCommand};
 use crate::sandbox::profiles::reward::{self, Outcome, RewardExecLaunch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -27,6 +28,20 @@ impl Drop for RewardService {
     }
 }
 
+/// Read evidence left by the host-side keeper if the supervisor stopped first.
+pub(in crate::attempts) fn saved_violation(
+    job_dir: &std::path::Path,
+    rec: &AttemptRecord,
+) -> Option<Outcome> {
+    if !RewardService::required(&rec.spec) {
+        return None;
+    }
+    let name = format!("{}-reward", &super::attempt_token(&rec.nonce)[..16]);
+    let status = std::fs::read_to_string(reward::launcher_status(job_dir, &name)).ok()?;
+    (status.trim().parse::<i32>().ok()? == 128 + crate::sandbox::profiles::SIGSYS)
+        .then(|| Outcome::Violation("the reward sandbox stopped the program".into()))
+}
+
 const BUILD_BUNDLE: &str = r#"
 import json
 import sys
@@ -40,6 +55,30 @@ print(json.dumps([str(p) for p in python_paths()]))
 
 fn invalid(message: &str) -> AttemptError {
     AttemptError::Spec(message.into())
+}
+
+fn host_runtime_ref() -> String {
+    format!("uv:sha256:{}", builtin::lock_hash())
+}
+
+/// Materialize the host-only reward runtime during cancellable attempt preparation.
+pub(super) fn host_runtime(
+    spec: &AttemptSpec,
+    state: &std::path::Path,
+) -> Result<Option<RuntimeSpec>, AttemptError> {
+    if !RewardService::required(spec)
+        || !spec
+            .roles
+            .iter()
+            .any(|r| r.primary && r.runtime_ref.starts_with("oci:"))
+    {
+        return Ok(None);
+    }
+    Ok(Some(RuntimeSpec {
+        runtime_ref: host_runtime_ref(),
+        project: builtin::project(state, &builtin::lock_hash())?,
+        package: None,
+    }))
 }
 
 impl RewardService {
@@ -89,8 +128,16 @@ impl RewardService {
         let mat = envs
             .get(&role.runtime_ref)
             .ok_or_else(|| invalid("The reward service has no prepared runtime."))?;
-        let WorkerCommand::Process { program } = &mat.worker else {
-            return Err(invalid("This trainer needs a host reward runtime."));
+        let WorkerCommand::Process { program } = (match &mat.worker {
+            worker @ WorkerCommand::Process { .. } => worker,
+            WorkerCommand::Container { .. } => {
+                &envs
+                    .get(&host_runtime_ref())
+                    .ok_or_else(|| invalid("The trainer's host reward runtime was not prepared."))?
+                    .worker
+            }
+        }) else {
+            return Err(invalid("The host reward runtime is not a process."));
         };
         let bin = program
             .parent()
@@ -158,6 +205,7 @@ impl RewardService {
             limits: spec.limits,
             user_code,
             tier2,
+            attempt_token: Some(super::attempt_token(&runner.rec.nonce)),
         };
         let executor = runner.sh.ctx.executor.clone();
         let service = &mut runner.reward_service;
@@ -190,10 +238,14 @@ impl RewardService {
             && spec.workers().iter().any(|(_, _, primary)| *primary)
     }
 
+    pub(super) fn recover(&mut self, job_dir: &std::path::Path, rec: &AttemptRecord) {
+        self.outcome = saved_violation(job_dir, rec);
+    }
+
     /// Fail and retry a re-adopted trainer when its reward supervisor was lost.
     pub(super) async fn monitor(&mut self, spec: &AttemptSpec) {
         if self.task.is_none() && !self.cancel.is_cancelled() && Self::required(spec) {
-            self.outcome = Some(Outcome::GaveUp {
+            self.outcome.get_or_insert_with(|| Outcome::GaveUp {
                 crashes: 0,
                 last: "The agent restarted while the reward service was running.".into(),
             });

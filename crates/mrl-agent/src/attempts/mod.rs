@@ -849,6 +849,8 @@ impl Attempts {
             cancel_requested: rec.cancel_requested,
             final_committed: rec.final_committed(),
             needs_final_checkpoint: rec.needs_final_checkpoint(),
+            // <mrl:recover-evidence P38> P38 adds reward failure evidence here.
+            reward_outcome: runner::reward_service::saved_violation(dir, rec),
             ..exit::ExitEvidence::default()
         };
         let d = if evidence.report.is_some() || exit::evidence_failure(&evidence).is_some() {

@@ -45,6 +45,7 @@ from mrl_runtime.adapter import (
     PreparedJob,
     ResolvedConfig,
     ResourceEstimate,
+    TargetDevice,
     ValidationReport,
     ValidationRequest,
 )
@@ -233,20 +234,17 @@ class TrlEngine(TrlSftEngine):
 
         common, engine = parse(cfg)
         device = detect_device()
+        target = TargetDevice.from_spec(cfg.raw.get("target_device")) if ctx.dry_run else None
+        estimated_device = target or device
         mode = rollout(cfg).get("mode")
-        if mode is None and device.kind == "cpu":
+        if mode is None and estimated_device.kind == "cpu":
             mode = "hf"
         if mode not in ("hf", "colocate", "server"):
             raise ConfigError(
                 "MRL-VAL-003", "Choose HF generation, colocated vLLM, or a vLLM server."
             )
         use_vllm = mode != "hf"
-        url = (
-            server_url(ctx.allocation.role_endpoints.get("rollout", ""))
-            if mode == "server"
-            else None
-        )
-        if use_vllm and device.kind != "cuda":
+        if use_vllm and estimated_device.kind != "cuda":
             raise ConfigError("MRL-CAP-381", "This vLLM setup needs an NVIDIA trainer.")
         self._resume = ctx.resume_from
         self._rl_state = state = (
@@ -259,11 +257,27 @@ class TrlEngine(TrlSftEngine):
         model = ctx.staged_paths["model"]
         self._inspection = inspect_model(model)
         estimate, precision = _estimate(
-            self._inspection, common, engine, HardwareProfile(), mode == "colocate"
+            self._inspection, common, engine, HardwareProfile(target=target), mode == "colocate"
         )
         share = estimate.recommended_gpu_memory_utilization
         if mode == "colocate" and (share is None or estimate.verdict == "does_not_fit"):
             raise ConfigError("MRL-CAP-381", "The rollout memory share does not fit this GPU.")
+        effective = {
+            "algorithm": cfg.algorithm,
+            "common": common.model_dump(),
+            "engine": engine.model_dump(),
+            "rollout": {"mode": mode, "gpu_memory_utilization": share},
+        }
+        if ctx.dry_run and (use_vllm or (target is not None and target.kind != device.kind)):
+            client = _reward_client(ctx)
+            client.close()
+            return PreparedJob(effective, self._total_steps)
+
+        url = (
+            server_url(ctx.allocation.role_endpoints.get("rollout", ""))
+            if mode == "server"
+            else None
+        )
         dtype = _weight_dtype(precision, common.update.strategy)
         tokenizer = AutoTokenizer.from_pretrained(model, trust_remote_code=False)
         if tokenizer.pad_token is None:
@@ -320,9 +334,11 @@ class TrlEngine(TrlSftEngine):
             client.load_state_dict(state["reward"])
         parent = None if state is None else state["policy_version"]
         next_version = cfg.raw.get("policy_version_base", 0)
+        last_version = cfg.raw.get("policy_version_limit", 2**63 - 1)
         if (
             type(next_version) is not int
-            or not 0 <= next_version < 2**63
+            or type(last_version) is not int
+            or not 0 <= next_version <= last_version < 2**63
             or (
                 parent is not None
                 and (next_version <= parent or cfg.raw.get("parent_policy_version") != parent)
@@ -331,7 +347,7 @@ class TrlEngine(TrlSftEngine):
             raise ConfigError(
                 "MRL-CAP-251", "The launch did not reserve a policy after the committed checkpoint."
             )
-        sync = PolicySync(ctx.run_id, next_version, parent, bridge.emit)
+        sync = PolicySync(ctx.run_id, next_version, parent, bridge.emit, last_version=last_version)
         rewards = Rewards(
             client, sync, engine.num_generations, engine.max_completion_length, bridge.emit
         )
@@ -392,12 +408,6 @@ class TrlEngine(TrlSftEngine):
         if len(probe) < 2:
             raise ConfigError("MRL-VAL-003", "The tokenizer could not build a rollout probe.")
         _install_hooks(trainer, bridge, peer, probe, rewards, sync, cfg.algorithm)
-        effective = {
-            "algorithm": cfg.algorithm,
-            "common": common.model_dump(),
-            "engine": engine.model_dump(),
-        }
-        effective["rollout"] = {"mode": mode, "gpu_memory_utilization": share}
         return PreparedJob(effective, self._total_steps)
 
     def _peer(self, trainer: Any, use_vllm: bool, url: str | None) -> RolloutPeer:

@@ -74,6 +74,7 @@ fn request(c: &CaseRequest) -> Request {
         model: lookup(c.model.as_ref()),
         datasets: c.datasets.iter().map(|d| lookup(Some(d))).collect(),
         reward_attached: c.reward_attached,
+        reward_policy: None,
         hardware: HardwareRequest {
             wanted,
             gpus: c.hardware.gpus,

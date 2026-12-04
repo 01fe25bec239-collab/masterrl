@@ -3,7 +3,6 @@
 # pyright: reportMissingImports=false
 
 import asyncio
-import copy
 import json
 import logging
 import os
@@ -21,7 +20,6 @@ from mrl_adapter_trl.failures import ConfigError
 from mrl_adapter_trl.rl import TrlEngine, installed_manifest
 from mrl_adapter_trl.rl import config as rl_config
 from mrl_adapter_trl.rl.config import METHODS, parse, schema
-from mrl_adapter_trl.rl.peer import score_model
 from mrl_rewards.exec.testkit import start_local
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
 from mrl_runtime.adapter import Allocation, CheckpointReady, JobContext, Metrics, ResolvedConfig
@@ -29,6 +27,8 @@ from mrl_runtime.adapter.events import RolloutBatch
 from mrl_runtime.harness.worker import Harness, HarnessOptions
 from mrl_runtime.rl import PolicyVersion, RewardStats
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
+
+from .mock_rollout import MockRollout
 
 FIXTURES = Path(os.environ.get("MRL_M2_FIXTURES", Path(__file__).parents[2] / "fixtures"))
 MODEL = FIXTURES / "models/.cache/tiny-llama"
@@ -47,26 +47,6 @@ POLICY = {
         "tests": "tests.yaml",
     },
 }
-
-
-class MockRollout:
-    """Copy the trainer weights and probe the independent rollout model."""
-
-    def __init__(self, trainer):
-        self.source = trainer.model
-        self.model = copy.deepcopy(self.source)
-        self.current = ""
-        self.source.generate = self.model.generate
-
-    def transfer(self, label):
-        self.current = label
-        self.model.load_state_dict(self.source.state_dict())
-
-    def label(self):
-        return self.current
-
-    def score(self, tokens):
-        return score_model(self.model, tokens)
 
 
 class CpuEngine(TrlEngine):
@@ -231,6 +211,40 @@ class RewardAgent(FakeAgent):
         message = super()._prepare_msg()
         message.prepare.reward_socket = self.reward_socket
         return message
+
+
+def test_cpu_prepare_estimates_a_colocated_nvidia_target(tmp_path, reward, train):
+    async def probe():
+        cfg = config("grpo", 1)
+        spec = {
+            "algorithm": cfg.algorithm,
+            "common": dict(cfg.common),
+            "engine": dict(cfg.engine),
+            "reward": reward[1],
+            "rollout": {"mode": "colocate"},
+            "target_device": {"kind": "cuda", "memory_gib": 24, "bf16": True},
+        }
+        script = AgentScript(
+            spec, tmp_path, {"model": str(MODEL), "train": str(train)}, dry_run=True
+        )
+        agent = RewardAgent(script, reward[0])
+        await agent.start()
+        try:
+            harness = Harness(
+                CpuEngine(),
+                installed_manifest(),
+                agent.target,
+                HarnessOptions(attempt_id="att_target", nonce="m2-local-test"),
+            )
+            assert await asyncio.wait_for(harness.run(), 45) == 0, agent.exit_report
+            prepared = agent.of("prepared")[0].prepared
+            assert prepared.ok, prepared
+            assert prepared.estimate.gpu_mem_gib_hi > 0, prepared.estimate
+            assert any("rollout memory share" in note for note in prepared.estimate.assumptions)
+        finally:
+            await agent.close()
+
+    asyncio.run(probe())
 
 
 def test_worker_commits_and_resumes_rl(tmp_path, reward, train):
