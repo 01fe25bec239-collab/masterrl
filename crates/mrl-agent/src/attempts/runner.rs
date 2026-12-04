@@ -270,7 +270,10 @@ pub struct Runner {
     receipts_tx: mpsc::Sender<(String, bool)>,
     receipts_rx: mpsc::Receiver<(String, bool)>,
     // <mrl:runner-fields P38> P38 fields go right below this line.
+    reward_service: reward_service::RewardService,
 }
+#[path = "reward_service.rs"]
+mod reward_service;
 
 /// Folders of an attempt.
 pub fn inputs_dir(job_dir: &Path) -> PathBuf {
@@ -398,6 +401,7 @@ impl Runner {
             receipts_tx,
             receipts_rx,
             // <mrl:runner-init P38> P38 field values go right below this line.
+            reward_service: reward_service::RewardService::default(),
         }
     }
 
@@ -819,6 +823,7 @@ impl Runner {
             workers.sort_by_key(|(id, _, _)| id != rollout);
         }
         // <mrl:runner-launch P38> P38 starts the reward service right below this line (before the workers).
+        reward_service::RewardService::launch(self, &envs).await?;
         for (role_id, role, primary) in workers {
             if self.lease_over() {
                 self.self_fenced = true;
@@ -1235,6 +1240,9 @@ impl Runner {
                 },
                 Some(u) = self.uploads_rx.recv() => self.on_upload(u).await,
                 // <mrl:runner-loop P38> P38 select arms go right below this line.
+                () = self.reward_service.monitor(&self.rec.spec) => {
+                    self.stop_all().await;
+                }
                 Some((id, saved)) = self.receipts_rx.recv() => self.on_receipt(&id, saved),
                 _ = stall_tick.tick() => {
                     self.retry_commits().await;
@@ -1269,6 +1277,7 @@ impl Runner {
             let _ = w.stop.send(StopMsg::Stop(Instant::now() + grace)).await;
         }
         // <mrl:runner-stop P38> P38 stops the reward service right below this line.
+        self.reward_service.stop().await;
         self.set_phase(AttemptPhase::Stopping).await;
     }
 
@@ -1353,7 +1362,7 @@ impl Runner {
             dry_run: spec.dry_run,
             smoke_steps: spec.smoke_steps,
             // <mrl:runner-reward-socket P38> P38 may change the next line (the reward socket).
-            reward_socket: String::new(),
+            reward_socket: self.reward_service.socket(),
             staging_dir: self.staging().display().to_string(),
         })
     }
@@ -2402,6 +2411,7 @@ impl Runner {
                 )
             }),
             // <mrl:runner-evidence P38> P38 evidence fields go right below this line.
+            reward_outcome: self.reward_service.stop().await,
             agent_stopped: self.agent_stopped,
         };
         self.finish_with(decide(&ev), control).await

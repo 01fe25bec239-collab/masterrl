@@ -54,6 +54,8 @@ pub struct ExitEvidence {
     /// so a signal or non-zero status is its own doing, not the worker's.
     pub agent_stopped: bool,
     // <mrl:exit-evidence P38> P38 fields go right below this line.
+    /// Terminal outcome of the trainer's reward sandbox, if the attempt had one.
+    pub reward_outcome: Option<crate::sandbox::profiles::reward::Outcome>,
 }
 
 /// The agent's verdict.
@@ -209,6 +211,25 @@ pub(super) fn evidence_failure(ev: &ExitEvidence) -> Option<Failure> {
         ));
     }
     // <mrl:exit-failure P38> P38 failures (the reward service's outcome) go right below this line.
+    match &ev.reward_outcome {
+        Some(crate::sandbox::profiles::reward::Outcome::GaveUp { .. }) => {
+            return Some(agent_failure(
+                mrl_proto::common::v1::FailureClass::RewardInfra,
+                "MRL-RWD-293",
+                "The reward service stopped and could not restart.",
+                true,
+            ));
+        }
+        Some(crate::sandbox::profiles::reward::Outcome::Violation(_)) => {
+            return Some(agent_failure(
+                mrl_proto::common::v1::FailureClass::SandboxViolation,
+                "SANDBOX_KILL",
+                "The reward sandbox stopped code that tried something it is not allowed to do.",
+                false,
+            ));
+        }
+        _ => {}
+    }
     if ev.oom_killed {
         return Some(agent_failure(
             FailureClass::Oom,

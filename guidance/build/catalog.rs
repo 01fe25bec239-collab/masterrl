@@ -1482,6 +1482,14 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("The model that reinforcement learning trains.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("Policy lag")),
+            ("plain", Value::Str("The gap between the current policy version and the version that generated an answer.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("Policy version")),
+            ("plain", Value::Str("A number identifying the model weights that generated a set of answers during reinforcement learning.")),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("Port")),
             ("aliases", Value::List(&[
                 Value::Str("ports"),
@@ -2395,6 +2403,26 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Add a Linux machine with bubblewrap installed to this project's pool."),
                     Value::Str("Or score with built-in metrics or a reward version instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-380")),
+            ("title", Value::Str("This checkpoint cannot resume with a different RL method or loss.")),
+            ("why", Value::Str("The stored optimizer and sampling state belong to the original method and loss.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Resume with the original method and loss settings."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-381")),
+            ("title", Value::Str("This TRL method needs synchronous rollouts.")),
+            ("why", Value::Str("The trainer uses completions from its current weights before applying each update.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Set policy lag to zero and synchronize after every optimizer step."),
                 ])),
             ])),
         ]),
@@ -3369,6 +3397,16 @@ pub static CATALOG: Value = Value::Map(&[
                     Value::Str("Check that the disk with the app's data has free space."),
                     Value::Str("Try again."),
                     Value::Str("If a restore failed part way, restore the \"before-restore\" backup the app made just before."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-INTERNAL-382")),
+            ("title", Value::Str("The rollout could not verify the new policy weights.")),
+            ("why", Value::Str("The rollout did not confirm its policy version and match the trainer's token probabilities.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the rollout's process and connection, then resume from the last committed checkpoint."),
                 ])),
             ])),
         ]),

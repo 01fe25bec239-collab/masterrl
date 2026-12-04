@@ -24,6 +24,386 @@
       "algorithms": [
         {
           "config": {
+            "schema": "rl/grpo.schema.json"
+          },
+          "displayName": "GRPO",
+          "fidelity": "full",
+          "id": "grpo",
+          "maturity": "beta",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false,
+              "source": "reward"
+            },
+            {
+              "kind": "live",
+              "name": "rl/rollout/stale_dropped",
+              "required": false,
+              "source": "stale_dropped"
+            }
+          ],
+          "objective": "grpo",
+          "parent": "trl.GRPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "optional",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Group-relative policy optimization.",
+          "switch": {
+            "loss_type": "grpo",
+            "scale_rewards": "group"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
+            "schema": "rl/dr_grpo.schema.json"
+          },
+          "displayName": "Dr. GRPO",
+          "fidelity": "full",
+          "id": "dr_grpo",
+          "maturity": "beta",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false,
+              "source": "reward"
+            },
+            {
+              "kind": "live",
+              "name": "rl/rollout/stale_dropped",
+              "required": false,
+              "source": "stale_dropped"
+            }
+          ],
+          "objective": "dr_grpo",
+          "parent": "trl.GRPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "optional",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "GRPO with constant loss normalization and unscaled rewards.",
+          "switch": {
+            "loss_type": "dr_grpo",
+            "scale_rewards": "none"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
+            "schema": "rl/dapo.schema.json"
+          },
+          "displayName": "DAPO",
+          "fidelity": "partial",
+          "fidelityNote": "Dynamic sampling and the overlong reward penalty are unavailable.",
+          "id": "dapo",
+          "maturity": "beta",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false,
+              "source": "reward"
+            },
+            {
+              "kind": "live",
+              "name": "rl/rollout/stale_dropped",
+              "required": false,
+              "source": "stale_dropped"
+            }
+          ],
+          "objective": "dapo",
+          "parent": "trl.GRPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "optional",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Token-level loss and asymmetric clipping.",
+          "switch": {
+            "loss_type": "dapo",
+            "scale_rewards": "group"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
+            "schema": "rl/gspo.schema.json"
+          },
+          "displayName": "GSPO",
+          "fidelity": "full",
+          "id": "gspo",
+          "maturity": "beta",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false,
+              "source": "reward"
+            },
+            {
+              "kind": "live",
+              "name": "rl/rollout/stale_dropped",
+              "required": false,
+              "source": "stale_dropped"
+            }
+          ],
+          "objective": "gspo",
+          "parent": "trl.GRPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "optional",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "GRPO with sequence-level importance ratios.",
+          "switch": {
+            "importance_sampling_level": "sequence",
+            "loss_type": "grpo",
+            "scale_rewards": "group"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
+            "schema": "rl/rloo.schema.json"
+          },
+          "displayName": "RLOO",
+          "fidelity": "full",
+          "id": "rloo",
+          "maturity": "beta",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false,
+              "source": "reward"
+            },
+            {
+              "kind": "live",
+              "name": "rl/rollout/stale_dropped",
+              "required": false,
+              "source": "stale_dropped"
+            }
+          ],
+          "objective": "rloo",
+          "parent": "trl.RLOOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "optional",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "REINFORCE with a leave-one-out baseline.",
+          "switch": {
+            "loss_type": "rloo"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
+            "schema": "rl/reinforce_pp.schema.json"
+          },
+          "displayName": "REINFORCE++",
+          "fidelity": "approximation",
+          "fidelityNote": "Uses batch scaling with group centering and no token-return whitening.",
+          "id": "reinforce_pp",
+          "maturity": "beta",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false,
+              "source": "reward"
+            },
+            {
+              "kind": "live",
+              "name": "rl/rollout/stale_dropped",
+              "required": false,
+              "source": "stale_dropped"
+            }
+          ],
+          "objective": "reinforce_pp",
+          "parent": "trl.GRPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "optional",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Batch-scaled group advantages in the TRL policy-gradient loss.",
+          "switch": {
+            "loss_type": "bnpo",
+            "scale_rewards": "batch"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
             "presets": [
               {
                 "id": "sft-lora-beginner",
@@ -380,6 +760,137 @@
         "stateFiles": "keep"
       },
       "constraints": [
+        {
+          "appliesTo": [
+            "dapo"
+          ],
+          "error": {
+            "code": "MRL-CAP-011",
+            "hint": "Turn off dynamic sampling or choose a different engine.",
+            "message": "DAPO dynamic sampling is not available with TRL."
+          },
+          "id": "trl-dapo-no-dynamic-sampling",
+          "schema": {
+            "properties": {
+              "engine": {
+                "properties": {
+                  "dynamic_sampling": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "appliesTo": [
+            "grpo",
+            "dr_grpo",
+            "dapo",
+            "gspo",
+            "rloo",
+            "reinforce_pp"
+          ],
+          "error": {
+            "code": "MRL-CAP-381",
+            "hint": "Use synchronous rollouts with a policy lag of zero.",
+            "message": "TRL needs to synchronize rollouts after every optimizer step."
+          },
+          "id": "trl-rl-synchronous",
+          "schema": {
+            "properties": {
+              "signals": {
+                "properties": {
+                  "rollout": {
+                    "properties": {
+                      "sync": {
+                        "properties": {
+                          "max_policy_lag": {
+                            "const": 0
+                          },
+                          "mode": {
+                            "const": "synchronous"
+                          },
+                          "on_stale": {
+                            "const": "drop"
+                          },
+                          "sync_every_steps": {
+                            "const": 1
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "appliesTo": [
+            "grpo",
+            "dr_grpo",
+            "dapo",
+            "gspo",
+            "rloo",
+            "reinforce_pp"
+          ],
+          "error": {
+            "code": "MRL-CAP-250",
+            "hint": "Pick LoRA instead, or run on a machine with an NVIDIA GPU.",
+            "message": "QLoRA needs an NVIDIA GPU."
+          },
+          "id": "trl-rl-qlora-nvidia",
+          "schema": {
+            "if": {
+              "properties": {
+                "common": {
+                  "properties": {
+                    "update": {
+                      "properties": {
+                        "strategy": {
+                          "const": "qlora"
+                        }
+                      },
+                      "required": [
+                        "strategy"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "update"
+                  ]
+                }
+              },
+              "required": [
+                "common"
+              ]
+            },
+            "then": {
+              "properties": {
+                "hardware": {
+                  "properties": {
+                    "accelerator": {
+                      "pattern": "^nvidia",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "accelerator"
+                  ]
+                }
+              },
+              "required": [
+                "hardware"
+              ]
+            }
+          }
+        },
         {
           "appliesTo": [
             "sft",
@@ -1554,6 +2065,605 @@
         }
       },
       "title": "TRL sft config",
+      "type": "object"
+    },
+    "rl/dapo.schema.json": {
+      "additionalProperties": false,
+      "description": "Closed set of supported training settings.",
+      "properties": {
+        "beta": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Beta",
+          "type": "number"
+        },
+        "dynamic_sampling": {
+          "default": false,
+          "title": "Dynamic Sampling",
+          "type": "boolean"
+        },
+        "epsilon": {
+          "default": 0.2,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Epsilon",
+          "type": "number"
+        },
+        "epsilon_high": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Epsilon High"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "loss_type": {
+          "const": "dapo",
+          "default": "dapo",
+          "type": "string"
+        },
+        "max_completion_length": {
+          "default": 64,
+          "maximum": 8192,
+          "minimum": 1,
+          "title": "Max Completion Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "num_generations": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Num Generations",
+          "type": "integer"
+        },
+        "per_device_train_batch_size": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        },
+        "scale_rewards": {
+          "const": "group",
+          "default": "group",
+          "type": "string"
+        },
+        "temperature": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Temperature",
+          "type": "number"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "rl/dr_grpo.schema.json": {
+      "additionalProperties": false,
+      "description": "Closed set of supported training settings.",
+      "properties": {
+        "beta": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Beta",
+          "type": "number"
+        },
+        "epsilon": {
+          "default": 0.2,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Epsilon",
+          "type": "number"
+        },
+        "epsilon_high": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Epsilon High"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "loss_type": {
+          "const": "dr_grpo",
+          "default": "dr_grpo",
+          "type": "string"
+        },
+        "max_completion_length": {
+          "default": 64,
+          "maximum": 8192,
+          "minimum": 1,
+          "title": "Max Completion Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "num_generations": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Num Generations",
+          "type": "integer"
+        },
+        "per_device_train_batch_size": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        },
+        "scale_rewards": {
+          "const": "none",
+          "default": "none",
+          "type": "string"
+        },
+        "temperature": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Temperature",
+          "type": "number"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "rl/grpo.schema.json": {
+      "additionalProperties": false,
+      "description": "Closed set of supported training settings.",
+      "properties": {
+        "beta": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Beta",
+          "type": "number"
+        },
+        "epsilon": {
+          "default": 0.2,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Epsilon",
+          "type": "number"
+        },
+        "epsilon_high": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Epsilon High"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "loss_type": {
+          "const": "grpo",
+          "default": "grpo",
+          "type": "string"
+        },
+        "max_completion_length": {
+          "default": 64,
+          "maximum": 8192,
+          "minimum": 1,
+          "title": "Max Completion Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "num_generations": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Num Generations",
+          "type": "integer"
+        },
+        "per_device_train_batch_size": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        },
+        "scale_rewards": {
+          "const": "group",
+          "default": "group",
+          "type": "string"
+        },
+        "temperature": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Temperature",
+          "type": "number"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "rl/gspo.schema.json": {
+      "additionalProperties": false,
+      "description": "Closed set of supported training settings.",
+      "properties": {
+        "beta": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Beta",
+          "type": "number"
+        },
+        "epsilon": {
+          "default": 0.2,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Epsilon",
+          "type": "number"
+        },
+        "epsilon_high": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Epsilon High"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "importance_sampling_level": {
+          "const": "sequence",
+          "default": "sequence",
+          "type": "string"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "loss_type": {
+          "const": "grpo",
+          "default": "grpo",
+          "type": "string"
+        },
+        "max_completion_length": {
+          "default": 64,
+          "maximum": 8192,
+          "minimum": 1,
+          "title": "Max Completion Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "num_generations": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Num Generations",
+          "type": "integer"
+        },
+        "per_device_train_batch_size": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        },
+        "scale_rewards": {
+          "const": "group",
+          "default": "group",
+          "type": "string"
+        },
+        "temperature": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Temperature",
+          "type": "number"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "rl/reinforce_pp.schema.json": {
+      "additionalProperties": false,
+      "description": "Closed set of supported training settings.",
+      "properties": {
+        "beta": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Beta",
+          "type": "number"
+        },
+        "epsilon": {
+          "default": 0.2,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Epsilon",
+          "type": "number"
+        },
+        "epsilon_high": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Epsilon High"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "loss_type": {
+          "const": "bnpo",
+          "default": "bnpo",
+          "type": "string"
+        },
+        "max_completion_length": {
+          "default": 64,
+          "maximum": 8192,
+          "minimum": 1,
+          "title": "Max Completion Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "num_generations": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Num Generations",
+          "type": "integer"
+        },
+        "per_device_train_batch_size": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        },
+        "scale_rewards": {
+          "const": "batch",
+          "default": "batch",
+          "type": "string"
+        },
+        "temperature": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Temperature",
+          "type": "number"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "rl/rloo.schema.json": {
+      "additionalProperties": false,
+      "description": "Closed set of supported training settings.",
+      "properties": {
+        "beta": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Beta",
+          "type": "number"
+        },
+        "epsilon": {
+          "default": 0.2,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Epsilon",
+          "type": "number"
+        },
+        "epsilon_high": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Epsilon High"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "loss_type": {
+          "const": "rloo",
+          "default": "rloo",
+          "type": "string"
+        },
+        "max_completion_length": {
+          "default": 64,
+          "maximum": 8192,
+          "minimum": 1,
+          "title": "Max Completion Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "num_generations": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Num Generations",
+          "type": "integer"
+        },
+        "per_device_train_batch_size": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 2,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        },
+        "temperature": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Temperature",
+          "type": "number"
+        }
+      },
+      "title": "Settings",
       "type": "object"
     }
   },
