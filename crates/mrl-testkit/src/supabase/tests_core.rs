@@ -1069,6 +1069,50 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
     // <mrl:roles-seed P36> P36 seed data for the role table goes right below this line.
     // <mrl:roles-seed P37> P37 seed data for the role table goes right below this line.
+    let (p37_foreign_node, p37_foreign_pool) = (NodeId::new(), PoolId::new());
+    core.db.seed(&format!(
+        "INSERT INTO compute_pools (id, org_id, name) VALUES ('{pool}', '{org}', 'guardian foreign');
+         INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+            VALUES ('{node}', '{pool}', 'foreign guard', 'STATIC', 'ONLINE');",
+        node = p37_foreign_node.as_uuid(),
+        pool = p37_foreign_pool.as_uuid(),
+        org = foreign_org.as_uuid(),
+    )).await;
+    for (method, body) in [
+        (Method::GET, None),
+        (
+            Method::PUT,
+            Some(
+                json!({"memory_headroom": 0.08, "auto_resume": true, "battery_pause_percent": 15}),
+            ),
+        ),
+    ] {
+        let path = format!("/api/v1/machines/{p37_foreign_node}/guardian");
+        let response = core
+            .call(method, &path, &Auth::Bearer(seed_jwt.clone()), body)
+            .await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
+    let p37_foreign_run = crate::p22_telemetry::seed_run_in(
+        &core.db,
+        crate::p22_telemetry::Seeded {
+            org: foreign_org.as_uuid(),
+            project: foreign_project.as_uuid(),
+            run: uuid::Uuid::now_v7(),
+            job: uuid::Uuid::now_v7(),
+            attempt: uuid::Uuid::now_v7(),
+            attempt_no: 1,
+            node: p37_foreign_node.as_uuid(),
+        },
+        json!({}),
+    )
+    .await
+    .run_id();
+    let path = format!("/api/v1/runs/{p37_foreign_run}/safety");
+    let response = core
+        .call(Method::GET, &path, &Auth::Bearer(seed_jwt.clone()), None)
+        .await;
+    assert_eq!(response.status, 404, "{path}: {}", response.text());
     // <mrl:roles-seed P38> P38 seed data for the role table goes right below this line.
     // <mrl:roles-seed P39> P39 seed data for the role table goes right below this line.
     // <mrl:roles-seed P40> P40 seed data for the role table goes right below this line.

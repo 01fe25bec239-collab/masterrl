@@ -46,6 +46,7 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
         // <mrl:consumers P35> P35 consumers go right below this line.
         // <mrl:consumers P36> P36 consumers go right below this line.
         // <mrl:consumers P37> P37 consumers go right below this line.
+        std::sync::Arc::new(crate::modules::guardian::StalledWorker(db.clone())),
         // <mrl:consumers P38> P38 consumers go right below this line.
         // <mrl:consumers P39> P39 consumers go right below this line.
         // <mrl:consumers P40> P40 consumers go right below this line.

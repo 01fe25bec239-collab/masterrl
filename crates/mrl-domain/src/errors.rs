@@ -998,6 +998,10 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     // <mrl:errors P35> rows for P35 go right below this line.
     // <mrl:errors P36> rows for P36 go right below this line.
     // <mrl:errors P37> rows for P37 go right below this line.
+    (
+        code(ErrorFamily::Node, 371),
+        "Training needs your help to recover.",
+    ),
     (code(ErrorFamily::Model, 370), "Training loss is unstable."),
     (
         code(ErrorFamily::Model, 371),
@@ -1062,7 +1066,7 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     ),
     (
         code(ErrorFamily::Env, 375),
-        "The training machine is about to sleep.",
+        "The machine is staying awake for training.",
     ),
     (
         code(ErrorFamily::Node, 370),

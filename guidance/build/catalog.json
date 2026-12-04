@@ -1287,6 +1287,10 @@
       "learn_more": "https://arxiv.org/abs/2402.03300"
     },
     {
+      "term": "Guardian",
+      "plain": "A check that watches the training machine for problems such as low memory or disk space."
+    },
+    {
       "term": "Hardware profile",
       "plain": "A class of machine, like a GPU with 8 GB, that the app uses to pick settings."
     },
@@ -1548,6 +1552,10 @@
       "learn_more": "https://huggingface.co/docs/safetensors/index"
     },
     {
+      "term": "Safety monitor",
+      "plain": "A check that looks for signs that a training run is going wrong."
+    },
+    {
       "term": "Sample",
       "aliases": [
         "samples",
@@ -1600,6 +1608,10 @@
     {
       "term": "Student model",
       "plain": "The smaller model that learns from a teacher model."
+    },
+    {
+      "term": "Suspect checkpoint",
+      "plain": "A saved checkpoint that needs review because training showed signs of a problem before it was saved."
     },
     {
       "term": "Teacher model",
@@ -3122,11 +3134,11 @@
     },
     {
       "code": "MRL-ENV-375",
-      "title": "The training machine is about to sleep.",
-      "why": "Training cannot continue while the machine is asleep.",
+      "title": "The machine is staying awake for training.",
+      "why": "The app holds off idle sleep while the computer is plugged in and training.",
       "what_to_do": {
         "steps": [
-          "Plug it in and allow the app to keep it awake."
+          "Leave the machine plugged in while training runs."
         ]
       }
     },
@@ -3960,6 +3972,16 @@
       "what_to_do": {
         "steps": [
           "Review the run logs before resuming from a committed checkpoint."
+        ]
+      }
+    },
+    {
+      "code": "MRL-NODE-371",
+      "title": "Training needs your help to recover.",
+      "why": "The machine stopped and the run could not restart safely on its own.",
+      "what_to_do": {
+        "steps": [
+          "Open the run and check the last committed checkpoint before resuming."
         ]
       }
     },

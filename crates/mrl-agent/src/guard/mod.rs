@@ -92,8 +92,8 @@ struct Reading {
     checkpoint: bool,
 }
 
-fn memory(signal: GuardSignal, usage: f64, cfg: &GuardConfig) -> Reading {
-    let hard = 1.0 - f64::from(cfg.memory_headroom_percent) / 100.0;
+fn memory(signal: GuardSignal, usage: f64, headroom: f64) -> Reading {
+    let hard = 1.0 - headroom;
     Reading {
         signal,
         value: usage,
@@ -108,14 +108,18 @@ fn memory(signal: GuardSignal, usage: f64, cfg: &GuardConfig) -> Reading {
 #[derive(Default)]
 struct AttemptGuard {
     signals: HashMap<GuardSignal, Threshold>,
-    pending: HashMap<GuardSignal, (GuardEvent, bool)>,
+    pending: HashMap<(GuardSignal, GuardLevel), Pending>,
+    sleep_reported: bool,
+}
+
+struct Pending {
+    event: GuardEvent,
+    reported: bool,
+    issued: bool,
 }
 
 impl AttemptGuard {
     fn measure(&mut self, a: &AttemptRef, reading: Reading, now: Instant) {
-        if self.pending.contains_key(&reading.signal) {
-            return;
-        }
         let level = self.signals.entry(reading.signal).or_default().sample(
             reading.value,
             reading.soft,
@@ -137,40 +141,63 @@ impl AttemptGuard {
             Some(Level::Hard) => (GuardLevel::Hard, GuardAction::Pause, reading.hard),
             None => return,
         };
+        self.event(a, reading.signal, level, action, reading.value, limit);
+    }
+
+    fn event(
+        &mut self,
+        a: &AttemptRef,
+        signal: GuardSignal,
+        level: GuardLevel,
+        action: GuardAction,
+        value: f64,
+        threshold: f64,
+    ) {
         let time = time::OffsetDateTime::now_utc();
         let event = GuardEvent {
             attempt: Some(a.clone()),
-            signal: reading.signal as i32,
+            signal: signal as i32,
             level: level as i32,
             action: action as i32,
-            value: reading.value,
-            threshold: limit,
+            value,
+            threshold,
             message: String::new(),
             time: Some(prost_types::Timestamp {
                 seconds: time.unix_timestamp(),
                 nanos: time.nanosecond() as i32,
             }),
         };
-        self.pending.insert(reading.signal, (event, false));
+        self.pending.entry((signal, level)).or_insert(Pending {
+            event,
+            reported: false,
+            issued: action != GuardAction::EmergencyCheckpoint,
+        });
     }
 
     async fn dispatch(&mut self, attempts: &Arc<Attempts>, link: &Link) {
-        // Report to CONTROL and request emergency saves locally.
-        for (event, reported) in self.pending.values_mut() {
-            if !*reported {
-                match link.send_control(agent_message::Body::Guard(event.clone())) {
-                    Ok(_) => *reported = true,
+        for pending in self.pending.values_mut() {
+            if !pending.issued {
+                if let Some(command) = command_for(&pending.event) {
+                    // A runner with a backed-up command queue cannot delay the sampler.
+                    if let Ok(Some(result)) =
+                        tokio::time::timeout(Duration::from_millis(200), attempts.handle(&command))
+                            .await
+                    {
+                        pending.issued = result.accepted;
+                    }
+                }
+            }
+            if !pending.reported {
+                match link.send_control(agent_message::Body::Guard(pending.event.clone())) {
+                    Ok(_) => pending.reported = true,
                     Err(err) => {
                         eprintln!("mrl-agent: could not save guard event: {}", err.explain())
                     }
                 }
             }
-            if let Some(command) = command_for(event) {
-                let _ = attempts.handle(&command).await;
-            }
         }
-        // Failed spool writes are retried. Checkpoint commands carry a stable id across retries.
-        self.pending.retain(|_, (_, saved)| !*saved);
+        self.pending
+            .retain(|_, pending| !(pending.issued && pending.reported));
     }
 }
 
@@ -193,7 +220,6 @@ fn command_for(event: &GuardEvent) -> Option<Command> {
     Some(Command {
         command_id: id,
         kind: Some(kind),
-        ..Command::default()
     })
 }
 
@@ -243,6 +269,7 @@ impl AgentService for GuardService {
                 may_inhibit = true;
                 continue;
             }
+            let was_inhibited = inhibitor.is_some();
             let hardware = ctx.clone();
             let Ok(sample) = tokio::task::spawn_blocking(move || sample(&hardware)).await else {
                 continue;
@@ -269,6 +296,18 @@ impl AgentService for GuardService {
             let now = Instant::now();
             for (a, r) in records {
                 let guard = guards.entry(a.attempt_id.clone()).or_default();
+                let inhibited = was_inhibited && inhibitor.is_some();
+                if inhibited && !guard.sleep_reported {
+                    guard.event(
+                        &a,
+                        GuardSignal::SystemSleep,
+                        GuardLevel::Soft,
+                        GuardAction::BlockSleep,
+                        1.0,
+                        1.0,
+                    );
+                }
+                guard.sleep_reported = inhibited;
                 for reading in sample.readings(&r, cfg) {
                     guard.measure(&a, reading, now);
                 }
@@ -295,6 +334,7 @@ fn sample(ctx: &AgentContext) -> Sample {
         gpus: ctx
             .hw
             .iter()
+            .filter(|b| b.name() != "mps")
             .filter_map(|b| b.sample().ok())
             .flatten()
             .collect(),
@@ -313,6 +353,25 @@ impl Sample {
     fn readings(&self, r: &AttemptRecord, cfg: &GuardConfig) -> Vec<Reading> {
         let mut out = Vec::new();
         let mem = &self.memory;
+        let (mut headroom, mut battery_pause) = (
+            f64::from(cfg.memory_headroom_percent) / 100.0,
+            cfg.battery_pause_percent,
+        );
+        if r.spec.lease_s > 0 {
+            let launch = &r.spec.job_spec["mrl_guard"];
+            if let Some(value) = launch["memory_headroom"]
+                .as_f64()
+                .filter(|v| (0.04..=0.35).contains(v))
+            {
+                headroom = value;
+            }
+            if let Some(value) = launch["battery_pause_percent"]
+                .as_u64()
+                .filter(|v| (15..=90).contains(v))
+            {
+                battery_pause = value as u32;
+            }
+        }
         if let Some(usage) = ratio(
             mem.total_bytes.saturating_sub(mem.available_bytes),
             mem.total_bytes,
@@ -322,7 +381,7 @@ impl Sample {
         .chain(self.pressure)
         .reduce(f64::max)
         {
-            out.push(memory(GuardSignal::HostMemory, usage, cfg));
+            out.push(memory(GuardSignal::HostMemory, usage, headroom));
         }
         let assigned = self
             .gpus
@@ -338,7 +397,7 @@ impl Sample {
             })
             .reduce(f64::max)
         {
-            out.push(memory(GuardSignal::GpuMemory, usage, cfg));
+            out.push(memory(GuardSignal::GpuMemory, usage, headroom));
         }
         let hard = f64::from(cfg.thermal_limit_c);
         if let Some(value) = assigned
@@ -393,12 +452,98 @@ impl Sample {
                 signal: GuardSignal::Battery,
                 value,
                 soft: 1.0,
-                hard: 101.0 - f64::from(cfg.battery_pause_percent),
+                hard: 101.0 - f64::from(battery_pause),
                 clear: 0.0,
                 dwell: Duration::ZERO,
                 checkpoint: false,
             });
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hw::{fake::FakeHw, HwBackend};
+
+    #[test]
+    fn p37_fake_gpu_ramps_request_checkpoint_before_pause() {
+        let fake = FakeHw::with_gpus(1, "fake laptop", 4 * 1024 * 1024 * 1024);
+        let a = AttemptRef {
+            attempt_id: "fake".into(),
+            ..AttemptRef::default()
+        };
+        let mut before = 0;
+        for ramp in 0..100 {
+            let mut guard = AttemptGuard::default();
+            let start = Instant::now();
+            for (tick, value) in (40 + ramp % 3..=100).step_by(1 + ramp % 5).enumerate() {
+                fake.update_sample(0, |gpu| {
+                    let total = 4 * 1024 * 1024 * 1024;
+                    gpu.memory_used_bytes = total * value as u64 / 100;
+                    gpu.memory_free_bytes = total - gpu.memory_used_bytes;
+                });
+                let readings = fake.sample().unwrap();
+                let gpu = &readings[0];
+                let usage = ratio(
+                    gpu.memory_used_bytes,
+                    gpu.memory_used_bytes + gpu.memory_free_bytes,
+                )
+                .unwrap();
+                guard.measure(
+                    &a,
+                    memory(GuardSignal::GpuMemory, usage, 0.08),
+                    start + Duration::from_millis(tick as u64 * 1500),
+                );
+                if guard
+                    .pending
+                    .contains_key(&(GuardSignal::GpuMemory, GuardLevel::Hard))
+                {
+                    if guard
+                        .pending
+                        .get(&(GuardSignal::GpuMemory, GuardLevel::Soft))
+                        .is_some_and(|p| {
+                            matches!(
+                                command_for(&p.event).and_then(|c| c.kind),
+                                Some(command::Kind::CheckpointAttempt(_))
+                            )
+                        })
+                    {
+                        before += 1;
+                    }
+                    break;
+                }
+            }
+        }
+        println!("Emergency checkpoint command before hard threshold: {before}/100");
+        assert!(before >= 99);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the owner's Mac and the live Apple pressure backend"]
+    fn p37_mac_live_pressure_input() {
+        let pressure = crate::hw::apple::memory_pressure().unwrap();
+        let total = crate::hw::cpu::memory().total_bytes;
+        println!("Apple backend: {total} bytes unified memory, current pressure {pressure:.2}");
+        assert!(total > 0);
+        assert!((0.0..=1.0).contains(&pressure));
+        let a = AttemptRef::default();
+        let mut guard = AttemptGuard::default();
+        let start = Instant::now();
+        for (tick, sample) in (0..=100).enumerate() {
+            guard.measure(
+                &a,
+                memory(GuardSignal::HostMemory, f64::from(sample) / 100.0, 0.08),
+                start + Duration::from_millis(tick as u64 * 1500),
+            );
+        }
+        assert!(guard
+            .pending
+            .contains_key(&(GuardSignal::HostMemory, GuardLevel::Soft)));
+        assert!(guard
+            .pending
+            .contains_key(&(GuardSignal::HostMemory, GuardLevel::Hard)));
     }
 }

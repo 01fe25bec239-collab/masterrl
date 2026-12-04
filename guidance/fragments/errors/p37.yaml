@@ -30,11 +30,11 @@ errors:
       steps:
         - Plug the machine in to keep training.
   - code: MRL-ENV-375
-    title: The training machine is about to sleep.
-    why: Training cannot continue while the machine is asleep.
+    title: The machine is staying awake for training.
+    why: The app holds off idle sleep while the computer is plugged in and training.
     what_to_do:
       steps:
-        - Plug it in and allow the app to keep it awake.
+        - Leave the machine plugged in while training runs.
   - code: MRL-NODE-370
     title: The training worker stopped answering.
     why: The machine could not confirm that training is still progressing.
@@ -113,3 +113,9 @@ errors:
     what_to_do:
       steps:
         - Choose an earlier committed checkpoint.
+  - code: MRL-NODE-371
+    title: Training needs your help to recover.
+    why: The machine stopped and the run could not restart safely on its own.
+    what_to_do:
+      steps:
+        - Open the run and check the last committed checkpoint before resuming.

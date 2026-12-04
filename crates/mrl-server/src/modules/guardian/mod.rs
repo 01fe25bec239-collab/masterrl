@@ -4,7 +4,7 @@ use crate::app::{AppState, ServerModule};
 use crate::db::{Db, Tx};
 use crate::error::{ApiError, ErrorCode};
 use crate::modules::alerts::{AlertScope, AlertSink, NewAlert, Severity};
-use crate::modules::events::{NewEvent, OutboxWriter};
+use crate::modules::events::{ConsumerError, Event, EventConsumer, NewEvent, OutboxWriter};
 use crate::modules::jobs::{
     transitions::{JobChange, JobTransitions},
     JobRow, JobsError,
@@ -16,6 +16,7 @@ use crate::seams::{AuditEvent, AuditOutcome, AuditSink, RequestContext};
 use axum::extract::{Path, State};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
+use mrl_domain::failure::FailureClass;
 use mrl_domain::ids::{AttemptId, JobId, NodeId, ProjectId, RunId};
 use mrl_domain::state::{JobEvent, JobState, Owner};
 use mrl_proto::agent::v1::{
@@ -113,7 +114,12 @@ pub struct GuardianModule(Db);
 impl GuardianModule {
     /// Registers a machine guard receiver on the gateway.
     pub fn new(db: Db) -> Self {
-        LaneRouter::global().register(Arc::new(Reports(db.clone())));
+        Self::with_router(db, &LaneRouter::global())
+    }
+
+    /// Builds a module for a specific gateway router.
+    pub fn with_router(db: Db, router: &LaneRouter) -> Self {
+        router.register(Arc::new(Reports(db.clone())));
         Self(db)
     }
 }
@@ -158,17 +164,31 @@ impl LaunchContributor for GuardianLaunch {
     async fn contribute(
         &self,
         job: &JobRow,
-        _: &crate::modules::jobs::AttemptRow,
+        attempt: &crate::modules::jobs::AttemptRow,
         placement: &Placement,
         plan: &mut LaunchPlan,
     ) -> Result<(), LaunchError> {
         if job.kind != "TRAIN" {
             return Ok(());
         }
-        if let Some(cfg) = settings(&self.0, placement.node_id)
+        self.check_recovery(job, attempt).await?;
+        let cfg = settings(&self.0, placement.node_id)
             .await
-            .map_err(|e| LaunchError::Transient(e.to_string()))?
-        {
+            .map_err(|e| LaunchError::Transient(e.to_string()))?;
+        let mut spec =
+            serde_json::from_str::<serde_json::Map<String, Value>>(&plan.launch.job_spec_json)
+                .map_err(|e| LaunchError::Transient(e.to_string()))?;
+        // The attempt record keeps the launch JSON, including on re-adoption.
+        // shortcut: use the launch JSON until AttemptSpec persists LaunchAttempt.guard.
+        spec.insert(
+            "mrl_guard".into(),
+            json!(cfg.as_ref().map(|s| json!({
+                "memory_headroom": s.memory_headroom,
+                "battery_pause_percent": s.battery_pause_percent,
+            }))),
+        );
+        plan.launch.job_spec_json = Value::Object(spec).to_string();
+        if let Some(cfg) = cfg {
             let hard = 1.0 - cfg.memory_headroom;
             plan.launch.guard = Some(GuardSettings {
                 gpu_memory_soft: hard - 0.10,
@@ -179,6 +199,93 @@ impl LaunchContributor for GuardianLaunch {
                 ..GuardSettings::default()
             });
         }
+        Ok(())
+    }
+}
+
+impl GuardianLaunch {
+    async fn check_recovery(
+        &self,
+        job: &JobRow,
+        attempt: &crate::modules::jobs::AttemptRow,
+    ) -> Result<(), LaunchError> {
+        let Some(run) = job.run_id else { return Ok(()) };
+        if attempt.attempt_no < 2 {
+            return Ok(());
+        }
+        let transient = |e: sqlx::Error| LaunchError::Transient(e.to_string());
+        let previous: Vec<(Uuid, Option<bool>)> = sqlx::query_as(
+            "SELECT a.id, g.auto_resume FROM job_attempts a
+             JOIN attempt_placements p ON p.attempt_id = a.id AND p.node_rank = 0
+             LEFT JOIN guardian_settings g ON g.node_id = p.node_id
+             WHERE a.job_id = $1 AND a.org_id = $2 AND a.attempt_no = $3
+               AND split_part(a.failure_class, '/', 1) = 'NODE_LOST'",
+        )
+        .bind(job.id)
+        .bind(job.org_id)
+        .bind(attempt.attempt_no - 1)
+        .fetch_all(self.0.pool())
+        .await
+        .map_err(transient)?;
+        let Some((interrupted, _)) = previous.first() else {
+            return Ok(());
+        };
+        let used = job.retries_used["NODE_LOST"].as_u64().unwrap_or(0);
+        let why = if previous.iter().any(|(_, enabled)| *enabled == Some(false)) {
+            "Automatic recovery is off for the machine that stopped."
+        } else if used > 2 {
+            "Training has already tried to recover twice."
+        } else if attempt.resume_from_checkpoint_id.is_none() {
+            "Training has no committed checkpoint to recover from."
+        } else {
+            return Ok(());
+        };
+        self.recovery_notice(job, run, *interrupted, attempt, why)
+            .await
+            .map_err(|err| LaunchError::Transient(err.to_string()))?;
+        Err(LaunchError::Fail(FailureClass::SafetyHalt, why.into()))
+    }
+
+    async fn recovery_notice(
+        &self,
+        job: &JobRow,
+        run: Uuid,
+        interrupted: Uuid,
+        attempt: &crate::modules::jobs::AttemptRow,
+        why: &str,
+    ) -> Result<(), JobsError> {
+        let mut tx = self.0.begin().await?;
+        let Some(job) = JobTransitions::lock(&mut tx, job.org_id, job.id).await? else {
+            return Ok(());
+        };
+        if job.current_attempt_id != Some(attempt.id) || job.epoch != attempt.epoch {
+            return Ok(());
+        }
+        if sqlx::query("INSERT INTO guardian_recovery_holds VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(interrupted)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1
+        {
+            notify(
+                &mut tx,
+                &job,
+                run,
+                Notice {
+                    source: "node",
+                    code: "MRL-NODE-371",
+                    title: "Training needs your help to recover.",
+                    severity: Severity::Warning,
+                    detail: json!({"action": "review_resume", "message": why,
+                    "resume_checkpoint_id": attempt.resume_from_checkpoint_id
+                        .map(|id| mrl_domain::ids::CheckpointId::from_uuid(id).to_string())}),
+                },
+            )
+            .await?;
+            audit(&self.0, &mut tx, &job, "guardian.recovery_held").await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 }
@@ -235,6 +342,7 @@ impl Reports {
                     GuardLevel::Soft,
                     GuardAction::Warn | GuardAction::EmergencyCheckpoint
                 ) | (GuardLevel::Hard, GuardAction::Pause)
+                    | (GuardLevel::Soft, GuardAction::BlockSleep)
             )
         {
             return Ok(());
@@ -277,7 +385,9 @@ impl Reports {
         let detail = json!({
             "node_id": NodeId::from_uuid(item.node_id).to_string(),
             "attempt_id": attempt.to_string(),
-            "action": if hard { "pause" } else if action == GuardAction::EmergencyCheckpoint { "checkpoint" } else { "warning" },
+            "action": if hard && signal == GuardSignal::DiskFree { "stop_without_checkpoint" }
+                else if hard { "pause" } else if action == GuardAction::EmergencyCheckpoint { "checkpoint" }
+                else if action == GuardAction::BlockSleep { "block_sleep" } else { "warning" },
             "signal": signal.as_str_name(),
         });
         notify(
@@ -290,6 +400,8 @@ impl Reports {
                 title,
                 severity: if hard {
                     Severity::Critical
+                } else if action == GuardAction::BlockSleep {
+                    Severity::Info
                 } else {
                     Severity::Warning
                 },
@@ -297,11 +409,71 @@ impl Reports {
             },
         )
         .await?;
-        if hard {
-            pause(&mut tx, &job, "GUARD", title).await?;
+        if hard && matches!(job.job_state()?, JobState::Running | JobState::Pausing) {
+            if signal == GuardSignal::DiskFree {
+                // A regular pause asks the worker to save. A full disk requires stopping
+                // without a new write and keeping the checkpoint already in storage.
+                JobTransitions::request_cancel(&mut tx, &job, "system:guardian").await?;
+            } else {
+                pause(&mut tx, &job, "GUARD", title).await?;
+            }
         }
         audit(&self.0, &mut tx, &job, "guardian.report").await?;
         tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// Shows the existing attempt watchdog's terminal stall in the alert centre.
+pub struct StalledWorker(pub Db);
+
+#[async_trait::async_trait]
+impl EventConsumer for StalledWorker {
+    fn name(&self) -> &'static str {
+        "guardian-stalled-worker"
+    }
+
+    fn accepts(&self, event_type: &str) -> bool {
+        event_type == "attempt.errored"
+    }
+
+    async fn handle(&self, tx: &mut Tx, event: &Event) -> Result<(), ConsumerError> {
+        let Some(failure) = event.payload["failure_class"].as_str() else {
+            return Ok(());
+        };
+        if failure.split('/').next() != Some("STALLED") {
+            return Ok(());
+        }
+        let (Some(org), Some(job_id), Some((code, title))) = (
+            event.org_id,
+            event.payload["job_id"]
+                .as_str()
+                .and_then(|s| s.parse::<JobId>().ok()),
+            message(GuardSignal::WorkerUnresponsive),
+        ) else {
+            return Ok(());
+        };
+        let Some(job) = JobTransitions::lock(tx, org, job_id.as_uuid()).await? else {
+            return Ok(());
+        };
+        let Some(run) = job.run_id.filter(|_| job.kind == "TRAIN") else {
+            return Ok(());
+        };
+        notify(
+            tx,
+            &job,
+            run,
+            Notice {
+                source: "node",
+                code,
+                title,
+                severity: Severity::Error,
+                detail: json!({"action": "worker_stalled",
+                "attempt_id": AttemptId::from_uuid(event.aggregate_id).to_string()}),
+            },
+        )
+        .await?;
+        audit(&self.0, tx, &job, "guardian.worker_stalled").await?;
         Ok(())
     }
 }
@@ -319,7 +491,7 @@ fn message(signal: GuardSignal) -> Option<(&'static str, &'static str)> {
         ),
         GuardSignal::GpuTemperature => ("MRL-ENV-373", "A GPU is getting too hot."),
         GuardSignal::Battery => ("MRL-ENV-374", "The training machine is running on battery."),
-        GuardSignal::SystemSleep => ("MRL-ENV-375", "The training machine is about to sleep."),
+        GuardSignal::SystemSleep => ("MRL-ENV-375", "The machine is staying awake for training."),
         GuardSignal::WorkerUnresponsive => {
             ("MRL-NODE-370", "The training worker stopped answering.")
         }
@@ -348,6 +520,12 @@ pub(crate) async fn notify(
         severity,
         detail,
     } = notice;
+    let dedup_key = if source == "node" {
+        let action = detail["action"].as_str().unwrap_or("warning");
+        format!("{source}:{run}:{code}:{action}")
+    } else {
+        format!("{source}:{run}:{code}")
+    };
     let id = AlertSink::fire(
         tx,
         &NewAlert {
@@ -359,7 +537,7 @@ pub(crate) async fn notify(
             severity,
             title: title.into(),
             details: detail.clone(),
-            dedup_key: format!("{source}:{run}:{code}"),
+            dedup_key,
         },
     )
     .await?;

@@ -63,7 +63,7 @@ pub enum SafetyAction {
     Default,
     /// Report findings without pausing or holding the run.
     Alert,
-    /// Pause on critical findings. An unstable checkpoint is still held on a rollback.
+    /// Pause on warnings as well as critical findings.
     Pause,
 }
 
@@ -162,8 +162,13 @@ pub struct SafetyModule(Db);
 impl SafetyModule {
     /// Registers the live watcher. The background pass closes gaps after a restart.
     pub fn new(db: Db) -> Self {
+        Self::with_observers(db, &MetricObservers::global())
+    }
+
+    /// Builds a module for a specific telemetry observer registry.
+    pub fn with_observers(db: Db, observers: &MetricObservers) -> Self {
         if tokio::runtime::Handle::try_current().is_ok() {
-            MetricObservers::global().register(Arc::new(Watch(db.clone())));
+            observers.register(Arc::new(Watch(db.clone())));
         }
         Self(db)
     }
@@ -296,7 +301,7 @@ impl Watch {
         let mut history = History {
             max_grad_norm: batch
                 .resolved
-                .pointer("/common/training/max_grad_norm")
+                .pointer("/engine/max_grad_norm")
                 .and_then(Value::as_f64),
             max_policy_lag: batch
                 .resolved
@@ -407,7 +412,9 @@ impl Watch {
                 action = "hold";
                 job = JobTransitions::request_cancel(tx, &job, "system:safety").await?;
             }
-        } else if finding.level == Level::Pause && batch.action != SafetyAction::Alert.as_str() {
+        } else if batch.action != SafetyAction::Alert.as_str()
+            && (finding.level == Level::Pause || batch.action == SafetyAction::Pause.as_str())
+        {
             action = "pause";
             guardian::pause(tx, &job, "SAFETY", detector.title).await?;
             if let Some(current) = JobTransitions::lock(tx, job.org_id, job.id).await? {

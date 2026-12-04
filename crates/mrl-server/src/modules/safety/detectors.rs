@@ -405,4 +405,80 @@ mod tests {
         h.evals[1].score = 0.7;
         assert_eq!(reward_vs_eval(&h).unwrap().level, Level::Clear);
     }
+
+    #[test]
+    fn gradient_spike_and_clipping_traces() {
+        let mut h = History::default();
+        add(&mut h, "train/grad_norm", 0, [1.0; 101]);
+        assert_eq!(gradients(&h).unwrap().level, Level::Clear);
+        add(&mut h, "train/grad_norm", 101, [11.0; 2]);
+        assert_eq!(gradients(&h).unwrap().level, Level::Clear);
+        add(&mut h, "train/grad_norm", 103, [11.0]);
+        assert_eq!(gradients(&h).unwrap().onset, 101);
+        assert_eq!(gradients(&h).unwrap().level, Level::Warn);
+        add(&mut h, "rl/approx_kl", 99, [0.1; 5]);
+        assert_eq!(gradients(&h).unwrap().level, Level::Pause);
+    }
+
+    #[test]
+    fn entropy_reward_failure_and_lag_escalate() {
+        let mut h = History::default();
+        add(&mut h, "rl/entropy", 10, [1.0; 41]);
+        add(&mut h, "rl/reward/failure_rate", 10, [0.01; 41]);
+        add(&mut h, "rl/policy_lag/p99", 10, [2.0; 41]);
+        h.max_policy_lag = Some(2.0);
+        assert_eq!(entropy(&h).unwrap().level, Level::Clear);
+        assert_eq!(reward_failures(&h).unwrap().level, Level::Clear);
+        assert_eq!(lag(&h).unwrap().level, Level::Clear);
+        add(&mut h, "rl/entropy", 51, [0.04]);
+        add(&mut h, "rl/reward/failure_rate", 51, [0.06; 50]);
+        add(&mut h, "rl/policy_lag/p99", 51, [5.0; 5]);
+        assert_eq!(entropy(&h).unwrap().step, 51);
+        assert_eq!(entropy(&h).unwrap().level, Level::Pause);
+        assert_eq!(reward_failures(&h).unwrap().level, Level::Pause);
+        assert_eq!(lag(&h).unwrap().onset, 51);
+        assert_eq!(lag(&h).unwrap().level, Level::Pause);
+    }
+
+    #[test]
+    fn length_drift_needs_reward_correlation() {
+        let mut h = History::default();
+        add(&mut h, "rl/completion/mean_tokens", 10, [10.0; 41]);
+        add(&mut h, "rl/completion/mean_tokens", 51, [16.0; 10]);
+        assert_eq!(length(&h), None);
+        add(
+            &mut h,
+            "rl/completion/reward_length_spearman",
+            51,
+            [0.1; 10],
+        );
+        assert_eq!(length(&h).unwrap().level, Level::Clear);
+        add(
+            &mut h,
+            "rl/completion/reward_length_spearman",
+            51,
+            [-0.6; 10],
+        );
+        assert_eq!(length(&h).unwrap().onset, 51);
+        assert_eq!(length(&h).unwrap().level, Level::Warn);
+    }
+
+    #[test]
+    fn weighted_auxiliary_component_explains_reward_gain() {
+        let mut h = History::default();
+        for (metric, weight_share, primary) in [("primary", 0.9, true), ("aux", 0.1, false)] {
+            h.components.push(Component {
+                metric: metric.to_string(),
+                weight_share,
+                primary,
+            });
+        }
+        for (name, after) in [("primary", 1.0), ("aux", 11.0), ("rl/reward/mean", 2.0)] {
+            add(&mut h, name, 0, [1.0]);
+            add(&mut h, name, 200, [after]);
+        }
+        assert_eq!(components(&h).unwrap().level, Level::Warn);
+        add(&mut h, "primary", 200, [1.2]);
+        assert_eq!(components(&h).unwrap().level, Level::Clear);
+    }
 }

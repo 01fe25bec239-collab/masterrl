@@ -3,6 +3,10 @@
 use std::path::Path;
 use tokio::process::{Child, Command};
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", test)),
+    allow(dead_code)
+)]
 pub(super) enum Power {
     Ac,
     Battery(Option<u32>),
@@ -71,7 +75,7 @@ fn mac_power(text: &str) -> Power {
         Some(line) if line.contains("'AC Power'") => Power::Ac,
         Some(line) if line.contains("'Battery Power'") => Power::Battery(
             text.split_whitespace()
-                .filter_map(|part| part.strip_suffix('%')?.parse().ok())
+                .filter_map(|part| part.trim_end_matches(';').strip_suffix('%')?.parse().ok())
                 .filter(|n| *n <= 100)
                 .min(),
         ),

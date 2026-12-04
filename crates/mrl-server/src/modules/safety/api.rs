@@ -100,11 +100,15 @@ async fn monitors(
         &scope::resource("run", Some(run), org, project),
     )
     .await?;
-    let rows: Vec<(String, i16)> =
-        sqlx::query_as("SELECT detector, severity FROM safety_monitors WHERE run_id = $1")
-            .bind(id)
-            .fetch_all(db.pool())
-            .await?;
+    let rows: Vec<(String, i16)> = sqlx::query_as(
+        "SELECT m.detector, m.severity FROM safety_monitors m JOIN runs r ON r.id = m.run_id
+             WHERE r.id = $1 AND r.org_id = $2 AND r.project_id = $3",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(project)
+    .fetch_all(db.pool())
+    .await?;
     Ok(Json(
         DETECTORS
             .iter()

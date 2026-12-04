@@ -23,9 +23,10 @@ CREATE TABLE safety_monitors (
 );
 
 CREATE TABLE safety_holds (
-  run_id uuid PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  run_id uuid NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   attempt_id uuid NOT NULL REFERENCES job_attempts(id),
-  first_suspect_step bigint NOT NULL CHECK (first_suspect_step >= 0)
+  first_suspect_step bigint NOT NULL CHECK (first_suspect_step >= 0),
+  PRIMARY KEY (run_id, attempt_id)
 );
 
 ALTER TABLE checkpoints ADD COLUMN safety_status text NOT NULL DEFAULT 'UNKNOWN'
@@ -53,4 +54,8 @@ CREATE TABLE safety_run_settings (
 
 CREATE TABLE safety_metric_receipts (
   batch_id bigint PRIMARY KEY REFERENCES metric_batches(id) ON DELETE CASCADE
+);
+
+CREATE TABLE guardian_recovery_holds (
+  attempt_id uuid PRIMARY KEY REFERENCES job_attempts(id) ON DELETE CASCADE
 );

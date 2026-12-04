@@ -1346,6 +1346,10 @@ pub static CATALOG: Value = Value::Map(&[
             ("learn_more", Value::Str("https://arxiv.org/abs/2402.03300")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("Guardian")),
+            ("plain", Value::Str("A check that watches the training machine for problems such as low memory or disk space.")),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("Hardware profile")),
             ("plain", Value::Str("A class of machine, like a GPU with 8 GB, that the app uses to pick settings.")),
         ]),
@@ -1607,6 +1611,10 @@ pub static CATALOG: Value = Value::Map(&[
             ("learn_more", Value::Str("https://huggingface.co/docs/safetensors/index")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("Safety monitor")),
+            ("plain", Value::Str("A check that looks for signs that a training run is going wrong.")),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("Sample")),
             ("aliases", Value::List(&[
                 Value::Str("samples"),
@@ -1659,6 +1667,10 @@ pub static CATALOG: Value = Value::Map(&[
         Value::Map(&[
             ("term", Value::Str("Student model")),
             ("plain", Value::Str("The smaller model that learns from a teacher model.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("Suspect checkpoint")),
+            ("plain", Value::Str("A saved checkpoint that needs review because training showed signs of a problem before it was saved.")),
         ]),
         Value::Map(&[
             ("term", Value::Str("Teacher model")),
@@ -3181,11 +3193,11 @@ pub static CATALOG: Value = Value::Map(&[
         ]),
         Value::Map(&[
             ("code", Value::Str("MRL-ENV-375")),
-            ("title", Value::Str("The training machine is about to sleep.")),
-            ("why", Value::Str("Training cannot continue while the machine is asleep.")),
+            ("title", Value::Str("The machine is staying awake for training.")),
+            ("why", Value::Str("The app holds off idle sleep while the computer is plugged in and training.")),
             ("what_to_do", Value::Map(&[
                 ("steps", Value::List(&[
-                    Value::Str("Plug it in and allow the app to keep it awake."),
+                    Value::Str("Leave the machine plugged in while training runs."),
                 ])),
             ])),
         ]),
@@ -4019,6 +4031,16 @@ pub static CATALOG: Value = Value::Map(&[
             ("what_to_do", Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Review the run logs before resuming from a committed checkpoint."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-NODE-371")),
+            ("title", Value::Str("Training needs your help to recover.")),
+            ("why", Value::Str("The machine stopped and the run could not restart safely on its own.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the run and check the last committed checkpoint before resuming."),
                 ])),
             ])),
         ]),

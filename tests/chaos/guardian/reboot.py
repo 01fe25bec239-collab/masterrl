@@ -1,0 +1,94 @@
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Interrupt a CPU training run three times and verify its committed checkpoints survive."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "e2e" / "m1"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import stack  # pyright: ignore[reportMissingImports]
+from chaos import Chaos
+from e2e1 import Run  # pyright: ignore[reportMissingImports]
+from stack import Stack, StackError, db_id, fresh_work  # pyright: ignore[reportMissingImports]
+
+if target_dir := os.environ.get("CARGO_TARGET_DIR"):
+    stack.BIN = Path(target_dir) / "debug"
+
+
+def main() -> int:
+    services = Stack(
+        work=fresh_work("guardian-reboots"),
+        db_name=f"mrl_guard_{uuid.uuid4().hex[:8]}",
+        own_storage=True,
+    )
+    facts: dict = {"interruptions": []}
+    try:
+        services.up()
+        e2e = Run(services)
+        chaos = Chaos(services, e2e, *e2e.seed())
+        run = chaos.submit("guardian-reboot")
+        for number in range(1, 4):
+            committed = {checkpoint["id"] for checkpoint in chaos.committed(run)}
+            workers = chaos.worker_pids(run)
+            services.stop_agent(kill=True)
+            chaos.kill_workers(workers)
+            services.start_agent()
+            if number < 3:
+
+                def restarted(expected: int = number + 1) -> bool:
+                    attempts = services.api("GET", f"/runs/{run}/attempts")["items"]
+                    return any(
+                        attempt["attempt_no"] == expected and attempt["state"] == "RUNNING"
+                        for attempt in attempts
+                    )
+
+                services.wait(restarted, 300, f"recovery {number}")
+                checkpoint = services.sql(
+                    "SELECT a.resume_from_checkpoint_id FROM job_attempts a "
+                    "JOIN jobs j ON j.id = a.job_id WHERE j.run_id = :'run' "
+                    f"AND a.attempt_no = {number + 1}",
+                    run=db_id(run),
+                )
+                if not checkpoint.strip():
+                    raise StackError("Recovery launched without a committed checkpoint.")
+            else:
+                end = services.wait_run(run, {"FAILED"}, seconds=300)
+                if "twice" not in json.dumps(end.get("state_reason")):
+                    raise StackError(f"The third interruption did not ask the owner: {end}")
+                alerts = services.api("GET", f"/alerts?run={run}")["items"]
+                if not any(alert["code"] == "MRL-NODE-371" for alert in alerts):
+                    raise StackError("The recovery limit did not raise an alert.")
+            remaining = {
+                checkpoint["id"]
+                for checkpoint in e2e.checkpoints(run)
+                if checkpoint["state"] == "COMMITTED"
+            }
+            broken = services.invariants()
+            if not committed <= remaining or broken:
+                raise StackError(f"Checkpoint progress changed: {committed - remaining}, {broken}")
+            facts["interruptions"].append(
+                {
+                    "number": number,
+                    "committed_checkpoints": len(remaining),
+                    "invariants": "clean",
+                }
+            )
+        facts["ok"] = True
+        return 0
+    except (StackError, RuntimeError, KeyError) as error:
+        facts.update(ok=False, error=str(error))
+        raise
+    finally:
+        (services.work / "summary.json").write_text(json.dumps(facts, indent=2) + "\n")
+        services.down()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
