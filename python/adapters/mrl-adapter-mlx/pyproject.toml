@@ -1,5 +1,9 @@
 # Separate uv project with its own lock (not a workspace member).
 # May depend on mrl-runtime only; never on another adapter.
+#
+# uv.lock is the trainer environment the agent builds on a Mac (process mode). MLX and mlx-lm
+# install only on macOS; on Linux the package still imports, so its config, manifest and
+# estimate tests run in CI while the MLX tests skip.
 [project]
 name = "mrl-adapter-mlx"
 version = "0.1.0"
@@ -8,9 +12,18 @@ license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "mrl-runtime",
+    # Pins proven by the P40 spike on an M4 Pro (macOS 27.2).
     "mlx==0.32.4; sys_platform == 'darwin'",
     "mlx-lm==0.32.2; sys_platform == 'darwin'",
+    "pydantic==2.14.3",
 ]
+
+[project.entry-points."mrl_runtime.engines"]
+mlx = "mrl_adapter_mlx:manifest"
+mlx-conformance = "mrl_adapter_mlx.conformance:manifest"
+
+[project.entry-points."mrl_runtime.conformance"]
+mlx = "mrl_adapter_mlx.conformance:conformance_profile"
 
 [dependency-groups]
 dev = ["pytest==9.2.0", "import-linter==2.15"]
@@ -27,6 +40,8 @@ mrl-runtime = { path = "../../mrl-runtime", editable = true }
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"
+pythonpath = ["tests"]
+markers = ["slow: trains a model (seconds each)"]
 
 [tool.importlinter]
 root_packages = ["mrl_adapter_mlx"]

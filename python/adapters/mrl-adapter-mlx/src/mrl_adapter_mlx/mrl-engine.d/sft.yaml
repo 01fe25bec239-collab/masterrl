@@ -1,0 +1,145 @@
+# SFT on MLX: one method, `sft`, with LoRA, QLoRA (MLX quantizes the base on load) or full
+# updates. Presets are JSON Merge Patches over {common, engine}, one per unified-memory size.
+# Only the 24 GB preset ran on a real Mac (an M4 Pro, P40 evidence); the others are scaled from
+# it with the P15 memory estimate and say "estimated" in their title. Model sizes follow the
+# guidance recipes for each Apple profile.
+spec:
+  algorithms:
+    - id: sft
+      displayName: Supervised fine-tuning
+      summary: Teach a model to answer like your examples, from conversations or prompt and completion pairs, on a Mac.
+      objective: autoregressive_likelihood
+      parent: mlx_lm.tuner
+      switch: { loss_type: nll }
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: full
+      fidelityNote: Same objective as the TRL engine. Masks come from the chat template, one assistant turn at a time.
+      requires:
+        datasetSchemas:
+          train: [sft.messages.v1, sft.prompt_completion.v1]
+          eval: [sft.messages.v1, sft.prompt_completion.v1]
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder]
+      supports: { updateStrategies: [full, lora, qlora], parallelism: [single] }
+      config:
+        schema: config/sft.schema.json
+        presets:
+          - id: mlx-16gb
+            title: QLoRA for a 16 GB Mac, models of 1–7 billion parameters (estimated)
+            tier: beginner
+            when: "hardware.accelerator == 'apple' && hardware.memory_gib >= 16 && hardware.memory_gib < 24"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16, dropout: 0.05 } } }
+              engine:
+                learning_rate: 0.0002
+                num_train_epochs: 1
+                per_device_train_batch_size: 1
+                gradient_accumulation_steps: 8
+                max_length: 1024
+                gradient_checkpointing: true
+                quantization_bits: 4
+          - id: mlx-24gb
+            title: LoRA for a 24 GB Mac, models of 1–7 billion parameters (tested on an M4 Pro)
+            tier: beginner
+            when: "hardware.accelerator == 'apple' && hardware.memory_gib >= 24 && hardware.memory_gib < 32"
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
+              engine:
+                learning_rate: 0.0001
+                num_train_epochs: 1
+                per_device_train_batch_size: 2
+                gradient_accumulation_steps: 4
+                max_length: 2048
+                gradient_checkpointing: true
+          - id: mlx-32gb
+            title: LoRA for a 32 GB Mac, models of 3–8 billion parameters (estimated)
+            tier: beginner
+            when: "hardware.accelerator == 'apple' && hardware.memory_gib >= 32 && hardware.memory_gib < 64"
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
+              engine:
+                learning_rate: 0.0001
+                num_train_epochs: 1
+                per_device_train_batch_size: 2
+                gradient_accumulation_steps: 4
+                max_length: 2048
+                gradient_checkpointing: true
+          - id: mlx-64gb
+            title: LoRA for a 64 GB Mac, models of 7–14 billion parameters (estimated)
+            tier: beginner
+            when: "hardware.accelerator == 'apple' && hardware.memory_gib >= 64 && hardware.memory_gib < 128"
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
+              engine:
+                learning_rate: 0.0001
+                num_train_epochs: 1
+                per_device_train_batch_size: 4
+                gradient_accumulation_steps: 2
+                max_length: 2048
+                gradient_checkpointing: true
+          - id: mlx-128gb
+            title: LoRA for a 128 GB Mac, models of 14–32 billion parameters (estimated)
+            tier: beginner
+            when: "hardware.accelerator == 'apple' && hardware.memory_gib >= 128 && hardware.memory_gib < 192"
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
+              engine:
+                learning_rate: 0.0001
+                num_train_epochs: 1
+                per_device_train_batch_size: 4
+                gradient_accumulation_steps: 2
+                max_length: 4096
+                gradient_checkpointing: true
+          - id: mlx-192gb
+            title: LoRA for a Mac with 192 GB or more, models of 14–40 billion parameters (estimated)
+            tier: beginner
+            when: "hardware.accelerator == 'apple' && hardware.memory_gib >= 192"
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
+              engine:
+                learning_rate: 0.0001
+                num_train_epochs: 1
+                per_device_train_batch_size: 8
+                gradient_accumulation_steps: 1
+                max_length: 4096
+                gradient_checkpointing: true
+          - id: mlx-full-small
+            title: Full fine-tune of a small model, up to 3 billion parameters
+            tier: advanced
+            patch:
+              common: { update: { strategy: full } }
+              engine:
+                learning_rate: 0.00002
+                num_train_epochs: 2
+                per_device_train_batch_size: 2
+                gradient_accumulation_steps: 8
+                max_length: 2048
+                gradient_checkpointing: true
+                weight_decay: 0.01
+      metrics:
+        - { name: train/loss, source: loss, kind: live, required: true }
+        - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
+        - { name: train/grad_norm, source: grad_norm, kind: live, required: false }
+        - { name: train/num_tokens, source: num_tokens, unit: tokens, kind: live, required: false }
+        - { name: train/tokens_per_second, source: tokens_per_second, unit: tokens/s, kind: live, required: false }
+        - { name: train/mlx_peak_memory_gib, source: peak_memory_gib, unit: GiB, kind: live, required: false }
+        - { name: eval/loss, source: eval_loss, kind: sampled, required: false, when: "datasets.eval" }
+      samples: { emitted: true, fields: [prompt, completion] }
+      resume: true
+      pause: true
+  constraints:
+    - id: mlx-full-small-models
+      appliesTo: [sft]
+      schema:
+        if:
+          required: [common, model]
+          properties:
+            common: { required: [update], properties: { update: { required: [strategy], properties: { strategy: { const: full } } } } }
+            model: { required: [params], properties: { params: { type: number } } }
+        then:
+          properties: { model: { properties: { params: { maximum: 3000000000 } } } }
+      error:
+        code: MRL-CAP-401
+        message: Full fine-tuning with MLX is offered for models up to 3 billion parameters.
+        hint: Pick LoRA or QLoRA for this model, or a smaller model.
