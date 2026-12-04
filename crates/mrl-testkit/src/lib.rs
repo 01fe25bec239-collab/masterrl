@@ -112,6 +112,12 @@ mod p33_machines;
 // <mrl:testkit P35> P35 `pub mod` lines go right below this line.
 // <mrl:testkit P36> P36 `pub mod` lines go right below this line.
 // <mrl:testkit P37> P37 `pub mod` lines go right below this line.
+#[cfg(test)]
+#[path = "../../../tests/chaos/guardian/integration.rs"]
+mod p37_guardian;
+#[cfg(test)]
+#[path = "../../../tests/e2e/safety/sf2.rs"]
+mod p37_sf2;
 // <mrl:testkit P38> P38 `pub mod` lines go right below this line.
 // <mrl:testkit P39> P39 `pub mod` lines go right below this line.
 // <mrl:testkit P40> P40 `pub mod` lines go right below this line.

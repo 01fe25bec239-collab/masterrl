@@ -105,6 +105,14 @@ export const navRegistry: readonly NavEntry[] = [
   },
   // <mrl:entries P36> P36 entries go right below this line.
   // <mrl:entries P37> P37 entries go right below this line.
+  {
+    id: 'alerts',
+    label: 'Alerts',
+    path: '/alerts',
+    icon: 'alert',
+    section: 'workspace',
+    load: () => import('../features/alerts/AlertsPage'),
+  },
   // <mrl:entries P38> P38 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.
   // <mrl:entries P40> P40 entries go right below this line.

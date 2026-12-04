@@ -2245,6 +2245,19 @@ class Graph(TypedDict):
     """True when the walk stopped at the edge limit (1000)."""
 
 
+class GuardianSettings(TypedDict):
+    """Machine limits for future training attempts."""
+
+    auto_resume: bool
+    """Allow automatic recovery after an interruption."""
+
+    battery_pause_percent: int
+    """Charge below which training pauses on battery (15 through 90)."""
+
+    memory_headroom: float
+    """Fraction of memory to keep available (0.04 through 0.35)."""
+
+
 class Health(TypedDict):
     """`/healthz` body."""
 
@@ -4991,6 +5004,35 @@ class RunSubmission(TypedDict):
     """Random seeds; the server picks `{"global": n}` when absent."""
 
 
+SafetyAction = Literal["default", "alert", "pause"]
+"""Run-wide action preference. The default uses each detector's recommended action."""
+
+
+class SafetyDetectorSchema(TypedDict):
+    id: str
+
+    inputs: list[str]
+
+    title: str
+
+
+class SafetyMonitorSchema(TypedDict):
+    actions: list[SafetyAction]
+
+    detectors: list[SafetyDetectorSchema]
+
+
+SafetyMonitorStatus = Literal["unavailable", "watching", "warning", "critical"]
+
+
+class SafetyRunMonitor(TypedDict):
+    id: str
+
+    status: SafetyMonitorStatus
+
+    title: str
+
+
 class SamplePage(TypedDict):
     """A page of samples."""
 
@@ -5651,6 +5693,7 @@ __all__ = [
     "FieldError",
     "GpuView",
     "Graph",
+    "GuardianSettings",
     "Health",
     "HubRevision",
     "ImportModel",
@@ -5799,6 +5842,11 @@ __all__ = [
     "RunResources",
     "RunResumeRequest",
     "RunSubmission",
+    "SafetyAction",
+    "SafetyDetectorSchema",
+    "SafetyMonitorSchema",
+    "SafetyMonitorStatus",
+    "SafetyRunMonitor",
     "SamplePage",
     "SampleView",
     "SchedulerQueue",
