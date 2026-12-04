@@ -2399,6 +2399,26 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CAP-380")),
+            ("title", Value::Str("This checkpoint cannot resume with a different RL method or loss.")),
+            ("why", Value::Str("The stored optimizer and sampling state belong to the original method and loss.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Resume with the original method and loss settings."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-381")),
+            ("title", Value::Str("This TRL method needs synchronous rollouts.")),
+            ("why", Value::Str("The trainer uses completions from its current weights before applying each update.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Set policy lag to zero and synchronize after every optimizer step."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CONFLICT-001")),
             ("title", Value::Str("Someone changed this item after you opened it.")),
             ("why", Value::Str("The version you edited is older than the saved one.")),
@@ -3369,6 +3389,16 @@ pub static CATALOG: Value = Value::Map(&[
                     Value::Str("Check that the disk with the app's data has free space."),
                     Value::Str("Try again."),
                     Value::Str("If a restore failed part way, restore the \"before-restore\" backup the app made just before."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-INTERNAL-382")),
+            ("title", Value::Str("The rollout could not verify the new policy weights.")),
+            ("why", Value::Str("The rollout did not confirm its policy version and match the trainer's token probabilities.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the rollout's process and connection, then resume from the last committed checkpoint."),
                 ])),
             ])),
         ]),

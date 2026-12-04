@@ -1,0 +1,140 @@
+# Synchronous online reinforcement learning.
+spec:
+  algorithms:
+    - id: grpo
+      displayName: GRPO
+      summary: Group-relative policy optimization.
+      objective: grpo
+      parent: trl.GRPOTrainer
+      switch: { loss_type: grpo, scale_rewards: group }
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: full
+      requires: &requires
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: optional, critic: none, rolloutEngine: optional, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config: { schema: rl/grpo.schema.json }
+      metrics: &metrics
+        - { name: train/loss, source: loss, kind: live, required: true }
+        - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
+        - { name: rl/reward/mean, source: reward, kind: live, required: false }
+        - { name: rl/rollout/stale_dropped, source: stale_dropped, kind: live, required: false }
+      resume: true
+      pause: true
+    - id: dr_grpo
+      displayName: Dr. GRPO
+      summary: GRPO with constant loss normalization and unscaled rewards.
+      objective: dr_grpo
+      parent: trl.GRPOTrainer
+      switch: { loss_type: dr_grpo, scale_rewards: none }
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: full
+      requires: *requires
+      config: { schema: rl/dr_grpo.schema.json }
+      metrics: *metrics
+      resume: true
+      pause: true
+    - id: dapo
+      displayName: DAPO
+      summary: Token-level loss and asymmetric clipping.
+      objective: dapo
+      parent: trl.GRPOTrainer
+      switch: { loss_type: dapo, scale_rewards: group }
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: partial
+      fidelityNote: Dynamic sampling and the overlong reward penalty are unavailable.
+      requires: *requires
+      config: { schema: rl/dapo.schema.json }
+      metrics: *metrics
+      resume: true
+      pause: true
+    - id: gspo
+      displayName: GSPO
+      summary: GRPO with sequence-level importance ratios.
+      objective: gspo
+      parent: trl.GRPOTrainer
+      switch: { loss_type: grpo, scale_rewards: group, importance_sampling_level: sequence }
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: full
+      requires: *requires
+      config: { schema: rl/gspo.schema.json }
+      metrics: *metrics
+      resume: true
+      pause: true
+    - id: rloo
+      displayName: RLOO
+      summary: REINFORCE with a leave-one-out baseline.
+      objective: rloo
+      parent: trl.RLOOTrainer
+      switch: { loss_type: rloo }
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: full
+      requires: *requires
+      config: { schema: rl/rloo.schema.json }
+      metrics: *metrics
+      resume: true
+      pause: true
+    - id: reinforce_pp
+      displayName: REINFORCE++
+      summary: Batch-scaled group advantages in the TRL policy-gradient loss.
+      objective: reinforce_pp
+      parent: trl.GRPOTrainer
+      switch: { loss_type: bnpo, scale_rewards: batch }
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: approximation
+      fidelityNote: Uses batch scaling with group centering and no token-return whitening.
+      requires: *requires
+      config: { schema: rl/reinforce_pp.schema.json }
+      metrics: *metrics
+      resume: true
+      pause: true
+  constraints:
+    - id: trl-dapo-no-dynamic-sampling
+      appliesTo: [dapo]
+      schema:
+        properties:
+          engine:
+            properties: { dynamic_sampling: { const: false } }
+      error:
+        code: MRL-CAP-011
+        message: DAPO dynamic sampling is not available with TRL.
+        hint: Turn off dynamic sampling or choose a different engine.
+    - id: trl-rl-synchronous
+      appliesTo: [grpo, dr_grpo, dapo, gspo, rloo, reinforce_pp]
+      schema:
+        properties:
+          signals:
+            properties:
+              rollout:
+                type: [object, "null"]
+                properties:
+                  sync:
+                    type: object
+                    properties:
+                      mode: { const: synchronous }
+                      max_policy_lag: { const: 0 }
+                      sync_every_steps: { const: 1 }
+                      on_stale: { const: drop }
+      error:
+        code: MRL-CAP-381
+        message: TRL needs to synchronize rollouts after every optimizer step.
+        hint: Use synchronous rollouts with a policy lag of zero.
+    - id: trl-rl-qlora-nvidia
+      appliesTo: [grpo, dr_grpo, dapo, gspo, rloo, reinforce_pp]
+      schema:
+        if:
+          required: [common]
+          properties: { common: { required: [update], properties: { update: { required: [strategy], properties: { strategy: { const: qlora } } } } } }
+        then:
+          required: [hardware]
+          properties: { hardware: { required: [accelerator], properties: { accelerator: { type: string, pattern: "^nvidia" } } } }
+      error:
+        code: MRL-CAP-250
+        message: QLoRA needs an NVIDIA GPU.
+        hint: Pick LoRA instead, or run on a machine with an NVIDIA GPU.

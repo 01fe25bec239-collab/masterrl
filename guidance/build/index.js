@@ -2351,6 +2351,26 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CAP-380",
+      "title": "This checkpoint cannot resume with a different RL method or loss.",
+      "why": "The stored optimizer and sampling state belong to the original method and loss.",
+      "what_to_do": {
+        "steps": [
+          "Resume with the original method and loss settings."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-381",
+      "title": "This TRL method needs synchronous rollouts.",
+      "why": "The trainer uses completions from its current weights before applying each update.",
+      "what_to_do": {
+        "steps": [
+          "Set policy lag to zero and synchronize after every optimizer step."
+        ]
+      }
+    },
+    {
       "code": "MRL-CONFLICT-001",
       "title": "Someone changed this item after you opened it.",
       "why": "The version you edited is older than the saved one.",
@@ -3321,6 +3341,16 @@ export const catalog = deepFreeze({
           "Check that the disk with the app's data has free space.",
           "Try again.",
           "If a restore failed part way, restore the \"before-restore\" backup the app made just before."
+        ]
+      }
+    },
+    {
+      "code": "MRL-INTERNAL-382",
+      "title": "The rollout could not verify the new policy weights.",
+      "why": "The rollout did not confirm its policy version and match the trainer's token probabilities.",
+      "what_to_do": {
+        "steps": [
+          "Check the rollout's process and connection, then resume from the last committed checkpoint."
         ]
       }
     },

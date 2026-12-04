@@ -999,6 +999,9 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     // <mrl:errors P36> rows for P36 go right below this line.
     // <mrl:errors P37> rows for P37 go right below this line.
     // <mrl:errors P38> rows for P38 go right below this line.
+    (code(ErrorFamily::Cap, 380), "This checkpoint cannot resume with a different RL method or loss."),
+    (code(ErrorFamily::Cap, 381), "This TRL method needs synchronous rollouts."),
+    (code(Internal, 382), "The rollout could not verify the new policy weights."),
     // <mrl:errors P39> rows for P39 go right below this line.
     // <mrl:errors P40> rows for P40 go right below this line.
 ];
