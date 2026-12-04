@@ -2,6 +2,9 @@
 //!
 //! Memory comes from `sysinfo`; pressure and GPU core count from the system's own `sysctl` and
 //! `ioreg` tools (no unsafe bindings needed). Everything returns `None` off Apple silicon.
+//! [`mlx`] decides whether MLX can run here and reads the MLX an environment installed.
+
+pub mod mlx;
 
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +35,7 @@ pub struct AppleInfo {
     pub memory_pressure_fraction: Option<f64>,
     /// GPU core count.
     pub gpu_cores: Option<u32>,
-    /// MLX can run here (Apple silicon on macOS 13.5 or later).
+    /// MLX can run here: Apple silicon with its GPU, on macOS 14 or later (see [`mlx`]).
     pub mlx_available: bool,
 }
 
@@ -57,14 +60,9 @@ pub fn parse_gpu_cores(ioreg: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// MLX needs macOS 13.5 or later.
+/// MLX supports this macOS version ([`mlx::MIN_MACOS`] or later).
 pub fn mlx_supported(macos_version: &str) -> bool {
-    let mut parts = macos_version
-        .split('.')
-        .map(|p| p.trim().parse::<u32>().unwrap_or(0));
-    let major = parts.next().unwrap_or(0);
-    let minor = parts.next().unwrap_or(0);
-    (major, minor) >= (13, 5)
+    mlx::macos_version(macos_version) >= mlx::MIN_MACOS
 }
 
 #[cfg(target_os = "macos")]
@@ -102,6 +100,8 @@ pub fn detect() -> Option<AppleInfo> {
         let mem = super::cpu::memory();
         let chip = sysctl("machdep.cpu.brand_string").unwrap_or_else(|| "Apple silicon".into());
         let os = sysinfo::System::os_version().unwrap_or_default();
+        let ioreg = tool("/usr/sbin/ioreg", &["-rc", "AGXAccelerator", "-d1"]);
+        let apple_gpu = ioreg.as_deref().is_some_and(mlx::lists_apple_gpu);
         Some(AppleInfo {
             chip,
             unified_memory_total_bytes: mem.total_bytes,
@@ -110,10 +110,8 @@ pub fn detect() -> Option<AppleInfo> {
                 .and_then(|s| s.parse().ok())
                 .and_then(pressure_level),
             memory_pressure_fraction: memory_pressure(),
-            gpu_cores: tool("/usr/sbin/ioreg", &["-rc", "AGXAccelerator", "-d1"])
-                .as_deref()
-                .and_then(parse_gpu_cores),
-            mlx_available: mlx_supported(&os),
+            gpu_cores: ioreg.as_deref().and_then(parse_gpu_cores),
+            mlx_available: mlx::blocker(&os, apple_gpu).is_none(),
         })
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
@@ -132,8 +130,8 @@ mod tests {
         assert_eq!(pressure_level(1), Some(PressureLevel::Normal));
         assert_eq!(pressure_level(4), Some(PressureLevel::Critical));
         assert_eq!(pressure_level(3), None);
-        assert!(mlx_supported("13.5") && mlx_supported("15.2") && mlx_supported("26.1"));
-        assert!(!mlx_supported("13.4.1") && !mlx_supported("12.7") && !mlx_supported(""));
+        assert!(mlx_supported("14.0") && mlx_supported("15.2") && mlx_supported("26.1"));
+        assert!(!mlx_supported("13.6.1") && !mlx_supported("12.7") && !mlx_supported(""));
     }
 
     #[test]
@@ -146,6 +144,9 @@ mod tests {
             assert!(info
                 .memory_pressure_fraction
                 .is_some_and(|p| (0.0..=1.0).contains(&p)));
+            // Every Apple silicon Mac has a GPU, so MLX runs whenever macOS is new enough.
+            let os = sysinfo::System::os_version().unwrap_or_default();
+            assert_eq!(info.mlx_available, mlx_supported(&os));
         } else {
             assert!(info.is_none());
         }
