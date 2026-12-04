@@ -29,11 +29,15 @@ async function api(request, method, path, data, key) {
 
 async function start(page, path) {
   await page.goto('/#' + path);
-  await page.getByLabel('Organization', { exact: true }).selectOption(inputs.org);
-  await page.getByLabel('Workspace', { exact: true }).selectOption(inputs.workspace);
-  const project = page.getByLabel('Project', { exact: true });
-  await expect(project).toBeVisible();
-  await project.selectOption(inputs.project);
+  for (const [label, id] of [
+    ['Organization', inputs.org],
+    ['Workspace', inputs.workspace],
+    ['Project', inputs.project],
+  ]) {
+    const picker = page.getByLabel(label, { exact: true });
+    await expect(picker).toBeVisible();
+    if ((await picker.inputValue()) !== id) await picker.selectOption(id);
+  }
 }
 
 async function validate(page) {
@@ -102,7 +106,9 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   test.skip(!origin, 'Requires the enrolled CPU stack.');
   await start(page, '/runs/new');
   const next = page.getByRole('button', { name: 'Next', exact: true });
-  await page.getByLabel('Model', { exact: true }).selectOption({ label: 'tiny-llama' });
+  await page
+    .getByRole('combobox', { name: 'Model', exact: true })
+    .selectOption({ label: 'tiny-llama' });
   await page.getByLabel('Model version').selectOption(inputs.model);
   await accessible(page);
   await next.click();
@@ -121,7 +127,7 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await accessible(page);
   await next.click();
   await page
-    .getByLabel('Dataset', { exact: true })
+    .getByRole('combobox', { name: 'Dataset', exact: true })
     .selectOption({ label: 'Dev seed pretrain.text.v1' });
   await page.getByLabel('Dataset version').selectOption(inputs.wrong);
   await accessible(page);
@@ -139,7 +145,7 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await expect(page.getByText(/sft\.messages\.v1|prompt_completion/)).toBeVisible();
   await page.getByRole('button', { name: /^Dataset/ }).click();
   await page
-    .getByLabel('Dataset', { exact: true })
+    .getByRole('combobox', { name: 'Dataset', exact: true })
     .selectOption({ label: 'Dev seed sft.messages.v1' });
   await page.getByLabel('Dataset version').selectOption(inputs.data);
   await page.getByRole('button', { name: /^Training settings/ }).click();
@@ -194,7 +200,9 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
 
   for (const tab of ['Overview', 'Logs', 'Timeline', 'Config', 'Resources', 'Checkpoints']) {
     await page.getByRole('link', { name: tab, exact: true }).last().click();
-    await expect(page.getByRole('region', { name: tab, exact: true }).first()).toBeVisible();
+    await expect(
+      page.getByRole('region', { name: tab + ' view', exact: true }).first(),
+    ).toBeVisible();
     await accessible(page);
   }
   await page.getByRole('button', { name: 'Promote to Model Registry' }).first().click();

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEventStream } from '@mrl/ui';
+import { useEventStream, type StreamEvent } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 
 export const runKey = (id: string) => ['training run', id];
@@ -18,6 +18,7 @@ export function useRunFeed(
   id: string,
   feed: 'state' | 'progress' | 'metrics' | 'logs',
   enabled = true,
+  onEvent?: (event: StreamEvent) => void,
 ) {
   const query = useQueryClient();
   const [updated, setUpdated] = useState(0);
@@ -32,7 +33,10 @@ export function useRunFeed(
       const time = Date.now();
       setUpdated(time);
       setNow(time);
-      if (event.type !== 'heartbeat') setEventCount((count) => count + 1);
+      if (event.type !== 'heartbeat') {
+        onEvent?.(event);
+        setEventCount((count) => count + 1);
+      }
     }
   });
   // Catch up from the REST snapshots on connect, resync, or after a live change.

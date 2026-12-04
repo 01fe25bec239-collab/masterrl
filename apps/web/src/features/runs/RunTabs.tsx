@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { z } from 'zod';
 import { Button, LiveMetricsStore, TimeSeriesChart } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import { CheckpointList } from '../checkpoints/CheckpointList';
@@ -173,6 +174,13 @@ export function Samples({ runId }: RunTabProps) {
   );
 }
 
+const logChunk = z.object({
+  run_id: z.string(),
+  id: z.number(),
+  stream: z.string(),
+  text: z.string(),
+});
+
 export function Logs({ runId }: RunTabProps) {
   const [filter, setFilter] = useState('');
   const logs = usePages([...runKey(runId), 'logs', filter], (cursor) =>
@@ -181,11 +189,59 @@ export function Logs({ runId }: RunTabProps) {
       query: { cursor, q: filter || undefined },
     }),
   );
-  const freshness = useRunFeed(runId, 'logs', logs.isSuccess);
-  const rows = logs.data?.pages.flatMap((page) => page.items) ?? [];
+  const [recent, setRecent] = useState<z.infer<typeof logChunk>[]>([]);
+  const freshness = useRunFeed(runId, 'logs', logs.isSuccess, (event) => {
+    if (event.type === 'resync') {
+      setRecent([]);
+      return;
+    }
+    const chunk = logChunk.safeParse(event.json);
+    if (chunk.success && chunk.data.run_id === runId) {
+      const line = chunk.data;
+      setRecent((previous) =>
+        previous.some((old) => old.id === line.id) ? previous : [...previous.slice(-99), line],
+      );
+    }
+  });
+  const history = logs.data?.pages.flatMap((page) => page.items) ?? [];
+  const seen = new Set(history.map((line) => line.id));
+  const rows = [
+    ...history,
+    ...recent.filter(
+      (line) =>
+        !seen.has(line.id) && (!filter || line.text.toLowerCase().includes(filter.toLowerCase())),
+    ),
+  ].sort((a, b) => a.id - b.id);
+  const download = useMutation({
+    mutationFn: async () => {
+      const response = await mrl().stream(
+        `/api/v1/runs/${encodeURIComponent(runId)}/logs:download`,
+        { signal: AbortSignal.timeout(120_000) },
+      );
+      const href = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = runId + '.log';
+      link.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(href);
+      }, 1000);
+    },
+  });
   return (
-    <View title="Logs" error={logs.error}>
-      <p>{freshness}</p>
+    <View title="Logs" error={logs.error ?? download.error}>
+      <div className="flex flex-wrap items-center gap-3">
+        <p>{freshness}</p>
+        <Button
+          disabled={download.isPending}
+          variant="secondary"
+          onClick={() => {
+            download.mutate();
+          }}
+        >
+          Download full log
+        </Button>
+      </div>
       <form
         className="flex gap-2"
         onSubmit={(e) => {

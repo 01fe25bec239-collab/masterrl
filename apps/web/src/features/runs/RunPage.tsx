@@ -92,7 +92,7 @@ function Run({ runId }: { runId: string }) {
             ))}
           </nav>
           {tab && (
-            <section aria-label={tab.label}>
+            <section aria-label={tab.label + ' view'}>
               <Suspense fallback={<LoadingState label={'Loading ' + tab.label.toLowerCase()} />}>
                 <tab.Page runId={runId} />
               </Suspense>

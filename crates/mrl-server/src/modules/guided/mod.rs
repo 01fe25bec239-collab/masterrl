@@ -233,7 +233,7 @@ async fn plan(
         for machine in &machines {
             let hardware = hardware_options(machine);
             let mut found = false;
-            for (family, gib, vendor, platform) in hardware {
+            for (family, gib, vendor) in hardware {
                 let Some(profile) = best_profile(profiles, family, gib) else {
                     continue;
                 };
@@ -259,10 +259,6 @@ async fn plan(
                         dataset.as_ref(),
                     );
                     item.engine = Some(engine.engine_ref());
-                    let task = if method == "grpo" { method } else { recipe_id };
-                    item.download_gb = catalog::requirement(task, platform)
-                        .and_then(|r| r.get("download_gb"))
-                        .and_then(catalog_range);
                     if let (Some(model), Some((dataset, _))) = (model, dataset) {
                         let mut resources = default_resources();
                         if let Some(role) = resources.roles.first_mut() {
@@ -406,7 +402,23 @@ fn describe(
             .into(),
         model_size_billions: range("model_params_b"),
         minutes,
-        download_gb: None,
+        download_gb: hardware
+            .and_then(|h| match h.str("family")? {
+                "nvidia" => Some("linux-nvidia"),
+                "apple-silicon" => Some("macos-apple-silicon"),
+                "cpu" => Some("cpu"),
+                _ => None,
+            })
+            .and_then(|platform| {
+                let task = if recipe.str("method") == Some("grpo") {
+                    "grpo"
+                } else {
+                    recipe_id
+                };
+                catalog::requirement(task, platform)
+            })
+            .and_then(|r| r.get("download_gb"))
+            .and_then(catalog_range),
         verified: hardware
             .and_then(|h| h.get("verified"))
             .and_then(catalog::Value::as_bool)
@@ -421,9 +433,7 @@ fn describe(
     }
 }
 
-fn hardware_options(
-    machine: &MachineFacts,
-) -> Vec<(&'static str, f64, Option<GpuVendor>, &'static str)> {
+fn hardware_options(machine: &MachineFacts) -> Vec<(&'static str, f64, Option<GpuVendor>)> {
     const GIB: f64 = (1_u64 << 30) as f64;
     let mut options = Vec::new();
     if let Some(vram) = machine
@@ -433,26 +443,19 @@ fn hardware_options(
         .map(|(_, vram)| *vram)
         .max()
     {
-        options.push((
-            "nvidia",
-            vram as f64 / GIB,
-            Some(GpuVendor::Nvidia),
-            "linux-nvidia",
-        ));
+        options.push(("nvidia", vram as f64 / GIB, Some(GpuVendor::Nvidia)));
     }
     if let Some(unified) = machine.unified_bytes {
         options.push((
             "apple-silicon",
             unified as f64 / GIB,
             Some(GpuVendor::Apple),
-            "macos-apple-silicon",
         ));
     }
     options.push((
         "cpu",
         machine.ram_bytes.unwrap_or_default() as f64 / GIB,
         None,
-        "cpu",
     ));
     options
 }
@@ -526,6 +529,9 @@ fn recipe_settings(
     } else {
         "per_device_train_batch_size"
     };
+    if accepts("samples_every") {
+        settings.insert("samples_every".into(), json!(10));
+    }
     if accepts(batch) {
         if let Some(size) = profile
             .get("per_device_batch_size")
