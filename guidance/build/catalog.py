@@ -684,6 +684,12 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                'plain': 'The place in the app where you chat with a model and compare answers '
                         'before and after training.'},
               {'term': 'Policy', 'plain': 'The model that reinforcement learning trains.'},
+              {'term': 'Policy lag',
+               'plain': 'The gap between the current policy version and the version that generated '
+                        'an answer.'},
+              {'term': 'Policy version',
+               'plain': 'A number identifying the model weights that generated a set of answers '
+                        'during reinforcement learning.'},
               {'term': 'Port',
                'aliases': ['ports'],
                'plain': 'A numbered door a program uses to send and receive network traffic.'},

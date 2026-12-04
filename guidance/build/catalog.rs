@@ -1482,6 +1482,14 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("The model that reinforcement learning trains.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("Policy lag")),
+            ("plain", Value::Str("The gap between the current policy version and the version that generated an answer.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("Policy version")),
+            ("plain", Value::Str("A number identifying the model weights that generated a set of answers during reinforcement learning.")),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("Port")),
             ("aliases", Value::List(&[
                 Value::Str("ports"),

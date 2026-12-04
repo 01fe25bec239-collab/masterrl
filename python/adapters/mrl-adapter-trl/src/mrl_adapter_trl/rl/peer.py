@@ -2,10 +2,14 @@
 
 # pyright: reportMissingImports=false
 
+import json
 from collections.abc import Sequence
+from contextlib import closing
 from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
 from ipaddress import ip_address
 from typing import Any
+from urllib.parse import urlsplit
 
 from mrl_adapter_trl.failures import ConfigError
 from mrl_runtime.rl import SyncError
@@ -89,22 +93,24 @@ class VllmPeer:
         self.url = url
 
     def _request(self, path: str, body: dict[str, Any] | None = None) -> Any:
-        import requests  # noqa: PLC0415 (vLLM server only)
-
+        address = urlsplit(self.url or "")
         try:
-            with requests.Session() as session:
-                session.trust_env = False
-                response = session.request(
-                    "GET" if body is None else "POST",
-                    f"{self.url}{path}",
-                    json=body,
-                    allow_redirects=False,
-                    timeout=(3, 30),
+            with closing(HTTPConnection(address.hostname or "", address.port, timeout=30)) as conn:
+                data = json.dumps(body) if body is not None else None
+                conn.request(
+                    "GET" if data is None else "POST",
+                    path,
+                    data,
+                    headers={"Content-Type": "application/json"},
                 )
-                if response.status_code != 200:
-                    raise SyncError(f"The rollout refused {path} ({response.status_code}).")
-                return response.json() if response.content else {}
-        except (requests.RequestException, ValueError) as error:
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise SyncError(f"The rollout refused {path} ({response.status}).")
+                payload = response.read(65537)
+                if len(payload) > 65536:
+                    raise SyncError(f"The rollout returned too much data for {path}.")
+                return json.loads(payload) if payload else {}
+        except (OSError, HTTPException, ValueError) as error:
             raise SyncError(f"The rollout did not answer {path}.") from error
 
     def transfer(self, label: str) -> None:
@@ -125,7 +131,10 @@ class VllmPeer:
             if not isinstance(info, dict) or not isinstance(info.get("weight_version"), str):
                 raise SyncError("The rollout weight label is missing.")
             return info["weight_version"]
-        labels = self.generation.llm.collective_rpc(_get_label)
+        try:
+            labels = self.generation.llm.collective_rpc(_get_label)
+        except (OSError, RuntimeError, ValueError) as error:
+            raise SyncError("The colocated rollout workers did not report their label.") from error
         if not labels or len(set(labels)) != 1:
             raise SyncError("The colocated rollout workers disagree on their label.")
         return labels[0]

@@ -9,6 +9,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,7 +24,7 @@ from mrl_adapter_trl.rl.config import METHODS, parse, schema
 from mrl_adapter_trl.rl.peer import score_model
 from mrl_rewards.exec.testkit import start_local
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
-from mrl_runtime.adapter import Allocation, CheckpointReady, JobContext, ResolvedConfig
+from mrl_runtime.adapter import Allocation, CheckpointReady, JobContext, Metrics, ResolvedConfig
 from mrl_runtime.adapter.events import RolloutBatch
 from mrl_runtime.harness.worker import Harness, HarnessOptions
 from mrl_runtime.rl import PolicyVersion, RewardStats
@@ -124,7 +125,7 @@ def test_method_schema_and_pins(method):
     )
 
 
-def run(tmp, cfg, reward, train, *, resume=None):
+def run(tmp, cfg, reward, train, *, resume=None, pause=False) -> list[Any]:  # noqa: PLR0913
     tmp.mkdir()
     ctx = JobContext(
         attempt_id=f"attempt-{tmp.name}",
@@ -149,6 +150,8 @@ def run(tmp, cfg, reward, train, *, resume=None):
             engine.prepare(ctx).effective_config["engine"]["loss_type"]
             == METHODS[cfg.algorithm]["loss_type"]
         )
+        if pause:
+            engine.request_pause()
         return list(engine.run(ctx))
     finally:
         engine.cleanup(ctx)
@@ -179,7 +182,14 @@ def train(tmp_path, monkeypatch):
     monkeypatch.setattr("mrl_adapter_trl.rl.detect_device", lambda: Device("cpu", "CPU", False))
     torch.set_num_threads(1)
     data = tmp_path / "train.jsonl"
-    data.write_text('{"prompt":"One plus one is","reference":"2"}\n' * 8, encoding="utf-8")
+    data.write_text(
+        "\n".join(
+            json.dumps({"prompt": f"Question {i}: one plus one is", "reference": "2"})
+            for i in range(8)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     return data
 
 
@@ -201,9 +211,9 @@ def test_resume_continues_after_committed_policy(tmp_path, reward, train):
         tmp_path / "resume", config("grpo", 2, **raw), reward, train, resume=checkpoint.path
     )
     assert assert_train(second, [8, 9]).step == 2
-    assert (
-        next(e.message for e in second if isinstance(e, PolicyVersion)).parent_policy_version == 1
-    )
+    first_version = next(e for e in second if isinstance(e, PolicyVersion))
+    assert isinstance(first_version, PolicyVersion)
+    assert first_version.message.parent_policy_version == 1
     with pytest.raises(ConfigError, match="MRL-CAP-380"):
         run(
             tmp_path / "changed", config("dr_grpo", 2, **raw), reward, train, resume=checkpoint.path
@@ -281,3 +291,74 @@ def test_worker_commits_and_resumes_rl(tmp_path, reward, train):
         await attempt("second", 2, 8, 1, checkpoint)
 
     asyncio.run(scenario())
+
+
+def test_stale_generation_is_discarded_before_scoring(tmp_path, reward, train, monkeypatch):
+    class StaleOnce(MockRollout):
+        def __init__(self, trainer):
+            super().__init__(trainer)
+            self.reads = 0
+
+        def label(self):
+            self.reads += 1
+            return "m2:99" if self.reads == 3 else super().label()
+
+    monkeypatch.setattr(CpuEngine, "_peer", lambda self, trainer, *_: StaleOnce(trainer))
+    events = run(tmp_path / "stale", config("grpo", 1, reward=reward[1]), reward, train)
+    assert_train(events, [0, 1, 2])
+    assert [
+        e.values["stale_dropped"]
+        for e in events
+        if isinstance(e, Metrics) and "stale_dropped" in e.values
+    ] == [2.0]
+    assert [e.summary.policy_version_min for e in events if isinstance(e, RolloutBatch)] == [1]
+
+
+@pytest.mark.parametrize("fixture", ["dapo-dynamic.json", "async.json"])
+def test_manifest_refuses_unsupported_rollout_settings(fixture):
+    from jsonschema import Draft202012Validator  # noqa: PLC0415 (used only for manifest predicates)
+
+    case = json.loads((FIXTURES / "rejections/rl" / fixture).read_text())
+    cfg = case["config"]
+    config_input = ResolvedConfig(case["algorithm"], {}, cfg.get("engine", {}), {}, cfg)
+    doc = {"engine": config_input.engine, "signals": {"rollout": cfg.get("rollout")}}
+    constraints = installed_manifest().raw["spec"]["constraints"]
+    assert any(
+        case["algorithm"] in row["appliesTo"]
+        and row["error"]["code"] == case["expected"]
+        and not Draft202012Validator(row["schema"]).is_valid(doc)
+        for row in constraints
+    )
+    validate = parse if case["algorithm"] == "dapo" else rl_config.rollout
+    with pytest.raises(ConfigError, match=case["expected"]):
+        validate(config_input)
+
+
+def test_resume_replays_the_same_sample_stream(tmp_path, reward, train, monkeypatch):
+    samples = []
+
+    class RecordedRollout(MockRollout):
+        def __init__(self, trainer):
+            super().__init__(trainer)
+            self.source.generate = self.generate
+
+        def generate(self, *args, **kwargs):
+            tokens = self.model.generate(*args, **kwargs)
+            samples.append(tokens.tolist())
+            return tokens
+
+    monkeypatch.setattr(CpuEngine, "_peer", lambda self, trainer, *_: RecordedRollout(trainer))
+    first_cfg = config("grpo", 2, reward=reward[1])
+    run(tmp_path / "uninterrupted", first_cfg, reward, train)
+    expected = samples.copy()
+    samples.clear()
+    paused = run(tmp_path / "paused", first_cfg, reward, train, pause=True)
+    checkpoint = next(e for e in paused if isinstance(e, CheckpointReady))
+    assert checkpoint.step == 1
+    (checkpoint.path / "checkpoint-manifest.json").write_text(
+        json.dumps({"format": "hf-trainer-v1", "step": 1, "policy_version": 1}), encoding="utf-8"
+    )
+    resume_cfg = config("grpo", 2, reward=reward[1], policy_version_base=7, parent_policy_version=1)
+    run(tmp_path / "resumed", resume_cfg, reward, train, resume=checkpoint.path)
+    assert len(expected) == 2
+    assert samples == expected

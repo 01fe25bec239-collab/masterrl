@@ -60,6 +60,7 @@ class PolicySync:
         self.next_version = next_version
         self.parent = parent
         self.active: int | None = None
+        self._last_active: pb.PolicyVersionEvent | None = None
         self.emit = emit
 
     @property
@@ -86,7 +87,9 @@ class PolicySync:
         ):
             raise SyncError("The trainer returned an invalid log-probability probe.")
 
-        def emit(number: int, state: pb.PolicyVersionState, **fields: object) -> None:
+        def emit(
+            number: int, state: pb.PolicyVersionState, **fields: object
+        ) -> pb.PolicyVersionEvent:
             event = pb.PolicyVersionEvent(
                 policy_version=number,
                 parent_policy_version=self.parent or 0,
@@ -98,9 +101,12 @@ class PolicySync:
             for key, value in fields.items():
                 setattr(event, key, value)
             self.emit(PolicyVersion(event))
+            return event
 
         for _ in range(2):
             version = self.next_version
+            if not 0 <= version < 2**63:
+                raise SyncError("The rollout exhausted its policy version numbers.")
             self.next_version += 1
             label = f"{self.run}:{version}"
             emit(version, pb.POLICY_VERSION_STATE_PROPOSED)
@@ -127,7 +133,13 @@ class PolicySync:
                 "probe_delta": delta,
             }
             emit(version, pb.POLICY_VERSION_STATE_ACKED, **proof)
-            emit(version, pb.POLICY_VERSION_STATE_ACTIVE, **proof)
+            prior = self._last_active
+            self._last_active = emit(version, pb.POLICY_VERSION_STATE_ACTIVE, **proof)
+            if prior is not None:
+                superseded = pb.PolicyVersionEvent()
+                superseded.CopyFrom(prior)
+                superseded.state = pb.POLICY_VERSION_STATE_SUPERSEDED
+                self.emit(PolicyVersion(superseded))
             self.active = self.parent = version
             return version
         raise SyncError("The rollout could not verify the new policy weights after two transfers.")

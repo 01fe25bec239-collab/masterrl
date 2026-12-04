@@ -1434,6 +1434,14 @@ export const catalog = deepFreeze({
       "plain": "The model that reinforcement learning trains."
     },
     {
+      "term": "Policy lag",
+      "plain": "The gap between the current policy version and the version that generated an answer."
+    },
+    {
+      "term": "Policy version",
+      "plain": "A number identifying the model weights that generated a set of answers during reinforcement learning."
+    },
+    {
       "term": "Port",
       "aliases": [
         "ports"
