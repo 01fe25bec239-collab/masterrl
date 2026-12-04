@@ -1809,6 +1809,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/providers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_ai_providers'];
+    put?: never;
+    post: operations['create_ai_provider'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/rewards': {
     parameters: {
       query?: never;
@@ -1908,6 +1924,86 @@ export interface paths {
     put?: never;
     /** Rejects a requested promotion. */
     post: operations['reject_promotion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_ai_provider'];
+    put: operations['replace_ai_provider'];
+    post?: never;
+    delete: operations['delete_ai_provider'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}:test': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['test_ai_provider'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}/notice': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_ai_provider_notice'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}/notice:acknowledge': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['acknowledge_ai_provider_notice'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}/uses': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_ai_provider_uses'];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -7212,6 +7308,277 @@ export interface components {
     PromotionRequest: {
       /** @description Why this version should be promoted. */
       note?: string;
+    };
+    /** @description A provider as the API shows it. It never holds a key. */
+    Provider: {
+      /** @description The API address (none for custom commands). */
+      base_url?: string | null;
+      command?: components['schemas']['ProviderCommand'] | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who made it. */
+      created_by: string;
+      /** @description `prv_…`. */
+      id: string;
+      /** @description Kind. */
+      kind: string;
+      /** @description Limits. */
+      limits: components['schemas']['ProviderLimits'];
+      /** @description Model. */
+      model: string;
+      /** @description Served model version, `mv_…`. */
+      model_version_id?: string | null;
+      /** @description Name. */
+      name: string;
+      /** @description Open weights: no terms notice needed. */
+      open_weight: boolean;
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description The secret holding the key, `sec_…`. */
+      secret_id?: string | null;
+      /** @description Local server. */
+      server?: string | null;
+      /** @description The provider's terms page. */
+      terms_url?: string | null;
+      /**
+       * Format: date-time
+       * @description Last change.
+       */
+      updated_at: string;
+    };
+    /** @description An open-weight provider of the project, offered instead of a closed one. */
+    ProviderAlternative: {
+      /** @description `prv_…`. */
+      id: string;
+      /** @description Kind. */
+      kind: string;
+      /** @description Model. */
+      model: string;
+      /** @description Name. */
+      name: string;
+    };
+    /**
+     * @description A custom command: `program` with `args` runs in the agent's `command` sandbox. It reads
+     *     the prompt on standard input and prints the answer on standard output. No shell runs it;
+     *     the only placeholder is `{model}`, which replaces a whole argument.
+     */
+    ProviderCommand: {
+      /** @description Arguments, passed as they are. */
+      args?: string[];
+      /** @description Let the command use the network (off by default). */
+      network?: boolean;
+      /**
+       * Format: int64
+       * @description Most bytes it may print (1 KiB – 1 MiB, default 1 MiB).
+       */
+      output_limit_bytes?: number;
+      /** @description An absolute path to the program, like `/usr/local/bin/my-ai`. */
+      program: string;
+      /** @description Extra folders it may read (absolute), like the tool's install folder. */
+      read_paths?: string[];
+      /**
+       * Format: int32
+       * @description Seconds one answer may take (1–600, default 60).
+       */
+      timeout_seconds?: number;
+    };
+    /** @description `POST /projects/{prj}/providers` and `PUT /providers/{p}`. */
+    ProviderInput: {
+      /** @description The API address. Defaults: Anthropic, Gemini and each local server have one. */
+      base_url?: string | null;
+      command?: components['schemas']['ProviderCommand'] | null;
+      /**
+       * @description `openai_compatible`, `anthropic`, `gemini`, `local`, `masterrl_model` or
+       *     `custom_command`.
+       */
+      kind: string;
+      limits?: components['schemas']['ProviderLimits'] | null;
+      /** @description The model name the provider knows, like `llama3.2:1b`. */
+      model?: string;
+      /** @description MasterRL model versions: the served version, `mv_…`. */
+      model_version_id?: string | null;
+      /** @description Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1–64). */
+      name: string;
+      /**
+       * @description The model's weights are open and it runs where you control it, so its terms notice
+       *     is not needed. Defaults: true for local servers and MasterRL models, else false.
+       */
+      open_weight?: boolean | null;
+      /** @description The secret holding the API key, `sec_…`. It must allow the `ai_provider` use. */
+      secret_id?: string | null;
+      /** @description Local servers: `ollama`, `lm_studio`, `vllm`, `llama_cpp` or `mlx`. */
+      server?: string | null;
+      /** @description The provider's terms page. */
+      terms_url?: string | null;
+    };
+    /** @description Request and spending limits. */
+    ProviderLimits: {
+      /**
+       * @description Answer identical requests from a cache instead of calling again.
+       * @default true
+       */
+      cache: boolean;
+      /**
+       * Format: int32
+       * @description Requests at once (1–64).
+       * @default 4
+       */
+      max_concurrency: number;
+      /**
+       * Format: double
+       * @description Stop a job once it has spent this much, in US dollars. Needs the prices and a
+       *     provider that reports token usage.
+       * @default null
+       */
+      max_spend_usd_per_job: number | null;
+      /**
+       * Format: double
+       * @description Price per million input tokens, US dollars.
+       * @default null
+       */
+      price_in_per_mtok: number | null;
+      /**
+       * Format: double
+       * @description Price per million output tokens, US dollars.
+       * @default null
+       */
+      price_out_per_mtok: number | null;
+      /**
+       * Format: int32
+       * @description Requests per minute (1–10000).
+       * @default 60
+       */
+      requests_per_minute: number;
+      /**
+       * Format: int32
+       * @description Seconds one request may take (1–600).
+       * @default 60
+       */
+      timeout_seconds: number;
+    };
+    /** @description `GET /projects/{prj}/providers`. */
+    ProviderList: {
+      /** @description Custom commands can run on this computer (Linux with bubblewrap, Solo core). */
+      commands_available: boolean;
+      /** @description The project's providers, oldest first. */
+      items: components['schemas']['Provider'][];
+    };
+    /** @description What must be accepted before using the provider for this use. */
+    ProviderNotice: {
+      /** @description The project's open-weight providers, for "Use a local open-weight model instead". */
+      alternatives: components['schemas']['ProviderAlternative'][];
+      /** @description True while a notice is still to be accepted: the use is blocked until then. */
+      blocked: boolean;
+      /**
+       * @description The notices this use needs (none for open-weight providers or uses that make no
+       *     training signal).
+       */
+      notices: components['schemas']['ProviderNoticeStatus'][];
+      /** @description `prv_…`. */
+      provider_id: string;
+      /** @description The provider's terms page. */
+      terms_url?: string | null;
+      /** @description The use asked about. */
+      use: string;
+    };
+    /** @description `POST /providers/{p}/notice:acknowledge`. */
+    ProviderNoticeAcknowledge: {
+      /** @description The notice, `distillation` or `subscription_cli`. */
+      notice: string;
+      /** @description The use, like `ai_labels`. */
+      use: string;
+      /**
+       * Format: int32
+       * @description The version that was shown. An older version is refused: the text changed.
+       */
+      version: number;
+    };
+    /** @description A notice with whether this person has accepted its current text. */
+    ProviderNoticeStatus: {
+      /** @description Accepted for this provider and use, in this version and text. */
+      acknowledged: boolean;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      acknowledged_at?: string | null;
+      /** @description The notice. */
+      notice: components['schemas']['ProviderNoticeText'];
+    };
+    /** @description One notice as the catalog has it. */
+    ProviderNoticeText: {
+      /** @description Button and link labels: `accept`, `read_terms`, `use_local`. */
+      accept: string;
+      /** @description Paragraphs. */
+      body: string[];
+      /** @description `distillation` or `subscription_cli`. */
+      id: string;
+      /** @description The terms link label. */
+      read_terms?: string | null;
+      /** @description SHA-256 of the title and body, hex. */
+      text_sha256: string;
+      /** @description The heading. */
+      title: string;
+      /** @description The local-model shortcut label. */
+      use_local?: string | null;
+      /**
+       * Format: int32
+       * @description Raised whenever the text changes.
+       */
+      version: number;
+    };
+    /** @description A connection test's result. */
+    ProviderTestResult: {
+      /** @description The failure's code, like `MRL-LINK-390`. */
+      code?: string | null;
+      /**
+       * Format: int64
+       * @description How long the answer took, milliseconds.
+       */
+      latency_ms?: number | null;
+      /** @description Every step worked. */
+      ok: boolean;
+      /** @description The start of the answer (at most 200 characters). */
+      sample?: string | null;
+      /** @description The steps, in order; the first failed one ends the test. */
+      steps: components['schemas']['ProviderTestStep'][];
+    };
+    /** @description One step of a connection test. */
+    ProviderTestStep: {
+      /** @description What happened, in plain words. */
+      detail: string;
+      /** @description It worked. */
+      ok: boolean;
+      /** @description `address`, `models`, `sandbox` or `answer`. */
+      step: string;
+    };
+    /** @description One recorded use of a provider. */
+    ProviderUse: {
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description The feedback task, `fbt_…`. */
+      feedback_task_id?: string | null;
+      /** @description The job, `job_…`. */
+      job_id?: string | null;
+      /** @description The notices accepted for it: `[{notice, version, text_sha256}]`. */
+      notices: Record<string, never>[];
+      /** @description The provider as it was then (kind, address, model). */
+      provider: Record<string, never>;
+      /** @description What it was used for. */
+      use: string;
+      /** @description Who. */
+      used_by: string;
+    };
+    /** @description `GET /providers/{p}/uses`. */
+    ProviderUseList: {
+      /** @description Newest first (at most 200). */
+      items: components['schemas']['ProviderUse'][];
     };
     /** @description A copy was saved. */
     Pushed: {
@@ -12936,6 +13303,92 @@ export interface operations {
       };
     };
   };
+  list_ai_providers: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's providers. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderList'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProviderInput'];
+      };
+    };
+    responses: {
+      /** @description The new provider. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Provider'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-390), or a custom command on a team server (MRL-STATE-391). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Fields to change (MRL-VAL-390). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_rewards: {
     parameters: {
       query?: {
@@ -13283,6 +13736,296 @@ export interface operations {
       };
       /** @description It was decided already (MRL-STATE-324). */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The provider. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Provider'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  replace_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProviderInput'];
+      };
+    };
+    responses: {
+      /** @description The provider with its new settings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Provider'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-390). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Fields to change (MRL-VAL-390); the kind can't change. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  delete_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Removed (also when already removed). Records that name it keep it. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  test_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Each step of the test, with plain diagnostics (MRL-LINK-390, MRL-QUOTA-390, MRL-CAP-390 when one fails). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderTestResult'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_ai_provider_notice: {
+    parameters: {
+      query: {
+        /**
+         * @description `judge_rewards`, `ai_labels`, `teacher_outputs`, `synthetic_data`, `evaluation` or
+         *     `candidates`.
+         */
+        use: string;
+      };
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The notices this use needs and whether you accepted them. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderNotice'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Unknown use (MRL-VAL-390). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  acknowledge_ai_provider_notice: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProviderNoticeAcknowledge'];
+      };
+    };
+    responses: {
+      /** @description The notice state after accepting. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderNotice'];
+        };
+      };
+      /** @description You may not make this kind of training signal in the project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The notice changed since it was shown (MRL-STATE-390): read it again. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Unknown use or a notice this use doesn't need (MRL-VAL-390). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_ai_provider_uses: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Jobs and feedback tasks that used the provider, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderUseList'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
         headers: {
           [name: string]: unknown;
         };

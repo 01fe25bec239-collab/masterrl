@@ -1071,6 +1071,27 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P37> P37 seed data for the role table goes right below this line.
     // <mrl:roles-seed P38> P38 seed data for the role table goes right below this line.
     // <mrl:roles-seed P39> P39 seed data for the role table goes right below this line.
+    // P39 routes: a closed OpenAI-style provider on a closed local port (its test fails at the
+    // address step: a team core never calls private addresses) and one to delete.
+    let p39_body = json!({"name": "rbac-closed", "kind": "openai_compatible",
+        "base_url": "http://127.0.0.1:9/v1", "model": "m"});
+    let mut p39_ids = Vec::new();
+    for body in [
+        p39_body.clone(),
+        json!({"name": "rbac-gone", "kind": "local", "server": "ollama", "model": "m"}),
+    ] {
+        let r = core
+            .call(
+                Method::POST,
+                &format!("/api/v1/projects/{prj}/providers"),
+                &Auth::Bearer(seed_jwt.clone()),
+                Some(body),
+            )
+            .await;
+        assert_eq!(r.status, 201, "{}", r.text());
+        p39_ids.push(r.json()["id"].as_str().unwrap().to_owned());
+    }
+    let (p39_prv, p39_gone) = (p39_ids[0].clone(), p39_ids[1].clone());
     // <mrl:roles-seed P40> P40 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
         &core.db,
@@ -2113,6 +2134,60 @@ async fn every_route_answers_by_role_in_team_mode() {
         // <mrl:roles-routes P37> P37 role-table rows go right below this line.
         // <mrl:roles-routes P38> P38 role-table rows go right below this line.
         // <mrl:roles-routes P39> P39 role-table rows go right below this line.
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/providers"),
+            Action::TenancyRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/providers"),
+            Action::SecretsManage,
+            Some(json!({"name": "rbac-new", "kind": "local", "server": "vllm", "model": "m"})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/providers/{p39_prv}"),
+            Action::TenancyRead,
+            None,
+        ),
+        row(
+            Method::PUT,
+            format!("/api/v1/providers/{p39_prv}"),
+            Action::SecretsManage,
+            Some(p39_body.clone()),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/providers/{p39_prv}:test"),
+            Action::SecretsManage,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/providers/{p39_prv}/notice?use=ai_labels"),
+            Action::TenancyRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/providers/{p39_prv}/notice:acknowledge"),
+            Action::FeedbackManage,
+            Some(json!({"use": "ai_labels", "notice": "distillation", "version": 1})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/providers/{p39_prv}/uses"),
+            Action::TenancyRead,
+            None,
+        ),
+        row(
+            Method::DELETE,
+            format!("/api/v1/providers/{p39_gone}"),
+            Action::SecretsManage,
+            None,
+        ),
         // <mrl:roles-routes P40> P40 role-table rows go right below this line.
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
@@ -2262,6 +2337,15 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P37> P37 expected-status arms go right below this line.
             // <mrl:roles-expected P38> P38 expected-status arms go right below this line.
             // <mrl:roles-expected P39> P39 expected-status arms go right below this line.
+            // P39 routes: the first allowed role adds the provider, later ones meet its name
+            // (409 MRL-CONFLICT-390); deleting is 204, also when already deleted. A failed
+            // connection test is still a 200 report.
+            ("POST", p) if p.starts_with("/api/v1/projects/") && p.ends_with("/providers") => {
+                &[201, 409]
+            }
+            ("PUT", p) if p.starts_with("/api/v1/providers/") => &[200],
+            ("DELETE", p) if p.starts_with("/api/v1/providers/") => &[204],
+            ("POST", p) if p.starts_with("/api/v1/providers/") => &[200],
             // <mrl:roles-expected P40> P40 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],
             ("DELETE", "/api/v1/auth/session") => &[204],
