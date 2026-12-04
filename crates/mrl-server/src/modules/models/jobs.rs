@@ -1057,6 +1057,7 @@ pub async fn promote(
         return Ok(replay);
     }
     let row = service.require_full_verification(row.id).await?;
+    // <mrl:promote-checks P37> P37 checks (return a 409 to block) go right below this line.
     let files: Vec<InputFile> = service
         .files(row.id)
         .await?

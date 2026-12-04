@@ -10,3 +10,8 @@ pub mod datasets;
 // <mrl:seed-mods P33> P33 `pub mod` lines go right below this line.
 // <mrl:seed-mods P34> P34 `pub mod` lines go right below this line.
 // <mrl:seed-mods P35> P35 `pub mod` lines go right below this line.
+// <mrl:seed-mods P36> P36 `pub mod` lines go right below this line.
+// <mrl:seed-mods P37> P37 `pub mod` lines go right below this line.
+// <mrl:seed-mods P38> P38 `pub mod` lines go right below this line.
+// <mrl:seed-mods P39> P39 `pub mod` lines go right below this line.
+// <mrl:seed-mods P40> P40 `pub mod` lines go right below this line.

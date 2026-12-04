@@ -121,6 +121,11 @@ pub struct Config {
     pub machines: crate::modules::machines::MachinesConfig,
     // <mrl:config P34> P34 settings fields go right below this line.
     // <mrl:config P35> P35 settings fields go right below this line.
+    // <mrl:config P36> P36 settings fields go right below this line.
+    // <mrl:config P37> P37 settings fields go right below this line.
+    // <mrl:config P38> P38 settings fields go right below this line.
+    // <mrl:config P39> P39 settings fields go right below this line.
+    // <mrl:config P40> P40 settings fields go right below this line.
 }
 
 /// `[server]`.
@@ -593,6 +598,11 @@ impl Config {
                 problems.join("; "),
             ))
         }
+        // <mrl:validate P36> P36 checks (push to `problems`) go right below this line.
+        // <mrl:validate P37> P37 checks (push to `problems`) go right below this line.
+        // <mrl:validate P38> P38 checks (push to `problems`) go right below this line.
+        // <mrl:validate P39> P39 checks (push to `problems`) go right below this line.
+        // <mrl:validate P40> P40 checks (push to `problems`) go right below this line.
     }
 
     /// True when this process takes on `role`.

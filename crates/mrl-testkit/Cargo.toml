@@ -66,6 +66,11 @@ toml = "=1.2.0"
 # <mrl:deps P34> P34 dependencies go right below this line.
 # <mrl:deps P35> P35 dependencies go right below this line.
 thiserror = { workspace = true }
+# <mrl:deps P36> P36 dependencies go right below this line.
+# <mrl:deps P37> P37 dependencies go right below this line.
+# <mrl:deps P38> P38 dependencies go right below this line.
+# <mrl:deps P39> P39 dependencies go right below this line.
+# <mrl:deps P40> P40 dependencies go right below this line.
 
 [dev-dependencies]
 rcgen = { workspace = true }

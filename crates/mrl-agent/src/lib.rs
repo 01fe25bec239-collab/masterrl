@@ -34,6 +34,7 @@ pub mod janitor;
 pub mod lanes;
 pub mod roles;
 pub mod worker_server;
+// <mrl:lib P37> P37 `pub mod` lines go right below this line.
 
 use std::path::PathBuf;
 use std::sync::Arc;

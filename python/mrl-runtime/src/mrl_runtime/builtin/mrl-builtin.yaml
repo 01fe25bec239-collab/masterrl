@@ -45,3 +45,8 @@ spec:
       sandbox: fetch       # the Link Doctor: listens or dials the other machine; no secrets, no GPU
     # <mrl:job-kinds P34> P34 job kinds go right below this line.
     # <mrl:job-kinds P35> P35 job kinds go right below this line.
+    # <mrl:job-kinds P36> P36 job kinds go right below this line.
+    # <mrl:job-kinds P37> P37 job kinds go right below this line.
+    # <mrl:job-kinds P38> P38 job kinds go right below this line.
+    # <mrl:job-kinds P39> P39 job kinds go right below this line.
+    # <mrl:job-kinds P40> P40 job kinds go right below this line.

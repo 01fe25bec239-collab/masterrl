@@ -53,6 +53,7 @@ pub struct ExitEvidence {
     /// The agent itself stopped the workers (cancel, pause deadline, lease, stall, mismatch),
     /// so a signal or non-zero status is its own doing, not the worker's.
     pub agent_stopped: bool,
+    // <mrl:exit-evidence P38> P38 fields go right below this line.
 }
 
 /// The agent's verdict.
@@ -207,6 +208,7 @@ pub(super) fn evidence_failure(ev: &ExitEvidence) -> Option<Failure> {
             false,
         ));
     }
+    // <mrl:exit-failure P38> P38 failures (the reward service's outcome) go right below this line.
     if ev.oom_killed {
         return Some(agent_failure(
             FailureClass::Oom,
