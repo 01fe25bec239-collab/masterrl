@@ -22,7 +22,7 @@ export const verdictWords = {
 function Guide() {
   const { project, draft, onChange } = useTrainingDraft();
   const [step, setStep] = useState(1);
-  const [selected, select] = useState<Schemas['GuidedPlan']>();
+  const [machinePlans, setMachinePlans] = useState<Schemas['GuidedPlan'][]>([]);
   const [changing, change] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   function go(next: number) {
@@ -65,7 +65,7 @@ function Guide() {
         engine: { ...object(fromPlan.engine), ...object(config.engine) },
       },
     });
-    select(plan);
+    setMachinePlans(options.filter((item) => item.recipe_id === plan.recipe_id));
     go(4);
   }
   const title = [
@@ -213,16 +213,14 @@ function Guide() {
         {step === 4 && (
           <>
             <ul className="grid gap-2">
-              {options
-                .filter((plan) => plan.recipe_id === selected?.recipe_id)
-                .map((plan, index) => (
-                  <li key={index}>
-                    <strong>
-                      {verdictWords[plan.verdict]} · {plan.machine}
-                    </strong>
-                    <p>{plan.fix}</p>
-                  </li>
-                ))}
+              {machinePlans.map((plan, index) => (
+                <li key={index}>
+                  <strong>
+                    {verdictWords[plan.verdict]} · {plan.machine}
+                  </strong>
+                  <p>{plan.fix}</p>
+                </li>
+              ))}
             </ul>
             <RunCheck />
             <div>

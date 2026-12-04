@@ -85,16 +85,17 @@ class Bridge(BaseHTTPRequestHandler):
             conn.close()
 
     def do_GET(self) -> None:
-        self.forward()
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self.forward()
 
     def do_POST(self) -> None:
-        self.forward()
+        self.do_GET()
 
     def do_PUT(self) -> None:
-        self.forward()
+        self.do_GET()
 
     def do_DELETE(self) -> None:
-        self.forward()
+        self.do_GET()
 
     def log_message(self, format: str, *args: object) -> None:
         pass

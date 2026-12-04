@@ -13,6 +13,7 @@ function Advanced() {
   const { mode } = usePrefs();
   const [id, setId] = useState('model');
   const [problem, setProblem] = useState<string>();
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set());
   const heading = useRef<HTMLHeadingElement>(null);
   const visible = steps.filter((step) => step.appliesTo?.(draft) ?? true);
   const step = visible.find((entry) => entry.id === id) ?? visible[0];
@@ -39,7 +40,7 @@ function Advanced() {
             steps={visible.map(({ id, title }) => ({
               id,
               title,
-              status: id === step.id ? 'current' : 'todo',
+              status: id === step.id ? 'current' : done.has(id) ? 'complete' : 'todo',
             }))}
             onSelect={go}
           />
@@ -69,7 +70,10 @@ function Advanced() {
                     const message = step.validate?.(draft);
                     const next = visible[index + 1];
                     if (message) setProblem(message);
-                    else if (next) go(next.id);
+                    else if (next) {
+                      setDone(new Set(done).add(step.id));
+                      go(next.id);
+                    }
                   }}
                 >
                   Next

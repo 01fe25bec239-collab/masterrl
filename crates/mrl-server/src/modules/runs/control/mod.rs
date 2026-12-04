@@ -56,29 +56,46 @@ impl IntoResponse for RunControlAnswer {
     params(("run" = String, Path), ("Idempotency-Key" = String, Header)),
     responses((status = 200, description = "Pause requested.", body = RunControlAnswer),
               (status = 409, description = "This run cannot pause.", body = crate::error::Problem)))]
-#[allow(dead_code)]
-fn pause_doc() {}
+async fn pause(
+    state: &AppState,
+    db: &Db,
+    ctx: &RequestContext,
+    run: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<RunControlAnswer, JobsError> {
+    act(state, db, ctx, run, "pause", headers, body).await
+}
 
 #[utoipa::path(post, path = "/runs/{run}:checkpoint", operation_id = "checkpoint_run", tag = "runs",
     params(("run" = String, Path), ("Idempotency-Key" = String, Header)),
     responses((status = 200, description = "Checkpoint saved.", body = RunControlAnswer),
               (status = 409, description = "The run could not save a checkpoint.", body = crate::error::Problem)))]
-#[allow(dead_code)]
-fn checkpoint_doc() {}
+async fn checkpoint(
+    state: &AppState,
+    db: &Db,
+    ctx: &RequestContext,
+    run: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<RunControlAnswer, JobsError> {
+    act(state, db, ctx, run, "checkpoint", headers, body).await
+}
 
 /// OpenAPI for actions dispatched by the runs module.
 pub struct ControlModule;
 
 #[derive(OpenApi)]
-#[openapi(
-    paths(pause_doc, checkpoint_doc),
-    components(schemas(RunControlAnswer))
-)]
+#[openapi(paths(pause, checkpoint), components(schemas(RunControlAnswer)))]
 struct Doc;
 
 impl ServerModule for ControlModule {
     fn name(&self) -> &'static str {
         "run-control"
+    }
+
+    fn handler_idempotency_paths(&self) -> &'static [&'static str] {
+        &["/runs/{run}:pause", "/runs/{run}:checkpoint"]
     }
 
     fn routes(&self) -> Router<AppState> {
@@ -97,15 +114,15 @@ pub async fn action(
     ctx: &RequestContext,
     segment: &str,
     headers: &HeaderMap,
+    body: &[u8],
 ) -> Option<Result<Response, JobsError>> {
-    let (run, verb @ ("pause" | "checkpoint")) = segment.rsplit_once(':')? else {
-        return None;
+    let (run, verb) = segment.rsplit_once(':')?;
+    let result = match verb {
+        "pause" => pause(state, db, ctx, run, headers, body).await,
+        "checkpoint" => checkpoint(state, db, ctx, run, headers, body).await,
+        _ => return None,
     };
-    Some(
-        act(state, db, ctx, run, verb, headers)
-            .await
-            .map(IntoResponse::into_response),
-    )
+    Some(result.map(IntoResponse::into_response))
 }
 
 #[derive(sqlx::FromRow)]
@@ -126,6 +143,7 @@ async fn act(
     run: &str,
     verb: &str,
     headers: &HeaderMap,
+    body: &[u8],
 ) -> Result<RunControlAnswer, JobsError> {
     let id: RunId = scope::parse_id(run, "run")?;
     let row = find_run(db, id.as_uuid())
@@ -134,6 +152,13 @@ async fn act(
     let resource = scope::resource("run", Some(id.to_string()), row.org_id, row.project_id);
     scope::authorize(state, ctx, "runs.read", &resource).await?;
     scope::authorize_cancel(state, ctx, &resource, &row.created_by).await?;
+    if !body.is_empty() {
+        return Err(ApiError::new(
+            ErrorCode::BadBody,
+            "This action does not take any settings.",
+        )
+        .into());
+    }
     let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())

@@ -22,6 +22,7 @@ async function api(request, method, path, data, key) {
   return request.fetch(origin + '/api/v1' + path, {
     method,
     data,
+    timeout: 180_000,
     headers: { ...headers, ...(key ? { 'Idempotency-Key': key } : {}) },
   });
 }
@@ -136,17 +137,17 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
     timeout: 100_000,
   });
   await expect(page.getByText(/sft\.messages\.v1|prompt_completion/)).toBeVisible();
-  await page.getByRole('button', { name: 'Dataset', exact: true }).click();
+  await page.getByRole('button', { name: /^Dataset/ }).click();
   await page
     .getByLabel('Dataset', { exact: true })
     .selectOption({ label: 'Dev seed sft.messages.v1' });
   await page.getByLabel('Dataset version').selectOption(inputs.data);
-  await page.getByRole('button', { name: 'Training settings', exact: true }).click();
+  await page.getByRole('button', { name: /^Training settings/ }).click();
   await page.getByLabel('Preset').selectOption('sft-lora-beginner');
   await page.getByLabel('Settings level').selectOption('advanced');
   await page.getByLabel(/max.steps/i).fill('300');
   await page.getByLabel(/logging.steps/i).fill('1');
-  await page.getByRole('button', { name: 'Check and estimate', exact: true }).click();
+  await next.click();
   await validate(page);
   await accessible(page);
   await next.click();

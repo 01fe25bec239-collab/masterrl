@@ -10,12 +10,19 @@ import type { WizardStepProps } from './wizard-steps.registry';
 
 export function ModelStep({ draft, onChange }: WizardStepProps) {
   const { project } = useTrainingDraft();
+  const selected = text(draft.base_model_version_id);
+  const parent = text(draft.model);
+  const version = useQuery({
+    queryKey: ['training model for version', selected],
+    enabled: !!selected && !parent,
+    queryFn: () => mrl().GET('/api/v1/model-versions/{mv}', { path: { mv: selected } }),
+  });
   return (
     <ProjectPicker
       kind="model"
       project={project}
-      parent={text(draft.model)}
-      value={text(draft.base_model_version_id)}
+      parent={parent || version.data?.model_id || ''}
+      value={selected}
       onChange={(model, version) => {
         onChange({ ...draft, model, base_model_version_id: version });
       }}
