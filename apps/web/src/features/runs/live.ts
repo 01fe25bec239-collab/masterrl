@@ -71,7 +71,7 @@ export function useProgress(run: string) {
 }
 
 const words: Record<string, string> = {
-  NEW: 'Setting up',
+  CREATED: 'Setting up',
   VALIDATING: 'Checking settings',
   QUEUED: 'Waiting for a machine',
   ALLOCATING: 'Choosing a machine',
@@ -79,6 +79,7 @@ const words: Record<string, string> = {
   RUNNING: 'Learning',
   PAUSING: 'Saving progress before pausing',
   PAUSED: 'Paused',
+  RESUMING: 'Getting ready to continue',
   FINALIZING: 'Checking the saved model',
   COMPLETED: 'Training finished',
   CANCELLING: 'Stopping',
@@ -99,9 +100,10 @@ export function progressLine(
   if (run.state !== 'RUNNING' || !progress || progress.total_steps <= 0)
     return statusWords(run.state);
   const done = Math.max(0, Math.min(100, Math.round((progress.step / progress.total_steps) * 100)));
+  const minutes = Math.ceil(progress.eta_seconds / 60);
   const remaining =
-    progress.eta_seconds > 0
-      ? ', about ' + String(Math.ceil(progress.eta_seconds / 60)) + ' minutes left'
+    minutes > 0
+      ? ', about ' + String(minutes) + (minutes === 1 ? ' minute left' : ' minutes left')
       : '';
   return 'Learning… ' + String(done) + '%' + remaining;
 }

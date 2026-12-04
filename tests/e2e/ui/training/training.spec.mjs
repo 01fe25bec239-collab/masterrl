@@ -188,7 +188,11 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
     timeout: 90_000,
   });
   await page.getByRole('button', { name: 'Resume', exact: true }).click();
-  await expect(page.getByText(/^Learning/)).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByRole('status').filter({ hasText: /^Learning/ })).toBeVisible({
+    timeout: 120_000,
+  });
+  const attempts = await api(request, 'GET', '/runs/' + run + '/attempts');
+  expect((await attempts.json()).items.some((attempt) => attempt.attempt_no === 2)).toBe(true);
 
   const restart = request.post(origin + '/restart-test-core', { headers });
   await expect(page.getByText('Disconnected', { exact: true }).first()).toBeVisible({
@@ -197,6 +201,14 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   expect((await restart).status()).toBe(204);
   await expect(page.getByText('Live', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(/Latest value:/)).toBeVisible();
+  const afterRestart = await api(
+    request,
+    'POST',
+    '/runs/' + run + ':checkpoint',
+    undefined,
+    'checkpoint-browser',
+  );
+  expect(await afterRestart.json()).toEqual(outcome);
 
   for (const tab of ['Overview', 'Logs', 'Timeline', 'Config', 'Resources', 'Checkpoints']) {
     await page.getByRole('link', { name: tab, exact: true }).last().click();

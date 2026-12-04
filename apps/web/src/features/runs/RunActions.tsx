@@ -65,9 +65,20 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
     },
   });
   const running = run.state === 'RUNNING';
-  const canStop = !['COMPLETED', 'FAILED', 'REJECTED', 'CANCELLED', 'CANCELLING'].includes(
-    run.state,
-  );
+  const canStop = [
+    'QUEUED',
+    'ALLOCATING',
+    'PREPARING',
+    'RUNNING',
+    'PAUSING',
+    'PAUSED',
+    'RESUMING',
+    'RETRY_WAIT',
+    'FINALIZING',
+  ].includes(run.state);
+  const canResume =
+    run.state === 'PAUSED' ||
+    (!!run.latest_committed_checkpoint_id && ['FAILED', 'CANCELLED'].includes(run.state));
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap gap-2">
@@ -116,7 +127,7 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
             Branch from checkpoint
           </Button>
         )}
-        {run.state === 'PAUSED' && (
+        {canResume && (
           <Button
             disabled={action.isPending}
             onClick={() => {

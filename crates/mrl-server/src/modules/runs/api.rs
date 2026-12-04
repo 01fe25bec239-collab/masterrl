@@ -1111,8 +1111,7 @@ pub async fn action(
         return answer;
     }
     // <mrl:run-actions P36> P36 actions (`:pause`, `:checkpoint`) go right below this line.
-    if let Some(answer) =
-        super::control::action(&state, &db, &ctx, &segment, &headers, &body).await
+    if let Some(answer) = super::control::action(&state, &db, &ctx, &segment, &headers, &body).await
     {
         return answer;
     }

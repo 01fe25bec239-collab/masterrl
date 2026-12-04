@@ -4,6 +4,7 @@ import contextlib
 import http.client
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -161,12 +162,20 @@ def main() -> None:
                 finally:
                     bridge.shutdown()
                     thread.join()
+            pinned = stack.sql(
+                "SELECT count(*) FROM job_attempts a JOIN jobs j ON j.id = a.job_id "
+                "JOIN runs r ON r.id = j.run_id WHERE r.name = 'Advanced CPU test' "
+                "AND a.attempt_no = 2 AND a.resume_from_checkpoint_id IS NOT NULL"
+            )
+            if int(pinned) != 1:
+                raise RuntimeError("The resumed Advanced run did not pin its checkpoint.")
             print(
                 f"CPU browser run {attempt + 1} passed in {time.monotonic() - start:.1f}s",
                 flush=True,
             )
         finally:
             stack.down()
+            shutil.rmtree(stack.work / "agent-state" / "envs", ignore_errors=True)
 
 
 if __name__ == "__main__":
