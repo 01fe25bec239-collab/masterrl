@@ -7,8 +7,8 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m1"))
-from e2e1 import Run, submission
-from stack import TRL, Stack, db_id, fresh_work, log, sha256_file
+from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]
+from stack import TRL, Stack, db_id, fresh_work, log, sha256_file  # pyright: ignore[reportMissingImports]
 
 
 def prompt_dataset(stack: Stack, project: str) -> str:
@@ -171,10 +171,12 @@ def main() -> None:
                     "save_steps": 1,
                 },
                 "rollout": {"mode": "hf"},
+                "reward": {"version_id": "submitted-config"},
             },
         )
         checked = stack.api("POST", f"/projects/{project}/runs:validate", sub)
         assert checked["ok"], checked
+        assert "reward" not in checked["resolved_config"], checked
         assert checked["checked"] == "l1", checked
         install_mock_rollout(stack)
         run = stack.api("POST", f"/projects/{project}/runs", sub, key="m2-first")["id"]
