@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -43,6 +44,9 @@ def main() -> int:
             if number < 3:
 
                 def restarted(expected: int = number + 1) -> bool:
+                    state = services.run_state(run)["state"]
+                    if state in ("PAUSED", "FAILED", "CANCELLED", "COMPLETED"):
+                        raise StackError(f"Run became {state} during recovery {expected - 1}.")
                     attempts = services.api("GET", f"/runs/{run}/attempts")["items"]
                     return any(
                         attempt["attempt_no"] == expected and attempt["state"] == "RUNNING"
@@ -70,9 +74,24 @@ def main() -> int:
                 for checkpoint in e2e.checkpoints(run)
                 if checkpoint["state"] == "COMMITTED"
             }
-            broken = services.invariants()
-            if not committed <= remaining or broken:
-                raise StackError(f"Checkpoint progress changed: {committed - remaining}, {broken}")
+            # Run the same checker as just invariants without rebuilding during training.
+            checked = subprocess.run(
+                [str(stack.BIN / "mrl-invariants")],
+                env={
+                    **os.environ,
+                    "DATABASE_URL": services.db_url,
+                    "MRL_DATABASE__URL": services.db_url,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            if not committed <= remaining or checked.returncode:
+                raise StackError(
+                    f"Checkpoint progress changed: {committed - remaining}. "
+                    f"{checked.stdout.strip()} {checked.stderr.strip()}"
+                )
             facts["interruptions"].append(
                 {
                     "number": number,

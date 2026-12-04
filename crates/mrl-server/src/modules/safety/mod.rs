@@ -375,52 +375,27 @@ impl Watch {
         if new_level <= old_level {
             return Ok(job);
         }
-        let mut action = "warning";
-        let mut resume = None;
-        if finding.level == Level::Hold && batch.action != SafetyAction::Alert.as_str() {
-            let first_hold = sqlx::query(
-                "INSERT INTO safety_holds (run_id, attempt_id, first_suspect_step)
-                 VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-            )
-            .bind(batch.run_id)
-            .bind(batch.attempt_id)
-            .bind(finding.onset)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected()
-                == 1;
-            if first_hold {
-                sqlx::query(
-                    "UPDATE checkpoints SET safety_status = 'SUSPECT'
-                     WHERE run_id = $1 AND attempt_id = $2 AND global_step >= $3",
-                )
-                .bind(batch.run_id)
-                .bind(batch.attempt_id)
-                .bind(finding.onset)
-                .execute(&mut **tx)
-                .await?;
-                resume = sqlx::query_scalar::<_, Uuid>(
-                    "SELECT id FROM checkpoints WHERE run_id = $1 AND state = 'COMMITTED'
-                       AND safety_status <> 'SUSPECT' AND global_step < $2
-                     ORDER BY global_step DESC, id DESC LIMIT 1",
-                )
-                .bind(batch.run_id)
-                .bind(finding.onset)
-                .fetch_optional(&mut **tx)
-                .await?
-                .map(|id| CheckpointId::from_uuid(id).to_string());
-                action = "hold";
-                job = JobTransitions::request_cancel(tx, &job, "system:safety").await?;
-            }
-        } else if batch.action != SafetyAction::Alert.as_str()
-            && (finding.level == Level::Pause || batch.action == SafetyAction::Pause.as_str())
-        {
-            action = "pause";
+        let watch_only = batch.action == SafetyAction::Alert.as_str();
+        let hold = finding.level == Level::Hold && !watch_only;
+        let stop = !watch_only
+            && (finding.level == Level::Pause || batch.action == SafetyAction::Pause.as_str());
+        let resume = if hold || (stop && detector.id == "D-RH-02") {
+            Self::flag_checkpoints(tx, batch, finding.onset).await?
+        } else {
+            None
+        };
+        let action = if hold {
+            job = JobTransitions::request_cancel(tx, &job, "system:safety").await?;
+            "hold"
+        } else if stop {
             guardian::pause(tx, &job, "SAFETY", detector.title).await?;
             if let Some(current) = JobTransitions::lock(tx, job.org_id, job.id).await? {
                 job = current;
             }
-        }
+            "pause"
+        } else {
+            "warning"
+        };
         guardian::notify(
             tx,
             &job,
@@ -441,5 +416,32 @@ impl Watch {
         .await?;
         guardian::audit(&self.0, tx, &job, "safety.detection").await?;
         Ok(job)
+    }
+
+    async fn flag_checkpoints(
+        tx: &mut Tx,
+        batch: &Batch,
+        onset: i64,
+    ) -> Result<Option<String>, JobsError> {
+        let first: i64 = sqlx::query_scalar(
+            "INSERT INTO safety_holds (run_id, attempt_id, first_suspect_step)
+             VALUES ($1, $2, $3) ON CONFLICT (run_id, attempt_id) DO UPDATE SET
+               first_suspect_step = LEAST(safety_holds.first_suspect_step, EXCLUDED.first_suspect_step)
+             RETURNING first_suspect_step",
+        ).bind(batch.run_id).bind(batch.attempt_id).bind(onset).fetch_one(&mut **tx).await?;
+        sqlx::query(
+            "UPDATE checkpoints SET safety_status = 'SUSPECT'
+             WHERE run_id = $1 AND attempt_id = $2 AND global_step >= $3 AND safety_status <> 'SUSPECT'",
+        ).bind(batch.run_id).bind(batch.attempt_id).bind(first).execute(&mut **tx).await?;
+        let resume = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM checkpoints WHERE run_id = $1 AND state = 'COMMITTED'
+               AND safety_status <> 'SUSPECT' AND kind <> 'weights_only' AND global_step < $2
+             ORDER BY global_step DESC, id DESC LIMIT 1",
+        )
+        .bind(batch.run_id)
+        .bind(first)
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok(resume.map(|id| CheckpointId::from_uuid(id).to_string()))
     }
 }

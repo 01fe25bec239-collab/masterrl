@@ -1,5 +1,5 @@
 import { PageHeader } from '@mrl/ui';
-import { AlertList } from '../../features/alerts/AlertList';
+import { AlertList } from './AlertList';
 
 /** Alerts visible to the current user, including machine and training warnings. */
 export default function AlertsPage() {

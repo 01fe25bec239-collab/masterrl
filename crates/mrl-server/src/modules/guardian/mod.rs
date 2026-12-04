@@ -389,6 +389,8 @@ impl Reports {
                 else if hard { "pause" } else if action == GuardAction::EmergencyCheckpoint { "checkpoint" }
                 else if action == GuardAction::BlockSleep { "block_sleep" } else { "warning" },
             "signal": signal.as_str_name(),
+            "reading": report.value,
+            "threshold": report.threshold,
         });
         notify(
             &mut tx,

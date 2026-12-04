@@ -16,7 +16,7 @@ use serde_json::json;
 use std::time::Duration;
 use uuid::Uuid;
 
-async fn running(db: &TestDb) -> p22_telemetry::Seeded {
+pub(crate) async fn running(db: &TestDb) -> p22_telemetry::Seeded {
     let s = p22_telemetry::seed_run(db, Uuid::nil(), json!({})).await;
     let pool = Uuid::now_v7();
     db.seed(&format!(
@@ -87,7 +87,7 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
     assert!(invariants::check(db.db()).await.unwrap().is_empty());
 }
 
-async fn checkpoint(db: &TestDb, s: &p22_telemetry::Seeded, step: i64) -> Uuid {
+pub(crate) async fn checkpoint(db: &TestDb, s: &p22_telemetry::Seeded, step: i64) -> Uuid {
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,

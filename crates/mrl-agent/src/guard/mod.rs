@@ -350,9 +350,22 @@ fn ratio(used: u64, total: u64) -> Option<f64> {
 }
 
 impl Sample {
+    fn host_pressure(&self) -> Option<f64> {
+        let mem = &self.memory;
+        let ram = ratio(
+            mem.total_bytes.saturating_sub(mem.available_bytes),
+            mem.total_bytes,
+        );
+        let fixed_swap = (!cfg!(target_os = "macos"))
+            .then(|| ratio(mem.swap_used_bytes, mem.swap_total_bytes))
+            .flatten();
+        // macOS grows its swap file on demand. The share of that file in use is not a pressure reading.
+        self.pressure
+            .or_else(|| ram.into_iter().chain(fixed_swap).reduce(f64::max))
+    }
+
     fn readings(&self, r: &AttemptRecord, cfg: &GuardConfig) -> Vec<Reading> {
         let mut out = Vec::new();
-        let mem = &self.memory;
         let (mut headroom, mut battery_pause) = (
             f64::from(cfg.memory_headroom_percent) / 100.0,
             cfg.battery_pause_percent,
@@ -372,15 +385,7 @@ impl Sample {
                 battery_pause = value as u32;
             }
         }
-        if let Some(usage) = ratio(
-            mem.total_bytes.saturating_sub(mem.available_bytes),
-            mem.total_bytes,
-        )
-        .into_iter()
-        .chain(ratio(mem.swap_used_bytes, mem.swap_total_bytes))
-        .chain(self.pressure)
-        .reduce(f64::max)
-        {
+        if let Some(usage) = self.host_pressure() {
             out.push(memory(GuardSignal::HostMemory, usage, headroom));
         }
         let assigned = self
@@ -518,6 +523,24 @@ mod tests {
         }
         println!("Emergency checkpoint command before hard threshold: {before}/100");
         assert!(before >= 99);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_pressure_ignores_dynamic_swap_occupancy() {
+        let sample = Sample {
+            gpus: Vec::new(),
+            memory: crate::hw::cpu::MemoryInfo {
+                total_bytes: 100,
+                available_bytes: 60,
+                swap_total_bytes: 10,
+                swap_used_bytes: 10,
+            },
+            pressure: Some(0.45),
+            free_disk: None,
+            power: Power::Unknown,
+        };
+        assert_eq!(sample.host_pressure(), Some(0.45));
     }
 
     #[cfg(target_os = "macos")]

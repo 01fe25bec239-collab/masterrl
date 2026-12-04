@@ -111,7 +111,7 @@ export const navRegistry: readonly NavEntry[] = [
     path: '/alerts',
     icon: 'alert',
     section: 'workspace',
-    load: () => import('../routes/alerts'),
+    load: () => import('../features/alerts/AlertsPage'),
   },
   // <mrl:entries P38> P38 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.
