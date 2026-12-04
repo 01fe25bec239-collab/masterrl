@@ -580,8 +580,8 @@ async fn model(
         .map(|s| scope::parse_id(s, "model version"))
         .transpose()?;
     let row: Option<Uuid> = sqlx::query_scalar(
-        "SELECT v.id FROM model_versions v JOIN models m ON m.id = v.model_id
-         WHERE v.org_id = $1 AND v.project_id = $2 AND m.deleted_at IS NULL
+        "SELECT v.id FROM model_versions v
+         WHERE v.org_id = $1 AND v.project_id = $2
            AND v.state = 'READY' AND v.kind = 'full_weights' AND ($3::uuid IS NULL OR v.id = $3)
          ORDER BY v.param_count NULLS LAST, v.id LIMIT 1",
     )
