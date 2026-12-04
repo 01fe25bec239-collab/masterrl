@@ -1,0 +1,535 @@
+"""TRL online methods with a verified rollout boundary and checkpointed policy state."""
+
+# pyright: reportMissingImports=false
+
+import json
+import os
+import tempfile
+import time
+from collections.abc import Iterator, Mapping
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Literal, cast
+
+from mrl_adapter_trl import manifest
+from mrl_adapter_trl.common import (
+    CHECKPOINT_MANIFEST,
+    Flags,
+    detect_device,
+    drain,
+    make_bridge,
+    missing_resume_files,
+)
+from mrl_adapter_trl.config import CommonBlock
+from mrl_adapter_trl.failures import ConfigError, DatasetError, classify
+from mrl_adapter_trl.rl.config import METHODS, Settings, parse, rollout
+from mrl_adapter_trl.rl.peer import SharedModel, VllmPeer, fingerprint, score_model, server_url
+from mrl_adapter_trl.rl.rewards import Rewards
+from mrl_adapter_trl.sft import (
+    TrlSftEngine,
+    _device_for,
+    _metric_sources,
+    _weight_dtype,
+    dataset_roles,
+)
+from mrl_runtime._generated.mrl.common.v1 import common_pb2 as common_pb
+from mrl_runtime.adapter import (
+    CheckpointReady,
+    EngineEvent,
+    EngineManifest,
+    FailureInfo,
+    HardwareProfile,
+    Issue,
+    JobContext,
+    Metrics,
+    PreparedJob,
+    ResolvedConfig,
+    ResourceEstimate,
+    ValidationReport,
+    ValidationRequest,
+)
+from mrl_runtime.data.readers import Limits, read_records
+from mrl_runtime.data.validate import RecordValidator
+from mrl_runtime.estimate import DeviceSpec, Headroom, Topology, TrainConfig
+from mrl_runtime.estimate import estimate as estimate_memory
+from mrl_runtime.estimate.memory import DEFAULT_TARGETS, Estimate, RolloutConfig
+from mrl_runtime.model import ModelInspection, MrlError, inspect_model
+from mrl_runtime.rewards_client import RewardClient, RewardHashMismatchError, RewardInfraError
+from mrl_runtime.rl import SYNC_ERROR, PolicySync, RolloutPeer, SyncError
+
+STATE_FILE = "rl_state.json"
+SCHEMA = "rl.prompt.v1"
+RESUME_CHANGED = "MRL-CAP-380"
+
+
+def installed_manifest() -> EngineManifest:
+    """Use the dispatcher when the worker selects the installed TRL adapter."""
+    original = manifest()
+    return replace(original, entrypoint="mrl_adapter_trl.rl:TrlEngine")
+
+
+def _rows(path: Path, limit: int | None = None) -> Iterator[dict[str, Any]]:
+    validator = RecordValidator(SCHEMA)
+    for record in read_records(path, limits=Limits(max_records=limit)):
+        defects = validator.defects(record.value)
+        if record.defect or defects:
+            detail = record.defect or defects[0].message
+            raise DatasetError("MRL-DATA-001", f"Record {record.number} cannot be used: {detail}.")
+        row = record.value
+        prompt = row["prompt"]
+        if isinstance(prompt, list) and any(not isinstance(m.get("content"), str) for m in prompt):
+            raise DatasetError("MRL-DATA-001", "TRL online training only accepts text messages.")
+        yield {"prompt": prompt, "reference": row.get("reference")}
+
+
+def _resume_state(path: Path, cfg: ResolvedConfig, common: CommonBlock) -> dict[str, Any]:
+    checkpoint_error = "MRL-CAP-251"
+    try:
+        if missing_resume_files(path, common.update.strategy != "full"):
+            raise ValueError
+        state = json.loads((path / STATE_FILE).read_text(encoding="utf-8"))
+        manifest_doc = json.loads((path / CHECKPOINT_MANIFEST).read_text(encoding="utf-8"))
+        hf_state = json.loads((path / "trainer_state.json").read_text(encoding="utf-8"))
+        if (
+            state["format"] != 1
+            or manifest_doc["format"] != "hf-trainer-v1"
+            or type(state["policy_version"]) is not int
+            or state["policy_version"] < 0
+            or type(state["step"]) is not int
+            or state["step"] < 1
+            or state["step"] != hf_state["global_step"]
+            or state["step"] != manifest_doc["step"]
+            or state["policy_version"] != manifest_doc["policy_version"]
+            or not isinstance(state["reward"], dict)
+            or type(state["batch"]) is not int
+            or state["batch"] < 0
+        ):
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise ConfigError(
+            checkpoint_error, "The committed checkpoint is missing usable RL state."
+        ) from error
+    if state.get("method") != cfg.algorithm or state.get("switch") != METHODS[cfg.algorithm]:
+        raise ConfigError(RESUME_CHANGED, "This checkpoint uses a different RL method or loss.")
+    return state
+
+
+def _estimate(
+    model: ModelInspection,
+    settings: CommonBlock,
+    engine: Settings,
+    hw: HardwareProfile,
+    colocate: bool,
+) -> tuple[Estimate, str]:
+    device = _device_for(hw)
+    precision = settings.precision
+    if precision == "auto":
+        precision = ("bf16" if device.bf16 else "fp16") if device.kind == "cuda" else "fp32"
+    strategy = settings.update.strategy
+    dtype = _weight_dtype(precision, strategy)
+    prompt_tokens = max(1, (model.context_length or 2048) - engine.max_completion_length)
+    targets = settings.update.lora.target_modules
+    config = TrainConfig(
+        method=strategy,
+        seq_len=prompt_tokens + engine.max_completion_length,
+        loss_tokens=engine.max_completion_length,
+        micro_batch=engine.per_device_train_batch_size,
+        weight_dtype=dtype,
+        activation_dtype=dtype,
+        grad_checkpointing=engine.gradient_checkpointing,
+        lora_rank=settings.update.lora.r,
+        lora_targets=DEFAULT_TARGETS if isinstance(targets, str) else targets,
+        reference=("separate" if strategy == "full" else "adapter_disabled")
+        if engine.beta
+        else "none",
+        rollout=RolloutConfig(
+            engine.per_device_train_batch_size,
+            prompt_tokens,
+            engine.max_completion_length,
+            weight_dtype=dtype,
+            kv_dtype=dtype,
+        )
+        if colocate
+        else None,
+    )
+    kinds: dict[str, Literal["gpu", "unified", "cpu"]] = {
+        "cuda": "gpu",
+        "mps": "unified",
+        "cpu": "cpu",
+    }
+    kind = kinds[device.kind]
+    return estimate_memory(
+        model, config, Topology(DeviceSpec(kind, device.memory_gib, device.kind, Headroom()))
+    ), precision
+
+
+class TrlEngine(TrlSftEngine):
+    """Dispatch the installed TRL engine to SFT, CPT or one of the online methods."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._rl_client: RewardClient | None = None
+        self._rl_state: dict[str, Any] | None = None
+
+    def validate(self, req: ValidationRequest) -> ValidationReport:
+        if req.config.algorithm not in METHODS:
+            return super().validate(req)
+        try:
+            common, engine = parse(req.config)
+            rollout(req.config)
+            device = _device_for(req.hardware)
+            if common.update.strategy == "qlora" and device.kind != "cuda":
+                raise ConfigError("MRL-CAP-250", "QLoRA needs an NVIDIA GPU.")
+            if "model" not in req.staged_paths:
+                raise ConfigError("MRL-VAL-002", "Stage the base model before training.")
+            self._inspection = inspect_model(req.staged_paths["model"])
+            if engine.max_completion_length >= (self._inspection.context_length or 2**31):
+                raise ConfigError(
+                    "MRL-VAL-003", "Leave room for the prompt in the model's context."
+                )
+            with tempfile.TemporaryDirectory() as tmp:
+                paths = dataset_roles(req.staged_paths, Path(tmp), limit=1000)
+                if "train" not in paths:
+                    raise ConfigError("MRL-VAL-002", "Stage a prompt dataset before training.")
+                for row in _rows(paths["train"], 1000):
+                    if (
+                        isinstance(row["prompt"], list)
+                        and self._inspection.chat_template_sha256 is None
+                    ):
+                        raise ConfigError("MRL-CAP-016", "This model has no chat template.")
+            if "resume_from" in req.staged_paths:
+                _resume_state(req.staged_paths["resume_from"], req.config, common)
+        except (ConfigError, DatasetError, MrlError) as error:
+            return ValidationReport((Issue(error.code, error.message),))
+        return ValidationReport()
+
+    def estimate(self, cfg: ResolvedConfig, hw: HardwareProfile) -> ResourceEstimate:
+        if cfg.algorithm not in METHODS:
+            return super().estimate(cfg, hw)
+        common, engine = parse(cfg)
+        if self._inspection is None:
+            return ResourceEstimate(total_steps=engine.max_steps)
+        result, _ = _estimate(
+            self._inspection, common, engine, hw, rollout(cfg).get("mode") == "colocate"
+        )
+        peak = result.devices[0].peak
+        share = result.recommended_gpu_memory_utilization
+        notes = (
+            (*result.assumptions, f"Recommended rollout memory share: {share:.3f}")
+            if share
+            else result.assumptions
+        )
+        return ResourceEstimate((peak.low, peak.high), engine.max_steps, assumptions=notes)
+
+    def prepare(self, ctx: JobContext) -> PreparedJob:  # noqa: PLR0912, PLR0915 (trainer setup)
+        cfg = ctx.config
+        if cfg.algorithm not in METHODS:
+            return super().prepare(ctx)
+
+        from datasets import Dataset  # noqa: PLC0415 (load the ML runtime only when preparing training)
+        from peft import LoraConfig  # noqa: PLC0415 (load the ML runtime only when preparing training)
+        from transformers import AutoTokenizer, BitsAndBytesConfig, PrinterCallback  # noqa: PLC0415 (load the ML runtime only when preparing training)
+        from trl import GRPOConfig, GRPOTrainer, RLOOConfig, RLOOTrainer  # noqa: PLC0415 (load the ML runtime only when preparing training)
+
+        common, engine = parse(cfg)
+        device = detect_device()
+        mode = rollout(cfg).get("mode")
+        if mode is None and device.kind == "cpu":
+            mode = "hf"
+        if mode not in ("hf", "colocate", "server"):
+            raise ConfigError(
+                "MRL-VAL-003", "Choose HF generation, colocated vLLM, or a vLLM server."
+            )
+        use_vllm = mode != "hf"
+        url = (
+            server_url(ctx.allocation.role_endpoints.get("rollout", ""))
+            if mode == "server"
+            else None
+        )
+        if use_vllm and device.kind != "cuda":
+            raise ConfigError("MRL-CAP-381", "This vLLM setup needs an NVIDIA trainer.")
+        self._resume = ctx.resume_from
+        self._rl_state = state = (
+            _resume_state(ctx.resume_from, cfg, common) if ctx.resume_from else None
+        )
+        self._start_step = 0 if state is None else state["step"]
+        self._total_steps = (
+            min(engine.max_steps, ctx.smoke_steps) if ctx.smoke_steps else engine.max_steps
+        )
+        model = ctx.staged_paths["model"]
+        self._inspection = inspect_model(model)
+        estimate, precision = _estimate(
+            self._inspection, common, engine, HardwareProfile(), mode == "colocate"
+        )
+        share = estimate.recommended_gpu_memory_utilization
+        if mode == "colocate" and (share is None or estimate.verdict == "does_not_fit"):
+            raise ConfigError("MRL-CAP-381", "The rollout memory share does not fit this GPU.")
+        dtype = _weight_dtype(precision, common.update.strategy)
+        tokenizer = AutoTokenizer.from_pretrained(model, trust_remote_code=False)
+        if tokenizer.pad_token is None:
+            tokenizer.pad_token = tokenizer.eos_token
+        paths = dataset_roles(ctx.staged_paths, ctx.scratch_dir)
+        data = list(_rows(paths["train"], 64 if ctx.dry_run else None))
+        if len(data) < engine.per_device_train_batch_size // engine.num_generations:
+            raise DatasetError(
+                "MRL-DATA-001", "There are not enough prompts for one training batch."
+            )
+        if any(isinstance(r["prompt"], list) for r in data):
+            if tokenizer.chat_template is None:
+                raise ConfigError("MRL-CAP-016", "This model has no chat template.")
+            for row in data:
+                if isinstance(row["prompt"], list):
+                    row["prompt"] = tokenizer.apply_chat_template(
+                        row["prompt"], tokenize=False, add_generation_prompt=True
+                    )
+        strategy = common.update.strategy
+        model_args: dict[str, Any] = {"dtype": dtype, "trust_remote_code": False}
+        lora = common.update.lora
+        peft_config = None
+        if strategy != "full":
+            peft_config = LoraConfig(
+                r=lora.r,
+                lora_alpha=lora.alpha,
+                lora_dropout=lora.dropout,
+                target_modules=list(lora.target_modules)
+                if isinstance(lora.target_modules, tuple)
+                else lora.target_modules,
+                task_type="CAUSAL_LM",
+            )
+        if strategy == "qlora":
+            if device.kind != "cuda":
+                raise ConfigError("MRL-CAP-250", "QLoRA needs an NVIDIA GPU.")
+            model_args["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype="bfloat16" if precision == "bf16" else "float16",
+            )
+            model_args["device_map"] = {"": 0}
+        flags = Flags(self.pause_requested, self.cancel_requested, self.checkpoint_requested)
+        self._bridge = bridge = make_bridge(
+            flags,
+            sources=_metric_sources(cfg.algorithm),
+            kind="full_resume" if strategy == "full" else "adapter_only",
+            method=strategy,
+            sampler=None,
+            samples_every=0,
+        )
+        client = self._rl_client = _reward_client(ctx)
+        if state:
+            client.load_state_dict(state["reward"])
+        parent = None if state is None else state["policy_version"]
+        next_version = cfg.raw.get("policy_version_base", 0)
+        if (
+            type(next_version) is not int
+            or not 0 <= next_version < 2**63
+            or (
+                parent is not None
+                and (next_version <= parent or cfg.raw.get("parent_policy_version") != parent)
+            )
+        ):
+            raise ConfigError(
+                "MRL-CAP-251", "The launch did not reserve a policy after the committed checkpoint."
+            )
+        sync = PolicySync(ctx.run_id, next_version, parent, bridge.emit)
+        rewards = Rewards(
+            client, sync, engine.num_generations, engine.max_completion_length, bridge.emit
+        )
+        if state:
+            rewards.batch = state["batch"]
+        is_rloo = cfg.algorithm == "rloo"
+        config_type = RLOOConfig if is_rloo else GRPOConfig
+        trainer_type = RLOOTrainer if is_rloo else GRPOTrainer
+        switches = {} if is_rloo else METHODS[cfg.algorithm]
+        extra = (
+            {"epsilon_high": 0.28}
+            if cfg.algorithm == "dapo" and engine.epsilon_high is None
+            else {}
+        )
+        args = config_type(
+            output_dir=str(ctx.work_dir / "trainer"),
+            max_steps=self._total_steps,
+            learning_rate=engine.learning_rate,
+            per_device_train_batch_size=engine.per_device_train_batch_size,
+            gradient_accumulation_steps=1,
+            steps_per_generation=1,
+            num_generations=engine.num_generations,
+            max_completion_length=engine.max_completion_length,
+            temperature=engine.temperature,
+            beta=engine.beta,
+            epsilon=engine.epsilon,
+            gradient_checkpointing=engine.gradient_checkpointing,
+            seed=common.seed,
+            data_seed=common.seed,
+            disable_dropout=True,
+            model_init_kwargs=model_args,
+            use_cpu=device.kind == "cpu",
+            bf16=precision == "bf16",
+            fp16=precision == "fp16",
+            use_vllm=use_vllm,
+            vllm_mode="server" if url else "colocate",
+            vllm_server_base_url=url,
+            vllm_gpu_memory_utilization=share or 0.3,
+            logging_steps=1,
+            save_steps=engine.save_steps,
+            report_to=[],
+            disable_tqdm=True,
+            logging_nan_inf_filter=False,
+            **({"epsilon_high": engine.epsilon_high} | extra),
+            **switches,
+        )
+        self._trainer = trainer = trainer_type(
+            model=str(model),
+            args=args,
+            processing_class=tokenizer,
+            train_dataset=Dataset.from_list(data),
+            reward_funcs=rewards.score,
+            peft_config=peft_config,
+        )
+        trainer.remove_callback(PrinterCallback)
+        peer = self._peer(trainer, use_vllm, url)
+        probe = tokenizer("A short test of the policy.", add_special_tokens=False)["input_ids"][:8]
+        if len(probe) < 2:
+            raise ConfigError("MRL-VAL-003", "The tokenizer could not build a rollout probe.")
+        _install_hooks(trainer, bridge, peer, probe, rewards, sync, cfg.algorithm)
+        effective = {
+            "algorithm": cfg.algorithm,
+            "common": common.model_dump(),
+            "engine": engine.model_dump(),
+        }
+        effective["rollout"] = {"mode": mode, "gpu_memory_utilization": share}
+        return PreparedJob(effective, self._total_steps)
+
+    def _peer(self, trainer: Any, use_vllm: bool, url: str | None) -> RolloutPeer:
+        return VllmPeer(trainer, url) if use_vllm else SharedModel(trainer)
+
+    def run(self, ctx: JobContext) -> Iterator[EngineEvent]:
+        if ctx.config.algorithm not in METHODS:
+            yield from super().run(ctx)
+        elif self._start_step < self._total_steps:
+            source = str(self._resume) if self._resume else None
+            yield from cast(
+                "Iterator[EngineEvent]",
+                drain(self._bridge, lambda: self._trainer.train(resume_from_checkpoint=source)),
+            )
+
+    def cleanup(self, ctx: JobContext) -> None:
+        if self._rl_client is not None:
+            self._rl_client.close()
+        super().cleanup(ctx)
+
+    def classify_failure(
+        self, exc: BaseException | None, exit_code: int | None, log_tail: str
+    ) -> FailureInfo | None:
+        if isinstance(exc, SyncError):
+            return FailureInfo(
+                common_pb.FAILURE_CLASS_ENGINE_ERROR, SYNC_ERROR, str(exc), retryable=True
+            )
+        if isinstance(exc, RewardInfraError):
+            return FailureInfo(
+                common_pb.FAILURE_CLASS_REWARD_INFRA, exc.code, exc.message, retryable=True
+            )
+        if isinstance(exc, RewardHashMismatchError):
+            return FailureInfo(common_pb.FAILURE_CLASS_USER_CONFIG, exc.code, exc.message)
+        return classify(exc, exit_code, log_tail)
+
+
+def _reward_client(ctx: JobContext) -> RewardClient:
+    reward = ctx.config.raw.get("reward")
+    if not isinstance(reward, Mapping) or not ctx.reward_socket:
+        raise ConfigError("MRL-CAP-004", "Online training needs a pinned reward service.")
+    version, digest = reward.get("version_id"), reward.get("exec_sha256")
+    if not isinstance(version, str) or not isinstance(digest, str) or len(digest) != 64:
+        raise ConfigError("MRL-CAP-004", "The pinned reward is missing its version or bundle hash.")
+    client = RewardClient(
+        ctx.reward_socket,
+        nonce=os.environ["MRL_WORKER_NONCE"],
+        reward_version_id=version,
+        attempt_id=ctx.attempt_id,
+        expected_sha256=digest,
+    )
+    # A supervisor may still be restarting when the worker reaches its first batch.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            client.describe()
+            return client
+        except RewardInfraError:
+            if time.monotonic() >= deadline:
+                client.close()
+                raise
+            time.sleep(0.1)
+        except BaseException:
+            client.close()
+            raise
+
+
+def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
+    trainer: Any,
+    bridge: Any,
+    peer: RolloutPeer,
+    probe: list[int],
+    rewards: Rewards,
+    sync: PolicySync,
+    method: str,
+) -> None:
+    """Keep the pinned TRL sampler and optimizer, interposing at their rollout/save boundaries."""
+    generate = trainer._generate
+    bridge_save = bridge.on_save
+    verified_step: int | None = None
+
+    def verify(step: int) -> None:
+        nonlocal verified_step
+        if verified_step != step:
+            model = trainer.model
+            sync.synchronize(peer, step, fingerprint(model), probe, score_model(model, probe))
+            verified_step = step
+        if trainer.use_vllm:
+            trainer._last_loaded_step = step
+
+    def checked_generate(prompts: list[Any]) -> Any:
+        nonlocal verified_step
+        step = trainer.state.global_step
+        for _ in range(2):
+            verify(step)
+            before = peer.label()
+            if sync.count_stale([before]):
+                bridge.emit(Metrics(step, {"stale_dropped": float(len(prompts))}))
+                verified_step = None
+                continue
+            result = generate(prompts)
+            if not sync.count_stale([peer.label()]):
+                return result
+            bridge.emit(Metrics(step, {"stale_dropped": float(len(prompts))}))
+            verified_step = None
+        raise SyncError("The rollout generated under an older or unknown policy.")
+
+    def saved(args: Any, state: Any, control: Any, **kwargs: Any) -> None:
+        step = int(state.global_step)
+        verify(step)
+        folder = Path(args.output_dir) / f"checkpoint-{step}"
+        document = {
+            "format": 1,
+            "step": step,
+            "method": method,
+            "switch": METHODS[method],
+            "policy_version": sync.active,
+            "batch": rewards.batch,
+            "reward": rewards.client.state_dict(),
+        }
+        (folder / STATE_FILE).write_text(json.dumps(document, allow_nan=False), encoding="utf-8")
+        bridge_save(args, state, control, **kwargs)
+
+    def emit(event: Any, wait: bool = False) -> None:
+        bridge_emit(
+            replace(event, policy_version=sync.active)
+            if isinstance(event, CheckpointReady)
+            else event,
+            wait,
+        )
+
+    bridge_emit = bridge.emit
+    trainer._generate = checked_generate
+    bridge.on_save = saved
+    bridge.emit = emit
+    trainer.add_callback(bridge)

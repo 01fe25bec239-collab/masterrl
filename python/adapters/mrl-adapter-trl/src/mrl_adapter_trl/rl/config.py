@@ -1,5 +1,7 @@
 """Settings for synchronous online RL in TRL."""
 
+# pyright: reportMissingImports=false
+
 import json
 from collections.abc import Mapping
 from pathlib import Path

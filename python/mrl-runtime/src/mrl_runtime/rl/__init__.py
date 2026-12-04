@@ -21,12 +21,15 @@ class RolloutPeer(Protocol):
 
     def transfer(self, label: str) -> None:
         """Transfer weights, then commit the label at the receiver."""
+        ...
 
     def label(self) -> str:
         """Read the committed label from the receiver."""
+        ...
 
     def score(self, tokens: Sequence[int]) -> Sequence[float]:
         """Score known tokens using the receiver's live weights."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -82,28 +85,26 @@ class PolicySync:
             or not all(math.isfinite(value) for value in expected)
         ):
             raise SyncError("The trainer returned an invalid log-probability probe.")
+
+        def emit(number: int, state: pb.PolicyVersionState, **fields: object) -> None:
+            event = pb.PolicyVersionEvent(
+                policy_version=number,
+                parent_policy_version=self.parent or 0,
+                trainer_step=step,
+                optimizer_updates=step,
+                fingerprint=fingerprint,
+                state=state,
+            )
+            for key, value in fields.items():
+                setattr(event, key, value)
+            self.emit(PolicyVersion(event))
+
         for _ in range(2):
             version = self.next_version
             self.next_version += 1
             label = f"{self.run}:{version}"
-
-            def emit(
-                state: pb.PolicyVersionState, *, number: int = version, **fields: object
-            ) -> None:
-                event = pb.PolicyVersionEvent(
-                    policy_version=number,
-                    parent_policy_version=self.parent or 0,
-                    trainer_step=step,
-                    optimizer_updates=step,
-                    fingerprint=fingerprint,
-                    state=state,
-                )
-                for key, value in fields.items():
-                    setattr(event, key, value)
-                self.emit(PolicyVersion(event))
-
-            emit(pb.POLICY_VERSION_STATE_PROPOSED)
-            emit(pb.POLICY_VERSION_STATE_TRANSFERRING)
+            emit(version, pb.POLICY_VERSION_STATE_PROPOSED)
+            emit(version, pb.POLICY_VERSION_STATE_TRANSFERRING)
             start = monotonic()
             try:
                 peer.transfer(label)
@@ -118,15 +119,15 @@ class PolicySync:
                 if delta > PROBE_TOLERANCE_NATS:
                     raise SyncError("The rollout log-probabilities differ from the trainer's.")
             except SyncError as error:
-                emit(pb.POLICY_VERSION_STATE_ABORTED, abort_reason=str(error))
+                emit(version, pb.POLICY_VERSION_STATE_ABORTED, abort_reason=str(error))
                 continue
             proof = {
                 "acked_workers": 1,
                 "transfer_ms": int((monotonic() - start) * 1000),
                 "probe_delta": delta,
             }
-            emit(pb.POLICY_VERSION_STATE_ACKED, **proof)
-            emit(pb.POLICY_VERSION_STATE_ACTIVE, **proof)
+            emit(version, pb.POLICY_VERSION_STATE_ACKED, **proof)
+            emit(version, pb.POLICY_VERSION_STATE_ACTIVE, **proof)
             self.active = self.parent = version
             return version
         raise SyncError("The rollout could not verify the new policy weights after two transfers.")
