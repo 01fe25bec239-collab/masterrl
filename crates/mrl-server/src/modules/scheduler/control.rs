@@ -400,7 +400,7 @@ async fn apply_live_status(
                     core,
                     tx,
                     &a,
-                    FailureCode::class_only(FailureClass::HarnessError),
+                    FailureCode::from_sub(SubCode::RequiredRoleExited),
                     "A required rollout role exited before the trainer finished.",
                     Some(node),
                 )
@@ -497,12 +497,20 @@ async fn apply_live_status(
         }
         AttemptPhase::SelfFenced => {
             let a = acknowledge(tx, attempt).await?;
+            // The agent's own NODE_LOST report when it sent one, else the scheduler's.
+            let own = s
+                .failure
+                .as_ref()
+                .is_some_and(|f| !clean(&f.sub_code).is_empty() && !clean(&f.message).is_empty())
+                .then(|| exit_report(s));
             lose(
                 core,
                 tx,
                 &a,
+                SubCode::LeaseExpired,
                 "The machine stopped the attempt because its lease ran out.",
                 node,
+                own,
             )
             .await?;
         }
@@ -603,24 +611,40 @@ async fn settle_holds(
     Ok(())
 }
 
-/// The attempt is lost (lease ran out, or its machine no longer knows it): LOST, the job's
-/// epoch moves on, the job retries or fails (NODE_LOST).
+/// The attempt is lost (lease ran out, or its machine no longer knows it): LOST with
+/// `NODE_LOST/<sub>`, the job's epoch moves on, the job retries or fails. The exit report is
+/// the agent's (`own`) when it sent one, else the scheduler's, so the attempt always shows a
+/// sub-code and a message.
 async fn lose(
     core: &Core,
     tx: &mut Tx,
     attempt: &AttemptRow,
+    sub: SubCode,
     why: &str,
     stopped_node: Uuid,
+    own: Option<serde_json::Value>,
 ) -> Result<(), SchedError> {
-    lose_with_failure(
+    let failure = FailureCode::from_sub(sub);
+    let report = own.unwrap_or_else(|| scheduler_report(failure, why));
+    lose_with(
         core,
         tx,
         attempt,
-        FailureCode::class_only(FailureClass::NodeLost),
+        failure,
         why,
         Some(stopped_node),
+        Some(report),
     )
     .await
+}
+
+/// An exit report written by the scheduler (no worker wrote one), so the attempt still shows
+/// its class, sub-code (when known) and a plain message.
+fn scheduler_report(failure: FailureCode, why: &str) -> serde_json::Value {
+    json!({ "failure": {
+        "class": format!("FAILURE_CLASS_{}", failure.class().as_str()),
+        "sub_code": failure.sub().map_or("", SubCode::as_str),
+        "message": why, "classified_by": "scheduler" } })
 }
 
 /// The attempt's lease ran out with no word from its worker: LOST with the scheduler's own
@@ -632,9 +656,7 @@ pub(crate) async fn lease_ran_out(
     why: &str,
 ) -> Result<(), SchedError> {
     let sub = SubCode::LeaseExpired;
-    let report = serde_json::json!({ "failure": {
-        "class": "FAILURE_CLASS_NODE_LOST", "sub_code": sub.as_str(),
-        "message": why, "classified_by": "scheduler" } });
+    let report = scheduler_report(FailureCode::from_sub(sub), why);
     lose_with(
         core,
         tx,
@@ -655,7 +677,8 @@ async fn lose_with_failure(
     why: &str,
     stopped_node: Option<Uuid>,
 ) -> Result<(), SchedError> {
-    lose_with(core, tx, attempt, failure, why, stopped_node, None).await
+    let report = scheduler_report(failure, why);
+    lose_with(core, tx, attempt, failure, why, stopped_node, Some(report)).await
 }
 
 async fn lose_with(
@@ -838,8 +861,10 @@ pub(crate) async fn on_reconcile(
                     core,
                     &mut tx,
                     &a,
+                    SubCode::NodeRebooted,
                     "The machine restarted without this attempt.",
                     node,
+                    None,
                 )
                 .await?;
                 let job = lock_job(&mut tx, org, a.job_id).await?;

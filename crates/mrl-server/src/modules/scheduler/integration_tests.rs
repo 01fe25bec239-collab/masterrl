@@ -1334,6 +1334,41 @@ async fn repeated_and_stale_reports_make_no_second_transition() {
     w.invariants().await;
 }
 
+/// A machine that stopped an attempt itself (lease ran out on its side) and sent no failure:
+/// the attempt still shows `NODE_LOST/LEASE_EXPIRED` with a sub-code and a plain message
+/// (chaos `link_drop` found them empty).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn a_self_fenced_attempt_without_a_report_shows_why() {
+    let w = World::start(false).await;
+    let a = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    let reference = a.script.launches()[0].attempt.clone().unwrap();
+    a.script.send(status(
+        &reference,
+        AttemptPhase::SelfFenced,
+        ExitKind::Unspecified,
+        None,
+    ));
+    w.wait_attempt(attempt, "LOST").await;
+    let (class, report): (Option<String>, Option<serde_json::Value>) =
+        sqlx::query_as("SELECT failure_class, exit_report FROM job_attempts WHERE id = $1")
+            .bind(attempt)
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(class.as_deref(), Some("NODE_LOST/LEASE_EXPIRED"));
+    let failure = &report.expect("an exit report")["failure"];
+    assert_eq!(failure["sub_code"], "LEASE_EXPIRED");
+    assert_eq!(failure["class"], "FAILURE_CLASS_NODE_LOST");
+    assert!(
+        failure["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{failure}"
+    );
+    w.invariants().await;
+}
+
 /// Partition an agent past its lease: LOST, epoch bumped, GPU quarantined, job rescheduled on
 /// the other machine; on reconnect the stale attempt is cancelled (FENCED) and the GPU freed.
 #[tokio::test(flavor = "multi_thread")]
