@@ -88,6 +88,7 @@ class CommonBlock(BaseModel):
         ),
     )
     update: UpdateSettings = UpdateSettings()
+    max_steps: int | None = Field(None, ge=1, le=10_000_000)
 
 
 class SftEngine(_Closed):
@@ -231,6 +232,11 @@ class Settings:
         return self.common.update.strategy
 
     @property
+    def max_steps(self) -> int | None:
+        """The step budget shared by the platform and engine."""
+        return self.common.max_steps or self.engine.max_steps
+
+    @property
     def adapter(self) -> bool:
         """LoRA or QLoRA: the run trains an adapter, not the model's own weights."""
         return self.strategy != "full"
@@ -298,4 +304,26 @@ def parse(
         engine_block = None
     if issues or common_block is None or engine_block is None:
         return None, issues
+    if (
+        common_block.max_steps is not None
+        and engine_block.max_steps is not None
+        and common_block.max_steps != engine_block.max_steps
+    ):
+        return None, [
+            Issue(
+                FIELD_INVALID,
+                "The common and engine step limits must match.",
+                path="/engine/max_steps",
+                hint="Set only one step limit or give both the same value.",
+            )
+        ]
+    if engine_block.weight_decay and engine_block.optim in ("adam", "adafactor"):
+        return None, [
+            Issue(
+                FIELD_INVALID,
+                f"{engine_block.optim} does not use weight decay in MLX.",
+                path="/engine/weight_decay",
+                hint="Set weight decay to zero or choose AdamW or SGD.",
+            )
+        ]
     return Settings(algorithm, common_block, engine_block), []

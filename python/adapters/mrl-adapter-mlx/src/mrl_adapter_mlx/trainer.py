@@ -149,7 +149,7 @@ def _check_names(model: nn.Module, job: Job) -> None:
             "MRL-CAP-400",
             "MLX names this model's layers differently from Hugging Face "
             f"({unknown[0]}), so its checkpoints could not be read by the rest of the app.",
-            "Pick a model MLX supports with standard layer names, like Llama, Qwen or Mistral.",
+            "Pick a model MLX supports with standard layer names, like Llama or Qwen2.",
         )
 
 
@@ -383,7 +383,15 @@ class Trainer:
             self.model.load_weights(list(weights.items()), strict=False)
         else:
             self.model.load_weights(list(load_hf_weights(path).items()), strict=True)
-        self.optimizer.state = tree_unflatten(list(mx.load(str(path / ck.OPTIMIZER)).items()))
+        optimizer_state = mx.load(str(path / ck.OPTIMIZER))
+        expected_state = dict(tree_flatten(self.optimizer.state))
+        if optimizer_state.keys() != expected_state.keys() or any(
+            value.shape != expected_state[key].shape for key, value in optimizer_state.items()
+        ):
+            raise ConfigError(
+                CANNOT_RESUME, "The checkpoint's optimizer state doesn't fit this run."
+            )
+        self.optimizer.state = tree_unflatten(list(optimizer_state.items()))
         mx.eval(self.model.parameters(), self.optimizer.state)
         self.step = int(state["step"])
         self.num_tokens = int(state.get("num_tokens", 0))

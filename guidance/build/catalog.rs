@@ -2404,7 +2404,7 @@ pub static CATALOG: Value = Value::Map(&[
             ("why", Value::Str("MLX has no code for this model's design. Or MLX names its layers differently from Hugging Face, so the app couldn't read its checkpoints.")),
             ("what_to_do", Value::Map(&[
                 ("steps", Value::List(&[
-                    Value::Str("Pick a model MLX supports, like Llama, Qwen, Mistral, Gemma or Phi."),
+                    Value::Str("Pick a model MLX supports, from the Llama or Qwen2 family."),
                     Value::Str("Or train this model with the TRL engine on an NVIDIA machine."),
                 ])),
             ])),
