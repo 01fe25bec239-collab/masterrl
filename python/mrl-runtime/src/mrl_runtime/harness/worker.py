@@ -45,7 +45,9 @@ from mrl_runtime.adapter.events import (
     EngineWarning,
     Log,
     Metrics,
+    PolicyVersion,
     Progress,
+    RewardStats,
     RolloutBatch,
     Samples,
 )
@@ -606,8 +608,8 @@ class Harness:
             case Samples():
                 if primary:
                     self.session.send(samples.batch(event))
-            case RolloutBatch():
-                self._send_rollout_batch(event)
+            case PolicyVersion() | RewardStats() | RolloutBatch():
+                self._send_rl_event(event)
             case CheckpointReady():
                 if not primary:
                     self._harness_line("[warning] a non-primary role yielded a checkpoint; ignored")
@@ -626,8 +628,11 @@ class Harness:
             case EngineWarning():
                 self._harness_line(f"[warning] {event.message}")
 
-    def _send_rollout_batch(self, event: RolloutBatch) -> None:
+    def _send_rl_event(self, event: PolicyVersion | RewardStats | RolloutBatch) -> None:
         if not self.options.primary or self.session is None:
+            return
+        if isinstance(event, (PolicyVersion, RewardStats)):
+            self.session.send(event.message)
             return
         batch = pb.RolloutBatchSummary()
         batch.CopyFrom(event.summary)

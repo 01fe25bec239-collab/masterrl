@@ -69,7 +69,7 @@ impl LaneKind {
     }
 }
 
-/// Whether the relaying role may send this message. Policy versions and rollout batches come
+/// Whether the relaying role may send this message. RL events come
 /// only from the attempt's trainer role (the primary: `trainer`, or `trainer.0` with replicas);
 /// the agent sets `role_id` from the worker's authenticated hello.
 pub fn role_may_send(msg: &AgentMessage) -> bool {
@@ -77,7 +77,11 @@ pub fn role_may_send(msg: &AgentMessage) -> bool {
         return true;
     };
     match w.message.as_ref().and_then(|m| m.body.as_ref()) {
-        Some(WorkerBody::PolicyVersion(_) | WorkerBody::RolloutBatch(_)) => {
+        Some(
+            WorkerBody::PolicyVersion(_)
+            | WorkerBody::RolloutBatch(_)
+            | WorkerBody::RewardBatchStats(_),
+        ) => {
             matches!(w.role_id.as_str(), "trainer" | "trainer.0")
         }
         _ => true,
@@ -688,14 +692,17 @@ mod tests {
             m
         };
         let batch = || WorkerBody::RolloutBatch(Default::default());
+        let reward = || WorkerBody::RewardBatchStats(Default::default());
         let version = || WorkerBody::PolicyVersion(Default::default());
         for role in ["trainer", "trainer.0"] {
             assert!(role_may_send(&from(role, batch())));
             assert!(role_may_send(&from(role, version())));
+            assert!(role_may_send(&from(role, reward())));
         }
         for role in ["rollout", "trainer.1", "reward", ""] {
             assert!(!role_may_send(&from(role, batch())), "{role}");
             assert!(!role_may_send(&from(role, version())), "{role}");
+            assert!(!role_may_send(&from(role, reward())), "{role}");
         }
         let metrics = WorkerBody::Metrics(MetricsBatch::default());
         assert!(role_may_send(&from("rollout", metrics)));

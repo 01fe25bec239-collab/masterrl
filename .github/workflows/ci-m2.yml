@@ -39,3 +39,44 @@ jobs:
           printf 'MRL_M2_PYTHON=%s/bin/python\n' "$M2_ENV" >> "$GITHUB_ENV"
       - name: Verify all methods, sync faults, protocol and resume
         run: '"$MRL_M2_PYTHON" -m pytest -q tests/e2e/m2'
+
+  launch:
+    name: M2 launch and resume (CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      UV_PYTHON: "3.12"
+      OMP_NUM_THREADS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.28"
+          enable-cache: true
+      - name: Install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Start storage and build the real stack
+        run: |
+          docker compose -f deploy/local/compose.yaml up -d --wait postgres seaweedfs
+          cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli -p mrl-invariants
+          uv run --locked python tools/fixtures/make_fixtures.py
+      - name: Launch, relay, commit and resume through the core and agent
+        run: uv run --no-project python tests/e2e/m2/stack_run.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: m2-launch-logs
+          path: |
+            target/m1/m2-*/*.log
+            target/m1/m2-*/agent-state/jobs/*/logs/**
+            target/m1/m2-*/agent-state/jobs/*/staging/failure/**
+          if-no-files-found: ignore

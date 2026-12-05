@@ -1,7 +1,7 @@
 //! Rules shared by engines that train on grouped online rollouts.
 
 use super::codes::CapabilityRejection;
-use super::matcher::{Problem, Request};
+use super::matcher::{Lookup, Problem, Request};
 use crate::resources::{ResourceRequest, WorkloadRole};
 use serde_json::Value;
 
@@ -11,7 +11,7 @@ pub fn check(req: &Request, out: &mut Vec<Problem>) {
         return;
     }
     out.extend(check_groups(req.config.as_ref()));
-    out.extend(check_server(req.config.as_ref(), req.resources.as_ref()));
+    out.extend(check_server(req.rollout_mode(), req.resources.as_ref()));
 }
 
 fn grouped_method(algorithm: &str) -> bool {
@@ -19,6 +19,43 @@ fn grouped_method(algorithm: &str) -> bool {
         algorithm,
         "grpo" | "dr_grpo" | "dapo" | "gspo" | "rloo" | "reinforce_pp"
     )
+}
+
+/// Refuse TRL rollouts and model pins that the online trainer cannot use yet.
+pub fn check_trl_launch(req: &Request, out: &mut Vec<Problem>) {
+    if !grouped_method(&req.algorithm) {
+        return;
+    }
+    if matches!(req.rollout_mode(), Some("colocate" | "server")) {
+        out.push(Problem {
+            code: crate::errors::ErrorCode::known(crate::errors::ErrorFamily::Cap, 381),
+            path: Some("/config/rollout/mode".into()),
+            message: "vLLM rollouts are unavailable until the runtime and hardware checks pass."
+                .into(),
+            hint: Some("Choose HF generation.".into()),
+        });
+    }
+    for (unsupported, path, message) in [
+        (
+            matches!(&req.model, Lookup::Found(model) if model.is_adapter),
+            "/base_model_version_id",
+            "TRL online training needs a full-weight base model.",
+        ),
+        (
+            req.model_signals.contains_key("reference"),
+            "/config/inputs/reference_model_version_id",
+            "TRL online training uses the base model as its reference.",
+        ),
+    ] {
+        if unsupported {
+            out.push(Problem {
+                code: super::matcher::codes::FIELD_VALUE,
+                path: Some(path.into()),
+                message: message.into(),
+                hint: None,
+            });
+        }
+    }
 }
 
 /// Reject reward policies that cannot produce the fixed batch of scalar scores TRL needs.
@@ -68,8 +105,8 @@ fn check_groups(config: Option<&Value>) -> Option<Problem> {
     })
 }
 
-fn check_server(config: Option<&Value>, resources: Option<&ResourceRequest>) -> Option<Problem> {
-    if config?.pointer("/rollout/mode")?.as_str()? != "server" {
+fn check_server(mode: Option<&str>, resources: Option<&ResourceRequest>) -> Option<Problem> {
+    if mode != Some("server") {
         return None;
     }
     let roles = &resources?.roles;
@@ -108,14 +145,14 @@ mod tests {
             "../../../../tests/fixtures/rejections/rl/server-shared-gpu.json"
         ))
         .unwrap();
-        let config = case.get("config");
+        let mode = case.pointer("/config/rollout/mode").and_then(Value::as_str);
         let mut resources: ResourceRequest =
             serde_json::from_value(case["resources"].clone()).unwrap();
-        let actual = check_server(config, Some(&resources)).map(|p| p.code.to_string());
+        let actual = check_server(mode, Some(&resources)).map(|p| p.code.to_string());
         assert_eq!(actual.as_deref(), case["expected"].as_str());
         resources.roles[1].gpu.shared = false;
-        assert!(check_server(config, Some(&resources)).is_none());
+        assert!(check_server(mode, Some(&resources)).is_none());
         resources.roles[1].gpu_count = 0;
-        assert!(check_server(config, Some(&resources)).is_some());
+        assert!(check_server(mode, Some(&resources)).is_some());
     }
 }

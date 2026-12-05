@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::attempts::{error::AttemptError, AttemptSpec};
-use crate::envs::{Materialized, WorkerCommand};
+use crate::attempts::spec::RuntimeSpec;
+use crate::attempts::{error::AttemptError, record::AttemptRecord, AttemptSpec};
+use crate::envs::{builtin, Materialized, WorkerCommand};
 use crate::sandbox::profiles::reward::{self, Outcome, RewardExecLaunch};
 use mrl_proto::common::v1::{Failure, FailureClass};
 use tokio::task::JoinHandle;
@@ -28,7 +29,24 @@ impl Drop for RewardService {
     }
 }
 
-const VIOLATION_FILE: &str = "reward-sandbox-violation";
+/// Read evidence left by the host-side keeper if the supervisor stopped first.
+pub(in crate::attempts) fn saved_violation(job_dir: &Path, rec: &AttemptRecord) -> Option<Outcome> {
+    if !RewardService::required(&rec.spec) {
+        return None;
+    }
+    keeper_violation(job_dir, &rec.nonce)
+}
+
+fn reward_name(nonce: &str) -> String {
+    format!("{}-reward", &super::attempt_token(nonce)[..16])
+}
+
+fn keeper_violation(job_dir: &Path, nonce: &str) -> Option<Outcome> {
+    let status =
+        std::fs::read_to_string(reward::launcher_status(job_dir, &reward_name(nonce))).ok()?;
+    (status.trim().parse::<i32>().ok()? == 128 + crate::sandbox::profiles::SIGSYS)
+        .then(|| Outcome::Violation("the reward sandbox stopped the program".into()))
+}
 
 const BUILD_BUNDLE: &str = r#"
 import json
@@ -43,6 +61,30 @@ print(json.dumps([str(p) for p in python_paths()]))
 
 fn invalid(message: &str) -> AttemptError {
     AttemptError::Spec(message.into())
+}
+
+fn host_runtime_ref() -> String {
+    format!("uv:sha256:{}", builtin::lock_hash())
+}
+
+/// Materialize the host-only reward runtime during cancellable attempt preparation.
+pub(super) fn host_runtime(
+    spec: &AttemptSpec,
+    state: &Path,
+) -> Result<Option<RuntimeSpec>, AttemptError> {
+    if !RewardService::required(spec)
+        || !spec
+            .roles
+            .iter()
+            .any(|r| r.primary && r.runtime_ref.starts_with("oci:"))
+    {
+        return Ok(None);
+    }
+    Ok(Some(RuntimeSpec {
+        runtime_ref: host_runtime_ref(),
+        project: builtin::project(state, &builtin::lock_hash())?,
+        package: None,
+    }))
 }
 
 fn socket_directory(
@@ -61,12 +103,6 @@ fn socket_directory(
         return Ok((dir.path().to_path_buf(), Some(dir)));
     }
     Ok((path, None))
-}
-
-fn saved_violation(job_dir: &Path) -> Option<Outcome> {
-    std::fs::read_to_string(job_dir.join(VIOLATION_FILE))
-        .ok()
-        .map(Outcome::Violation)
 }
 
 /// Map supervisor evidence to the attempt's classification.
@@ -145,8 +181,16 @@ impl RewardService {
         let mat = envs
             .get(&role.runtime_ref)
             .ok_or_else(|| invalid("The reward service has no prepared runtime."))?;
-        let WorkerCommand::Process { program } = &mat.worker else {
-            return Err(invalid("This trainer needs a host reward runtime."));
+        let WorkerCommand::Process { program } = (match &mat.worker {
+            worker @ WorkerCommand::Process { .. } => worker,
+            WorkerCommand::Container { .. } => {
+                &envs
+                    .get(&host_runtime_ref())
+                    .ok_or_else(|| invalid("The trainer's host reward runtime was not prepared."))?
+                    .worker
+            }
+        }) else {
+            return Err(invalid("The host reward runtime is not a process."));
         };
         let bin = program
             .parent()
@@ -198,7 +242,7 @@ impl RewardService {
         let read_paths = serde_json::from_slice(&output.stdout)
             .map_err(|_| invalid("The reward runtime did not report its Python folders."))?;
         let launch = RewardExecLaunch {
-            name: format!("{}-reward", &super::attempt_token(&runner.rec.nonce)[..16]),
+            name: reward_name(&runner.rec.nonce),
             job_dir: job_dir.clone(),
             program: bin.join("mrl-reward-sandboxed"),
             read_paths,
@@ -209,6 +253,7 @@ impl RewardService {
             limits: spec.limits,
             user_code,
             tier2,
+            attempt_token: Some(super::attempt_token(&runner.rec.nonce)),
         };
         let executor = runner.sh.ctx.executor.clone();
         let service = &mut runner.reward_service;
@@ -222,12 +267,6 @@ impl RewardService {
                         crashes: 0,
                         last: error.to_string(),
                     });
-            if let Outcome::Violation(reason) = &outcome {
-                let path = launch.job_dir.join(VIOLATION_FILE);
-                if let Err(error) = crate::state::atomic_write(&path, reason.as_bytes()) {
-                    eprintln!("The agent could not save the reward sandbox verdict: {error}");
-                }
-            }
             if short_socket_dir.is_none() {
                 let _ = std::fs::remove_dir_all(&launch.socket_dir);
             }
@@ -250,13 +289,17 @@ impl RewardService {
             && spec.workers().iter().any(|(_, _, primary)| *primary)
     }
 
+    pub(super) fn recover(&mut self, job_dir: &Path, rec: &AttemptRecord) {
+        self.outcome = saved_violation(job_dir, rec);
+    }
+
     /// Fail and retry a re-adopted trainer when its reward supervisor was lost.
-    pub(super) async fn monitor(&mut self, spec: &AttemptSpec, job_dir: &Path) {
+    pub(super) async fn monitor(&mut self, spec: &AttemptSpec) {
         if self.task.is_none() && !self.cancel.is_cancelled() && Self::required(spec) {
-            self.outcome = Some(saved_violation(job_dir).unwrap_or_else(|| Outcome::GaveUp {
+            self.outcome.get_or_insert_with(|| Outcome::GaveUp {
                 crashes: 0,
                 last: "The agent restarted while the reward service was running.".into(),
-            }));
+            });
             return;
         }
         self.wait().await;
@@ -275,12 +318,12 @@ impl RewardService {
     }
 
     /// Stop the service and collect any terminal failure before deciding the attempt's result.
-    pub(super) async fn stop(&mut self, job_dir: &Path) -> Option<Outcome> {
+    pub(super) async fn stop(&mut self) -> Option<Outcome> {
         self.cancel.cancel();
         if self.task.is_some() {
             self.wait().await;
         }
-        self.outcome.clone().or_else(|| saved_violation(job_dir))
+        self.outcome.clone()
     }
 }
 
@@ -325,8 +368,7 @@ mod tests {
             cancel.cancelled().await;
             Outcome::Stopped
         }));
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(service.stop(dir.path()).await, Some(Outcome::Stopped));
+        assert_eq!(service.stop().await, Some(Outcome::Stopped));
         assert!(service.task.is_none());
     }
 
@@ -350,6 +392,7 @@ mod tests {
             limits: Default::default(),
             user_code: false,
             tier2: false,
+            attempt_token: None,
         };
         let executor = ProcessExecutor::new(&ExecConfig::default()).unwrap();
         let mut service = RewardService::default();
@@ -369,7 +412,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), service.wait())
             .await
             .unwrap();
-        let outcome = service.stop(dir.path()).await.unwrap();
+        let outcome = service.stop().await.unwrap();
         assert!(matches!(outcome, Outcome::GaveUp { crashes: 4, .. }));
         let failure = super::failure(&outcome).unwrap();
         assert_eq!(failure.class, FailureClass::RewardInfra as i32);
@@ -410,14 +453,20 @@ mod tests {
         assert!(!RewardService::required(&spec));
         let mut service = RewardService::default();
         assert!(service.socket().is_empty());
-        assert_eq!(service.stop(dir.path()).await, None);
+        assert_eq!(service.stop().await, None);
     }
 
-    #[tokio::test]
-    async fn saved_violation_wins_after_supervision_is_lost() {
+    #[test]
+    fn reward_keeper_preserves_only_its_attempt_violation() {
         let dir = tempfile::tempdir().unwrap();
-        crate::state::atomic_write(&dir.path().join(VIOLATION_FILE), b"SIGSYS").unwrap();
-        let outcome = RewardService::default().stop(dir.path()).await.unwrap();
+        let nonce = "attempt-nonce";
+        let status = reward::launcher_status(dir.path(), &reward_name(nonce));
+        std::fs::create_dir_all(status.parent().unwrap()).unwrap();
+        std::fs::write(&status, "143\n").unwrap();
+        assert_eq!(keeper_violation(dir.path(), nonce), None);
+        std::fs::write(&status, "159\n").unwrap();
+        assert_eq!(keeper_violation(dir.path(), "another-attempt"), None);
+        let outcome = keeper_violation(dir.path(), nonce).unwrap();
         let failure = super::failure(&outcome).unwrap();
         assert_eq!(failure.class, FailureClass::SandboxViolation as i32);
         assert_eq!(failure.sub_code, "MRL-RWD-294");

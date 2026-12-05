@@ -48,6 +48,9 @@ pub mod codes {
 /// What the model registry knows about a model version (Doc 05 §12.4, reduced `ModelInfo`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelFacts {
+    /// The selected model version is a trained adapter over its original base.
+    #[serde(default)]
+    pub is_adapter: bool,
     /// `decoder`, `decoder-moe`, `encoder`, `encoder-decoder` or `vlm`.
     pub family: String,
     /// Mixture of experts.
@@ -340,6 +343,13 @@ pub struct Request {
     pub rollout: bool,
 }
 
+impl Request {
+    /// The explicit rollout mode, when the submission names one.
+    pub fn rollout_mode(&self) -> Option<&str> {
+        self.config.as_ref()?.pointer("/rollout/mode")?.as_str()
+    }
+}
+
 /// One engine version as the matcher sees it.
 #[derive(Debug, Clone, Copy)]
 pub struct Engine<'a> {
@@ -477,6 +487,20 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
         }
     }
 
+    let inline_rollout = match req.rollout_mode() {
+        Some("hf") => Some("hf-generate"),
+        Some("colocate") => Some("vllm-colocate"),
+        _ => None,
+    }
+    .is_some_and(|provider| {
+        m.spec
+            .capabilities
+            .rollout
+            .providers
+            .iter()
+            .any(|p| p == provider)
+    });
+
     // Inputs the method needs.
     let common = req
         .config
@@ -536,14 +560,15 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
                 _ => {}
             }
         }
-        if (signals.rollout_engine == "required" || req.rollout)
-            && (!req.rollout
-                || !req.resources.as_ref().is_some_and(|resources| {
-                    resources
-                        .roles
-                        .iter()
-                        .any(|r| r.role == WorkloadRole::Rollout)
-                }))
+        let has_peer = req.resources.as_ref().is_some_and(|resources| {
+            resources
+                .roles
+                .iter()
+                .any(|r| r.role == WorkloadRole::Rollout)
+        });
+        if !inline_rollout
+            && (signals.rollout_engine == "required" || req.rollout)
+            && (!req.rollout || !has_peer)
         {
             out.push(Problem::new(
                 codes::INPUT_MISSING,
@@ -707,7 +732,7 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
     // Hardware.
     let runnable = m.hardware_classes();
     let hardware = hardware(engine, req, &settings, &runnable, &mut out);
-    check_topology(m, req, &mut out);
+    check_topology(m, req, inline_rollout, &mut out);
 
     // Config schema and pinned fields.
     if let Some(config) = &req.config {
@@ -800,6 +825,7 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
     // <mrl:capability-rules P38> P38 rule calls (push to `out`) go right below this line.
     crate::capability::rl_rules::check(req, &mut out);
     if m.metadata.name == "trl" {
+        crate::capability::rl_rules::check_trl_launch(req, &mut out);
         out.extend(crate::capability::rl_rules::check_trl_reward(req));
     }
     out
@@ -981,7 +1007,7 @@ fn workload(kind: &str) -> WorkloadRole {
     }
 }
 
-fn check_topology(m: &EngineManifest, req: &Request, out: &mut Vec<Problem>) {
+fn check_topology(m: &EngineManifest, req: &Request, inline_rollout: bool, out: &mut Vec<Problem>) {
     let Some(resources) = &req.resources else {
         return;
     };
@@ -994,6 +1020,13 @@ fn check_topology(m: &EngineManifest, req: &Request, out: &mut Vec<Problem>) {
         ));
     };
     for role in &resources.roles {
+        if role.role == WorkloadRole::Rollout && inline_rollout {
+            problem(
+                out,
+                "In-process rollout uses the trainer and needs no rollout role.".into(),
+            );
+            continue;
+        }
         if !roles.iter().any(|r| workload(&r.kind) == role.role) {
             problem(
                 out,

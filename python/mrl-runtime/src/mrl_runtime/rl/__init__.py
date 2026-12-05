@@ -2,14 +2,37 @@
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from time import monotonic
-from typing import Protocol
+from typing import Protocol, cast
 
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
+from mrl_runtime.adapter.events import PolicyVersion as PolicyVersion
+from mrl_runtime.adapter.events import RewardStats as RewardStats
+from mrl_runtime.errors import MrlError
 
 SYNC_ERROR = "MRL-INTERNAL-382"
 PROBE_TOLERANCE_NATS = 0.05
+
+
+def reward_policy_requirements(document: object) -> tuple[str, frozenset[str]]:
+    """Return the aggregation location and unconditional inputs of a pinned policy."""
+    # The standalone SFT worker can load the TRL entry point without reward tooling.
+    from mrl_rewards.policy.model import load_policy  # noqa: PLC0415
+    from mrl_rewards.registry import builtin_registry  # noqa: PLC0415
+    from mrl_rewards.types import JSONValue, RewardError  # noqa: PLC0415
+
+    registry = builtin_registry()
+    try:
+        policy = load_policy(cast("JSONValue", document))
+        needs = frozenset(
+            field
+            for component in policy.components
+            if component.when is None and component.use.startswith("builtin/")
+            for field in registry.resolve(component.use).spec.needs
+        )
+    except RewardError as error:
+        raise MrlError(error.code, error.message) from error
+    return policy.where, needs
 
 
 class SyncError(RuntimeError):
@@ -36,20 +59,6 @@ class RolloutPeer(Protocol):
         ...
 
 
-@dataclass(frozen=True)
-class PolicyVersion:
-    """Adapter event carrying the existing worker CONTROL payload."""
-
-    message: pb.PolicyVersionEvent
-
-
-@dataclass(frozen=True)
-class RewardStats:
-    """Adapter event carrying the existing worker METRICS payload."""
-
-    message: pb.RewardBatchStats
-
-
 class PolicySync:
     """Synchronous promotion. Generation stays blocked until transfer and probe agree."""
 
@@ -59,9 +68,12 @@ class PolicySync:
         next_version: int,
         parent: int | None,
         emit: Callable[[PolicyVersion], None],
+        *,
+        last_version: int = 2**63 - 1,
     ) -> None:
         self.run = run
         self.next_version = next_version
+        self.last_version = last_version
         self.parent = parent
         self.active: int | None = None
         self._last_active: pb.PolicyVersionEvent | None = None
@@ -110,7 +122,7 @@ class PolicySync:
 
         for _ in range(2):
             version = self.next_version
-            if not 0 <= version < 2**63:
+            if not 0 <= version <= self.last_version:
                 raise SyncError("The rollout exhausted its policy version numbers.")
             self.next_version += 1
             label = f"{self.run}:{version}"

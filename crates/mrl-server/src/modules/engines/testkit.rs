@@ -63,6 +63,7 @@ impl TinyFixture {
             "tiny fixture is a decoder, got {architecture}"
         );
         ModelFacts {
+            is_adapter: false,
             family: "decoder".into(),
             is_moe: false,
             params: g["param_count"].as_f64(),
