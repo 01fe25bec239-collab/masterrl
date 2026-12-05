@@ -175,8 +175,10 @@ def encode(
                 else [{"role": "assistant", "content": completion}]
             ),
         ]
-        start = _template(tokenizer, turns[: len(turns) - _count(completion)], prompt=True)
         full = _template(tokenizer, turns, prompt=False)
+        if not mask_prompt:
+            return Example(tuple(full), (True,) * len(full))
+        start = _template(tokenizer, turns[: len(turns) - _count(completion)], prompt=True)
         if full[: len(start)] != start:
             raise DatasetError(
                 NO_CHAT_TEMPLATE,
@@ -234,30 +236,49 @@ class BatchPlan:
     batch_size: int
     accumulation: int
     seed: int
+    epoch_bounded: bool = True
 
     @property
     def batches_per_epoch(self) -> int:
         return math.ceil(self.examples / self.batch_size)
 
+    @property
+    def steps_per_epoch(self) -> int:
+        return math.ceil(self.batches_per_epoch / self.accumulation)
+
     def total_steps(self, epochs: float, max_steps: int | None) -> int:
         """Optimizer steps the run makes (the same formula as the TRL engine)."""
         if max_steps:
             return max_steps
-        per_epoch = max(math.ceil(self.batches_per_epoch / self.accumulation), 1)
-        return math.ceil(epochs * per_epoch)
+        return math.ceil(epochs * self.steps_per_epoch)
 
     def epoch(self, step: int) -> float:
         """Epochs done after `step` optimizer steps."""
-        return step * self.accumulation / self.batches_per_epoch
+        batches = self.batches_per_epoch
+        if not self.epoch_bounded:
+            return step * self.accumulation / batches
+        completed, remainder = divmod(step, self.steps_per_epoch)
+        return completed + remainder * self.accumulation / batches
 
     def micro_batches(self, step: int) -> list[list[int]]:
         """Example indices of each micro-batch of optimizer step `step` (1-based)."""
+        batches = self.batches_per_epoch
+        if self.epoch_bounded:
+            epoch, offset = divmod(step - 1, self.steps_per_epoch)
+            first = epoch * batches + offset * self.accumulation
+            stop = min(first + self.accumulation, (epoch + 1) * batches)
+        else:
+            # Old checkpoints packed an accumulation group across epoch boundaries.
+            first = (step - 1) * self.accumulation
+            stop = first + self.accumulation
         out: list[list[int]] = []
-        for j in range(self.accumulation):
-            g = (step - 1) * self.accumulation + j
-            epoch, k = divmod(g, self.batches_per_epoch)
-            order = np.random.default_rng([self.seed, epoch]).permutation(self.examples)
-            out.append([int(i) for i in order[k * self.batch_size : (k + 1) * self.batch_size]])
+        orders: dict[int, np.ndarray] = {}
+        for index in range(first, stop):
+            epoch, k = divmod(index, batches)
+            if epoch not in orders:
+                orders[epoch] = np.random.default_rng([self.seed, epoch]).permutation(self.examples)
+            order = orders[epoch]
+            out.append(order[k * self.batch_size : (k + 1) * self.batch_size].tolist())
         return out
 
 

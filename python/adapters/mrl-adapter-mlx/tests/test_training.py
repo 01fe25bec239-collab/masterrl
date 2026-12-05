@@ -293,3 +293,50 @@ def test_dry_run_prepares_without_training(
     assert not issue_codes(run)
     assert not _losses(run)
     assert not run.committed()
+
+
+def test_common_step_budget_limits_training(
+    tmp_path: Path, model_dir: Path, train_file: Path
+) -> None:
+    run = attempt(
+        tmp_path,
+        "sft",
+        FAST,
+        {"model": model_dir, "train": train_file},
+        common={**FULL, "max_steps": 2},
+    )
+    _completed(run)
+    assert run.prepared is not None
+    assert run.prepared.estimate.total_steps == 2
+    assert [step for _, step, _ in run.committed()] == [2]
+
+
+def test_resume_rejects_changed_optimizer_and_keeps_legacy_checkpoints(
+    tmp_path: Path, model_dir: Path, train_file: Path
+) -> None:
+    staged = {"model": model_dir, "train": train_file}
+    # Match the original data order for this legacy checkpoint fixture.
+    engine = {**FAST, "max_steps": 4, "save_steps": 2}
+    first = attempt(tmp_path, "sft", engine, staged)
+    _completed(first)
+    _, _, where = first.committed()[0]
+    changed = attempt(
+        tmp_path, "sft", {**engine, "optim": "adafactor"}, {**staged, "resume_from": where}
+    )
+    assert "MRL-CAP-251" in issue_codes(changed)
+
+    # Pre-fix checkpoints recorded neither the optimizer name nor the packing rule.
+    old = where / "trainer_state.json"
+    state = json.loads(old.read_text(encoding="utf-8"))
+    del state["optimizer"]
+    del state["plan"]["epoch_bounded"]
+    old.write_text(json.dumps(state), encoding="utf-8")
+    resumed = attempt(tmp_path, "sft", engine, {**staged, "resume_from": where})
+    _completed(resumed)
+    assert sorted(_losses(resumed)) == [3, 4]
+    assert max(abs(_losses(first)[step] - loss) for step, loss in _losses(resumed).items()) < 1e-5
+
+    old_changed = attempt(
+        tmp_path, "sft", {**engine, "optim": "adafactor"}, {**staged, "resume_from": where}
+    )
+    assert _failure(old_changed) == ("FAILURE_CLASS_USER_CONFIG", "MRL-CAP-251")

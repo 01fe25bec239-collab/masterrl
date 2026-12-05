@@ -3,7 +3,7 @@
 The estimate is P15's (Doc 07 §6) on a `unified` device with Doc 24's headroom: macOS and the
 app keep 25% of total memory, so a run may plan on the other 75%. MLX also caps what the GPU
 may hold at once (its recommended working set, about 75% on Apple Silicon); the estimate
-notes it when it is lower. No MLX import is needed except for that cap, so validation and
+uses it when it is lower. No MLX import is needed except for that cap, so validation and
 the estimate work before the trainer thread starts.
 """
 
@@ -13,12 +13,13 @@ the estimate work before the trainer thread starts.
 import os
 import platform
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from mrl_adapter_mlx.config import Settings
 from mrl_runtime.estimate import DeviceSpec, Estimate, Headroom, Topology, TrainConfig, estimate
-from mrl_runtime.estimate.memory import DEFAULT_TARGETS, Optimizer
+from mrl_runtime.estimate.memory import Component, Optimizer, Phase, verdict
+from mrl_runtime.estimate.units import Range, total
 from mrl_runtime.model import ModelInspection
 
 UNIFIED_RESERVED_PCT = 25.0  # Doc 24 §3: keep 25% of a Mac's memory for macOS and the app
@@ -101,7 +102,21 @@ def fit(
     MLX's GPU cap on that Mac, when it is this one."""
     e = settings.engine
     lora = settings.common.update.lora
-    targets = lora.target_modules
+    targets = tuple(
+        sorted(
+            {
+                t.name.rsplit(".", 2)[-2]
+                for t in inspection.tensors
+                if t.name.startswith("model.layers.")
+                and t.name.endswith(".weight")
+                and len(t.shape) == 2
+                and (
+                    lora.target_modules == "all-linear"
+                    or t.name.rsplit(".", 2)[-2] in lora.target_modules
+                )
+            }
+        )
+    )
     dtype = "bfloat16" if train_dtype == "bf16" else "float32"
     config = TrainConfig(
         method=settings.strategy,
@@ -112,7 +127,7 @@ def fit(
         grad_checkpointing=e.gradient_checkpointing,
         activation_dtype=dtype,
         lora_rank=lora.r,
-        lora_targets=DEFAULT_TARGETS if isinstance(targets, str) else tuple(targets),
+        lora_targets=targets,
         dataloader_workers=0,
     )
     spec = DeviceSpec(
@@ -121,4 +136,42 @@ def fit(
         "apple-silicon",
         Headroom(unified_memory_reserved_pct=UNIFIED_RESERVED_PCT),
     )
-    return Fit(estimate(inspection, config, Topology(spec)), memory, working_set)
+    result = estimate(inspection, config, Topology(spec))
+    device = result.devices[0]
+    if not device.phases:
+        return Fit(result, memory, working_set)
+
+    phases = device.phases
+    if settings.strategy == "qlora":
+        width = 2 if dtype == "bfloat16" else 4
+        group = e.quantization_group_size
+        packed_width = e.quantization_bits / 8 + 2 * width / group
+        # On the verified layouts, the 2D weight tensors are Linear or Embedding.
+        base_bytes = sum(
+            t.numel * (packed_width if len(t.shape) == 2 and not t.shape[-1] % group else width)
+            for t in inspection.tensors
+        )
+        base = Component(
+            "base weights", Range.exact_bytes(base_bytes), f"MLX {e.quantization_bits}-bit affine"
+        )
+        adjusted = []
+        for phase in phases:
+            parts = tuple(base if c.name == base.name else c for c in phase.components)
+            adjusted.append(Phase(phase.name, parts, total(c.gib for c in parts)))
+        phases = tuple(adjusted)
+
+    peak = Range(
+        max(p.total.low for p in phases),
+        max(p.total.expected for p in phases),
+        max(p.total.high for p in phases),
+    )
+    capacity = memory
+    usable = device.usable_gib
+    if working_set is not None:
+        capacity = min(memory, working_set) if memory is not None else working_set
+        usable = min(usable, working_set) if usable is not None else working_set
+    decision = verdict(peak, capacity, usable)
+    device = replace(
+        device, usable_gib=usable, phases=phases, peak=peak.rounded(), verdict=decision
+    )
+    return Fit(replace(result, devices=(device,), verdict=decision), memory, working_set)

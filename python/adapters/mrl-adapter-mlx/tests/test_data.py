@@ -179,3 +179,30 @@ def test_pad_rounds_the_width_and_masks_the_padding() -> None:
     assert mask[0].sum() == 2
     assert mask[1].sum() == 1
     assert tokens[1, 1:].sum() == 0
+
+
+def test_chat_template_prefix_is_only_needed_when_masking_completion() -> None:
+    row = {
+        "prompt": [{"role": "user", "content": "q"}],
+        "completion": [{"role": "assistant", "content": "a"}],
+    }
+    tokenizer = FakeTokenizer(prefix_safe=False)
+    with pytest.raises(DatasetError, match="can't mark where"):
+        encode(row, PROMPT_COMPLETION, tokenizer, mask_prompt=True)
+    ex = encode(row, PROMPT_COMPLETION, tokenizer, mask_prompt=False)
+    assert all(ex.mask)
+    assert _learned(ex) == "[2]<u>q|<a>a|"
+
+
+def test_batch_plan_flushes_partial_accumulation_at_epoch_boundary() -> None:
+    plan = BatchPlan(examples=10, batch_size=4, accumulation=2, seed=5)
+    steps = plan.total_steps(1.0, None)
+    assert steps == 2
+    first_epoch = [i for step in range(1, steps + 1) for b in plan.micro_batches(step) for i in b]
+    assert sorted(first_epoch) == list(range(10))
+    assert [len(batch) for batch in plan.micro_batches(2)] == [2]
+    assert [len(batch) for batch in plan.micro_batches(3)] == [4, 4]
+    assert plan.epoch(2) == 1.0
+
+    legacy = BatchPlan(examples=10, batch_size=4, accumulation=2, seed=5, epoch_bounded=False)
+    assert [len(batch) for batch in legacy.micro_batches(2)] == [2, 4]

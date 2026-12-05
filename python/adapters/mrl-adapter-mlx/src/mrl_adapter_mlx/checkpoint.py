@@ -46,7 +46,7 @@ TOKENIZER_FILES = (
 )
 CONFIG_FILES = ("config.json", "generation_config.json")
 # Settings a resumed run must share with the checkpoint, or the step means something else.
-FIXED = ("strategy", "precision", "lora", "quantization", "plan")
+FIXED = ("strategy", "precision", "lora", "quantization", "optimizer", "plan")
 
 
 def peft_key(mlx_name: str) -> str:
@@ -164,7 +164,12 @@ def resume_issues(path: Path, fixed: Mapping[str, Any]) -> list[Issue]:
         state = read_state(path)
     except ValueError as exc:
         return [Issue(CANNOT_RESUME, str(exc), path=where)]
-    changed = [key for key in FIXED if key in fixed and state.get(key) != fixed[key]]
+    # Older checkpoints have no optimizer name. Restore checks their optimizer tensor layout.
+    changed = [
+        key
+        for key in FIXED
+        if key in fixed and state.get(key) != fixed[key] and (key != "optimizer" or key in state)
+    ]
     if changed:
         return [
             Issue(
