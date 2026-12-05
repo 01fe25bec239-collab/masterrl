@@ -451,10 +451,7 @@ impl LaunchContributor for ProbeLaunch {
             Ok(Value::Object(m)) => m,
             _ => serde_json::Map::new(),
         };
-        if let Value::Object(mut resolved) = spec.resolved {
-            crate::modules::scheduler::launch::strip_launch_fields(&mut resolved);
-            job_spec.extend(resolved);
-        }
+        apply_probe_settings(&mut job_spec, spec.resolved);
         for (k, v) in [
             ("job_id", json!(JobId::from_uuid(job.id).to_string())),
             ("job_kind", json!("TRAIN")),
@@ -496,6 +493,17 @@ impl LaunchContributor for ProbeLaunch {
         plan.launch.engine_version = version;
         Ok(())
     }
+}
+
+fn apply_probe_settings(job_spec: &mut serde_json::Map<String, Value>, resolved: Value) {
+    if let Value::Object(mut submitted) = resolved {
+        for key in ["common", "engine", "inputs", "rollout", "switch"] {
+            if let Some(value) = submitted.remove(key) {
+                job_spec.insert(key.to_owned(), value);
+            }
+        }
+    }
+    job_spec.insert("sandbox".into(), json!("worker"));
 }
 
 impl ProbeLaunch {
@@ -798,6 +806,28 @@ mod tests {
     use super::*;
     use mrl_proto::common::v1::Issue;
     use mrl_proto::worker::v1::ResourceEstimate;
+
+    #[test]
+    fn probe_keeps_only_worker_settings_from_the_stored_submission() {
+        let mut launch = json!({"sandbox": "worker", "target_device": {"kind": "cuda"},
+            "base_model_sha256": "verified", "reward": {"version_id": "published"}})
+        .as_object()
+        .unwrap()
+        .clone();
+        apply_probe_settings(
+            &mut launch,
+            json!({"sandbox": "none", "target_device": {"kind": "cpu"},
+                "base_model_sha256": "forged", "reward": {"version_id": "forged"},
+                "harness": {"limits": false}, "common": {"seed": 9}, "engine": {"max_steps": 1}}),
+        );
+        assert_eq!(launch["sandbox"], "worker");
+        assert_eq!(launch["target_device"]["kind"], "cuda");
+        assert_eq!(launch["base_model_sha256"], "verified");
+        assert_eq!(launch["reward"]["version_id"], "published");
+        assert_eq!(launch["common"]["seed"], 9);
+        assert_eq!(launch["engine"]["max_steps"], 1);
+        assert!(!launch.contains_key("harness"));
+    }
 
     #[test]
     fn hostile_answers_are_bounded() {

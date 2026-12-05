@@ -232,15 +232,16 @@ class RewardAgent(FakeAgent):
         return message
 
 
-def test_cpu_prepare_estimates_a_colocated_nvidia_target(tmp_path, reward, train):
+@pytest.mark.parametrize("batch_size", [2, 32])
+def test_cpu_prepare_validates_an_hf_nvidia_target(tmp_path, reward, train, batch_size):
     async def probe():
-        cfg = config("grpo", 1)
+        cfg = config("dapo", 1)
         spec = {
             "algorithm": cfg.algorithm,
             "common": dict(cfg.common),
-            "engine": dict(cfg.engine),
+            "engine": {**cfg.engine, "per_device_train_batch_size": batch_size},
             "reward": reward[1],
-            "rollout": {"mode": "colocate"},
+            "rollout": {"mode": "hf"},
             "target_device": {"kind": "cuda", "memory_gib": 24, "bf16": True},
         }
         script = AgentScript(
@@ -255,11 +256,17 @@ def test_cpu_prepare_estimates_a_colocated_nvidia_target(tmp_path, reward, train
                 agent.target,
                 HarnessOptions(attempt_id="att_target", nonce="m2-local-test"),
             )
-            assert await asyncio.wait_for(harness.run(), 45) == 0, agent.exit_report
+            result = await asyncio.wait_for(harness.run(), 45)
+            if batch_size == 32:
+                assert result != 0
+                assert "MRL-DATA-001" in str(agent.exit_report)
+                return
+            assert result == 0, agent.exit_report
             prepared = agent.of("prepared")[0].prepared
             assert prepared.ok, prepared
             assert prepared.estimate.gpu_mem_gib_hi > 0, prepared.estimate
-            assert any("rollout memory share" in note for note in prepared.estimate.assumptions)
+            effective = json.loads((tmp_path / "effective-config.json").read_text())
+            assert effective["effective"]["engine"]["epsilon_high"] == 0.28
         finally:
             await agent.close()
 

@@ -83,6 +83,7 @@ fn world() -> World {
     r.models.insert(
         model,
         ModelFacts {
+            is_adapter: false,
             family: "decoder".into(),
             is_moe: false,
             params: Some(1.0e8),

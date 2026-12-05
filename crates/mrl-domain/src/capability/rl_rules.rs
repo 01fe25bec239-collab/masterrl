@@ -1,7 +1,7 @@
 //! Rules shared by engines that train on grouped online rollouts.
 
 use super::codes::CapabilityRejection;
-use super::matcher::{Problem, Request};
+use super::matcher::{Lookup, Problem, Request};
 use crate::resources::{ResourceRequest, WorkloadRole};
 use serde_json::Value;
 
@@ -19,6 +19,43 @@ fn grouped_method(algorithm: &str) -> bool {
         algorithm,
         "grpo" | "dr_grpo" | "dapo" | "gspo" | "rloo" | "reinforce_pp"
     )
+}
+
+/// Refuse TRL rollouts and model pins that the online trainer cannot use yet.
+pub fn check_trl_launch(req: &Request, out: &mut Vec<Problem>) {
+    if !grouped_method(&req.algorithm) {
+        return;
+    }
+    if matches!(req.rollout_mode(), Some("colocate" | "server")) {
+        out.push(Problem {
+            code: crate::errors::ErrorCode::known(crate::errors::ErrorFamily::Cap, 381),
+            path: Some("/config/rollout/mode".into()),
+            message: "vLLM rollouts are unavailable until the runtime and hardware checks pass."
+                .into(),
+            hint: Some("Choose HF generation.".into()),
+        });
+    }
+    for (unsupported, path, message) in [
+        (
+            matches!(&req.model, Lookup::Found(model) if model.is_adapter),
+            "/base_model_version_id",
+            "TRL online training needs a full-weight base model.",
+        ),
+        (
+            req.model_signals.contains_key("reference"),
+            "/config/inputs/reference_model_version_id",
+            "TRL online training uses the base model as its reference.",
+        ),
+    ] {
+        if unsupported {
+            out.push(Problem {
+                code: super::matcher::codes::FIELD_VALUE,
+                path: Some(path.into()),
+                message: message.into(),
+                hint: None,
+            });
+        }
+    }
 }
 
 /// Reject reward policies that cannot produce the fixed batch of scalar scores TRL needs.

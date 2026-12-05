@@ -122,7 +122,7 @@ TrlEngine._peer = mock_peer
     patched.replace(worker)
 
 
-def check_run(stack: Stack, run: str, step: int) -> tuple[str, int]:
+def check_run(stack: Stack, run: str, step: int, reward: str) -> tuple[str, int]:
     result = stack.wait_run(run, {"COMPLETED"}, 300)
     final = result["final_checkpoint_id"]
     row = stack.api("GET", f"/checkpoints/{final}")
@@ -135,17 +135,43 @@ def check_run(stack: Stack, run: str, step: int) -> tuple[str, int]:
     def recorded():
         return (
             stack.sql(
-                """SELECT EXISTS (SELECT FROM policy_versions
-                                WHERE run_id=:'run' AND version=:'policy')
+                """WITH verified AS (
+                    SELECT version, attempt_id FROM policy_versions
+                    WHERE run_id=:'run'
+                      AND summary->>'state' IN (
+                        'POLICY_VERSION_STATE_ACTIVE', 'POLICY_VERSION_STATE_SUPERSEDED',
+                        'POLICY_VERSION_STATE_ORPHANED'
+                      )
+                      AND summary->>'fingerprint' <> ''
+                      AND (summary->>'acked_workers')::int = 1
+                      AND (summary->>'probe_delta')::double precision BETWEEN 0 AND 0.05
+                ), batches AS (
+                    SELECT attempt_id, summary FROM rollout_batches WHERE run_id=:'run'
+                )
+                SELECT EXISTS (SELECT FROM verified WHERE version=:'policy')
+                    AND EXISTS (SELECT FROM batches)
+                    AND NOT EXISTS (
+                        SELECT FROM batches b LEFT JOIN verified v
+                          ON v.attempt_id=b.attempt_id
+                          AND v.version=(b.summary->>'policy_version_min')::bigint
+                        WHERE v.version IS NULL
+                          OR b.summary->'policy_version_min'
+                             IS DISTINCT FROM b.summary->'policy_version_max'
+                          OR b.summary->>'reward_version_id' IS DISTINCT FROM :'reward'
+                          OR (b.summary->>'n_samples')::int <= 0
+                          OR b.summary->'lag_histogram' IS DISTINCT FROM
+                             jsonb_build_object('0', b.summary->'n_samples')
+                    )
                     AND EXISTS (SELECT FROM metric_points p JOIN metric_series s ON p.series_id=s.id
                                 WHERE s.run_id=:'run' AND s.name='reward/mean')""",
                 run=db_id(run),
                 policy=policy,
+                reward=reward,
             )
             == "t"
         )
 
-    stack.wait(recorded, 30, "stored policy versions and reward metrics")
+    stack.wait(recorded, 30, "stored policy proof, attributed zero-lag rollouts and reward metrics")
     return final, policy
 
 
@@ -180,7 +206,7 @@ def main() -> None:
         assert checked["checked"] == "l1", checked
         install_mock_rollout(stack)
         run = stack.api("POST", f"/projects/{project}/runs", sub, key="m2-first")["id"]
-        checkpoint, policy = check_run(stack, run, 1)
+        checkpoint, policy = check_run(stack, run, 1, reward)
         branch = stack.api(
             "POST",
             f"/runs/{run}:branch",
@@ -188,7 +214,7 @@ def main() -> None:
             key="m2-resume",
         )
         assert branch["parent_checkpoint_id"] == checkpoint, branch
-        final, newer = check_run(stack, branch["id"], 2)
+        final, newer = check_run(stack, branch["id"], 2, reward)
         assert newer > policy, (policy, newer)
         jobs = stack.work / "agent-state" / "jobs"
         mock_runs = [

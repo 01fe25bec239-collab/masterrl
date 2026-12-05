@@ -79,6 +79,7 @@ pub fn family(inspection: &Value) -> String {
 /// What the capability check knows about `v`.
 pub fn facts(v: &VersionRow) -> ModelFacts {
     ModelFacts {
+        is_adapter: v.kind.as_deref() == Some("adapter"),
         family: v.family.clone().unwrap_or_else(|| "unknown".into()),
         is_moe: v.is_moe,
         params: v.param_count.map(|p| p as f64),
@@ -92,6 +93,7 @@ async fn capability_facts(db: &Db, version: &VersionRow) -> Result<ModelFacts, D
     if version.kind.as_deref() == Some("adapter") {
         if let Some(base) = adapter_base(db, version).await? {
             let mut found = facts(&base);
+            found.is_adapter = true;
             found.requires_remote_code |= version.requires_remote_code;
             found.remote_code_approved &= version.code_approved();
             return Ok(found);

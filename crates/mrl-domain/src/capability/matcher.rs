@@ -48,6 +48,9 @@ pub mod codes {
 /// What the model registry knows about a model version (Doc 05 §12.4, reduced `ModelInfo`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelFacts {
+    /// The selected model version is a trained adapter over its original base.
+    #[serde(default)]
+    pub is_adapter: bool,
     /// `decoder`, `decoder-moe`, `encoder`, `encoder-decoder` or `vlm`.
     pub family: String,
     /// Mixture of experts.
@@ -822,6 +825,7 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
     // <mrl:capability-rules P38> P38 rule calls (push to `out`) go right below this line.
     crate::capability::rl_rules::check(req, &mut out);
     if m.metadata.name == "trl" {
+        crate::capability::rl_rules::check_trl_launch(req, &mut out);
         out.extend(crate::capability::rl_rules::check_trl_reward(req));
     }
     out
