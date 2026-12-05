@@ -1,0 +1,29 @@
+import { ProblemError } from '@mrl/api-client';
+import { submitOnce } from '../models/submission';
+
+/** Preserve the key if the request may have committed without an answer. */
+export async function submitTrainingAction<T>(
+  scope: string,
+  send: (headers: Record<string, string>) => Promise<T>,
+) {
+  const receipt = await submitOnce(scope, {}, async (headers) => {
+    try {
+      return { value: await send(headers) } as const;
+    } catch (error) {
+      if (
+        !(error instanceof ProblemError) ||
+        error.status >= 500 ||
+        error.status === 429 ||
+        error.code === 'MRL-IDEM-001'
+      ) {
+        throw error;
+      }
+      return { error } as const;
+    }
+  });
+  if (receipt.value.error) {
+    await receipt.acknowledge?.();
+    throw receipt.value.error;
+  }
+  return { value: receipt.value.value, acknowledge: receipt.acknowledge };
+}

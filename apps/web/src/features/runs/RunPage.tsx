@@ -1,6 +1,7 @@
 import { useParams } from '@tanstack/react-router';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { LoadingState, PageHeader } from '@mrl/ui';
+import { z } from 'zod';
 import { usePrefs } from '../../app/prefs';
 import { guidedTrySlots } from '../guided/guided-slots.registry';
 import { Failure, linkClass, recordHref } from '../models/registry-ui';
@@ -8,6 +9,8 @@ import { ordered } from '../training/draft';
 import { progressLine, useProgress, useRun, useRunFeed } from './live';
 import { RunActions } from './RunActions';
 import { runTabs } from './run-tabs.registry';
+
+const stateEvent = z.object({ aggregate_id: z.string(), at: z.string() });
 
 const tabs = ordered(runTabs).map((tab) => ({ ...tab, Page: lazy(tab.load) }));
 const trySlots = guidedTrySlots.map((slot) => ({ id: slot.id, Page: lazy(slot.load) }));
@@ -29,7 +32,18 @@ function Run({ runId }: { runId: string }) {
   }, []);
   const run = useRun(runId);
   const progress = useProgress(runId);
-  const freshness = useRunFeed(runId, 'state', run.isSuccess);
+  const freshness = useRunFeed(
+    runId,
+    'state',
+    run.isSuccess,
+    progress.data?.progress?.updated_at ?? run.data?.created_at,
+    (event) => {
+      const state = stateEvent.safeParse(event.json);
+      return state.success && state.data.aggregate_id === run.data?.job_id
+        ? Date.parse(state.data.at)
+        : undefined;
+    },
+  );
   useRunFeed(runId, 'progress', run.isSuccess);
   const { mode } = usePrefs();
   const visible = tabs.filter((tab) => tab.level !== 'advanced' || mode === 'advanced');

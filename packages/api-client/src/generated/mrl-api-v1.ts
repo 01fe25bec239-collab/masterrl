@@ -7845,6 +7845,13 @@ export interface components {
       /** @description The new run's name; default `<parent name> (branch)`. */
       name?: string | null;
     };
+    /** @description A checkpoint requested by the caller was committed. */
+    RunCheckpointResponse: {
+      /** @description The verified checkpoint's ID. */
+      checkpoint_id: string;
+      /** @enum {string} */
+      outcome: 'committed';
+    };
     /** @description One config setting whose value differs between the runs. */
     RunCompareDiff: {
       /** @description JSON pointer into the resolved config, like `/hyperparameters/lr`. */
@@ -7921,24 +7928,6 @@ export interface components {
       /** @description What was submitted (the whole request body). */
       submitted: Record<string, never>;
     };
-    /** @description The accepted pause state or the outcome of a save request. */
-    RunControlAnswer:
-      | {
-          /** @enum {string} */
-          outcome: 'pausing';
-        }
-      | {
-          /** @description The verified checkpoint's ID. */
-          checkpoint_id: string;
-          /** @enum {string} */
-          outcome: 'committed';
-        }
-      | {
-          /** @description How to resolve the problem in plain words. */
-          message: string;
-          /** @enum {string} */
-          outcome: 'refused';
-        };
     /** @description An estimate as the API shows it (Doc 09 §6.5 `Estimate`). */
     RunEstimate: {
       analytic_gpu_memory_gib?: components['schemas']['EstimateRange'] | null;
@@ -7973,6 +7962,11 @@ export interface components {
       run_id: string;
       /** @description Every series, oldest first. */
       series: components['schemas']['MetricSeriesView'][];
+    };
+    /** @description A pause request was recorded for the scheduler. */
+    RunPauseResponse: {
+      /** @enum {string} */
+      outcome: 'pausing';
     };
     /** @description The preflight answer. */
     RunPreflight: {
@@ -14201,7 +14195,34 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json': components['schemas']['RunControlAnswer'];
+          'application/json': components['schemas']['RunCheckpointResponse'];
+        };
+      };
+      /** @description The key or request body is invalid. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description You cannot control this run. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run, or hidden from you. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
         };
       };
       /** @description The run could not save a checkpoint. */
@@ -14234,7 +14255,34 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json': components['schemas']['RunControlAnswer'];
+          'application/json': components['schemas']['RunPauseResponse'];
+        };
+      };
+      /** @description The key or request body is invalid. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description You cannot control this run. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run, or hidden from you. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
         };
       };
       /** @description This run cannot pause. */

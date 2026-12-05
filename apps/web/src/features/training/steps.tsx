@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button, resolveRef, SchemaForm, YamlEditor, type JsonSchema } from '@mrl/ui';
+import { Button, SchemaForm, YamlEditor, type JsonSchema, type JsonObject } from '@mrl/ui';
 import { mrl } from '../../app/session';
 import { Failure } from '../models/registry-ui';
 import { object, text } from './draft';
@@ -63,11 +63,12 @@ export function MethodStep({ draft, onChange }: WizardStepProps) {
           value={selected}
           onChange={(e) => {
             const [engine = '', method = ''] = e.target.value.split('/');
-            onChange({
-              ...draft,
-              algorithm_id: method,
-              config: { ...config, common: { ...common, engine } },
-            });
+            const next: JsonObject = { ...config, common: { ...common, engine } };
+            if (e.target.value !== selected) {
+              delete next.engine;
+              delete next.preset;
+            }
+            onChange({ ...draft, algorithm_id: method, config: next });
           }}
         >
           <option value={selected}>{text(draft.algorithm_id) || 'Choose a method'}</option>
@@ -208,21 +209,21 @@ function withHints(schema: SchemaHints): JsonSchema {
   );
   return {
     ...schema,
-    'x-mrl-level': schema['x-mrl-level'] ?? hints?.tier,
-    'x-mrl-group': schema['x-mrl-group'] ?? hints?.group,
-    'x-mrl-help': schema['x-mrl-help'] ?? hints?.help,
-    'x-mrl-unit': schema['x-mrl-unit'] ?? hints?.unit,
-    'x-mrl-widget': schema['x-mrl-widget'] ?? (numeric ? 'number' : undefined),
-    properties:
-      schema.properties &&
-      Object.fromEntries(
+    ...(!schema['x-mrl-level'] && hints?.tier && { 'x-mrl-level': hints.tier }),
+    ...(!schema['x-mrl-group'] && hints?.group && { 'x-mrl-group': hints.group }),
+    ...(!schema['x-mrl-help'] && hints?.help && { 'x-mrl-help': hints.help }),
+    ...(!schema['x-mrl-unit'] && hints?.unit && { 'x-mrl-unit': hints.unit }),
+    ...(!schema['x-mrl-widget'] && numeric && { 'x-mrl-widget': 'number' as const }),
+    ...(schema.properties && {
+      properties: Object.fromEntries(
         Object.entries(schema.properties).map(([key, value]) => [key, withHints(value)]),
       ),
-    $defs:
-      schema.$defs &&
-      Object.fromEntries(
+    }),
+    ...(schema.$defs && {
+      $defs: Object.fromEntries(
         Object.entries(schema.$defs).map(([key, value]) => [key, withHints(value)]),
       ),
+    }),
   };
 }
 
@@ -243,15 +244,36 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
       }),
   });
   const raw = schema.data?.config_schema as JsonSchema | undefined;
-  const engineBlock = raw?.properties?.engine;
-  const shape =
-    raw &&
-    withHints(
-      engineBlock
-        ? { ...resolveRef(engineBlock, raw), $defs: raw.$defs, $schema: raw.$schema }
-        : raw,
+  const shape = raw && withHints(raw);
+  const fields = Object.keys(shape?.properties ?? {});
+  const exposesCommon = fields.includes('common');
+  const value = exposesCommon
+    ? Object.fromEntries(Object.entries(config).filter(([key]) => fields.includes(key)))
+    : object(config.engine);
+
+  function saveSettings(settings: JsonObject) {
+    if (!exposesCommon) {
+      onChange({ ...draft, config: { ...config, engine: settings } });
+      return;
+    }
+    const next = Object.fromEntries(
+      Object.entries(config).filter(([key]) => !fields.includes(key)),
     );
-  const value = object(config.engine);
+    const updated = object(settings.common);
+    const strategy = text(object(updated.update).strategy);
+    onChange({
+      ...draft,
+      config: {
+        ...next,
+        ...settings,
+        common: {
+          ...updated,
+          ...(engine ? { engine } : {}),
+          ...(strategy ? { update_strategy: strategy } : {}),
+        },
+      },
+    });
+  }
   return (
     <div className="grid gap-3">
       <Failure error={schema.error} />
@@ -307,20 +329,16 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
                   schema={shape}
                   value={value}
                   level={formLevel}
-                  onChange={(engine) => {
-                    onChange({ ...draft, config: { ...config, engine } });
-                  }}
+                  onChange={saveSettings}
                 />
               </div>
-              <div hidden={!yaml}>
+              <div hidden={!yaml} className="[&_.dimmed-line-number]:text-fg!">
                 {yaml && (
                   <YamlEditor
                     label="Training settings YAML"
                     schema={shape}
                     value={value}
-                    onChange={(engine) => {
-                      onChange({ ...draft, config: { ...config, engine } });
-                    }}
+                    onChange={saveSettings}
                   />
                 )}
               </div>

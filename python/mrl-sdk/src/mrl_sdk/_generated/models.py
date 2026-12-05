@@ -4797,6 +4797,10 @@ class RunBranchRequest(TypedDict):
     """The new run's name; default `<parent name> (branch)`."""
 
 
+RunCheckpointResponse = dict[str, Any]
+"""A checkpoint requested by the caller was committed."""
+
+
 class RunCompareDiff(TypedDict):
     """One config setting whose value differs between the runs."""
 
@@ -4887,10 +4891,6 @@ class RunConfig(TypedDict):
     """What was submitted (the whole request body)."""
 
 
-RunControlAnswer = dict[str, Any]
-"""The accepted pause state or the outcome of a save request."""
-
-
 class RunEstimate(TypedDict):
     """An estimate as the API shows it (Doc 09 §6.5 `Estimate`)."""
 
@@ -4945,6 +4945,10 @@ class RunPage(TypedDict):
 
     next_cursor: NotRequired[str | None]
     """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+RunPauseResponse = dict[str, Any]
+"""A pause request was recorded for the scheduler."""
 
 
 class RunPreflight(TypedDict):
@@ -5872,17 +5876,18 @@ __all__ = [
     "Run",
     "RunArtifactInput",
     "RunBranchRequest",
+    "RunCheckpointResponse",
     "RunCompareDiff",
     "RunCompareRequest",
     "RunCompareResult",
     "RunCompareRun",
     "RunCompareSeries",
     "RunConfig",
-    "RunControlAnswer",
     "RunEstimate",
     "RunKind",
     "RunMetrics",
     "RunPage",
+    "RunPauseResponse",
     "RunPreflight",
     "RunProgressView",
     "RunResources",
