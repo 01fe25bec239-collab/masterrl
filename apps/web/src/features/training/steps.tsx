@@ -332,7 +332,7 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
                   onChange={saveSettings}
                 />
               </div>
-              <div hidden={!yaml}>
+              <div hidden={!yaml} className="[&_.dimmed-line-number]:text-fg!">
                 {yaml && (
                   <YamlEditor
                     label="Training settings YAML"

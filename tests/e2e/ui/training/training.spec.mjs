@@ -171,8 +171,9 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await editor.click();
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.insertText(
-    'common:\n  seed: 29\n  update:\n    strategy: lora\nengine:\n  max_steps: 5000\n  logging_steps: 1\n',
+    '{ common: { seed: 29, update: { strategy: lora } }, engine: { max_steps: 5000, logging_steps: 1 } }',
   );
+  await expect(page.getByText('No problems found.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Use the form' }).click();
   await expect(page.getByLabel('Seed', { exact: true })).toHaveValue('29');
 
