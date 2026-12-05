@@ -7,14 +7,51 @@ use serde_json::Value;
 
 /// Refuse incomplete groups and server-mode jobs without distinct devices.
 pub fn check(req: &Request, out: &mut Vec<Problem>) {
-    if !matches!(
-        req.algorithm.as_str(),
-        "grpo" | "dr_grpo" | "dapo" | "gspo" | "rloo" | "reinforce_pp"
-    ) {
+    if !grouped_method(&req.algorithm) {
         return;
     }
     out.extend(check_groups(req.config.as_ref()));
     out.extend(check_server(req.config.as_ref(), req.resources.as_ref()));
+}
+
+fn grouped_method(algorithm: &str) -> bool {
+    matches!(
+        algorithm,
+        "grpo" | "dr_grpo" | "dapo" | "gspo" | "rloo" | "reinforce_pp"
+    )
+}
+
+/// Reject reward policies that cannot produce the fixed batch of scalar scores TRL needs.
+pub fn check_trl_reward(req: &Request) -> Option<Problem> {
+    if !grouped_method(&req.algorithm) {
+        return None;
+    }
+    let policy = req.reward_policy.as_ref()?;
+    let (message, hint) = if policy.pointer("/spec/aggregation/where")?.as_str()? != "platform" {
+        (
+            "TRL needs the platform to combine rewards.",
+            "Choose a reward with platform aggregation.",
+        )
+    } else if [
+        "/spec/failure/on_timeout/action",
+        "/spec/failure/on_error/action",
+    ]
+    .iter()
+    .any(|path| policy.pointer(path).and_then(Value::as_str) == Some("mask"))
+    {
+        (
+            "TRL cannot remove masked completions from a training group.",
+            "Choose a reward that uses an explicit fallback score or fails the whole batch.",
+        )
+    } else {
+        return None;
+    };
+    Some(Problem {
+        code: crate::errors::ErrorCode::known(crate::errors::ErrorFamily::Cap, 383),
+        path: Some("/reward_version_id".into()),
+        message: message.into(),
+        hint: Some(hint.into()),
+    })
 }
 
 fn check_groups(config: Option<&Value>) -> Option<Problem> {

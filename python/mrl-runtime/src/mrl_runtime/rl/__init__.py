@@ -102,6 +102,7 @@ class PolicySync:
                 fingerprint=fingerprint,
                 state=state,
             )
+            event.time.GetCurrentTime()
             for key, value in fields.items():
                 setattr(event, key, value)
             self.emit(PolicyVersion(event))

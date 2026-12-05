@@ -237,6 +237,20 @@ impl CapabilityValidator {
                 );
             }
         }
+        let reward_policy = match spec.reward_version_id {
+            Some(id) => {
+                sqlx::query_scalar(
+                    "SELECT policy FROM reward_versions
+                 WHERE id=$1 AND org_id=$2 AND project_id=$3 AND state='PUBLISHED'",
+                )
+                .bind(id)
+                .bind(spec.org_id)
+                .bind(spec.project_id)
+                .fetch_optional(self.db.pool())
+                .await?
+            }
+            None => None,
+        };
         let rollout = spec
             .resolved
             .get("rollout")
@@ -249,6 +263,7 @@ impl CapabilityValidator {
             model,
             datasets,
             reward_attached: spec.reward_version_id.is_some(),
+            reward_policy,
             hardware,
             available,
             model_signals: signals,

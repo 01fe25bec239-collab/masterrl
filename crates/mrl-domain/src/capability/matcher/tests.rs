@@ -74,6 +74,7 @@ fn request(c: &CaseRequest) -> Request {
         model: lookup(c.model.as_ref()),
         datasets: c.datasets.iter().map(|d| lookup(Some(d))).collect(),
         reward_attached: c.reward_attached,
+        reward_policy: None,
         hardware: HardwareRequest {
             wanted,
             gpus: c.hardware.gpus,
@@ -482,4 +483,45 @@ fn auto_precision_lets_the_engine_choose() {
     };
     assert!(!unsupported("auto"));
     assert!(unsupported("int3"));
+}
+
+#[test]
+fn trl_reward_policy_requires_scalar_platform_scores_at_submission() {
+    let bundle = bundle("golden");
+    let mut manifest = bundle.engine.unwrap();
+    manifest.metadata.name = "trl".into();
+    let mut req = accepted_sft();
+    req.algorithm = "grpo".into();
+    req.reward_attached = true;
+    let enabled = [HardwareClass::Nvidia].into();
+    let engine = Engine {
+        manifest: &manifest,
+        schemas: &bundle.schemas,
+        enabled: &enabled,
+    };
+    let rejected = |req: &Request| {
+        check(engine, req).iter().any(|problem| {
+            problem.code.to_string() == "MRL-CAP-383"
+                && problem.path.as_deref() == Some("/reward_version_id")
+        })
+    };
+    let mut policy = serde_json::json!({
+        "spec": {
+            "aggregation": {"where": "engine"},
+            "failure": {"on_timeout": {"action": "fail_batch"}, "on_error": {"action": "fail_batch"}}
+        }
+    });
+    req.reward_policy = Some(policy.clone());
+    assert!(rejected(&req));
+    policy["spec"]["aggregation"]["where"] = serde_json::json!("platform");
+    for trigger in ["on_timeout", "on_error"] {
+        let failure = &mut policy["spec"]["failure"][trigger];
+        *failure = serde_json::json!({"action": "mask"});
+        req.reward_policy = Some(policy.clone());
+        assert!(rejected(&req));
+        policy["spec"]["failure"][trigger] =
+            serde_json::json!({"action": "fallback", "fallback_value": 0});
+    }
+    req.reward_policy = Some(policy);
+    assert!(!rejected(&req));
 }
