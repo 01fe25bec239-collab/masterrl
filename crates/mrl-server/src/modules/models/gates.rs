@@ -302,6 +302,7 @@ pub async fn compatibility(db: &Db, version: &VersionRow) -> Result<Value, SeamE
                 model: Lookup::Found(facts.clone()),
                 datasets: vec![],
                 reward_attached: true,
+                reward_policy: None,
                 hardware: HardwareRequest {
                     wanted: Wanted::Any,
                     gpus: 0,
