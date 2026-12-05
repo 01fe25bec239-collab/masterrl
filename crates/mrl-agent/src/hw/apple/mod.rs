@@ -144,9 +144,12 @@ mod tests {
             assert!(info
                 .memory_pressure_fraction
                 .is_some_and(|p| (0.0..=1.0).contains(&p)));
-            // Every Apple silicon Mac has a GPU, so MLX runs whenever macOS is new enough.
+            // MLX needs macOS 14 and the Apple GPU. A macOS virtual machine (like a CI runner)
+            // has a paravirtual GPU instead, so MLX is reported unavailable there.
             let os = sysinfo::System::os_version().unwrap_or_default();
-            assert_eq!(info.mlx_available, mlx_supported(&os));
+            let gpu = tool("/usr/sbin/ioreg", &["-rc", "AGXAccelerator", "-d1"])
+                .is_some_and(|out| mlx::lists_apple_gpu(&out));
+            assert_eq!(info.mlx_available, mlx_supported(&os) && gpu);
         } else {
             assert!(info.is_none());
         }
