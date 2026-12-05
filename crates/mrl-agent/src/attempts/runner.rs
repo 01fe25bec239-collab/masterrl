@@ -273,7 +273,7 @@ pub struct Runner {
     reward_service: reward_service::RewardService,
 }
 #[path = "reward_service.rs"]
-mod reward_service;
+pub(super) mod reward_service;
 
 /// Folders of an attempt.
 pub fn inputs_dir(job_dir: &Path) -> PathBuf {
@@ -1240,7 +1240,7 @@ impl Runner {
                 },
                 Some(u) = self.uploads_rx.recv() => self.on_upload(u).await,
                 // <mrl:runner-loop P38> P38 select arms go right below this line.
-                () = self.reward_service.monitor(&self.rec.spec) => {
+                () = self.reward_service.monitor(&self.rec.spec, &self.job_dir) => {
                     self.stop_all().await;
                 }
                 Some((id, saved)) = self.receipts_rx.recv() => self.on_receipt(&id, saved),
@@ -1277,7 +1277,7 @@ impl Runner {
             let _ = w.stop.send(StopMsg::Stop(Instant::now() + grace)).await;
         }
         // <mrl:runner-stop P38> P38 stops the reward service right below this line.
-        self.reward_service.stop().await;
+        self.reward_service.stop(&self.job_dir).await;
         self.set_phase(AttemptPhase::Stopping).await;
     }
 
@@ -2411,7 +2411,7 @@ impl Runner {
                 )
             }),
             // <mrl:runner-evidence P38> P38 evidence fields go right below this line.
-            reward_outcome: self.reward_service.stop().await,
+            reward_outcome: self.reward_service.stop(&self.job_dir).await,
             agent_stopped: self.agent_stopped,
         };
         self.finish_with(decide(&ev), control).await

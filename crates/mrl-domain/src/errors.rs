@@ -1011,6 +1011,10 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         code(Internal, 382),
         "The rollout could not verify the new policy weights.",
     ),
+    (
+        code(ErrorFamily::Cap, 383),
+        "The reward policy or dataset does not fit this TRL method.",
+    ),
     // <mrl:errors P39> rows for P39 go right below this line.
     // <mrl:errors P40> rows for P40 go right below this line.
 ];

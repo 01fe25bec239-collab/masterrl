@@ -17,3 +17,10 @@ errors:
     what_to_do:
       steps:
         - Check the rollout's process and connection, then resume from the last committed checkpoint.
+  - code: MRL-CAP-383
+    title: The reward policy or dataset does not fit this TRL method.
+    why: TRL needs a scalar score from the platform for every completion in a training group.
+    what_to_do:
+      steps:
+        - Choose platform reward aggregation and a fallback score for failed completions.
+        - Supply reference answers when the reward needs them.

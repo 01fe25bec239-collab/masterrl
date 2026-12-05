@@ -1215,6 +1215,13 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                     'update.',
              'what_to_do': {'steps': ['Set policy lag to zero and synchronize after every '
                                       'optimizer step.']}},
+            {'code': 'MRL-CAP-383',
+             'title': 'The reward policy or dataset does not fit this TRL method.',
+             'why': 'TRL needs a scalar score from the platform for every completion in a training '
+                    'group.',
+             'what_to_do': {'steps': ['Choose platform reward aggregation and a fallback score for '
+                                      'failed completions.',
+                                      'Supply reference answers when the reward needs them.']}},
             {'code': 'MRL-CONFLICT-001',
              'title': 'Someone changed this item after you opened it.',
              'why': 'The version you edited is older than the saved one.',

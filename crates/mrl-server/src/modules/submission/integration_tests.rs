@@ -1381,7 +1381,13 @@ async fn unsupported_combinations_and_experimental_methods_are_refused() {
 
     let mut experimental: Value = serde_json::from_str(TRL).unwrap();
     experimental["manifest"]["metadata"]["name"] = json!("zz-experimental");
-    experimental["manifest"]["spec"]["algorithms"][0]["maturity"] = json!("experimental");
+    let sft = experimental["manifest"]["spec"]["algorithms"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|algorithm| algorithm["id"] == "sft")
+        .unwrap();
+    sft["maturity"] = json!("experimental");
     let experimental = Bundle::parse(&experimental.to_string()).unwrap();
     mrl_server::modules::engines::store::register(w.db.db(), &[&experimental], false)
         .await

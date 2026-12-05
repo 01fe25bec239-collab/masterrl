@@ -1,14 +1,53 @@
 """Map TRL completion groups to the pinned platform reward service."""
 
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from statistics import mean, pstdev
 from typing import Any
 
+from mrl_adapter_trl.failures import ConfigError
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
 from mrl_runtime.adapter.events import RolloutBatch
-from mrl_runtime.rewards_client import REWARD_INFRA, RewardClient, RewardInfraError, Sample
-from mrl_runtime.rl import PolicySync, RewardStats
+from mrl_runtime.errors import MrlError
+from mrl_runtime.rewards_client import (
+    RewardClient,
+    RewardDescription,
+    RewardInfraError,
+    Sample,
+)
+from mrl_runtime.rl import PolicySync, RewardStats, reward_policy_requirements
+
+REWARD_POLICY_ERROR = "MRL-CAP-383"
+
+
+def reward_needs_reference(reward: object) -> bool:
+    """Validate the pinned policy and check its unconditional built-in inputs."""
+    if not isinstance(reward, Mapping) or "policy" not in reward:
+        return False
+    try:
+        aggregation, needs = reward_policy_requirements(reward["policy"])
+    except MrlError as error:
+        raise ConfigError(error.code, error.message) from error
+    if aggregation != "platform":
+        raise ConfigError(REWARD_POLICY_ERROR, "TRL needs the platform to combine rewards.")
+    return "reference" in needs
+
+
+class TrainingRewardClient(RewardClient):
+    """Wait through the agent's restart budget before failing a reward description."""
+
+    def __init__(self, socket: str, **kwargs: Any) -> None:
+        # Four 60-second startup windows plus 1 + 2 + 4 seconds of backoff.
+        kwargs.setdefault("health_wait_s", 260.0)
+        super().__init__(socket, **kwargs)
+
+    def describe(self) -> RewardDescription:
+        """Recheck the pinned reward after the service becomes healthy again."""
+        try:
+            return super().describe()
+        except RewardInfraError:
+            self._wait_healthy()
+            return super().describe()
 
 
 def _text(message: Any) -> str:
@@ -98,10 +137,13 @@ class Rewards:
                 )
             )
         )
-        # TRL's fixed reshapes cannot consume a short batch. Refuse it rather than turning
-        # masked rewards into zeroes in TRL's nansum and stepping on a biased batch.
+        # TRL's fixed batch cannot remove a masked group from the loss.
         if masked:
-            raise RewardInfraError(REWARD_INFRA, "The reward service masked a completion group.")
+            raise ConfigError(
+                REWARD_POLICY_ERROR,
+                "The reward policy masked a completion group. "
+                "Use a published reward with a fallback score.",
+            )
         self.emit(
             RolloutBatch(
                 pb.RolloutBatchSummary(

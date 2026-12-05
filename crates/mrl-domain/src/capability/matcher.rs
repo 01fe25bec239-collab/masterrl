@@ -324,6 +324,8 @@ pub struct Request {
     pub datasets: Vec<Lookup<DatasetFacts>>,
     /// A reward version is attached.
     pub reward_attached: bool,
+    /// Scoped, published reward policy. Omitted for requests that only list capabilities.
+    pub reward_policy: Option<Value>,
     /// Requested hardware.
     pub hardware: HardwareRequest,
     /// Hardware classes of the machines the run could use now.
@@ -797,6 +799,9 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
     }
     // <mrl:capability-rules P38> P38 rule calls (push to `out`) go right below this line.
     crate::capability::rl_rules::check(req, &mut out);
+    if m.metadata.name == "trl" {
+        out.extend(crate::capability::rl_rules::check_trl_reward(req));
+    }
     out
 }
 

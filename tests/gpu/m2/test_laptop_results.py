@@ -6,6 +6,7 @@ Set MRL_M2_GPU_RESULTS to the JSON results bundle described in README.md.
 import json
 import math
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from statistics import mean
 
@@ -57,11 +58,19 @@ def test_rl4_constant_and_shuffled_rewards(results):
         assert 0 <= run["held_out_kl"] <= report["max_kl"]
 
 
+VERIFIED = {
+    "POLICY_VERSION_STATE_ACTIVE",
+    "POLICY_VERSION_STATE_SUPERSEDED",
+    "POLICY_VERSION_STATE_ORPHANED",
+}
+
+
 def verify_history(report):
     versions = report["policy_versions"]
     batches = report["rollout_batches"]
     assert len(versions) >= 2
     assert batches
+    attempts = {attempt["id"]: attempt for attempt in report["attempts"]}
     known = {item["summary"]["policy_version"]: item for item in versions}
     assert len(known) == len(versions)
     for batch in batches:
@@ -70,17 +79,15 @@ def verify_history(report):
         assert low == high
         sampled = known[low]
         assert sampled["attempt_id"] == batch["attempt_id"]
+        assert batch["attempt_id"] in attempts
         proof = sampled["summary"]
-        assert proof["state"] in {
-            "POLICY_VERSION_STATE_ACTIVE",
-            "POLICY_VERSION_STATE_SUPERSEDED",
-            "POLICY_VERSION_STATE_ORPHANED",
-        }
+        assert proof["state"] in VERIFIED
         assert proof["acked_workers"] >= 1
         assert math.isfinite(proof["probe_delta"])
         assert 0 <= proof["probe_delta"] <= 0.05
         assert entry["lag_histogram"] == {"0": entry["n_samples"]}
     assert report["invariants"] == []
+    return known
 
 
 @pytest.mark.parametrize("mode", ["colocate", "server"])
@@ -90,24 +97,112 @@ def test_weight_sync(results, mode):
 
 def test_rl5_resume_uses_the_committed_parent(results):
     report = results["resume"]
-    verify_history(report)
-    committed = report["checkpoint"]
+    history = verify_history(report)
+    manifest = report["resume_manifest"]
+    committed = next(row for row in report["checkpoints"] if row["id"] == manifest["checkpoint_id"])
+    assert committed["run_id"] == report["run_id"]
     assert committed["state"] == "COMMITTED"
-    first = report["first_recovered_policy"]["summary"]
-    assert first["parent_policy_version"] == committed["policy_version"]
-    assert first["policy_version"] > report["last_version_before_restart"]
+    assert committed["step"] == manifest["step"]
+    parent = history[manifest["policy_version"]]
+    assert parent["attempt_id"] == committed["attempt_id"]
+    assert parent["summary"]["trainer_step"] == committed["step"]
+    source, resumed = sorted(report["attempts"], key=lambda attempt: attempt["attempt_no"])[-2:]
+    assert source["id"] == committed["attempt_id"]
+    first = next(
+        item["summary"]
+        for _, item in sorted(history.items())
+        if item["attempt_id"] == resumed["id"]
+        and item["summary"]["state"] in VERIFIED
+        and item["summary"]["acked_workers"] > 0
+    )
+    assert first["parent_policy_version"] == manifest["policy_version"]
+    assert first["policy_version"] > max(
+        version for version, item in history.items() if item["attempt_id"] == source["id"]
+    )
     assert first["trainer_step"] == committed["step"]
-    assert report["resumed_final_step"] > committed["step"]
+    assert resumed["state"] == "EXITED_OK"
+    assert resumed["last_step"] > committed["step"]
+
+
+def validate_interruption(report, history):
+    """Check the observed transfer ended without verification on the faulted attempt."""
+    observation = report["transfer_observation"]
+    assert observation["run_id"] == report["run_id"]
+    assert observation["summary"]["state"] == "POLICY_VERSION_STATE_TRANSFERRING"
+    observed = datetime.fromisoformat(observation["observed_at"])
+    fault_at = datetime.fromisoformat(report["fault_at"])
+    assert observed <= fault_at
+    interrupted = observation["summary"]["policy_version"]
+    row = history[interrupted]
+    assert row["id"] == observation["id"]
+    assert row["attempt_id"] == observation["attempt_id"]
+    proof = row["summary"]
+    assert proof["acked_workers"] == 0, "The interrupted policy had already been verified."
+    if proof["state"] == "POLICY_VERSION_STATE_ABORTED":
+        assert proof["abort_reason"]
+        timestamp = proof["time"]
+        terminal = datetime.fromtimestamp(
+            timestamp["seconds"] + timestamp["nanos"] / 1_000_000_000, UTC
+        )
+    else:
+        assert proof["state"] == "POLICY_VERSION_STATE_ORPHANED"
+        attempt = next(a for a in report["attempts"] if a["id"] == row["attempt_id"])
+        assert attempt["state"] in {"EXITED_ERROR", "LOST"}
+        assert attempt["failure_class"] in {"ENGINE_ERROR", "HARDWARE", "NODE_LOST"}
+        assert attempt["failure_sub_code"]
+        terminal = datetime.fromisoformat(attempt["ended_at"])
+    assert fault_at <= terminal
+    return interrupted
+
+
+def test_orphaned_policy_with_a_successful_ack_is_not_fault_evidence():
+    proof = {
+        "state": "POLICY_VERSION_STATE_ORPHANED",
+        "policy_version": 4,
+        "acked_workers": 1,
+    }
+    row = {"id": 1, "attempt_id": "att_one", "summary": proof}
+    report = {
+        "run_id": "run_one",
+        "fault_at": "2026-12-05T00:00:01+00:00",
+        "transfer_observation": {
+            **row,
+            "run_id": "run_one",
+            "observed_at": "2026-12-05T00:00:00+00:00",
+            "summary": {**proof, "state": "POLICY_VERSION_STATE_TRANSFERRING"},
+        },
+        "attempts": [
+            {
+                "id": "att_one",
+                "state": "LOST",
+                "failure_class": "NODE_LOST",
+                "failure_sub_code": "WORKER_LOST",
+                "ended_at": "2026-12-05T00:00:02+00:00",
+            }
+        ],
+    }
+    with pytest.raises(AssertionError, match="already been verified"):
+        validate_interruption(report, {4: row})
+    proof["acked_workers"] = 0
+    assert validate_interruption(report, {4: row}) == 4
+    report["fault_at"] = "2026-12-05T00:00:03+00:00"
+    with pytest.raises(AssertionError):
+        validate_interruption(report, {4: row})
 
 
 @pytest.mark.parametrize("fault", ["kill_rollout", "unplug_ethernet"])
 def test_rl6_no_unverified_rollouts_after_a_transfer_fault(results, fault):
     report = results["faults"][fault]
-    verify_history(report)
-    interrupted = report["interrupted_policy_version"]
+    history = verify_history(report)
+    interrupted = validate_interruption(report, history)
     assert all(b["summary"]["policy_version_max"] != interrupted for b in report["rollout_batches"])
-    if report["recovered"]:
-        assert report["first_recovered_policy"]["summary"]["policy_version"] > interrupted
+    latest = max(report["attempts"], key=lambda attempt: attempt["attempt_no"])
+    if latest["state"] == "EXITED_OK":
+        assert any(
+            b["attempt_id"] == latest["id"] and b["summary"]["policy_version_min"] > interrupted
+            for b in report["rollout_batches"]
+        )
     else:
-        assert report["failure"]["class"] in {"ENGINE_ERROR", "HARDWARE", "NODE_LOST"}
-        assert report["failure"]["sub_code"]
+        assert latest["state"] in {"EXITED_ERROR", "LOST"}
+        assert latest["failure_class"] in {"ENGINE_ERROR", "HARDWARE", "NODE_LOST"}
+        assert latest["failure_sub_code"]

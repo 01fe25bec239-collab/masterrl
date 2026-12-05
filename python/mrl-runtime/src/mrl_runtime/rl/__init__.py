@@ -2,18 +2,45 @@
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from time import monotonic
-from typing import Protocol
+from typing import Protocol, cast
 
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
+from mrl_runtime.adapter.events import PolicyVersion as PolicyVersion
+from mrl_runtime.adapter.events import RewardStats as RewardStats
+from mrl_runtime.errors import MrlError
 
 SYNC_ERROR = "MRL-INTERNAL-382"
 PROBE_TOLERANCE_NATS = 0.05
 
 
+def reward_policy_requirements(document: object) -> tuple[str, frozenset[str]]:
+    """Return the aggregation location and unconditional inputs of a pinned policy."""
+    # The standalone SFT worker can load the TRL entry point without reward tooling.
+    from mrl_rewards.policy.model import load_policy  # noqa: PLC0415
+    from mrl_rewards.registry import builtin_registry  # noqa: PLC0415
+    from mrl_rewards.types import JSONValue, RewardError  # noqa: PLC0415
+
+    registry = builtin_registry()
+    try:
+        policy = load_policy(cast("JSONValue", document))
+        needs = frozenset(
+            field
+            for component in policy.components
+            if component.when is None and component.use.startswith("builtin/")
+            for field in registry.resolve(component.use).spec.needs
+        )
+    except RewardError as error:
+        raise MrlError(error.code, error.message) from error
+    return policy.where, needs
+
+
 class SyncError(RuntimeError):
     """The rollout peer could not prove which policy it was serving."""
+
+
+class SyncTimeoutError(SyncError):
+    """A stalled native operation may still be running. Stop the attempt before retrying."""
 
 
 class RolloutPeer(Protocol):
@@ -30,20 +57,6 @@ class RolloutPeer(Protocol):
     def score(self, tokens: Sequence[int]) -> Sequence[float]:
         """Score known tokens using the receiver's live weights."""
         ...
-
-
-@dataclass(frozen=True)
-class PolicyVersion:
-    """Adapter event carrying the existing worker CONTROL payload."""
-
-    message: pb.PolicyVersionEvent
-
-
-@dataclass(frozen=True)
-class RewardStats:
-    """Adapter event carrying the existing worker METRICS payload."""
-
-    message: pb.RewardBatchStats
 
 
 class PolicySync:
@@ -98,6 +111,7 @@ class PolicySync:
                 fingerprint=fingerprint,
                 state=state,
             )
+            event.time.GetCurrentTime()
             for key, value in fields.items():
                 setattr(event, key, value)
             self.emit(PolicyVersion(event))
@@ -124,8 +138,12 @@ class PolicySync:
                 delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True))
                 if delta > PROBE_TOLERANCE_NATS:
                     raise SyncError("The rollout log-probabilities differ from the trainer's.")
+                if peer.label() != label:
+                    raise SyncError("The rollout changed its policy label during verification.")
             except SyncError as error:
                 emit(version, pb.POLICY_VERSION_STATE_ABORTED, abort_reason=str(error))
+                if isinstance(error, SyncTimeoutError):
+                    raise
                 continue
             proof = {
                 "acked_workers": 1,

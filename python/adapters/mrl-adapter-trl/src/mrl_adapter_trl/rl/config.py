@@ -100,6 +100,8 @@ def rollout(config: ResolvedConfig) -> Mapping[str, Any]:
     value = config.raw.get("rollout", {})
     if not isinstance(value, dict):
         raise ConfigError("MRL-VAL-003", "Rollout settings must be an object.")
+    if "mode" in value and value["mode"] not in ("hf", "colocate", "server"):
+        raise ConfigError("MRL-VAL-003", "Choose HF, colocated vLLM, or a vLLM server.")
     sync = value.get("sync", {})
     if not isinstance(sync, dict):
         raise ConfigError("MRL-VAL-003", "Rollout synchronization settings must be an object.")

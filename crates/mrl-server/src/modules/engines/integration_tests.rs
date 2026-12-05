@@ -315,10 +315,16 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
         algos,
         [
             "cpt",
+            "dapo",
             "dpo",
+            "dr_grpo",
             "eval",
             "grpo",
+            "grpo",
+            "gspo",
             "kto",
+            "reinforce_pp",
+            "rloo",
             "sft",
             "sft",
             "x-fake.steps"
