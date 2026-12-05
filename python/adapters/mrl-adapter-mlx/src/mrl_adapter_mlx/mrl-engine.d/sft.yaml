@@ -44,7 +44,7 @@ spec:
                 gradient_checkpointing: true
                 quantization_bits: 4
           - id: mlx-24gb
-            title: LoRA for a 24 GB Mac, models of 1–7 billion parameters (tested on an M4 Pro)
+            title: LoRA for 24 GB Macs (measured at 0.5B and 256 tokens; 1–7B estimated)
             tier: beginner
             when: "hardware.accelerator == 'apple' && hardware.memory_gib >= 24 && hardware.memory_gib < 32"
             patch:

@@ -38,6 +38,7 @@ from mrl_adapter_mlx.data import (
 )
 from mrl_adapter_mlx.failures import (
     ARCHITECTURE_UNSUPPORTED,
+    CANNOT_RESUME,
     DATASET_INVALID,
     DOES_NOT_FIT,
     ENV_BROKEN,
@@ -81,6 +82,7 @@ DRY_RUN_RECORDS = 64  # a dry run tokenizes this many
 SAMPLE_PROMPTS = 2
 FULL_MAX_PARAMS = 3_000_000_000  # same limit as the manifest's mlx-full-small-models rule
 MIN_MACOS = (14, 0)  # the oldest macOS the pinned MLX wheels support
+MODEL_TYPES = frozenset({"llama", "qwen2"})  # verified HF weight layouts
 
 
 @cache
@@ -113,21 +115,7 @@ def mlx_problem() -> str | None:
     return None
 
 
-def architecture_supported(model_dir: Path) -> bool:
-    """MLX has a model class for this config (the same lookup mlx_lm.load does)."""
-    import json  # noqa: PLC0415
-
-    from mlx_lm.utils import _get_classes  # noqa: PLC0415 (MLX's own model lookup; pinned)
-
-    config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
-    try:
-        _get_classes(config)
-    except (ValueError, KeyError):
-        return False
-    return True
-
-
-def _model_issues(inspection: ModelInspection) -> list[Issue]:
+def _model_issues(inspection: ModelInspection) -> list[Issue]:  # noqa: PLR0911
     path = "/inputs/model"
     if inspection.refusal:
         return [Issue(inspection.refusal, "The app did not load this model's files.", path=path)]
@@ -163,6 +151,15 @@ def _model_issues(inspection: ModelInspection) -> list[Issue]:
                 "The MLX engine trains plain text models; this one is a vision or "
                 "mixture-of-experts model.",
                 path=path,
+            )
+        ]
+    if inspection.model_type not in MODEL_TYPES:
+        return [
+            Issue(
+                ARCHITECTURE_UNSUPPORTED,
+                f"MLX hasn't verified this model layout ({inspection.model_type}).",
+                path=path,
+                hint="Pick a text model from the Llama or Qwen2 family.",
             )
         ]
     return []
@@ -231,6 +228,7 @@ def _fixed(settings: Settings, train_dtype: str, plan: BatchPlan | None) -> dict
     fixed: dict[str, Any] = {
         "strategy": settings.strategy,
         "precision": train_dtype,
+        "optimizer": settings.engine.optim,
         "lora": None
         if not settings.adapter
         else {
@@ -255,6 +253,8 @@ def _fixed(settings: Settings, train_dtype: str, plan: BatchPlan | None) -> dict
             "accumulation": plan.accumulation,
             "seed": plan.seed,
         }
+        if plan.epoch_bounded:
+            fixed["plan"]["epoch_bounded"] = True
     return fixed
 
 
@@ -411,7 +411,15 @@ class MlxEngine(BaseEngine):
             e.gradient_accumulation_steps,
             settings.common.seed,
         )
-        self._total_steps = plan.total_steps(e.num_train_epochs, e.max_steps)
+        if ctx.resume_from is not None:
+            try:
+                state = ck.read_state(ctx.resume_from)
+            except ValueError as exc:
+                raise ConfigError(CANNOT_RESUME, str(exc)) from exc
+            saved_plan = state.get("plan")
+            if isinstance(saved_plan, dict) and "epoch_bounded" not in saved_plan:
+                plan = replace(plan, epoch_bounded=False)
+        self._total_steps = plan.total_steps(e.num_train_epochs, settings.max_steps)
         fixed = _fixed(settings, train_dtype, plan)
         if ctx.resume_from is not None:
             problems = ck.resume_issues(ctx.resume_from, fixed)
@@ -485,17 +493,7 @@ class MlxEngine(BaseEngine):
             inspection = inspect_model(model_dir)
         except ModelError as exc:
             return None, [Issue(exc.code, exc.message, path="/inputs/model", hint=exc.detail)]
-        issues = _model_issues(inspection)
-        if not issues and on_apple_silicon() and not architecture_supported(model_dir):
-            issues.append(
-                Issue(
-                    ARCHITECTURE_UNSUPPORTED,
-                    f"MLX can't train this kind of model ({inspection.model_type}).",
-                    path="/inputs/model",
-                    hint="Pick a model MLX supports, like Llama, Qwen, Mistral, Gemma or Phi.",
-                )
-            )
-        return inspection, issues
+        return inspection, _model_issues(inspection)
 
     @staticmethod
     def _fit(settings: Settings, inspection: ModelInspection, hw: HardwareProfile) -> Any:
@@ -599,4 +597,4 @@ class MlxEngine(BaseEngine):
         return issues
 
 
-__all__ = ["MlxEngine", "architecture_supported", "mlx_problem"]
+__all__ = ["MlxEngine", "mlx_problem"]

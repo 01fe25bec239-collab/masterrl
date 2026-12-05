@@ -82,7 +82,8 @@ def test_one_preset_per_memory_size_and_only_24gb_is_tested() -> None:
     for size in SIZES:
         title = presets[f"mlx-{size}"]["title"]
         if size == "24gb":
-            assert "(tested on an M4 Pro)" in title
+            assert "measured at 0.5B and 256 tokens" in title
+            assert title.endswith("estimated)")
         else:
             assert "(estimated)" in title
     assert presets["mlx-16gb"]["patch"]["common"]["update"]["strategy"] == "qlora"
@@ -156,3 +157,16 @@ def test_hostile_lora_targets_are_refused() -> None:
     _, issues = parse("sft", common, {}, {}, {})
     assert issues
     assert issues[0].path.startswith("/common/update/lora/target_modules")
+
+
+def test_conflicting_step_budgets_are_refused() -> None:
+    settings, issues = parse("sft", {"max_steps": 2}, {"max_steps": 4}, {}, {})
+    assert settings is None
+    assert [(i.code, i.path) for i in issues] == [("MRL-VAL-003", "/engine/max_steps")]
+
+
+@pytest.mark.parametrize("optim", ["adam", "adafactor"])
+def test_optimizers_cannot_silently_ignore_weight_decay(optim: str) -> None:
+    settings, issues = parse("sft", {}, {"optim": optim, "weight_decay": 0.1}, {}, {})
+    assert settings is None
+    assert [(i.code, i.path) for i in issues] == [("MRL-VAL-003", "/engine/weight_decay")]

@@ -3,11 +3,13 @@ validation runs for a target Mac, the way the scheduler asks a machine that isn'
 answering)."""
 
 import json
+import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
-from helpers import FULL, LORA, request
+from helpers import FULL, LORA, QLORA, request
 
 from mrl_adapter_mlx import engine as mlx_engine
 from mrl_adapter_mlx.config import parse
@@ -163,7 +165,59 @@ def test_the_estimate_keeps_a_quarter_of_the_mac_for_macos(model_dir: Path) -> N
     assert s is not None
     result = fit(inspect_model(model_dir), s, 24.0, "fp32", working_set=17.8)
     device = result.estimate.devices[0]
-    assert device.usable_gib == pytest.approx(18.0)
+    assert device.usable_gib == pytest.approx(17.8)
+    assert fit(inspect_model(model_dir), s, 24.0, "fp32").estimate.devices[0].usable_gib == 18
     low, expected, high = result.peak
     assert 0 < low <= expected <= high < 2  # a fixed runtime overhead dominates a tiny model
     assert any("17.8 GiB" in note for note in result.notes())
+
+
+def test_unverified_architecture_fails_preflight(
+    tmp_path: Path, model_dir: Path, train_file: Path
+) -> None:
+    other = tmp_path / "gpt2"
+    shutil.copytree(model_dir, other)
+    config = other / "config.json"
+    doc = json.loads(config.read_text(encoding="utf-8"))
+    config.write_text(json.dumps({**doc, "model_type": "gpt2"}), encoding="utf-8")
+    report = MlxEngine().validate(request(GOOD, _staged(other, train_file), hardware=MAC_24GB))
+    assert ("MRL-CAP-400", "/inputs/model") in _codes(report.issues)
+
+
+def test_working_set_can_refuse_a_model_that_fits_the_mac(model_dir: Path) -> None:
+    settings, _ = parse("sft", LORA, GOOD, {}, {})
+    assert settings is not None
+    result = fit(inspect_model(model_dir), settings, 24.0, "fp32", working_set=0.01)
+    assert result.estimate.verdict == "does_not_fit"
+
+
+def test_estimate_uses_the_selected_quantization_width(model_dir: Path) -> None:
+    inspection = inspect_model(model_dir)
+    sizes = []
+    for bits in (4, 8):
+        settings, _ = parse("sft", QLORA, {**GOOD, "quantization_bits": bits}, {}, {})
+        assert settings is not None
+        result = fit(inspection, settings, 24.0, "fp32")
+        load = result.estimate.devices[0].phases[0]
+        sizes.append(next(c.gib.expected for c in load.components if c.name == "base weights"))
+    quantized = sum(
+        t.numel for t in inspection.tensors if len(t.shape) == 2 and t.shape[-1] % 64 == 0
+    )
+    assert sizes[1] - sizes[0] == pytest.approx(quantized / 2 / 2**30)
+
+
+def test_estimate_counts_nonstandard_linear_names_in_all_linear(model_dir: Path) -> None:
+    inspection = inspect_model(model_dir)
+    renamed = replace(
+        inspection,
+        tensors=tuple(
+            replace(t, name=t.name.replace(".q_proj.", ".other_linear."))
+            for t in inspection.tensors
+        ),
+    )
+    settings, _ = parse("sft", LORA, GOOD, {}, {})
+    assert settings is not None
+    assert fit(inspection, settings, 24.0, "fp32").peak == fit(renamed, settings, 24.0, "fp32").peak
+    result = fit(renamed, settings, 24.0, "fp32")
+    reference = fit(inspection, settings, 24.0, "fp32")
+    assert result.estimate.devices[0].phases == reference.estimate.devices[0].phases

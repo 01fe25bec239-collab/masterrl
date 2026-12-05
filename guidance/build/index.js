@@ -2356,7 +2356,7 @@ export const catalog = deepFreeze({
       "why": "MLX has no code for this model's design. Or MLX names its layers differently from Hugging Face, so the app couldn't read its checkpoints.",
       "what_to_do": {
         "steps": [
-          "Pick a model MLX supports, like Llama, Qwen, Mistral, Gemma or Phi.",
+          "Pick a model MLX supports, from the Llama or Qwen2 family.",
           "Or train this model with the TRL engine on an NVIDIA machine."
         ]
       }
