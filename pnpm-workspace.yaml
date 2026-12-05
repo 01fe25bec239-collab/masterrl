@@ -12,7 +12,7 @@ saveExact: true
 engineStrict: true
 
 overrides:
-  cross-spawn: 7.1.0 # GHSA-ghv9-86vm-4v8m
+  cross-spawn: 7.1.1 # GHSA-w3gc-668g-rf8f
   dompurify: 3.5.0 # GHSA-hrxw-jjj6-2g2j
   "tar@<8.0.5": 8.0.5 # GHSA-7c32-79xj-j3jp
 
