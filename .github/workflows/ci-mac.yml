@@ -1,0 +1,76 @@
+name: ci-mac
+
+# P40, the MLX engine. Linux (every PR): the adapter's tests with the tiny fixture; the MLX
+# parts must skip with their reason, never fail. macOS (main and manual runs only, they cost
+# 10x minutes): the same suite on an Apple Silicon runner, where MLX tests run when the runner
+# exposes Metal. Training on a real Mac GPU (conformance --gpu, tests/mac E2E) runs on the
+# owner's Mac at the wave exit (Doc 28), not here.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-mac-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.11.28"
+  UV_PYTHON: "3.12"
+
+jobs:
+  linux:
+    name: mlx engine (linux, MLX skipped)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MRL_TEST_MLX_FIXTURES_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: tiny-llama fixture
+        run: uv sync --locked && uv run --locked python tools/fixtures/make_fixtures.py
+      - name: lock is current
+        working-directory: python/adapters/mrl-adapter-mlx
+        run: uv lock --check
+      - name: adapter tests (MLX parts skip with a reason)
+        working-directory: python/adapters/mrl-adapter-mlx
+        run: |
+          uv sync --locked
+          uv run --locked lint-imports
+          uv run --locked pytest -q -rs | tee "$RUNNER_TEMP/mlx.log"
+          grep -q "needs MLX on an Apple Silicon Mac" "$RUNNER_TEMP/mlx.log"
+      - name: tests/mac skip off the Mac
+        run: uv run --locked pytest -q -rs tests/mac
+
+  macos:
+    name: mlx engine (macos arm64)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      MRL_TEST_MLX_FIXTURES_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: tiny-llama fixture
+        run: uv sync --locked && uv run --locked python tools/fixtures/make_fixtures.py
+      - name: adapter tests and conformance
+        working-directory: python/adapters/mrl-adapter-mlx
+        run: |
+          uv sync --locked
+          uv run --locked lint-imports
+          uv run --locked pytest -q -rs
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - name: agent MLX probes
+        run: cargo test --locked -p mrl-agent --lib hw::apple
