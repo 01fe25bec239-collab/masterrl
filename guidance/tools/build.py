@@ -143,7 +143,26 @@ def collect(root: Path, problems: list[str]) -> dict[str, list[tuple[str, dict]]
                     f"{rel(path)}: fragments can't set {key!r}, only {list(fragment_keys)}"
                 )
             docs[stem].append((rel(path), doc))
+    docs["notices"] = collect_notices(root, problems, rel)
     return docs
+
+
+def collect_notices(root: Path, problems: list[str], rel) -> list[tuple[str, dict]]:
+    """Notice fragments (P39): guidance/fragments/notices/pNN.yaml, no base data file."""
+    schema = json.loads((root / "schemas" / "notices.schema.json").read_text(encoding="utf-8"))
+    validator = Draft202012Validator(schema)
+    folder = root / "fragments" / "notices"
+    found: list[tuple[str, dict]] = []
+    if not folder.is_dir():
+        return found
+    for path in sorted(folder.iterdir()):
+        if path.name == "README.md":
+            continue
+        if not FRAGMENT_NAME.match(path.name):
+            problems.append(f"{rel(path)}: fragment files must be named pNN.yaml")
+            continue
+        found.append((rel(path), load_yaml(path, validator, problems, rel)))
+    return found
 
 
 def merged(docs: list[tuple[str, dict]], key: str) -> list[tuple[str, dict]]:
@@ -166,7 +185,7 @@ def build(root: Path) -> tuple[dict, list[str]]:
     if problems:  # don't cross-check documents that failed their schema
         return {}, problems
 
-    base = {stem: entries[0][1] for stem, entries in docs.items()}
+    base = {stem: entries[0][1] for stem, entries in docs.items() if stem in SECTIONS}
     goals = merged(docs["goals"], "goals")
     recipes = merged(docs["recipes"], "recipes")
     families = merged(docs["hardware-profiles"], "families")
@@ -176,6 +195,7 @@ def build(root: Path) -> tuple[dict, list[str]]:
     components = merged(docs["requirements"], "components")
     platforms = merged(docs["requirements"], "platforms")
     rows = merged(docs["requirements"], "requirements")
+    notices = merged(docs["notices"], "notices")
 
     if "fallback" not in base["errors"]:
         problems.append("guidance/data/errors.yaml: needs a 'fallback' entry")
@@ -199,6 +219,7 @@ def build(root: Path) -> tuple[dict, list[str]]:
         problems,
     )
     unique(rows, lambda r: [(r["task"], r["platform"])], "requirement", problems)
+    unique(notices, lambda n: [n["id"]], "notice id", problems)
 
     # Cross-references
     recipe_ids = {r["id"] for _, r in recipes}
@@ -274,6 +295,10 @@ def build(root: Path) -> tuple[dict, list[str]]:
         if len(sentences(error["why"])) > 2:
             problems.append(f"{src}: error {error['code']!r}: why must be one or two sentences")
 
+    for src, notice in notices:
+        if len(sentences(notice["title"])) != 1:
+            problems.append(f"{src}: notice {notice['id']!r}: title must be one sentence")
+
     if problems:
         return {}, problems
 
@@ -303,6 +328,8 @@ def build(root: Path) -> tuple[dict, list[str]]:
             "rows": sorted((row_out(r) for _, r in rows), key=lambda r: (r["task"], r["platform"])),
         },
     }
+    if notices:
+        catalog["notices"] = sorted(items(notices), key=lambda n: n["id"])
     return catalog, []
 
 
@@ -340,6 +367,7 @@ export const getRecipe = (id) => find(catalog.recipes, "id", id);
 export const getHardwareProfile = (id) => find(catalog.hardware.profiles, "id", id);
 export const getRequirement = (task, platform) =>
   catalog.requirements.rows.find((r) => r.task === task && r.platform === platform);
+export const getNotice = (id) => find(catalog.notices ?? [], "id", id);
 """
 
 DTS = """// {header}
@@ -428,6 +456,15 @@ export interface Catalog {{
   errors: ErrorEntry[];
   error_fallback: Explanation;
   requirements: {{ components: Component[]; platforms: Platform[]; rows: Requirement[] }};
+  notices?: Notice[];
+}}
+export interface Notice {{
+  id: string;
+  /** Raised whenever the text changes, so people see it again. */
+  version: number;
+  title: string;
+  body: string[];
+  actions: {{ accept: string; read_terms?: string; use_local?: string }};
 }}
 
 export declare const catalog: Readonly<Catalog>;
@@ -440,6 +477,7 @@ export declare function getGoal(id: string): Goal | undefined;
 export declare function getRecipe(id: string): Recipe | undefined;
 export declare function getHardwareProfile(id: string): HardwareProfile | undefined;
 export declare function getRequirement(task: string, platform: string): Requirement | undefined;
+export declare function getNotice(id: string): Notice | undefined;
 """
 
 PY = '''"""{header}
@@ -489,6 +527,10 @@ def get_hardware_profile(profile_id: str) -> dict[str, Any] | None:
 def get_requirement(task: str, platform: str) -> dict[str, Any] | None:
     rows = CATALOG["requirements"]["rows"]
     return next((r for r in rows if r["task"] == task and r["platform"] == platform), None)
+
+
+def get_notice(notice_id: str) -> dict[str, Any] | None:
+    return _find(CATALOG.get("notices", []), "id", notice_id)
 '''
 
 RS = """//! {header}
@@ -600,6 +642,11 @@ pub fn requirement(task: &str, platform: &str) -> Option<&'static Value> {{
     section(&["requirements", "rows"])
         .iter()
         .find(|r| r.str("task") == Some(task) && r.str("platform") == Some(platform))
+}}
+
+/// A notice (like the AI-provider terms notice) by id.
+pub fn notice(id: &str) -> Option<&'static Value> {{
+    find(&["notices"], "id", id)
 }}
 """
 

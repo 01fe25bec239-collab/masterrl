@@ -1,0 +1,26 @@
+terms:
+  - term: AI
+    plain: Computer programs that learn from data, like the language models you train here.
+    aliases: [artificial intelligence]
+  - term: API
+    plain: A way for one program to ask another program to do something over the network.
+  - term: API key
+    plain: A secret code a provider gives you so its service knows the requests come from you.
+  - term: URL
+    plain: The address of a website or a service, like https://api.example.com.
+  - term: CLI
+    plain: A program you use by typing commands in a terminal instead of clicking buttons.
+    aliases: [command-line tool]
+  - term: RLAIF
+    plain: Training with preferences that an AI judge chose, instead of people.
+    aliases: [AI feedback]
+  - term: open-weight model
+    plain: A model whose files you can download and run on your own computer.
+  - term: model distillation
+    plain: Training one model to copy the answers of another model.
+  - term: feedback task
+    plain: A list of answers for people or an AI judge to rate, compare or correct.
+  - term: gold item
+    plain: A feedback item with a known right answer, used to check how carefully people annotate.
+  - term: agreement
+    plain: How often annotators give the same answer to the same item, beyond what chance would give.

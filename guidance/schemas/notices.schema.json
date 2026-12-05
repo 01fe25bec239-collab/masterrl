@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Notices",
+  "description": "Notices a person must read and accept before an action, like the terms-of-service notice for AI providers. Each notice has a version: raise it whenever the text changes, so people see it again.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["notices"],
+  "properties": {
+    "notices": { "type": "array", "items": { "$ref": "#/$defs/notice" } }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "notice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "title", "body", "actions"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,39}$" },
+        "version": { "type": "integer", "minimum": 1 },
+        "title": { "$ref": "#/$defs/text", "description": "One sentence, shown as the heading." },
+        "body": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/text" },
+          "description": "Paragraphs, in order."
+        },
+        "actions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["accept"],
+          "properties": {
+            "accept": { "$ref": "#/$defs/text", "description": "The button that records the acknowledgement." },
+            "read_terms": { "$ref": "#/$defs/text", "description": "The link to the provider's terms." },
+            "use_local": { "$ref": "#/$defs/text", "description": "The shortcut to a local open-weight model." }
+          }
+        }
+      }
+    }
+  }
+}
