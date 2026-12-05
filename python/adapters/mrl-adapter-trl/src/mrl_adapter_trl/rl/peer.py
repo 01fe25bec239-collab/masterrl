@@ -52,6 +52,23 @@ def _native[T](operation: Callable[[], T], description: str) -> T:
         raise SyncError(f"The rollout failed while {description}.") from error
 
 
+def start_server_trainer[T](construct: Callable[[], T]) -> T:
+    """Bound the pinned TRL client's NCCL rendezvous during trainer construction."""
+    from trl.generation.vllm_client import VLLMClient  # noqa: PLC0415 (optional backend)
+
+    initialize = VLLMClient.init_communicator
+
+    def rendezvous(client: Any, device: Any = 0) -> None:
+        _native(lambda: initialize(client, device), "joining the rollout weight-transfer group")
+
+    # A worker prepares one trainer at a time. Keep the hook scoped to construction.
+    VLLMClient.init_communicator = rendezvous
+    try:
+        return construct()
+    finally:
+        VLLMClient.init_communicator = initialize
+
+
 def score_model(model: Any, tokens: Sequence[int]) -> list[float]:
     """Score fixed tokens in eval mode without advancing the sampler RNG."""
     import torch  # noqa: PLC0415 (lazy ML import)

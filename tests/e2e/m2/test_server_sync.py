@@ -149,3 +149,27 @@ def test_colocated_samples_with_distinct_repeatable_seeds():
     assert rollout_peer.generate(generate, seed=128) == [128, 129, 130]
     assert rollout_peer.generate(generate, seed=128) == [128, 129, 130]
     assert llm.generate is native
+
+
+def test_server_trainer_times_out_when_the_peer_never_joins(monkeypatch):
+    from trl.generation.vllm_client import VLLMClient  # pyright: ignore[reportMissingImports]  # noqa: PLC0415
+
+    monkeypatch.setattr(rollout, "NATIVE_TIMEOUT_S", 0.05)
+    started = threading.Event()
+    release = threading.Event()
+
+    def never_joins(_client, device=0):
+        assert device == "cuda:0"
+        started.set()
+        release.wait(3)
+
+    monkeypatch.setattr(VLLMClient, "init_communicator", never_joins)
+    try:
+        with pytest.raises(SyncTimeoutError, match="joining the rollout"):
+            rollout.start_server_trainer(
+                lambda: VLLMClient.init_communicator(None, device="cuda:0")
+            )
+        assert started.is_set()
+        assert VLLMClient.init_communicator is never_joins
+    finally:
+        release.set()

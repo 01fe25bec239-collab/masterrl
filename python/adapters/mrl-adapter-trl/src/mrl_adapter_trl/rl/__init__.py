@@ -29,6 +29,7 @@ from mrl_adapter_trl.rl.peer import (
     fingerprint,
     score_model,
     server_url,
+    start_server_trainer,
 )
 from mrl_adapter_trl.rl.rewards import (
     REWARD_POLICY_ERROR,
@@ -430,13 +431,19 @@ class TrlEngine(TrlSftEngine):
             **({"epsilon_high": engine.epsilon_high} | extra),
             **switches,
         )
-        self._trainer = trainer = trainer_type(
-            model=str(model),
-            args=args,
-            processing_class=tokenizer,
-            train_dataset=Dataset.from_list(data),
-            reward_funcs=rewards.score,
-            peft_config=peft_config,
+
+        def construct_trainer() -> Any:
+            return trainer_type(
+                model=str(model),
+                args=args,
+                processing_class=tokenizer,
+                train_dataset=Dataset.from_list(data),
+                reward_funcs=rewards.score,
+                peft_config=peft_config,
+            )
+
+        self._trainer = trainer = (
+            start_server_trainer(construct_trainer) if url else construct_trainer()
         )
         trainer.remove_callback(PrinterCallback)
         peer = self._peer(trainer, use_vllm, url)

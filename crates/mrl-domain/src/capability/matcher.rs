@@ -821,6 +821,9 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
     }
     // <mrl:capability-rules P38> P38 rule calls (push to `out`) go right below this line.
     crate::capability::rl_rules::check(req, &mut out);
+    if m.metadata.name == "trl" {
+        out.extend(crate::capability::rl_rules::check_trl_reward(req));
+    }
     out
 }
 

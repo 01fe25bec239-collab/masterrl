@@ -34,7 +34,9 @@ can also test in-place recovery from that checkpoint.
 
 For each RL-6 case start a separate server-mode run. Wait for the collector
 to record the active transfer, then stop the rollout process on laptop B or
-unplug its Ethernet link. Restore the peer only after capturing the fault.
+unplug its Ethernet link. Record the UTC time immediately before the physical
+action as `fault_at` in the case evidence. Keep the trainer and collector
+clocks synchronized. Restore the peer only after capturing the fault.
 If the version finished before the fault, repeat the case and keep the new
 observation. After the run ends, collect its history.
 
@@ -71,7 +73,8 @@ Assemble one session JSON file with these fields:
 - `resume` contains the resumed run's history plus `resume_manifest` from
   its committed checkpoint input.
 - `faults.kill_rollout` and `faults.unplug_ethernet` each contain the run's
-  history plus `transfer_observation` from its live collector.
+  history plus `transfer_observation` from its live collector and the UTC
+  `fault_at` timestamp (RFC 3339).
 
 ```sh
 MRL_M2_GPU_RESULTS=/path/to/session.json uv run --locked pytest -q -s tests/gpu/m2
