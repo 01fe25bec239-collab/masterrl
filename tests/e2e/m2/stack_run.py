@@ -56,8 +56,8 @@ def published_reward(stack: Stack, project: str) -> str:
             "components": [{"id": "correct", "use": "builtin/math.verify@1", "weight": 1.0}],
             "aggregation": {"method": "weighted_sum", "where": "platform"},
             "failure": {
-                "on_timeout": {"action": "mask"},
-                "on_error": {"action": "mask"},
+                "on_timeout": {"action": "fallback", "fallback_value": 0.0},
+                "on_error": {"action": "fallback", "fallback_value": 0.0},
                 "max_failure_rate": 0.2,
             },
             "tests": "tests.yaml",
