@@ -137,7 +137,9 @@ mod tests {
     #[test]
     fn detect_matches_the_hardware() {
         let info = detect();
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        // `#[cfg]`, not `cfg!`: the macOS tools below exist only in macOS builds.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
             let info = info.expect("Apple silicon is detected");
             assert!(info.unified_memory_total_bytes > 0);
             assert!(info.chip.starts_with("Apple"));
@@ -150,8 +152,8 @@ mod tests {
             let gpu = tool("/usr/sbin/ioreg", &["-rc", "AGXAccelerator", "-d1"])
                 .is_some_and(|out| mlx::lists_apple_gpu(&out));
             assert_eq!(info.mlx_available, mlx_supported(&os) && gpu);
-        } else {
-            assert!(info.is_none());
         }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        assert!(info.is_none());
     }
 }
