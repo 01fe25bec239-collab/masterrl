@@ -5,9 +5,6 @@ from collections.abc import Callable, Sequence
 from time import monotonic
 from typing import Protocol, cast
 
-from mrl_rewards.policy.model import load_policy
-from mrl_rewards.registry import builtin_registry
-from mrl_rewards.types import JSONValue, RewardError
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
 from mrl_runtime.adapter.events import PolicyVersion as PolicyVersion
 from mrl_runtime.adapter.events import RewardStats as RewardStats
@@ -19,6 +16,11 @@ PROBE_TOLERANCE_NATS = 0.05
 
 def reward_policy_requirements(document: object) -> tuple[str, frozenset[str]]:
     """Return the aggregation location and unconditional inputs of a pinned policy."""
+    # The standalone SFT worker can load the TRL entry point without reward tooling.
+    from mrl_rewards.policy.model import load_policy  # noqa: PLC0415
+    from mrl_rewards.registry import builtin_registry  # noqa: PLC0415
+    from mrl_rewards.types import JSONValue, RewardError  # noqa: PLC0415
+
     registry = builtin_registry()
     try:
         policy = load_policy(cast("JSONValue", document))
