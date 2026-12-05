@@ -3,21 +3,19 @@
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from statistics import mean, pstdev
-from typing import Any, cast
+from typing import Any
 
 from mrl_adapter_trl.failures import ConfigError
-from mrl_rewards.policy.model import load_policy
-from mrl_rewards.registry import builtin_registry
-from mrl_rewards.types import JSONValue, RewardError
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
 from mrl_runtime.adapter.events import RolloutBatch
+from mrl_runtime.errors import MrlError
 from mrl_runtime.rewards_client import (
     RewardClient,
     RewardDescription,
     RewardInfraError,
     Sample,
 )
-from mrl_runtime.rl import PolicySync, RewardStats
+from mrl_runtime.rl import PolicySync, RewardStats, reward_policy_requirements
 
 REWARD_POLICY_ERROR = "MRL-CAP-383"
 
@@ -26,18 +24,13 @@ def reward_needs_reference(reward: object) -> bool:
     """Validate the pinned policy and check its unconditional built-in inputs."""
     if not isinstance(reward, Mapping) or "policy" not in reward:
         return False
-    registry = builtin_registry()
     try:
-        policy = load_policy(cast("JSONValue", reward["policy"]))
-        if policy.where != "platform":
-            raise ConfigError(REWARD_POLICY_ERROR, "TRL needs the platform to combine rewards.")
-        return any(
-            "reference" in registry.resolve(component.use).spec.needs
-            for component in policy.components
-            if component.when is None and component.use.startswith("builtin/")
-        )
-    except RewardError as error:
+        aggregation, needs = reward_policy_requirements(reward["policy"])
+    except MrlError as error:
         raise ConfigError(error.code, error.message) from error
+    if aggregation != "platform":
+        raise ConfigError(REWARD_POLICY_ERROR, "TRL needs the platform to combine rewards.")
+    return "reference" in needs
 
 
 class TrainingRewardClient(RewardClient):
