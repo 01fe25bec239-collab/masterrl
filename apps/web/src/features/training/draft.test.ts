@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { JsonObject } from '@mrl/ui';
 import { runTabs } from '../runs/run-tabs.registry';
-import { ordered, readDraft, submission, writeDraft } from './draft';
+import { applyGuidedPlan, ordered, readDraft, submission, writeDraft } from './draft';
 import { wizardSteps } from './wizard-steps.registry';
 
 describe('training draft', () => {
@@ -29,6 +29,33 @@ describe('training draft', () => {
       dataset_version_ids: ['dsv_one'],
     });
     expect(submission(advanced)).not.toHaveProperty('guided');
+  });
+
+  it('keeps Advanced overrides when accepted and clears incompatible engine settings on change', () => {
+    const draft: JsonObject = {
+      algorithm_id: 'sft',
+      resources: { roles: [{ role: 'trainer', gpu_count: 2 }] },
+      config: {
+        preset: 'custom',
+        common: { engine: 'old@1', seed: 40, update: { strategy: 'full' } },
+        engine: { learning_rate: 0.001, stale_option: true },
+      },
+    };
+    const recommendation: JsonObject = {
+      algorithm_id: 'sft',
+      resources: { roles: [{ role: 'trainer', gpu_count: 1 }] },
+      config: {
+        common: { engine: 'new@1', update: { strategy: 'lora' } },
+        engine: { learning_rate: 0.0002 },
+      },
+    };
+    expect(applyGuidedPlan(draft, recommendation, true)).toMatchObject(draft);
+    const switched = applyGuidedPlan(draft, recommendation, false);
+    expect(switched.resources).toEqual(recommendation.resources);
+    expect(switched.config).toEqual({
+      common: { engine: 'new@1', seed: 40, update: { strategy: 'lora' } },
+      engine: { learning_rate: 0.0002 },
+    });
   });
 
   it('orders extension steps and keeps registry IDs unique', () => {

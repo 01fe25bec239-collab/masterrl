@@ -25,36 +25,49 @@ use uuid::Uuid;
 
 use super::api::{find_run, RunRow};
 
-/// The accepted pause state or the outcome of a save request.
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+/// A pause request was recorded for the scheduler.
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum RunControlAnswer {
-    /// The scheduler will ask the worker to save and stop.
+enum RunPauseResponse {
     Pausing,
-    /// The worker saved a checkpoint and can keep training.
+}
+
+/// A checkpoint requested by the caller was committed.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum RunCheckpointResponse {
     Committed {
         /// The verified checkpoint's ID.
         checkpoint_id: String,
     },
-    /// The request did not succeed.
-    Refused {
-        /// How to resolve the problem in plain words.
-        message: String,
-    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum RunControlAnswer {
+    Pausing,
+    Committed { checkpoint_id: String },
+    Refused { message: String },
 }
 
 impl IntoResponse for RunControlAnswer {
     fn into_response(self) -> Response {
         match self {
+            Self::Pausing => Json(RunPauseResponse::Pausing).into_response(),
+            Self::Committed { checkpoint_id } => {
+                Json(RunCheckpointResponse::Committed { checkpoint_id }).into_response()
+            }
             Self::Refused { message } => JobsError::illegal(message).into_response(),
-            answer => Json(answer).into_response(),
         }
     }
 }
 
 #[utoipa::path(post, path = "/runs/{run}:pause", operation_id = "pause_run", tag = "runs",
     params(("run" = String, Path), ("Idempotency-Key" = String, Header)),
-    responses((status = 200, description = "Pause requested.", body = RunControlAnswer),
+    responses((status = 200, description = "Pause requested.", body = RunPauseResponse),
+              (status = 400, description = "The key or request body is invalid.", body = crate::error::Problem),
+              (status = 403, description = "You cannot control this run.", body = crate::error::Problem),
+              (status = 404, description = "No such run, or hidden from you.", body = crate::error::Problem),
               (status = 409, description = "This run cannot pause.", body = crate::error::Problem)))]
 async fn pause(
     state: &AppState,
@@ -69,7 +82,10 @@ async fn pause(
 
 #[utoipa::path(post, path = "/runs/{run}:checkpoint", operation_id = "checkpoint_run", tag = "runs",
     params(("run" = String, Path), ("Idempotency-Key" = String, Header)),
-    responses((status = 200, description = "Checkpoint saved.", body = RunControlAnswer),
+    responses((status = 200, description = "Checkpoint saved.", body = RunCheckpointResponse),
+              (status = 400, description = "The key or request body is invalid.", body = crate::error::Problem),
+              (status = 403, description = "You cannot control this run.", body = crate::error::Problem),
+              (status = 404, description = "No such run, or hidden from you.", body = crate::error::Problem),
               (status = 409, description = "The run could not save a checkpoint.", body = crate::error::Problem)))]
 async fn checkpoint(
     state: &AppState,
@@ -86,7 +102,10 @@ async fn checkpoint(
 pub struct ControlModule;
 
 #[derive(OpenApi)]
-#[openapi(paths(pause, checkpoint), components(schemas(RunControlAnswer)))]
+#[openapi(
+    paths(pause, checkpoint),
+    components(schemas(RunPauseResponse, RunCheckpointResponse))
+)]
 struct Doc;
 
 impl ServerModule for ControlModule {

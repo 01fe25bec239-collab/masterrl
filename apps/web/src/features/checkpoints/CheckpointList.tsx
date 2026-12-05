@@ -3,14 +3,21 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, ConfirmDialog } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, linkClass, recordHref, usePages } from '../models/registry-ui';
+import { useRegistrySubmission } from '../models/submission';
+import { submitTrainingAction } from '../training/actions';
 import { object } from '../training/draft';
 
 function Checkpoint({ row, queryKey }: { row: Schemas['CheckpointInfo']; queryKey: string[] }) {
   const path = { ckpt: row.id };
   const query = useQueryClient();
   const [confirm, setConfirm] = useState(false);
+  const promote = useRegistrySubmission(() =>
+    submitTrainingAction('promote checkpoint:' + row.id, (headers) =>
+      mrl().POST('/api/v1/checkpoints/{ckpt}:promote', { path, headers }),
+    ),
+  );
   const action = useMutation({
-    mutationFn: async (verb: 'verify' | 'promote' | 'delete') => {
+    mutationFn: async (verb: 'verify' | 'delete') => {
       if (verb === 'verify') {
         const checked = await mrl().POST('/api/v1/checkpoints/{ckpt}:verify', { path });
         return {
@@ -19,10 +26,6 @@ function Checkpoint({ row, queryKey }: { row: Schemas['CheckpointInfo']; queryKe
               ? 'Checkpoint verified.'
               : (checked.corrupt_reason ?? 'Verification found a problem.'),
         };
-      }
-      if (verb === 'promote') {
-        const version = await mrl().POST('/api/v1/checkpoints/{ckpt}:promote', { path });
-        return { message: 'Preparing a model version from this checkpoint.', version: version.id };
       }
       await mrl().DELETE('/api/v1/checkpoints/{ckpt}', { path });
       return { message: 'Checkpoint removed.' };
@@ -53,7 +56,7 @@ function Checkpoint({ row, queryKey }: { row: Schemas['CheckpointInfo']; queryKe
           <>
             <Button
               variant="secondary"
-              disabled={action.isPending}
+              disabled={action.isPending || promote.isPending}
               onClick={() => {
                 action.mutate('verify');
               }}
@@ -62,9 +65,9 @@ function Checkpoint({ row, queryKey }: { row: Schemas['CheckpointInfo']; queryKe
             </Button>
             <Button
               variant="secondary"
-              disabled={action.isPending}
+              disabled={action.isPending || promote.isPending}
               onClick={() => {
-                action.mutate('promote');
+                promote.mutate(undefined);
               }}
             >
               Promote to Model Registry
@@ -74,7 +77,7 @@ function Checkpoint({ row, queryKey }: { row: Schemas['CheckpointInfo']; queryKe
         {!row.is_final && (
           <Button
             variant="secondary"
-            disabled={action.isPending}
+            disabled={action.isPending || promote.isPending}
             onClick={() => {
               setConfirm(true);
             }}
@@ -97,18 +100,14 @@ function Checkpoint({ row, queryKey }: { row: Schemas['CheckpointInfo']; queryKe
           action.mutate('delete');
         }}
       />
-      <Failure error={action.error} />
-      {action.data && (
+      <Failure error={action.error ?? promote.error} />
+      {action.data && <p role="status">{action.data.message}</p>}
+      {promote.data && (
         <p role="status">
-          {action.data.message}
-          {action.data.version && (
-            <>
-              {' '}
-              <a className={linkClass} href={recordHref('model-versions', action.data.version)}>
-                Open model version
-              </a>
-            </>
-          )}
+          Preparing a model version from this checkpoint.{' '}
+          <a className={linkClass} href={recordHref('model-versions', promote.data.id)}>
+            Open model version
+          </a>
         </p>
       )}
     </li>

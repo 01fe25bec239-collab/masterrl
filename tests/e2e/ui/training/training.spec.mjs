@@ -82,6 +82,7 @@ test('Guided training through the saved model, with axe on every screen', async 
   await accessible(page);
   await page.getByRole('button', { name: 'Find a training plan' }).click();
   await page.getByRole('button', { name: 'Change plan' }).click({ timeout: 160_000 });
+  await accessible(page);
   await page
     .getByRole('article')
     .filter({ hasText: 'Main processor' })
@@ -92,6 +93,10 @@ test('Guided training through the saved model, with axe on every screen', async 
   await page.getByRole('button', { name: 'Review and start' }).click();
   await accessible(page);
   await page.getByRole('button', { name: 'Start training' }).click();
+  await expect(page.getByRole('status').filter({ hasText: /^Learning/ })).toBeVisible({
+    timeout: 120_000,
+  });
+  await accessible(page);
   await expect(page.getByRole('heading', { name: 'Try your model' })).toBeVisible({
     timeout: 240_000,
   });
@@ -156,8 +161,39 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await page.getByRole('button', { name: /^Training settings/ }).click();
   await page.getByLabel('Preset').selectOption('sft-lora-beginner');
   await page.getByLabel('Settings level').selectOption('advanced');
-  await page.getByLabel(/max.steps/i).fill('300');
+  await page.getByLabel(/max.steps/i).fill('5000');
   await page.getByLabel(/logging.steps/i).fill('1');
+  await page.getByLabel('Seed', { exact: true }).fill('19');
+  await page.getByRole('button', { name: 'Edit YAML' }).click();
+  const editor = page.locator('.monaco-editor .view-lines');
+  await expect(editor).toContainText(/seed:\s*19/);
+  await accessible(page);
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText(
+    'common:\n  seed: 29\n  update:\n    strategy: lora\nengine:\n  max_steps: 5000\n  logging_steps: 1\n',
+  );
+  await page.getByRole('button', { name: 'Use the form' }).click();
+  await expect(page.getByLabel('Seed', { exact: true })).toHaveValue('29');
+
+  await page.getByRole('link', { name: 'Use Guided training' }).click();
+  await page.getByRole('button', { name: /Just learn how fine-tuning works/ }).click();
+  await expect(page.getByLabel('Dataset version')).toHaveValue(inputs.data);
+  await page.getByRole('button', { name: 'Find a training plan' }).click();
+  await page.getByRole('button', { name: 'Change plan' }).click({ timeout: 160_000 });
+  await page
+    .getByRole('article')
+    .filter({ hasText: 'Main processor' })
+    .getByRole('button', { name: 'Use this plan' })
+    .click();
+  await page.getByRole('button', { name: 'Keep my settings' }).click();
+  await page.getByRole('link', { name: 'Use Advanced training' }).click();
+  await expect(page.getByLabel('Model version')).toHaveValue(inputs.model);
+  for (let step = 0; step < 4; step++) await next.click();
+  await expect(page.getByRole('heading', { name: 'Training settings' })).toBeVisible();
+  await page.getByLabel('Settings level').selectOption('advanced');
+  await expect(page.getByLabel(/max.steps/i)).toHaveValue('5000');
+  await expect(page.getByLabel('Seed', { exact: true })).toHaveValue('29');
   await next.click();
   await validate(page);
   await accessible(page);
@@ -167,68 +203,138 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await page.getByRole('button', { name: 'Start training' }).click();
   const metrics = page.getByRole('link', { name: 'Metrics', exact: true });
   await metrics.click({ timeout: 120_000 });
-  await expect(page.getByText(/Latest value:/)).toBeVisible({ timeout: 180_000 });
+  const metric = page.getByTestId('metric-latest');
+  const metricStep = async () => Number(/at step (\d+)$/.exec(await metric.innerText())?.[1]);
+  await expect(metric).toHaveText(/Latest value:/, { timeout: 180_000 });
+  const firstStep = await metricStep();
+  await expect.poll(metricStep, { timeout: 30_000 }).toBeGreaterThan(firstStep);
   await accessible(page);
   const run = /#\/runs\/([^/]+)/.exec(page.url())[1];
-  const saved = await api(
-    request,
-    'POST',
-    '/runs/' + run + ':checkpoint',
-    undefined,
-    'checkpoint-browser',
+  const checkpointResponse = page.waitForResponse((response) =>
+    response.url().endsWith('/runs/' + run + ':checkpoint'),
   );
+  await page.getByRole('button', { name: 'Checkpoint now' }).click();
+  const saved = await checkpointResponse;
   expect(saved.status()).toBe(200);
   const outcome = await saved.json();
   expect(outcome.checkpoint_id).toMatch(/^ckpt_/);
-  const replay = await api(
-    request,
-    'POST',
-    '/runs/' + run + ':checkpoint',
-    undefined,
-    'checkpoint-browser',
-  );
+  const key = (await saved.request().allHeaders())['idempotency-key'];
+  expect(key).toBeTruthy();
+  await expect(page.getByText('Checkpoint saved.', { exact: true })).toBeVisible();
+  const replay = await api(request, 'POST', '/runs/' + run + ':checkpoint', undefined, key);
   expect(await replay.json()).toEqual(outcome);
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible({
     timeout: 90_000,
   });
+  const paused = await api(request, 'GET', '/runs/' + run);
+  const checkpoint = (await paused.json()).latest_committed_checkpoint_id;
+  expect(checkpoint).toMatch(/^ckpt_/);
   await page.getByRole('button', { name: 'Resume', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: /^Learning/ })).toBeVisible({
     timeout: 120_000,
   });
-  const attempts = await api(request, 'GET', '/runs/' + run + '/attempts');
-  expect((await attempts.json()).items.some((attempt) => attempt.attempt_no === 2)).toBe(true);
-
+  const pinned = await request.post(origin + '/check-test-resume', {
+    headers,
+    data: { run, checkpoint },
+  });
+  expect(pinned.status()).toBe(204);
+  const beforeRestart = await metricStep();
   const restart = request.post(origin + '/restart-test-core', { headers });
   await expect(page.getByText('Disconnected', { exact: true }).first()).toBeVisible({
     timeout: 35_000,
   });
   expect((await restart).status()).toBe(204);
   await expect(page.getByText('Live', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText(/Latest value:/)).toBeVisible();
-  const afterRestart = await api(
-    request,
-    'POST',
-    '/runs/' + run + ':checkpoint',
-    undefined,
-    'checkpoint-browser',
-  );
+  await expect.poll(metricStep, { timeout: 60_000 }).toBeGreaterThan(beforeRestart);
+  const afterRestart = await api(request, 'POST', '/runs/' + run + ':checkpoint', undefined, key);
   expect(await afterRestart.json()).toEqual(outcome);
 
-  for (const tab of ['Overview', 'Logs', 'Timeline', 'Config', 'Resources', 'Checkpoints']) {
+  for (const [tab, title] of [
+    ['Overview', 'Overview'],
+    ['Logs', 'Logs'],
+    ['Timeline', 'Timeline'],
+    ['Config', 'Settings used for training'],
+    ['Resources', 'Estimated and measured memory'],
+    ['Checkpoints', 'Checkpoints'],
+  ]) {
     await page.getByRole('link', { name: tab, exact: true }).last().click();
     await expect(
-      page.getByRole('region', { name: tab + ' view', exact: true }).first(),
+      page
+        .getByRole('region', { name: tab + ' view', exact: true })
+        .getByRole('heading', { name: title, exact: true }),
     ).toBeVisible();
     await accessible(page);
   }
-  await page.getByRole('button', { name: 'Promote to Model Registry' }).first().click();
-  await expect(page.getByRole('link', { name: 'Open model version' })).toBeVisible({
+  const promote = page.getByRole('button', { name: 'Promote to Model Registry' }).first();
+  const promoteRoute = /\/api\/v1\/checkpoints\/[^/]+:promote$/;
+  let firstPromotion;
+  let promotionKey;
+  await page.route(promoteRoute, async (route) => {
+    const response = await route.fetch();
+    if (!firstPromotion) {
+      expect(response.status()).toBe(202);
+      firstPromotion = (await response.json()).id;
+      promotionKey = (await route.request().allHeaders())['idempotency-key'];
+      expect(promotionKey).toBeTruthy();
+      await route.abort();
+    } else {
+      expect((await route.request().allHeaders())['idempotency-key']).toBe(promotionKey);
+      expect((await response.json()).id).toBe(firstPromotion);
+      await route.fulfill({ response });
+    }
+  });
+  await promote.click();
+  await expect.poll(() => firstPromotion).toMatch(/^mv_/);
+  await expect(promote).toBeEnabled({ timeout: 120_000 });
+  await promote.click();
+  await expect(page.getByRole('link', { name: 'Open model version' })).toHaveAttribute(
+    'href',
+    '#/model-versions/' + firstPromotion,
+    { timeout: 120_000 },
+  );
+  await page.unroute(promoteRoute);
+  await expect
+    .poll(
+      async () => {
+        const response = await api(request, 'GET', '/model-versions/' + firstPromotion);
+        return (await response.json()).state;
+      },
+      { timeout: 120_000 },
+    )
+    .toBe('READY');
+
+  await expect(page.getByRole('button', { name: 'Checkpoint now' })).toBeVisible();
+  await page.getByRole('button', { name: 'Stop run', exact: true }).click();
+  await accessible(page);
+  const beforeStop = (await (await api(request, 'GET', '/runs/' + run)).json())
+    .latest_committed_checkpoint_id;
+  await page.getByRole('button', { name: 'Save first and stop' }).click();
+  await expect(page.getByRole('status').filter({ hasText: /^Stopped$/ })).toBeVisible({
+    timeout: 120_000,
+  });
+  const stopped = await (await api(request, 'GET', '/runs/' + run)).json();
+  expect(stopped.latest_committed_checkpoint_id).toMatch(/^ckpt_/);
+  expect(stopped.latest_committed_checkpoint_id).not.toBe(beforeStop);
+
+  await page.getByRole('button', { name: 'Branch from checkpoint' }).click();
+  await expect(page.getByRole('heading', { name: /Advanced CPU test.*branch/i })).toBeVisible();
+  const branch = /#\/runs\/([^/]+)/.exec(page.url())[1];
+  expect(branch).not.toBe(run);
+  const branchRun = await (await api(request, 'GET', '/runs/' + branch)).json();
+  expect(branchRun.parent_run_id).toBe(run);
+  expect(branchRun.parent_checkpoint_id).toBe(stopped.latest_committed_checkpoint_id);
+  await page.getByRole('button', { name: 'Stop run', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: /^Stop (run|without saving)$/ })
+    .click();
+  await expect(page.getByRole('status').filter({ hasText: /^Stopped$/ })).toBeVisible({
     timeout: 120_000,
   });
 
   await page.goto('/#/runs/compare');
-  await page.getByRole('checkbox', { name: 'Advanced CPU test' }).check();
+  await page.getByRole('checkbox', { name: 'Advanced CPU test', exact: true }).check();
   await page.getByRole('checkbox', { name: 'Just learn how fine-tuning works' }).check();
   await page.getByRole('button', { name: 'Compare selected runs' }).click();
   await expect(page.getByRole('heading', { name: 'Compared runs' })).toBeVisible();

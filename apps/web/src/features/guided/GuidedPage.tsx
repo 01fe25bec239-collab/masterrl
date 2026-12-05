@@ -1,10 +1,10 @@
 import { lazy, Suspense, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button, type JsonObject, PageHeader } from '@mrl/ui';
+import { Button, Dialog, PageHeader } from '@mrl/ui';
 import { catalog, getGoal, getTerm } from '../../../../../guidance/build/index.js';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, Project, panel } from '../models/registry-ui';
-import { object, text } from '../training/draft';
+import { applyGuidedPlan, object, text } from '../training/draft';
 import { RunCheck, StartRun, TrainingDraft, useTrainingDraft } from '../training/TrainingDraft';
 import { ModelStep } from '../training/steps';
 import { GuidedData } from './GuidedData';
@@ -31,6 +31,7 @@ function Guide() {
   const [step, setStep] = useState(1);
   const [machinePlans, setMachinePlans] = useState<Schemas['GuidedPlan'][]>([]);
   const [changing, change] = useState(false);
+  const [pendingPlan, setPendingPlan] = useState<Schemas['GuidedPlan']>();
   const heading = useRef<HTMLHeadingElement>(null);
   function go(next: number) {
     setStep(next);
@@ -56,22 +57,10 @@ function Guide() {
       }),
   });
   const options = query.data?.plans ?? [];
-  function choose(plan: Schemas['GuidedPlan']) {
+  function choose(plan: Schemas['GuidedPlan'], keepSettings: boolean) {
     if (!plan.submission) return;
-    const next = plan.submission as unknown as JsonObject;
-    const config = object(draft.config);
-    const fromPlan = object(next.config);
-    onChange({
-      ...draft,
-      ...next,
-      name: text(draft.name) || text(next.name),
-      config: {
-        ...config,
-        ...fromPlan,
-        common: { ...object(config.common), ...object(fromPlan.common) },
-        engine: { ...object(fromPlan.engine), ...object(config.engine) },
-      },
-    });
+    onChange(applyGuidedPlan(draft, plan.submission, keepSettings));
+    setPendingPlan(undefined);
     setMachinePlans(options.filter((item) => item.recipe_id === plan.recipe_id));
     go(4);
   }
@@ -190,7 +179,8 @@ function Guide() {
                   <div>
                     <Button
                       onClick={() => {
-                        choose(plan);
+                        if (draft.algorithm_id || draft.resources) setPendingPlan(plan);
+                        else choose(plan, false);
                       }}
                     >
                       Use this plan
@@ -211,6 +201,39 @@ function Guide() {
                 </Button>
               </div>
             )}
+            <Dialog
+              open={!!pendingPlan}
+              onClose={() => {
+                setPendingPlan(undefined);
+              }}
+              title="Keep your settings or apply this plan?"
+            >
+              {pendingPlan && (
+                <div className="grid gap-3">
+                  <p>
+                    {pendingPlan.title} on {pendingPlan.machine} ({processor(pendingPlan)}).
+                    Applying this plan can change your method, engine, and machine settings.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      onClick={() => {
+                        choose(pendingPlan, true);
+                      }}
+                    >
+                      Keep my settings
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        choose(pendingPlan, false);
+                      }}
+                    >
+                      Apply this plan
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Dialog>
             {slots.map(({ id, Page }) => (
               <Suspense key={id}>
                 <Page projectId={project} goalId={goal?.id ?? ''} />
@@ -220,6 +243,10 @@ function Guide() {
         )}
         {step === 4 && (
           <>
+            <p>
+              These recommendations use the suggested settings. Check your current settings below
+              before starting.
+            </p>
             <ul className="grid gap-2">
               {machinePlans.map((plan, index) => (
                 <li key={index}>
@@ -248,6 +275,7 @@ function Guide() {
             <Button
               variant="secondary"
               onClick={() => {
+                setPendingPlan(undefined);
                 go(step - 1);
               }}
             >

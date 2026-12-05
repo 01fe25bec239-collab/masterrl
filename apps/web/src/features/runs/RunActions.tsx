@@ -1,24 +1,11 @@
 import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button, Dialog } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
-import { Failure, recordHref, retryableRequest } from '../models/registry-ui';
-import { submitOnce } from '../models/submission';
+import { Failure, recordHref } from '../models/registry-ui';
+import { useRegistrySubmission } from '../models/submission';
+import { submitTrainingAction } from '../training/actions';
 import { runKey } from './live';
-
-async function once<T>(scope: string, send: (headers: Record<string, string>) => Promise<T>) {
-  const receipt = await submitOnce(scope, {}, async (headers) => {
-    try {
-      return { value: await send(headers) };
-    } catch (error) {
-      if (retryableRequest(error)) throw error;
-      return { error };
-    }
-  });
-  await receipt.acknowledge?.();
-  if ('error' in receipt.value) throw receipt.value.error;
-  return receipt.value.value;
-}
 
 type Action = 'pause' | 'checkpoint' | 'stop' | 'save and stop' | 'branch' | 'resume';
 
@@ -26,44 +13,50 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
   const path = { run: run.id };
   const query = useQueryClient();
   const [dialog, setDialog] = useState(false);
-  const action = useMutation({
-    mutationFn: async (kind: Action) => {
-      const scope = 'training control:' + run.id + ':' + kind;
-      if (kind === 'pause') {
-        await once(scope, (headers) => mrl().POST('/api/v1/runs/{run}:pause', { path, headers }));
-        return 'Pause requested.';
+  const action = useRegistrySubmission(
+    async (kind: Action) => {
+      try {
+        return await submitTrainingAction(
+          'training control:' + run.id + ':' + kind,
+          async (headers): Promise<{ message: string; destination?: string }> => {
+            if (kind === 'branch' || kind === 'resume') {
+              const next =
+                kind === 'branch'
+                  ? await mrl().POST('/api/v1/runs/{run}:branch', { path, headers, body: {} })
+                  : await mrl().POST('/api/v1/runs/{run}:resume', { path, headers, body: {} });
+              return {
+                message:
+                  next.state === 'REJECTED'
+                    ? 'The new run could not start.'
+                    : 'Run request accepted.',
+                destination:
+                  next.id === run.id ? undefined : recordHref('runs', next.id) + '/dashboard',
+              };
+            }
+            if (kind === 'pause') {
+              await mrl().POST('/api/v1/runs/{run}:pause', { path, headers });
+              return { message: 'Pause requested.' };
+            }
+            if (kind !== 'checkpoint') {
+              const latest = await mrl().GET('/api/v1/runs/{run}', { path });
+              if (['CANCELLING', 'CANCELLED'].includes(latest.state))
+                return { message: 'Stop requested.' };
+            }
+            if (kind !== 'stop')
+              await mrl().POST('/api/v1/runs/{run}:checkpoint', { path, headers });
+            if (kind !== 'checkpoint') await mrl().POST('/api/v1/runs/{run}:cancel', { path });
+            return { message: kind === 'checkpoint' ? 'Checkpoint saved.' : 'Stop requested.' };
+          },
+        );
+      } finally {
+        void query.invalidateQueries({ queryKey: runKey(run.id) });
       }
-      if (kind === 'checkpoint' || kind === 'stop' || kind === 'save and stop') {
-        await once(scope, async (headers) => {
-          if (kind !== 'checkpoint') {
-            const latest = await mrl().GET('/api/v1/runs/{run}', { path });
-            if (['CANCELLING', 'CANCELLED'].includes(latest.state)) return;
-          }
-          if (kind !== 'stop') {
-            const answer = await mrl().POST('/api/v1/runs/{run}:checkpoint', { path, headers });
-            if (answer.outcome !== 'committed')
-              throw new Error('The run did not save a checkpoint.');
-          }
-          if (kind !== 'checkpoint') await mrl().POST('/api/v1/runs/{run}:cancel', { path });
-        });
-        return kind === 'checkpoint' ? 'Checkpoint saved.' : 'Stop requested.';
-      }
-      const next =
-        kind === 'branch'
-          ? await once(scope, (headers) =>
-              mrl().POST('/api/v1/runs/{run}:branch', { path, headers, body: {} }),
-            )
-          : await once(scope, (headers) =>
-              mrl().POST('/api/v1/runs/{run}:resume', { path, headers, body: {} }),
-            );
-      if (next.id !== run.id) window.location.hash = recordHref('runs', next.id) + '/dashboard';
-      return kind === 'branch' ? 'New run started.' : 'Resume requested.';
     },
-    onSettled: () => void query.invalidateQueries({ queryKey: runKey(run.id) }),
-    onSuccess: () => {
-      setDialog(false);
+    ({ message, destination }) => {
+      if (message === 'Stop requested.') setDialog(false);
+      return destination;
     },
-  });
+  );
   const running = run.state === 'RUNNING';
   const canStop = [
     'QUEUED',
@@ -109,7 +102,6 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
             variant="secondary"
             disabled={action.isPending}
             onClick={() => {
-              action.reset();
               setDialog(true);
             }}
           >
@@ -171,7 +163,7 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
       </Dialog>
       {!dialog && <Failure error={action.error} />}
       {(action.data || action.isPending) && (
-        <p role="status">{action.isPending ? 'Waiting for the run…' : action.data}</p>
+        <p role="status">{action.isPending ? 'Waiting for the run…' : action.data?.message}</p>
       )}
     </div>
   );
