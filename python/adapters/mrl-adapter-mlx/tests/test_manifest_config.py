@@ -42,9 +42,12 @@ def test_manifest_matches_schema_and_declares_only_sft() -> None:
     assert spec["hardware"]["os"] == ["macos"]
     assert "mlx" in spec["exports"]
     assert "hf-safetensors" in spec["exports"]
-    env = spec["runtime"]["environments"][0]
-    assert env["platform"] == "darwin/arm64"
-    assert env["accelerator"] == {"vendor": "apple", "runtime": "mlx"}
+    envs = {e["id"]: e for e in spec["runtime"]["environments"]}
+    assert envs["mlx-uv"]["accelerator"] == {"vendor": "apple", "runtime": "mlx"}
+    # The settings check runs processor-only, from the same lock, still on a Mac.
+    assert envs["mlx-check-uv"]["accelerator"] == {"vendor": "cpu"}
+    assert {e["platform"] for e in envs.values()} == {"darwin/arm64"}
+    assert len({e["lockSha256"] for e in envs.values()}) == 1
     sft = _sft()
     assert sft["fidelity"] == "full"
     assert sft["maturity"] == "beta"
@@ -83,6 +86,9 @@ def test_one_preset_per_memory_size_and_only_24gb_is_tested() -> None:
         else:
             assert "(estimated)" in title
     assert presets["mlx-16gb"]["patch"]["common"]["update"]["strategy"] == "qlora"
+    # bf16 LoRA on MLX diverged at 1e-4 on the M4 Pro (P40 E2E); 5e-5 trained smoothly.
+    for size in SIZES:
+        assert presets[f"mlx-{size}"]["patch"]["engine"]["learning_rate"] <= 5e-5
 
 
 @pytest.mark.parametrize("preset", [f"mlx-{s}" for s in SIZES] + ["mlx-full-small"])
