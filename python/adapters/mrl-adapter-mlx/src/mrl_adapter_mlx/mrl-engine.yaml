@@ -37,8 +37,19 @@ spec:
         platform: darwin/arm64
         accelerator: { vendor: apple, runtime: mlx }
         mrlRuntime: 0.1.0
+      # The same lock for the platform's processor-only settings check (the L1 dry run:
+      # validate and prepare, no training). It still needs a Mac: hardware allows only macOS.
+      - id: mlx-check-uv
+        kind: uv
+        lockfile: uv.lock
+        lockSha256: afc7edc1bc2a6962b9f2ad625152bf852aa17ce72594be8c4a5d22b4dc61a93d
+        python: "3.12"
+        platform: darwin/arm64
+        accelerator: { vendor: cpu }
+        mrlRuntime: 0.1.0
   runtimes:
     - { role: trainer, runtime_ref: mlx-uv }
+    - { role: trainer, runtime_ref: mlx-check-uv }
   capabilities:
     updateStrategies: [full, lora, qlora]
     precision: [bf16, fp32]

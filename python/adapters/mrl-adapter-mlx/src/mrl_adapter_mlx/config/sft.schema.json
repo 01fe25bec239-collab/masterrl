@@ -171,7 +171,7 @@
           }
         },
         "learning_rate": {
-          "default": 0.0001,
+          "default": 5e-05,
           "exclusiveMinimum": 0,
           "maximum": 1,
           "title": "Learning Rate",
@@ -463,7 +463,7 @@
         "completion_only_loss": true,
         "gradient_accumulation_steps": 1,
         "gradient_checkpointing": false,
-        "learning_rate": 0.0001,
+        "learning_rate": 5e-05,
         "logging_steps": 10,
         "loss_type": "nll",
         "lr_scheduler_type": "cosine",

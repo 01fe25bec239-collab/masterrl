@@ -94,7 +94,7 @@ class SftEngine(_Closed):
     """`sft`: conversations (sft.messages.v1) or prompt/completion (sft.prompt_completion.v1)."""
 
     learning_rate: float = Field(
-        1e-4, gt=0, le=1, json_schema_extra=ui("advanced", "optimizer", 1, "Step size.")
+        5e-5, gt=0, le=1, json_schema_extra=ui("advanced", "optimizer", 1, "Step size.")
     )
     num_train_epochs: float = Field(
         1.0, gt=0, le=1000, json_schema_extra=ui("beginner", "budget", 1, "Passes over the data.")

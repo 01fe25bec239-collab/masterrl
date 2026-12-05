@@ -3,6 +3,10 @@
 # Only the 24 GB preset ran on a real Mac (an M4 Pro, P40 evidence); the others are scaled from
 # it with the P15 memory estimate and say "estimated" in their title. Model sizes follow the
 # guidance recipes for each Apple profile.
+#
+# Learning rate 5e-5 for LoRA/QLoRA: MLX trains the frozen model in bf16, and on the M4 Pro a
+# bf16 LoRA run at 1e-4 or more saw gradient norms of 1e12 and a loss that climbed (P40 E2E,
+# Qwen2.5-0.5B); 5e-5 trained smoothly over 100 steps. fp32 is steadier at higher rates.
 spec:
   algorithms:
     - id: sft
@@ -32,7 +36,7 @@ spec:
             patch:
               common: { update: { strategy: qlora, lora: { r: 8, alpha: 16, dropout: 0.05 } } }
               engine:
-                learning_rate: 0.0002
+                learning_rate: 0.00005
                 num_train_epochs: 1
                 per_device_train_batch_size: 1
                 gradient_accumulation_steps: 8
@@ -46,7 +50,7 @@ spec:
             patch:
               common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
               engine:
-                learning_rate: 0.0001
+                learning_rate: 0.00005
                 num_train_epochs: 1
                 per_device_train_batch_size: 2
                 gradient_accumulation_steps: 4
@@ -59,7 +63,7 @@ spec:
             patch:
               common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
               engine:
-                learning_rate: 0.0001
+                learning_rate: 0.00005
                 num_train_epochs: 1
                 per_device_train_batch_size: 2
                 gradient_accumulation_steps: 4
@@ -72,7 +76,7 @@ spec:
             patch:
               common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
               engine:
-                learning_rate: 0.0001
+                learning_rate: 0.00005
                 num_train_epochs: 1
                 per_device_train_batch_size: 4
                 gradient_accumulation_steps: 2
@@ -85,7 +89,7 @@ spec:
             patch:
               common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
               engine:
-                learning_rate: 0.0001
+                learning_rate: 0.00005
                 num_train_epochs: 1
                 per_device_train_batch_size: 4
                 gradient_accumulation_steps: 2
@@ -98,7 +102,7 @@ spec:
             patch:
               common: { update: { strategy: lora, lora: { r: 16, alpha: 32, dropout: 0.05 } } }
               engine:
-                learning_rate: 0.0001
+                learning_rate: 0.00005
                 num_train_epochs: 1
                 per_device_train_batch_size: 8
                 gradient_accumulation_steps: 1
