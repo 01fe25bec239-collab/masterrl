@@ -105,7 +105,7 @@ test('Guided training through the saved model, with axe on every screen', async 
   await expect(page.getByRole('heading', { name: 'Samples', exact: true })).toBeVisible();
   await accessible(page);
   await page.getByRole('link', { name: 'Open evaluation results' }).click();
-  await expect(page.getByRole('heading', { name: 'Evaluations', exact: true })).toBeVisible();
+  await expect(page.getByText('Not evaluated yet', { exact: true })).toBeVisible();
   await accessible(page);
 });
 
@@ -168,11 +168,13 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   const editor = page.locator('.monaco-editor .view-lines');
   await expect(editor).toContainText(/seed:\s*19/);
   await accessible(page);
-  await editor.click();
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.insertText(
-    '{ common: { seed: 29, update: { strategy: lora } }, engine: { max_steps: 5000, logging_steps: 1 } }',
-  );
+  const seedLine = editor.locator('.view-line').filter({ hasText: /seed:\s*19$/ });
+  await seedLine.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.insertText('29');
+  await expect(editor).toContainText(/seed:\s*29/);
   await expect(page.getByText('No problems found.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Use the form' }).click();
   await expect(page.getByLabel('Seed', { exact: true })).toHaveValue('29');
@@ -251,20 +253,17 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   const afterRestart = await api(request, 'POST', '/runs/' + run + ':checkpoint', undefined, key);
   expect(await afterRestart.json()).toEqual(outcome);
 
-  for (const [tab, title] of [
-    ['Overview', 'Overview'],
-    ['Logs', 'Logs'],
-    ['Timeline', 'Timeline'],
-    ['Config', 'Settings used for training'],
-    ['Resources', 'Estimated and measured memory'],
-    ['Checkpoints', 'Checkpoints'],
+  for (const [tab, content] of [
+    ['Overview', page.getByRole('link', { name: 'View model' })],
+    ['Logs', page.getByRole('region', { name: 'Run log' })],
+    ['Timeline', page.getByRole('listitem')],
+    ['Config', page.getByRole('region', { name: 'Resolved training settings' })],
+    ['Resources', page.getByRole('table').or(page.getByText(/^Estimated memory:/))],
+    ['Checkpoints', page.getByRole('button', { name: 'Promote to Model Registry' })],
   ]) {
     await page.getByRole('link', { name: tab, exact: true }).last().click();
-    await expect(
-      page
-        .getByRole('region', { name: tab + ' view', exact: true })
-        .getByRole('heading', { name: title, exact: true }),
-    ).toBeVisible();
+    const view = page.getByRole('region', { name: tab + ' view', exact: true });
+    await expect(view.locator(content).first()).toBeVisible();
     await accessible(page);
   }
   const promote = page.getByRole('button', { name: 'Promote to Model Registry' }).first();
@@ -342,9 +341,14 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await accessible(page);
   await page.goto('/#/checkpoints');
   await page.getByLabel('Training run').selectOption(run);
-  await expect(page.getByRole('heading', { name: 'Retention' })).toBeVisible();
+  await expect(
+    page.getByText('This run uses the core’s default retention settings.'),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Promote to Model Registry' }).first(),
+  ).toBeVisible();
   await accessible(page);
   await page.goto('/#/runs');
-  await expect(page.getByRole('heading', { name: 'Training runs' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Advanced CPU test', exact: true })).toBeVisible();
   await accessible(page);
 });
