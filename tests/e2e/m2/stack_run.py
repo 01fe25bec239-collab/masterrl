@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m1"))
 from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]
-from stack import TRL, Stack, db_id, fresh_work, log, sha256_file  # pyright: ignore[reportMissingImports]
+from stack import TRL, Stack, StackError, db_id, fresh_work, log, sha256_file  # pyright: ignore[reportMissingImports]
 
 
 def prompt_dataset(stack: Stack, project: str) -> str:
@@ -125,7 +125,11 @@ def install_mock_rollout(stack: Stack) -> None:
 
 
 def check_run(stack: Stack, run: str, step: int, reward: str) -> tuple[str, int]:
-    result = stack.wait_run(run, {"COMPLETED"}, 300)
+    try:
+        result = stack.wait_run(run, {"COMPLETED"}, 300)
+    except StackError as error:
+        current = stack.run_state(run)
+        raise StackError(f"{error}: {current['state']} {current.get('state_reason')}") from error
     final = result["final_checkpoint_id"]
     row = stack.api("GET", f"/checkpoints/{final}")
     assert row["state"] == "COMMITTED", row
@@ -214,6 +218,7 @@ def main() -> None:
         assert "reward" not in checked["resolved_config"], checked
         assert checked["checked"] == "l1", checked
         install_mock_rollout(stack)
+        sub["resources"]["roles"][0].update(cpu_millis=1000, mem_bytes=3 << 30)
         sub["resources"]["roles"].append(
             {
                 "role": "rollout",
