@@ -2439,7 +2439,7 @@ impl Runner {
 
     async fn finish_with(
         &mut self,
-        mut decision: ExitDecision,
+        decision: ExitDecision,
         control: &mut mpsc::Receiver<Control>,
     ) -> ExitDecision {
         // Uploads still running get to finish (not after a self-fence), so their commands get
@@ -2498,14 +2498,11 @@ impl Runner {
         if let Some(s) = self.server.take() {
             s.stop().await;
         }
-        if let Some(failure) = self
+        // <mrl:runner-final-recovery P38> Resolve recovered reward evidence before saving.
+        let decision = self
             .reward_service
-            .recovered_failure(&self.job_dir, &self.rec)
-            .await
-        {
-            decision.exit_kind = mrl_proto::worker::v1::ExitKind::Failed as i32;
-            decision.failure = Some(failure);
-        }
+            .finalize_recovered(&self.job_dir, &self.rec, decision)
+            .await;
         self.rec.phase = decision.phase;
         self.rec.exit = Some(decision.clone());
         self.save();

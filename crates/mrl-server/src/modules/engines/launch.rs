@@ -105,7 +105,11 @@ pub fn runtime_ref(env: &Value) -> Option<String> {
     }
 }
 
-fn approved_vllm(spec: &Value, mode: &str, roles: &[mrl_proto::agent::v1::RoleLaunch]) -> bool {
+pub(super) fn approved_vllm(
+    spec: &Value,
+    mode: &str,
+    roles: &[mrl_proto::agent::v1::RoleLaunch],
+) -> bool {
     let provider = match mode {
         "colocate" => "vllm-colocate",
         "server" => "vllm-server",
@@ -315,6 +319,8 @@ mod tests {
             ..RoleLaunch::default()
         };
         assert!(approved_vllm(&spec, "hf", std::slice::from_ref(&role)));
+        assert!(approved_vllm(&spec, "colocate", &[]));
+        assert!(!approved_vllm(&spec, "server", &[]));
         assert!(!approved_vllm(
             &spec,
             "colocate",
@@ -341,6 +347,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({"role":"rollout","runtime_ref":"gpu"}));
+        assert!(approved_vllm(&spec, "server", &[]));
         assert!(approved_vllm(&spec, "server", &[role, rollout]));
     }
 

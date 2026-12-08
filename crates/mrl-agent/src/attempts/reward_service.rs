@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::attempts::exit::ExitDecision;
 use crate::attempts::spec::RuntimeSpec;
 use crate::attempts::{error::AttemptError, record::AttemptRecord, AttemptSpec};
 use crate::envs::{builtin, Materialized, WorkerCommand};
@@ -51,11 +52,11 @@ fn keeper_violation(job_dir: &Path, nonce: &str) -> Option<Outcome> {
 }
 
 fn keeper_status(job_dir: &Path, nonce: &str) -> Option<i32> {
-    std::fs::read_to_string(reward::launcher_status(job_dir, &reward_name(nonce)))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    read_status(&reward::launcher_status(job_dir, &reward_name(nonce)))
+}
+
+fn read_status(path: &Path) -> Option<i32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 fn violation(status: i32) -> Option<Outcome> {
@@ -64,16 +65,76 @@ fn violation(status: i32) -> Option<Outcome> {
 }
 
 async fn collect_keeper_violation(job_dir: &Path, nonce: &str) -> Option<Outcome> {
-    // The keeper publishes its verdict by rename after the sandbox child has exited.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    loop {
-        if let Some(status) = keeper_status(job_dir, nonce) {
-            return violation(status);
+    let status = reward::launcher_status(job_dir, &reward_name(nonce));
+    #[cfg(unix)]
+    if read_status(&status).is_none() {
+        wait_for_keeper(&status, &super::attempt_token(nonce)).await;
+    }
+    violation(read_status(&status)?)
+}
+
+#[cfg(unix)]
+async fn wait_for_keeper(status: &Path, token: &str) {
+    use crate::attempts::record::ProcIdentity;
+    use std::ffi::OsStr;
+    use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+
+    let mark = format!("{}={token}", super::TOKEN_ENV);
+    let Ok(mut sys) = System::new() else {
+        return;
+    };
+    let refresh = ProcessRefreshKind::nothing()
+        .with_cmd(UpdateKind::Always)
+        .with_environ(UpdateKind::Always);
+    let mut stopped = None;
+    while read_status(status).is_none() {
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
+        let keeper = sys.processes().values().find(|process| {
+            !matches!(
+                process.status(),
+                ProcessStatus::Zombie | ProcessStatus::Dead
+            ) && process.cmd().get(2).is_some_and(|arg| arg == super::KEEPER)
+                && process.cmd().get(3).is_some_and(|arg| arg == "mrl-keeper")
+                && process
+                    .cmd()
+                    .get(4)
+                    .is_some_and(|arg| arg == status.as_os_str())
+                // macOS hides the system shell's environment. The private status path
+                // already includes the attempt token prefix.
+                && (!cfg!(target_os = "linux")
+                    || process.environ().iter().any(|var| var == OsStr::new(&mark)))
+        });
+        let Some(keeper) = keeper else { return };
+
+        // The shell may now be publishing the status. Signal only the launched command,
+        // whose trailing launch arguments survive the sandbox wrapper's exec.
+        let launched = &keeper.cmd()[5..];
+        if let Some(child) = sys.processes().values().find(|child| {
+            child.parent() == Some(keeper.pid())
+                && child.cmd() != keeper.cmd()
+                && launched
+                    .last()
+                    .is_some_and(|last| child.cmd().last() == Some(last))
+                && !matches!(child.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
+        }) {
+            if let Some(identity) = ProcIdentity::of_pid(child.pid().as_u32()) {
+                match &stopped {
+                    Some((previous, deadline)) if *previous == identity => {
+                        if tokio::time::Instant::now() >= *deadline {
+                            super::signal_identity(&identity, true);
+                        }
+                    }
+                    _ => {
+                        super::signal_identity(&identity, false);
+                        stopped = Some((
+                            identity,
+                            tokio::time::Instant::now() + Duration::from_secs(5),
+                        ));
+                    }
+                }
+            }
         }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -325,15 +386,19 @@ impl RewardService {
         }
     }
 
-    pub(super) async fn recovered_failure(
+    pub(super) async fn finalize_recovered(
         &self,
         job_dir: &Path,
         rec: &AttemptRecord,
-    ) -> Option<Failure> {
-        if !self.recovered {
-            return None;
+        mut decision: ExitDecision,
+    ) -> ExitDecision {
+        if self.recovered {
+            if let Some(verdict) = collect_violation(job_dir, rec).await {
+                decision.exit_kind = mrl_proto::worker::v1::ExitKind::Failed as i32;
+                decision.failure = failure(&verdict);
+            }
         }
-        failure(&collect_violation(job_dir, rec).await?)
+        decision
     }
 
     /// Fail and retry a re-adopted trainer when its reward supervisor was lost.
@@ -376,20 +441,63 @@ mod tests {
     use crate::attempts::exit::{decide, ExitEvidence};
     use mrl_proto::common::v1::FailureClass;
 
+    #[cfg(unix)]
+    fn keeper_command(status: &Path, nonce: &str) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command
+            .args(["-c", super::super::KEEPER, "mrl-keeper"])
+            .arg(status)
+            .env(super::super::TOKEN_ENV, super::super::attempt_token(nonce))
+            .kill_on_drop(true);
+        command
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn recovery_collects_a_late_keeper_violation_before_finishing() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         let nonce = "recovering-attempt";
         let path = reward::launcher_status(dir.path(), &reward_name(nonce));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        assert_eq!(keeper_violation(dir.path(), nonce), None);
-        let (outcome, ()) = tokio::join!(collect_keeper_violation(dir.path(), nonce), async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            crate::state::atomic_write(&path, b"159\n").unwrap();
-        });
+        let mv = dir.path().join("mv");
+        std::fs::write(&mv, "#!/bin/sh\n/bin/sleep 1.3\nexec /bin/mv \"$@\"\n").unwrap();
+        std::fs::set_permissions(&mv, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let status = 128 + crate::sandbox::profiles::SIGSYS;
+        let mut keeper = keeper_command(&path, nonce)
+            .env("PATH", dir.path())
+            .args(["/bin/sh", "-c", &format!("exit {status}")])
+            .spawn()
+            .unwrap();
+        let outcome = collect_keeper_violation(dir.path(), nonce).await;
+        assert_eq!(keeper.wait().await.unwrap().code(), Some(status));
         let failure = failure(&outcome.unwrap()).unwrap();
         assert_eq!(failure.class, FailureClass::SandboxViolation as i32);
         assert!(!failure.retryable_hint);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovery_stops_the_sandbox_and_preserves_the_keeper() {
+        let dir = tempfile::tempdir().unwrap();
+        let nonce = "attempt-with-a-live-sandbox";
+        let path = reward::launcher_status(dir.path(), &reward_name(nonce));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut keeper = keeper_command(&path, nonce)
+            .args(["/bin/sleep", "60"])
+            .spawn()
+            .unwrap();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(8),
+            collect_keeper_violation(dir.path(), nonce),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, None);
+        let status = 128 + nix::sys::signal::Signal::SIGTERM as i32;
+        assert_eq!(read_status(&path), Some(status));
+        assert_eq!(keeper.wait().await.unwrap().code(), Some(status));
     }
 
     #[test]
