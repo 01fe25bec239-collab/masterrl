@@ -201,7 +201,11 @@ def main() -> None:
             algorithm_id="grpo",
             reward_version_id=reward,
             config={
-                "common": {"engine": "trl@0.2.0", "seed": 173},
+                "common": {
+                    "engine": "trl@0.2.0",
+                    "seed": 173,
+                    "update": {"strategy": "full"},
+                },
                 "engine": {
                     "max_steps": 1,
                     "num_generations": 2,
