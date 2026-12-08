@@ -44,31 +44,43 @@ def main() -> int:
             workers = chaos.worker_pids(run)
             services.stop_agent(kill=True)
             chaos.kill_workers(workers)
-            expected_checkpoint = services.run_state(run)["latest_committed_checkpoint_id"]
             committed |= {checkpoint["id"] for checkpoint in chaos.committed(run)}
             services.start_agent()
+            expected_checkpoint = None
             if number < 3:
 
-                def restarted(expected: int = number + 1) -> bool:
+                def restarted(expected: int = number + 1) -> str | None:
                     state = services.run_state(run)["state"]
                     if state in ("PAUSED", "FAILED", "CANCELLED", "COMPLETED"):
                         raise StackError(f"Run became {state} during recovery {expected - 1}.")
                     attempts = services.api("GET", f"/runs/{run}/attempts")["items"]
-                    return any(
-                        attempt["attempt_no"] == expected and attempt["state"] == "RUNNING"
-                        for attempt in attempts
+                    return next(
+                        (
+                            attempt["id"]
+                            for attempt in attempts
+                            if attempt["attempt_no"] == expected and attempt["state"] == "RUNNING"
+                        ),
+                        None,
                     )
 
-                services.wait(restarted, 300, f"recovery {number}")
-                checkpoint = services.sql(
-                    "SELECT a.resume_from_checkpoint_id FROM job_attempts a "
-                    "JOIN jobs j ON j.id = a.job_id WHERE j.run_id = :'run' "
-                    f"AND a.attempt_no = {number + 1}",
-                    run=db_id(run),
+                attempt_id = db_id(services.wait(restarted, 300, f"recovery {number}"))
+                # A pending save can commit after the kill. Both events hold the same job lock.
+                expected_checkpoint = services.sql(
+                    "SELECT c.payload->>'checkpoint_id' FROM outbox_events c "
+                    "WHERE c.type = 'checkpoint.committed' AND c.payload->>'run_id' = :'run' "
+                    "AND c.id < (SELECT id FROM outbox_events WHERE type = 'attempt.created' "
+                    "AND aggregate_id = :'attempt') "
+                    "ORDER BY (c.payload->>'step')::bigint DESC, c.id LIMIT 1",
+                    run=run,
+                    attempt=attempt_id,
                 )
-                if not expected_checkpoint or checkpoint.strip() != str(db_id(expected_checkpoint)):
+                checkpoint = services.sql(
+                    "SELECT resume_from_checkpoint_id FROM job_attempts WHERE id = :'attempt'",
+                    attempt=attempt_id,
+                )
+                if not expected_checkpoint or checkpoint != str(db_id(expected_checkpoint)):
                     raise StackError(
-                        f"Recovery chose {checkpoint.strip()}, expected {expected_checkpoint}."
+                        f"Recovery chose {checkpoint}, expected {expected_checkpoint}."
                     )
             else:
                 end = services.wait_run(run, {"FAILED"}, seconds=300)
@@ -104,7 +116,7 @@ def main() -> int:
                 {
                     "number": number,
                     "committed_checkpoints": len(remaining),
-                    "resume_checkpoint": expected_checkpoint if number < 3 else None,
+                    "resume_checkpoint": expected_checkpoint,
                     "invariants": "clean",
                 }
             )
