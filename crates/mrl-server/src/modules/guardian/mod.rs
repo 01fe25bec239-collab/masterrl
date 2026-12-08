@@ -4,6 +4,7 @@ use crate::app::{AppState, ServerModule};
 use crate::db::{Db, Tx};
 use crate::error::{ApiError, ErrorCode};
 use crate::modules::alerts::{AlertScope, AlertSink, NewAlert, Severity};
+use crate::modules::audit::PgAuditSink;
 use crate::modules::events::{ConsumerError, Event, EventConsumer, NewEvent, OutboxWriter};
 use crate::modules::jobs::{
     transitions::{JobChange, JobTransitions},
@@ -12,7 +13,7 @@ use crate::modules::jobs::{
 use crate::modules::machines;
 use crate::modules::nodes::lanes::{LaneItem, LaneKind, LaneRouter, LaneSink, SinkError};
 use crate::modules::scheduler::pipeline::{LaunchContributor, LaunchError, LaunchPlan, Placement};
-use crate::seams::{AuditEvent, AuditOutcome, AuditSink, RequestContext};
+use crate::seams::{AuditEvent, AuditOutcome, AuditSink, RequestContext, Seams};
 use axum::extract::{Path, State};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
@@ -112,14 +113,14 @@ async fn put_settings(
 pub struct GuardianModule(Db);
 
 impl GuardianModule {
-    /// Registers a machine guard receiver on the gateway.
+    /// Builds the Guardian module. The report receiver starts with the configured audit sink.
     pub fn new(db: Db) -> Self {
-        Self::with_router(db, &LaneRouter::global())
+        Self(db)
     }
 
-    /// Builds a module for a specific gateway router.
-    pub fn with_router(db: Db, router: &LaneRouter) -> Self {
-        router.register(Arc::new(Reports(db.clone())));
+    /// Registers a receiver using the given router and audit sink.
+    pub fn with_router(db: Db, router: &LaneRouter, audit: Arc<dyn AuditSink>) -> Self {
+        router.register(Arc::new(Reports(db.clone(), audit)));
         Self(db)
     }
 }
@@ -150,6 +151,11 @@ impl ServerModule for GuardianModule {
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         Doc::openapi()
     }
+
+    fn background_tasks_with_seams(&self, seams: &Seams) -> Vec<crate::app::Task> {
+        LaneRouter::global().register(Arc::new(Reports(self.0.clone(), seams.audit.clone())));
+        Vec::new()
+    }
 }
 
 /// Carries the selected machine's thresholds on each training launch.
@@ -175,17 +181,31 @@ impl LaunchContributor for GuardianLaunch {
         let cfg = settings(&self.0, placement.node_id)
             .await
             .map_err(|e| LaunchError::Transient(e.to_string()))?;
+        let run_settings = match job.run_id {
+            Some(run) => super::safety::guard_overrides(&self.0, run)
+                .await
+                .map_err(|e| LaunchError::Transient(e.to_string()))?,
+            None => Value::Null,
+        };
         let mut spec =
             serde_json::from_str::<serde_json::Map<String, Value>>(&plan.launch.job_spec_json)
                 .map_err(|e| LaunchError::Transient(e.to_string()))?;
+        let resume_bytes = plan
+            .inputs
+            .iter()
+            .filter(|file| file.name == crate::modules::checkpoints::resume::RESUME_INPUT)
+            .fold(0u64, |size, file| size.saturating_add(file.size));
         // The attempt record keeps the launch JSON, including on re-adoption.
         // shortcut: use the launch JSON until AttemptSpec persists LaunchAttempt.guard.
         spec.insert(
             "mrl_guard".into(),
-            json!(cfg.as_ref().map(|s| json!({
-                "memory_headroom": s.memory_headroom,
-                "battery_pause_percent": s.battery_pause_percent,
-            }))),
+            json!({
+                "memory_headroom": cfg.as_ref().map(|s| s.memory_headroom),
+                "battery_pause_percent": cfg.as_ref().map(|s| s.battery_pause_percent),
+                "run_memory_headroom": run_settings["memory_headroom"],
+                "run_battery_pause_percent": run_settings["battery_pause_percent"],
+                "resume_checkpoint_bytes": resume_bytes,
+            }),
         );
         plan.launch.job_spec_json = Value::Object(spec).to_string();
         if let Some(cfg) = cfg {
@@ -283,14 +303,20 @@ impl GuardianLaunch {
                 },
             )
             .await?;
-            audit(&self.0, &mut tx, &job, "guardian.recovery_held").await?;
+            audit(
+                &PgAuditSink::new(self.0.clone()),
+                &mut tx,
+                &job,
+                "guardian.recovery_held",
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(())
     }
 }
 
-struct Reports(Db);
+struct Reports(Db, Arc<dyn AuditSink>);
 
 #[async_trait::async_trait]
 impl LaneSink for Reports {
@@ -382,12 +408,49 @@ impl Reports {
             return Ok(());
         }
         let hard = level == GuardLevel::Hard;
+        let state = job.job_state()?;
+        let should_stop = hard
+            && current_reading(report.time.as_ref(), time::OffsetDateTime::now_utc())
+            && (state == JobState::Running
+                || (state == JobState::Pausing && signal == GuardSignal::DiskFree));
+        let smaller_batch: Option<(Uuid, i64)> = if should_stop && signal == GuardSignal::GpuMemory
+        {
+            sqlx::query_as(
+                "SELECT c.id, (rc.resolved #>> '{engine,per_device_train_batch_size}')::bigint / 2
+                 FROM checkpoints c JOIN run_configs rc ON rc.run_id = c.run_id
+                 WHERE c.run_id = $1 AND c.org_id = $2 AND c.state = 'COMMITTED'
+                   AND c.safety_status <> 'SUSPECT' AND c.kind <> 'weights_only'
+                   AND CASE WHEN (rc.resolved #>> '{engine,per_device_train_batch_size}') ~ '^[0-9]{1,9}$'
+                     THEN (rc.resolved #>> '{engine,per_device_train_batch_size}')::bigint > 1 ELSE false END
+                 ORDER BY c.global_step DESC, c.id DESC LIMIT 1",
+            ).bind(run).bind(job.org_id).fetch_optional(&mut *tx).await?
+        } else {
+            None
+        };
+        let eta: Option<f64> = if signal == GuardSignal::GpuTemperature {
+            sqlx::query_scalar(
+                "SELECT eta_seconds FROM run_progress
+                WHERE run_id = $1 AND attempt_id = $2 AND org_id = $3 AND eta_seconds > 0",
+            )
+            .bind(run)
+            .bind(attempt.as_uuid())
+            .bind(job.org_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            None
+        };
         let detail = json!({
             "node_id": NodeId::from_uuid(item.node_id).to_string(),
             "attempt_id": attempt.to_string(),
-            "action": if hard && signal == GuardSignal::DiskFree { "stop_without_checkpoint" }
-                else if hard { "pause" } else if action == GuardAction::EmergencyCheckpoint { "checkpoint" }
-                else if action == GuardAction::BlockSleep { "block_sleep" } else { "warning" },
+            "action": if should_stop && signal == GuardSignal::DiskFree { "stop_without_checkpoint" }
+                else if should_stop { "pause" } else if hard { "threshold_crossed" } else if action == GuardAction::EmergencyCheckpoint { "checkpoint" }
+                else if action == GuardAction::BlockSleep { "block_sleep" }
+                else if signal == GuardSignal::Battery { "review_battery" }
+                else if signal == GuardSignal::GpuTemperature { "thermal_warning" } else { "warning" },
+            "resume_checkpoint_id": smaller_batch.map(|(id, _)| mrl_domain::ids::CheckpointId::from_uuid(id).to_string()),
+            "resume_batch_size": smaller_batch.map(|(_, batch)| batch),
+            "eta_seconds": eta,
             "signal": signal.as_str_name(),
             "reading": report.value,
             "threshold": report.threshold,
@@ -411,7 +474,7 @@ impl Reports {
             },
         )
         .await?;
-        if hard && matches!(job.job_state()?, JobState::Running | JobState::Pausing) {
+        if should_stop {
             if signal == GuardSignal::DiskFree {
                 // A regular pause asks the worker to save. A full disk requires stopping
                 // without a new write and keeping the checkpoint already in storage.
@@ -420,10 +483,23 @@ impl Reports {
                 pause(&mut tx, &job, "GUARD", title).await?;
             }
         }
-        audit(&self.0, &mut tx, &job, "guardian.report").await?;
+        audit(self.1.as_ref(), &mut tx, &job, "guardian.report").await?;
         tx.commit().await?;
         Ok(())
     }
+}
+
+fn current_reading(time: Option<&prost_types::Timestamp>, now: time::OffsetDateTime) -> bool {
+    let Some(time) = time else { return false };
+    if !(0..1_000_000_000).contains(&time.nanos) {
+        return false;
+    }
+    let nanos = i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos);
+    let Ok(taken) = time::OffsetDateTime::from_unix_timestamp_nanos(nanos) else {
+        return false;
+    };
+    let age = now - taken;
+    (time::Duration::seconds(-5)..=time::Duration::seconds(15)).contains(&age)
 }
 
 /// Shows the existing attempt watchdog's terminal stall in the alert centre.
@@ -475,7 +551,13 @@ impl EventConsumer for StalledWorker {
             },
         )
         .await?;
-        audit(&self.0, tx, &job, "guardian.worker_stalled").await?;
+        audit(
+            &PgAuditSink::new(self.0.clone()),
+            tx,
+            &job,
+            "guardian.worker_stalled",
+        )
+        .await?;
         Ok(())
     }
 }
@@ -543,13 +625,40 @@ pub(crate) async fn notify(
         },
     )
     .await?;
+    alert_event(
+        tx,
+        job,
+        run,
+        id,
+        if source == "safety" {
+            "safety.alert.raised"
+        } else {
+            "guardian.alert.raised"
+        },
+        code,
+        title,
+        detail,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn alert_event(
+    tx: &mut Tx,
+    job: &JobRow,
+    run: Uuid,
+    id: Uuid,
+    kind: &str,
+    code: &str,
+    title: &str,
+    detail: Value,
+) -> Result<(), JobsError> {
     let seq: i64 = sqlx::query_scalar("SELECT version FROM alerts WHERE id = $1")
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
     let event = NewEvent::new(
-        if source == "safety" { "safety.alert.raised" } else { "guardian.alert.raised" },
-        "alert", id, seq,
+        kind, "alert", id, seq,
         json!({"run_id": RunId::from_uuid(run).to_string(), "code": code, "title": title, "details": detail}),
     ).map_err(|_| ApiError::new(ErrorCode::Internal, "The alert could not be recorded."))?;
     OutboxWriter::write(tx, &event.org(job.org_id)).await?;
@@ -579,25 +688,24 @@ pub(crate) async fn pause(
 }
 
 pub(crate) async fn audit(
-    db: &Db,
+    sink: &dyn AuditSink,
     tx: &mut Tx,
     job: &JobRow,
     action: &str,
 ) -> Result<(), JobsError> {
-    crate::modules::audit::PgAuditSink::new(db.clone())
-        .record_in(
-            tx,
-            AuditEvent {
-                at: time::OffsetDateTime::now_utc(),
-                actor: "system:guardian".into(),
-                org: crate::modules::jobs::scope::org_text(job.org_id),
-                project: Some(ProjectId::from_uuid(job.project_id).to_string()),
-                action: action.into(),
-                target: JobId::from_uuid(job.id).to_string(),
-                outcome: AuditOutcome::Success,
-                trace_id: Uuid::new_v4().simple().to_string(),
-            },
-        )
-        .await?;
+    sink.record_in(
+        tx,
+        AuditEvent {
+            at: time::OffsetDateTime::now_utc(),
+            actor: "system:guardian".into(),
+            org: crate::modules::jobs::scope::org_text(job.org_id),
+            project: Some(ProjectId::from_uuid(job.project_id).to_string()),
+            action: action.into(),
+            target: JobId::from_uuid(job.id).to_string(),
+            outcome: AuditOutcome::Success,
+            trace_id: Uuid::new_v4().simple().to_string(),
+        },
+    )
+    .await?;
     Ok(())
 }

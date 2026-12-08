@@ -14,9 +14,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "e2e" / "m1"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "e2e" / "safety"))
 import stack  # pyright: ignore[reportMissingImports]
 from chaos import Chaos
 from e2e1 import Run  # pyright: ignore[reportMissingImports]
+from length_pause import length_pause  # pyright: ignore[reportMissingImports]
 from stack import Stack, StackError, db_id, fresh_work  # pyright: ignore[reportMissingImports]
 
 if target_dir := os.environ.get("CARGO_TARGET_DIR"):
@@ -33,13 +35,17 @@ def main() -> int:
     try:
         services.up()
         e2e = Run(services)
-        chaos = Chaos(services, e2e, *e2e.seed())
+        pins = e2e.seed()
+        facts["length_reward"] = length_pause(services, *pins)
+        chaos = Chaos(services, e2e, *pins)
         run = chaos.submit("guardian-reboot")
         for number in range(1, 4):
             committed = {checkpoint["id"] for checkpoint in chaos.committed(run)}
             workers = chaos.worker_pids(run)
             services.stop_agent(kill=True)
             chaos.kill_workers(workers)
+            expected_checkpoint = services.run_state(run)["latest_committed_checkpoint_id"]
+            committed |= {checkpoint["id"] for checkpoint in chaos.committed(run)}
             services.start_agent()
             if number < 3:
 
@@ -60,8 +66,10 @@ def main() -> int:
                     f"AND a.attempt_no = {number + 1}",
                     run=db_id(run),
                 )
-                if not checkpoint.strip():
-                    raise StackError("Recovery launched without a committed checkpoint.")
+                if not expected_checkpoint or checkpoint.strip() != str(db_id(expected_checkpoint)):
+                    raise StackError(
+                        f"Recovery chose {checkpoint.strip()}, expected {expected_checkpoint}."
+                    )
             else:
                 end = services.wait_run(run, {"FAILED"}, seconds=300)
                 if "twice" not in json.dumps(end.get("state_reason")):
@@ -96,6 +104,7 @@ def main() -> int:
                 {
                     "number": number,
                     "committed_checkpoints": len(remaining),
+                    "resume_checkpoint": expected_checkpoint if number < 3 else None,
                     "invariants": "clean",
                 }
             )

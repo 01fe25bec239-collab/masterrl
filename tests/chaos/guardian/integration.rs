@@ -7,17 +7,24 @@ use mrl_proto::agent::v1::{
 };
 use mrl_proto::common::v1::AttemptRef;
 use mrl_server::modules::{
+    audit::PgAuditSink,
     guardian::GuardianModule,
     nodes::lanes::{LaneItem, LaneKind, LaneRouter},
     safety::{check_checkpoint, SafetyModule},
     telemetry::{IngestedBatch, MetricObservers},
 };
 use serde_json::json;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 pub(crate) async fn running(db: &TestDb) -> p22_telemetry::Seeded {
-    let s = p22_telemetry::seed_run(db, Uuid::nil(), json!({})).await;
+    let s = p22_telemetry::seed_run(
+        db,
+        Uuid::nil(),
+        json!({"engine": {"per_device_train_batch_size": 4}}),
+    )
+    .await;
     let pool = Uuid::now_v7();
     db.seed(&format!(
         "INSERT INTO compute_pools (id, name) VALUES ('{pool}', 'guard test');
@@ -37,53 +44,75 @@ pub(crate) async fn running(db: &TestDb) -> p22_telemetry::Seeded {
 async fn p37_guard_ack_replay_fences_machine_and_epoch() {
     let db = TestDb::new().await;
     let s = running(&db).await;
+    let checkpoint = checkpoint(&db, &s, 20).await;
     let router = LaneRouter::new();
-    let _module = GuardianModule::with_router(db.db().clone(), &router);
+    let _module = GuardianModule::with_router(
+        db.db().clone(),
+        &router,
+        Arc::new(PgAuditSink::new(db.db().clone())),
+    );
     let sink = router.control_sink("guard").unwrap();
-    let item = |node_id, epoch| LaneItem {
+    let item = |node_id, epoch, age, seq| LaneItem {
         node_id,
         session_epoch: 1,
         lane: LaneKind::Control,
         stream: Lane::Control,
-        seq: 42,
+        seq,
         dropped_before: 0,
         message: AgentMessage {
-            seq: 42,
+            seq,
             body: Some(Body::Guard(GuardEvent {
                 attempt: Some(AttemptRef {
                     job_id: JobId::from_uuid(s.job).to_string(),
                     attempt_id: s.attempt_id(),
                     fencing_epoch: epoch,
                 }),
-                signal: GuardSignal::HostMemory as i32,
+                signal: GuardSignal::GpuMemory as i32,
                 level: GuardLevel::Hard as i32,
                 action: GuardAction::Pause as i32,
                 value: 0.95,
                 threshold: 0.92,
                 message: "untrusted arbitrary text".into(),
-                ..GuardEvent::default()
+                time: Some(prost_types::Timestamp {
+                    seconds: time::OffsetDateTime::now_utc().unix_timestamp() - age,
+                    nanos: 0,
+                }),
             })),
             ..AgentMessage::default()
         },
     };
-    sink.deliver(item(Uuid::now_v7(), 1)).await.unwrap();
-    sink.deliver(item(s.node, 2)).await.unwrap();
+    sink.deliver(item(Uuid::now_v7(), 1, 0, 42)).await.unwrap();
+    sink.deliver(item(s.node, 2, 0, 42)).await.unwrap();
     assert_eq!(db.count("alerts").await, 0);
-    sink.deliver(item(s.node, 1)).await.unwrap();
-    sink.deliver(item(s.node, 1)).await.unwrap();
+    sink.deliver(item(s.node, 1, 60, 41)).await.unwrap();
+    let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
+        .bind(s.job)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(state, "RUNNING");
+    sink.deliver(item(s.node, 1, 0, 42)).await.unwrap();
+    sink.deliver(item(s.node, 1, 0, 42)).await.unwrap();
     let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
         .bind(s.job)
         .fetch_one(db.pool())
         .await
         .unwrap();
     assert_eq!(state, "PAUSING");
-    let (count, title): (i32, String) = sqlx::query_as("SELECT fire_count, title FROM alerts")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
+    let (count, title, details): (i32, String, serde_json::Value) = sqlx::query_as(
+        "SELECT fire_count, title, details FROM alerts WHERE details->>'action' = 'pause'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
     assert_eq!(count, 1);
     assert!(!title.contains("untrusted"));
-    assert_eq!(db.count("guardian_reports").await, 1);
+    assert_eq!(details["resume_batch_size"], 2);
+    assert_eq!(
+        details["resume_checkpoint_id"],
+        mrl_domain::ids::CheckpointId::from_uuid(checkpoint).to_string()
+    );
+    assert_eq!(db.count("guardian_reports").await, 2);
     assert!(invariants::check(db.db()).await.unwrap().is_empty());
 }
 
@@ -109,15 +138,29 @@ pub(crate) async fn checkpoint(db: &TestDb, s: &p22_telemetry::Seeded, step: i64
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn p37_divergence_keeps_committed_progress_and_blocks_suspect_weights() {
+    divergence_in_batched_history("default", false).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_late_divergence_keeps_checkpoints_suspect_with_alert_only() {
+    divergence_in_batched_history("alert", true).await;
+}
+
+async fn divergence_in_batched_history(action: &str, finished: bool) {
     let db = TestDb::new().await;
     let s = running(&db).await;
     let earlier = checkpoint(&db, &s, 46).await;
     let suspect = checkpoint(&db, &s, 52).await;
-    db.seed("CREATE TABLE IF NOT EXISTS p37_test_points PARTITION OF metric_points DEFAULT")
-        .await;
+    db.seed(&format!(
+        "CREATE TABLE p37_test_points PARTITION OF metric_points DEFAULT;
+        INSERT INTO safety_run_settings (run_id, action) VALUES ('{}', '{action}');",
+        s.run
+    ))
+    .await;
     let batch: i64 = sqlx::query_scalar(
         "INSERT INTO metric_batches (org_id, run_id, attempt_id, agent_seq, point_count, min_step, max_step)
-         VALUES ($1, $2, $3, 1, 44, 10, 53) RETURNING id",
+         VALUES ($1, $2, $3, 1, 91, 10, 100) RETURNING id",
     ).bind(s.org).bind(s.run).bind(s.attempt).fetch_one(db.pool()).await.unwrap();
     let series: i64 = sqlx::query_scalar(
         "INSERT INTO metric_series (org_id, run_id, name, freshness, declared)
@@ -130,8 +173,8 @@ async fn p37_divergence_keeps_committed_progress_and_blocks_suspect_weights() {
     .unwrap();
     sqlx::query(
         "INSERT INTO metric_points (series_id, attempt_id, attempt_no, batch_id, step, ts, value)
-         SELECT $1, $2, 1, $3, step, now(), CASE WHEN step <= 50 THEN 1.0 ELSE 200.0 END
-           FROM generate_series(10, 53) step",
+         SELECT $1, $2, 1, $3, step, now(), CASE WHEN step BETWEEN 51 AND 53 THEN 200.0 ELSE 1.0 END
+           FROM generate_series(10, 100) step",
     )
     .bind(series)
     .bind(s.attempt)
@@ -140,8 +183,20 @@ async fn p37_divergence_keeps_committed_progress_and_blocks_suspect_weights() {
     .await
     .unwrap();
 
+    if finished {
+        db.seed(&format!(
+            "UPDATE jobs SET current_attempt_id = NULL, state = 'CANCELLED', finished_at = now() WHERE id = '{}';
+             UPDATE runs SET status_summary = 'CANCELLED' WHERE id = '{}';
+             UPDATE job_attempts SET state = 'KILLED', ended_at = now() WHERE id = '{}';",
+            s.job, s.run, s.attempt,
+        )).await;
+    }
     let observers = MetricObservers::new();
-    let _module = SafetyModule::with_observers(db.db().clone(), &observers);
+    let _module = SafetyModule::with_observers(
+        db.db().clone(),
+        &observers,
+        Arc::new(PgAuditSink::new(db.db().clone())),
+    );
     let published = IngestedBatch {
         run_id: s.run_id(),
         attempt_id: s.attempt_id(),
@@ -157,6 +212,12 @@ async fn p37_divergence_keeps_committed_progress_and_blocks_suspect_weights() {
     })
     .await
     .unwrap();
+    let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
+        .bind(s.job)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(state, if finished { "CANCELLED" } else { "CANCELLING" });
     assert_eq!(db.count("safety_holds").await, 1);
     assert!(check_checkpoint(db.db(), earlier).await.is_ok());
     let denied = check_checkpoint(db.db(), suspect).await.unwrap_err();

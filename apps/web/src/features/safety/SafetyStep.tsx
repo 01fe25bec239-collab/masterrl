@@ -1,7 +1,6 @@
-import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { describeError } from '@mrl/api-client';
-import { AsyncView } from '@mrl/ui';
+import { AsyncView, type JsonObject } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import type { WizardStepProps } from '../training/wizard-steps.registry';
 
@@ -26,6 +25,15 @@ export default function SafetyStep({ draft, level, onChange }: WizardStepProps) 
       ? config.safety
       : {};
   const action = typeof settings.action === 'string' ? settings.action : 'default';
+  const detectors =
+    settings.detectors &&
+    typeof settings.detectors === 'object' &&
+    !Array.isArray(settings.detectors)
+      ? settings.detectors
+      : {};
+  const update = (patch: JsonObject) => {
+    onChange({ ...draft, config: { ...config, safety: { ...settings, ...patch } } });
+  };
   return (
     <AsyncView
       empty={{
@@ -46,10 +54,7 @@ export default function SafetyStep({ draft, level, onChange }: WizardStepProps) 
               className="max-w-md rounded border border-border bg-surface p-2"
               value={action}
               onChange={(event) => {
-                onChange({
-                  ...draft,
-                  config: { ...config, safety: { action: event.currentTarget.value } },
-                });
+                update({ action: event.currentTarget.value });
               }}
             >
               {data.actions.map((option) => (
@@ -59,19 +64,89 @@ export default function SafetyStep({ draft, level, onChange }: WizardStepProps) 
               ))}
             </select>
           </label>
-          <p>
-            Change memory and battery limits in the machine’s Guardian panel.{' '}
-            <Link to="/machines" className="text-accent underline">
-              Open Machines
-            </Link>
-          </p>
+          <fieldset className="flex flex-col gap-2">
+            <legend className="font-semibold">Resource limits for this run</legend>
+            <p>
+              Leave a field empty to use the machine setting. A run can ask for more protection.
+            </p>
+            <label className="flex flex-col gap-1">
+              Memory to keep free (%)
+              <input
+                type="number"
+                min={4}
+                max={35}
+                step="any"
+                className="max-w-md rounded border border-border bg-surface p-2"
+                value={
+                  typeof settings.memory_headroom === 'number'
+                    ? Math.round(settings.memory_headroom * 10000) / 100
+                    : ''
+                }
+                onChange={(event) => {
+                  update({
+                    memory_headroom:
+                      event.currentTarget.value === ''
+                        ? null
+                        : event.currentTarget.valueAsNumber / 100,
+                  });
+                }}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              Pause on battery at (%)
+              <input
+                type="number"
+                min={15}
+                max={90}
+                className="max-w-md rounded border border-border bg-surface p-2"
+                value={
+                  typeof settings.battery_pause_percent === 'number'
+                    ? settings.battery_pause_percent
+                    : ''
+                }
+                onChange={(event) => {
+                  update({
+                    battery_pause_percent:
+                      event.currentTarget.value === '' ? null : event.currentTarget.valueAsNumber,
+                  });
+                }}
+              />
+            </label>
+          </fieldset>
           {level === 'advanced' && (
             <details>
               <summary>Training checks</summary>
-              <ul className="list-disc pl-5">
-                {data.detectors.map((detector) => (
-                  <li key={detector.id}>{detector.title}</li>
-                ))}
+              <ul className="flex flex-col gap-3">
+                {data.detectors.map((detector) => {
+                  const selected = detectors[detector.id];
+                  return (
+                    <li key={detector.id}>
+                      <label className="flex flex-col gap-1">
+                        {detector.title}
+                        <span className="text-sm text-muted">{detector.condition}</span>
+                        <select
+                          className="max-w-md rounded border border-border bg-surface p-2"
+                          value={typeof selected === 'string' ? selected : ''}
+                          onChange={(event) => {
+                            update({
+                              detectors: {
+                                ...detectors,
+                                [detector.id]: event.currentTarget.value || null,
+                              },
+                            });
+                          }}
+                        >
+                          <option value="">Use the run action</option>
+                          {data.actions.map((option) => (
+                            <option key={option} value={option}>
+                              {labels[option]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </li>
+                  );
+                })}
               </ul>
             </details>
           )}

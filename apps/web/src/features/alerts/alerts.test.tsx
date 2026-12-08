@@ -68,6 +68,36 @@ it('shows the safety timeline and makes missing readings explicit', async () => 
       expect(new URL(request.url).searchParams.get('run')).toBe(run);
       return HttpResponse.json({ items: [] });
     }),
+    http.get(url(`/runs/${run}/safety-events`), () =>
+      HttpResponse.json({
+        items: [
+          {
+            id: '3',
+            code: 'MRL-NODE-371',
+            title: 'Recovery held',
+            at: '2026-12-04T08:32:00Z',
+            details: {
+              action: 'review_resume',
+              message: 'Training has already tried to recover twice.',
+            },
+          },
+          {
+            id: '2',
+            code: 'MRL-ENV-373',
+            title: 'Heat warning',
+            at: '2026-12-04T08:31:00Z',
+            details: { action: 'thermal_warning', eta_seconds: 121 },
+          },
+          {
+            id: '1',
+            code: 'MRL-NODE-371',
+            title: 'Recovery held',
+            at: '2026-12-04T08:30:00Z',
+            details: { action: 'review_resume' },
+          },
+        ],
+      }),
+    ),
     http.get(url(`/runs/${run}/safety`), () =>
       HttpResponse.json([
         {
@@ -82,6 +112,14 @@ it('shows the safety timeline and makes missing readings explicit', async () => 
     core: fakeCore({ step: 'done' }),
   });
   expect(await screen.findByText('Waiting for readings')).toBeTruthy();
+  expect(await screen.findByText('Training has already tried to recover twice.')).toBeTruthy();
+  expect(
+    screen
+      .getAllByRole('listitem')
+      .map((item) => item.querySelector('h3')?.textContent)
+      .filter(Boolean),
+  ).toEqual(['Recovery held', 'Heat warning', 'Recovery held']);
+  expect(screen.getByText(/Estimated time remaining at this reading: 3 min/)).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Safety timeline' })).toBeTruthy();
   expect(await axeViolations(container)).toEqual([]);
 });

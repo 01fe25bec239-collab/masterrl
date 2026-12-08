@@ -109,12 +109,15 @@ fn memory(signal: GuardSignal, usage: f64, headroom: f64) -> Reading {
 struct AttemptGuard {
     signals: HashMap<GuardSignal, Threshold>,
     pending: HashMap<(GuardSignal, GuardLevel), Pending>,
+    inhibitor: Option<tokio::process::Child>,
+    tried_inhibitor: bool,
     sleep_reported: bool,
 }
 
 struct Pending {
     event: GuardEvent,
     reported: bool,
+    warning_reported: bool,
     issued: bool,
 }
 
@@ -167,11 +170,52 @@ impl AttemptGuard {
                 nanos: time.nanosecond() as i32,
             }),
         };
+        if level == GuardLevel::Hard {
+            self.pending.remove(&(signal, level));
+        }
         self.pending.entry((signal, level)).or_insert(Pending {
             event,
             reported: false,
+            warning_reported: false,
             issued: action != GuardAction::EmergencyCheckpoint,
         });
+    }
+
+    fn update_sleep(&mut self, attempt: &AttemptRef, on_ac: bool) {
+        if !on_ac {
+            self.inhibitor = None;
+            self.tried_inhibitor = false;
+            self.sleep_reported = false;
+            return;
+        }
+        if !self.tried_inhibitor {
+            self.tried_inhibitor = true;
+            match power::inhibit() {
+                Ok(child) => self.inhibitor = child,
+                Err(err) => eprintln!("mrl-agent: could not keep the machine awake: {err}"),
+            }
+        } else if let Some(child) = &mut self.inhibitor {
+            match child.try_wait() {
+                Ok(None) => {
+                    if !self.sleep_reported {
+                        self.event(
+                            attempt,
+                            GuardSignal::SystemSleep,
+                            GuardLevel::Soft,
+                            GuardAction::BlockSleep,
+                            1.0,
+                            1.0,
+                        );
+                        self.sleep_reported = true;
+                    }
+                }
+                Ok(Some(status)) => {
+                    eprintln!("mrl-agent: sleep inhibitor exited ({status})");
+                    self.inhibitor = None;
+                }
+                Err(err) => eprintln!("mrl-agent: could not check sleep inhibitor: {err}"),
+            }
+        }
     }
 
     async fn dispatch(&mut self, attempts: &Arc<Attempts>, link: &Link) {
@@ -187,9 +231,14 @@ impl AttemptGuard {
                     }
                 }
             }
-            if !pending.reported {
-                match link.send_control(agent_message::Body::Guard(pending.event.clone())) {
-                    Ok(_) => pending.reported = true,
+            if !pending.reported && (pending.issued || !pending.warning_reported) {
+                let mut report = pending.event.clone();
+                if !pending.issued {
+                    report.action = GuardAction::Warn as i32;
+                }
+                match link.send_control(agent_message::Body::Guard(report)) {
+                    Ok(_) if pending.issued => pending.reported = true,
+                    Ok(_) => pending.warning_reported = true,
                     Err(err) => {
                         eprintln!("mrl-agent: could not save guard event: {}", err.explain())
                     }
@@ -240,9 +289,15 @@ impl AgentService for GuardService {
         let link = Link::of(&ctx)?;
         let mut tick = tokio::time::interval(Duration::from_millis(1500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let inventory = ctx.inventory();
+        let gpu_indices = Arc::new(
+            inventory
+                .gpus
+                .into_iter()
+                .map(|gpu| (gpu.uuid, gpu.index))
+                .collect(),
+        );
         let mut guards = HashMap::<_, AttemptGuard>::new();
-        let mut inhibitor = None::<tokio::process::Child>;
-        let mut may_inhibit = true;
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => return Ok(()),
@@ -252,7 +307,6 @@ impl AgentService for GuardService {
                 continue;
             };
             let running = attempts.running();
-            guards.retain(|id, _| running.iter().any(|a| &a.attempt_id == id));
             let records: Vec<_> = running
                 .into_iter()
                 .filter_map(|a| {
@@ -264,50 +318,20 @@ impl AgentService for GuardService {
                         .then_some((a, r))
                 })
                 .collect();
+            guards.retain(|id, _| records.iter().any(|(a, _)| &a.attempt_id == id));
             if records.is_empty() {
-                inhibitor = None;
-                may_inhibit = true;
                 continue;
             }
-            let was_inhibited = inhibitor.is_some();
             let hardware = ctx.clone();
-            let Ok(sample) = tokio::task::spawn_blocking(move || sample(&hardware)).await else {
+            let indices = Arc::clone(&gpu_indices);
+            let Ok(sample) = tokio::task::spawn_blocking(move || sample(&hardware, &indices)).await
+            else {
                 continue;
             };
-            if cfg.block_sleep && matches!(sample.power, Power::Ac) {
-                if may_inhibit {
-                    may_inhibit = false;
-                    match power::inhibit() {
-                        Ok(child) => inhibitor = child,
-                        Err(e) => eprintln!("mrl-agent: could not keep the machine awake: {e}"),
-                    }
-                }
-            } else {
-                inhibitor = None;
-                may_inhibit = true;
-            }
-            // Reap an inhibitor refused by the OS. A new AC interval can try again.
-            if let Some(child) = &mut inhibitor {
-                if let Ok(Some(status)) = child.try_wait() {
-                    eprintln!("mrl-agent: sleep inhibitor exited ({status})");
-                    inhibitor = None;
-                }
-            }
             let now = Instant::now();
             for (a, r) in records {
                 let guard = guards.entry(a.attempt_id.clone()).or_default();
-                let inhibited = was_inhibited && inhibitor.is_some();
-                if inhibited && !guard.sleep_reported {
-                    guard.event(
-                        &a,
-                        GuardSignal::SystemSleep,
-                        GuardLevel::Soft,
-                        GuardAction::BlockSleep,
-                        1.0,
-                        1.0,
-                    );
-                }
-                guard.sleep_reported = inhibited;
+                guard.update_sleep(&a, cfg.block_sleep && matches!(sample.power, Power::Ac));
                 for reading in sample.readings(&r, cfg) {
                     guard.measure(&a, reading, now);
                 }
@@ -328,7 +352,15 @@ struct Sample {
     power: Power,
 }
 
-fn sample(ctx: &AgentContext) -> Sample {
+fn assigned_sample(
+    indices: &HashMap<String, u32>,
+    mut gpu: crate::hw::GpuSample,
+) -> Option<crate::hw::GpuSample> {
+    gpu.index = *indices.get(&gpu.uuid)?;
+    Some(gpu)
+}
+
+fn sample(ctx: &AgentContext, indices: &HashMap<String, u32>) -> Sample {
     Sample {
         // The attempts runtime owns the hardware-event drain.
         gpus: ctx
@@ -337,6 +369,7 @@ fn sample(ctx: &AgentContext) -> Sample {
             .filter(|b| b.name() != "mps")
             .filter_map(|b| b.sample().ok())
             .flatten()
+            .filter_map(|gpu| assigned_sample(indices, gpu))
             .collect(),
         memory: crate::hw::cpu::memory(),
         pressure: crate::hw::apple::memory_pressure(),
@@ -383,6 +416,18 @@ impl Sample {
                 .filter(|v| (15..=90).contains(v))
             {
                 battery_pause = value as u32;
+            }
+            if let Some(value) = launch["run_memory_headroom"]
+                .as_f64()
+                .filter(|v| (0.04..=0.35).contains(v))
+            {
+                headroom = headroom.max(value);
+            }
+            if let Some(value) = launch["run_battery_pause_percent"]
+                .as_u64()
+                .filter(|v| (15..=90).contains(v))
+            {
+                battery_pause = battery_pause.max(value as u32);
             }
         }
         if let Some(usage) = self.host_pressure() {
@@ -436,7 +481,14 @@ impl Sample {
                     .iter()
                     .fold(0u64, |sum, f| sum.saturating_add(f.size))
             });
-        if let Some((free, bytes)) = self.free_disk.zip(last_size.filter(|s| *s > 0)) {
+        let resume_bytes = (r.spec.lease_s > 0)
+            .then(|| r.spec.job_spec["mrl_guard"]["resume_checkpoint_bytes"].as_u64())
+            .flatten();
+        if let Some((free, bytes)) = self.free_disk.zip(
+            last_size
+                .filter(|s| *s > 0)
+                .or(resume_bytes.filter(|s| *s > 0)),
+        ) {
             out.push(Reading {
                 signal: GuardSignal::DiskFree,
                 value: -(free as f64),
@@ -471,6 +523,16 @@ impl Sample {
 mod tests {
     use super::*;
     use crate::hw::{fake::FakeHw, HwBackend};
+
+    #[test]
+    fn samples_use_inventory_indices_and_skip_unknown_devices() {
+        let fake = FakeHw::with_gpus(1, "GPU from another backend", 4 << 30);
+        let raw = fake.sample().unwrap().remove(0);
+        assert_eq!(raw.index, 0);
+        let inventory = HashMap::from([(raw.uuid.clone(), 1)]);
+        assert_eq!(assigned_sample(&inventory, raw.clone()).unwrap().index, 1);
+        assert!(assigned_sample(&HashMap::new(), raw).is_none());
+    }
 
     #[test]
     fn p37_fake_gpu_ramps_request_checkpoint_before_pause() {

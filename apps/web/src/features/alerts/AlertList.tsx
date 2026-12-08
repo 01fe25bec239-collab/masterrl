@@ -13,7 +13,31 @@ const actions: Record<string, string> = {
   stop_without_checkpoint: 'Training was asked to stop and keep its last saved checkpoint.',
   hold: 'Training was asked to stop for a safety review.',
   review_resume: 'Review the run before restarting it.',
+  threshold_crossed: 'The machine reached a resource limit.',
+  review_battery: 'Plug in to continue training or open the run to pause after a save.',
+  thermal_warning: 'Heat can slow training while the GPU cools.',
+  checkpoint_suspect: 'This checkpoint needs a safety review.',
+  resolved: 'The warning cleared.',
 };
+
+/** Explains the action and the reason recorded with an alert or timeline event. */
+export function AlertActionText({ details }: { details: unknown }) {
+  if (typeof details !== 'object' || details === null) return null;
+  const action = 'action' in details ? details.action : undefined;
+  const message = 'message' in details ? details.message : undefined;
+  const eta = 'eta_seconds' in details ? details.eta_seconds : undefined;
+  const summary =
+    typeof action === 'string' && Object.hasOwn(actions, action) ? actions[action] : null;
+  return (
+    <>
+      {summary && <p>{summary}</p>}
+      {typeof message === 'string' && <p>{message}</p>}
+      {typeof eta === 'number' && eta > 0 && (
+        <p>Estimated time remaining at this reading: {Math.ceil(eta / 60)} min.</p>
+      )}
+    </>
+  );
+}
 
 function AlertItem({ alert, showRun }: { alert: Alert; showRun: boolean }) {
   const query = useQueryClient();
@@ -30,22 +54,35 @@ function AlertItem({ alert, showRun }: { alert: Alert; showRun: boolean }) {
   const Heading = showRun ? 'h2' : 'h3';
   const timestamp = new Date(alert.last_fired_at);
   const details: Record<string, unknown> = alert.details;
-  const action = details.action;
   const checkpointId =
     typeof details.resume_checkpoint_id === 'string' ? details.resume_checkpoint_id : null;
+  const batchSize =
+    typeof details.resume_batch_size === 'number' ? details.resume_batch_size : null;
   const resume = useMutation({
-    mutationFn: ({ checkpoint, run }: { checkpoint: string; run: string }) =>
-      mrl().POST('/api/v1/runs/{run}:resume', {
+    mutationFn: ({ checkpoint, run }: { checkpoint: string; run: string }) => {
+      if (batchSize !== null) {
+        return mrl().POST('/api/v1/runs/{run}:branch', {
+          path: { run },
+          headers: { 'Idempotency-Key': `resume-${alert.id}-${checkpoint}-${batchSize}` },
+          body: {
+            checkpoint_id: checkpoint,
+            // P31's schema describes the merge patch as an object without declared properties.
+            config_patch: {
+              engine: { per_device_train_batch_size: batchSize },
+            } as unknown as Schemas['RunBranchRequest']['config_patch'],
+          },
+        });
+      }
+      return mrl().POST('/api/v1/runs/{run}:resume', {
         path: { run },
         headers: { 'Idempotency-Key': `resume-${alert.id}-${checkpoint}` },
         body: { checkpoint_id: checkpoint },
-      }),
+      });
+    },
     onSuccess: async (result) => {
       await navigate({ to: '/runs/$runId', params: { runId: result.id }, search: {} });
     },
   });
-  const summary =
-    typeof action === 'string' && Object.hasOwn(actions, action) ? actions[action] : null;
   const state = alert.state === 'RESOLVED' ? 'Resolved' : alert.state === 'ACKED' ? 'Seen' : 'Open';
   return (
     <li className="flex flex-col gap-2 rounded-md border border-border p-4">
@@ -55,7 +92,7 @@ function AlertItem({ alert, showRun }: { alert: Alert; showRun: boolean }) {
         </Heading>
         <span className="text-sm text-muted">{state}</span>
       </div>
-      {summary && <p>{summary}</p>}
+      <AlertActionText details={details} />
       {explanation.known && <p>{explanation.why}</p>}
       {explanation.known && explanation.what_to_do.steps.length > 0 && (
         <ul className="list-disc space-y-1 pl-5">
@@ -99,7 +136,9 @@ function AlertItem({ alert, showRun }: { alert: Alert; showRun: boolean }) {
                   resume.mutate({ checkpoint: checkpointId, run: alert.scope_id });
               }}
             >
-              Resume from saved checkpoint
+              {batchSize === null
+                ? 'Resume from saved checkpoint'
+                : 'Start a run with smaller batches'}
             </Button>
           )}
         {alert.state === 'OPEN' && (

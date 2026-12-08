@@ -18,6 +18,7 @@ use crate::modules::jobs::{
 };
 use crate::modules::scheduler::pipeline::{LaunchContributor, LaunchError, LaunchPlan, Placement};
 use crate::modules::telemetry::{IngestedBatch, MetricObserver, MetricObservers};
+use crate::seams::{AuditSink, Seams};
 use detectors::{Finding, History, Level};
 use mrl_domain::errors::{ErrorCode, ErrorFamily};
 use mrl_domain::failure::FailureClass;
@@ -25,6 +26,7 @@ use mrl_domain::ids::CheckpointId;
 use mrl_domain::state::JobState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use utoipa::ToSchema;
@@ -77,10 +79,38 @@ impl SafetyAction {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct Settings {
     action: SafetyAction,
+    detectors: HashMap<String, Option<SafetyAction>>,
+    memory_headroom: Option<f64>,
+    battery_pause_percent: Option<u32>,
+}
+
+impl Settings {
+    fn valid(&self) -> bool {
+        self.detectors
+            .keys()
+            .all(|id| registry::DETECTORS.iter().any(|detector| detector.id == id))
+            && self
+                .memory_headroom
+                .is_none_or(|v| (0.04..=0.35).contains(&v))
+            && self
+                .battery_pause_percent
+                .is_none_or(|v| (15..=90).contains(&v))
+    }
+}
+
+/// Run-wide Guardian overrides are applied in addition to the machine policy.
+pub(super) async fn guard_overrides(db: &Db, run: Uuid) -> Result<Value, sqlx::Error> {
+    Ok(
+        sqlx::query_scalar("SELECT options FROM safety_run_settings WHERE run_id = $1")
+            .bind(run)
+            .fetch_optional(db.pool())
+            .await?
+            .unwrap_or(Value::Null),
+    )
 }
 
 /// Takes monitor settings out of the engine config and records them with the run.
@@ -99,15 +129,19 @@ impl SubmissionResolver for MonitorSettings {
         mut resolved: Value,
     ) -> Result<Value, ResolveError> {
         if let Some(settings) = resolved.as_object_mut().and_then(|v| v.remove("safety")) {
-            let parsed: Settings = serde_json::from_value(settings).map_err(|_| {
+            let invalid = || {
                 ResolveError::Invalid(vec![FieldError::new(
                     "/config/safety",
                     crate::error::ErrorCode::FieldValue,
-                    "Choose an action for training safety checks.",
-                    "Use default, alert, or pause.",
+                    "Choose a known detector and valid safety settings.",
+                    "Use default, alert, or pause, 4–35% memory headroom and 15–90% battery charge.",
                 )])
-            })?;
-            scope.notes.insert(self.name().into(), json!(parsed.action));
+            };
+            let parsed: Settings = serde_json::from_value(settings).map_err(|_| invalid())?;
+            if !parsed.valid() {
+                return Err(invalid());
+            }
+            scope.notes.insert(self.name().into(), json!(parsed));
         }
         Ok(resolved)
     }
@@ -118,13 +152,16 @@ impl SubmissionResolver for MonitorSettings {
         run_id: Uuid,
         scope: &SubmitScope,
     ) -> Result<(), ResolveError> {
-        if let Some(action) = scope.notes.get(self.name()).and_then(Value::as_str) {
-            sqlx::query("INSERT INTO safety_run_settings (run_id, action) VALUES ($1, $2)")
-                .bind(run_id)
-                .bind(action)
-                .execute(&mut **tx)
-                .await
-                .map_err(|e| crate::seams::SeamError::new("safety", e.to_string()))?;
+        if let Some(options) = scope.notes.get(self.name()) {
+            sqlx::query(
+                "INSERT INTO safety_run_settings (run_id, action, options) VALUES ($1, $2, $3)",
+            )
+            .bind(run_id)
+            .bind(options["action"].as_str().unwrap_or("default"))
+            .bind(options)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| crate::seams::SeamError::new("safety", e.to_string()))?;
         }
         Ok(())
     }
@@ -160,16 +197,14 @@ impl LaunchContributor for SafeResume {
 pub struct SafetyModule(Db);
 
 impl SafetyModule {
-    /// Registers the live watcher. The background pass closes gaps after a restart.
+    /// Builds a module whose watcher starts with the server's configured audit sink.
     pub fn new(db: Db) -> Self {
-        Self::with_observers(db, &MetricObservers::global())
+        Self(db)
     }
 
-    /// Builds a module for a specific telemetry observer registry.
-    pub fn with_observers(db: Db, observers: &MetricObservers) -> Self {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            observers.register(Arc::new(Watch(db.clone())));
-        }
+    /// Registers a watcher using the supplied observer registry and audit sink.
+    pub fn with_observers(db: Db, observers: &MetricObservers, audit: Arc<dyn AuditSink>) -> Self {
+        observers.register(Arc::new(Watch(db.clone(), audit)));
         Self(db)
     }
 }
@@ -185,8 +220,9 @@ impl ServerModule for SafetyModule {
         api::doc()
     }
 
-    fn background_tasks(&self) -> Vec<Task> {
-        let watch = Watch(self.0.clone());
+    fn background_tasks_with_seams(&self, seams: &Seams) -> Vec<Task> {
+        let watch = Arc::new(Watch(self.0.clone(), seams.audit.clone()));
+        MetricObservers::global().register(watch.clone());
         vec![Task::new(
             "safety",
             Role::Background,
@@ -208,7 +244,7 @@ impl ServerModule for SafetyModule {
     }
 }
 
-struct Watch(Db);
+struct Watch(Db, Arc<dyn AuditSink>);
 
 #[async_trait::async_trait]
 impl MetricObserver for Watch {
@@ -229,16 +265,18 @@ struct Batch {
     org_id: Uuid,
     attempt_id: Uuid,
     job_id: Uuid,
-    max_step: i64,
     action: String,
+    options: Value,
     resolved: Value,
 }
 
 impl Watch {
     async fn reconcile(&self) -> Result<(), JobsError> {
         let pending: Vec<i64> = sqlx::query_scalar(
-            "SELECT b.id FROM jobs j JOIN metric_batches b ON b.attempt_id = j.current_attempt_id
-             WHERE j.kind = 'TRAIN' AND j.state IN ('RUNNING', 'PAUSING') AND b.max_step IS NOT NULL
+            "SELECT b.id FROM metric_batches b
+             JOIN job_attempts a ON a.id = b.attempt_id
+             JOIN jobs j ON j.id = a.job_id AND j.run_id = b.run_id
+             WHERE j.kind = 'TRAIN' AND b.max_step IS NOT NULL
                AND NOT EXISTS (SELECT FROM safety_metric_receipts r WHERE r.batch_id = b.id)
              ORDER BY b.id LIMIT 128",
         )
@@ -253,10 +291,11 @@ impl Watch {
     async fn evaluate(&self, id: i64) -> Result<(), JobsError> {
         let mut tx = self.0.begin().await?;
         let Some(batch) = sqlx::query_as::<_, Batch>(
-            "SELECT b.run_id, j.org_id, b.attempt_id, j.id AS job_id, b.max_step,
-                    COALESCE(s.action, 'default') AS action, c.resolved
+            "SELECT b.run_id, j.org_id, b.attempt_id, j.id AS job_id,
+                    COALESCE(s.action, 'default') AS action, COALESCE(s.options, '{}') AS options, c.resolved
              FROM metric_batches b
-             JOIN jobs j ON j.current_attempt_id = b.attempt_id AND j.run_id = b.run_id
+             JOIN job_attempts a ON a.id = b.attempt_id AND a.org_id = b.org_id
+             JOIN jobs j ON j.id = a.job_id AND j.run_id = b.run_id AND j.org_id = b.org_id
              JOIN run_configs c ON c.run_id = j.run_id
              LEFT JOIN safety_run_settings s ON s.run_id = j.run_id
              WHERE b.id = $1 AND b.max_step IS NOT NULL AND j.kind = 'TRAIN'
@@ -271,11 +310,6 @@ impl Watch {
         let Some(job) = JobTransitions::lock(&mut tx, batch.org_id, batch.job_id).await? else {
             return Ok(());
         };
-        if job.current_attempt_id != Some(batch.attempt_id)
-            || !matches!(job.job_state()?, JobState::Running | JobState::Pausing)
-        {
-            return Ok(());
-        }
         if sqlx::query("INSERT INTO safety_metric_receipts VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(id)
             .execute(&mut *tx)
@@ -289,14 +323,42 @@ impl Watch {
             .iter()
             .flat_map(|d| d.inputs.iter().copied())
             .collect();
-        let rows: Vec<(String, i64, f64)> = sqlx::query_as(
-            "SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
-             FROM metric_series s JOIN metric_points p ON p.series_id = s.id
-             WHERE s.run_id = $1 AND s.declared AND s.rank IS NULL AND s.split IN ('', 'train')
-               AND s.name = ANY($2) AND p.step <= $3
-               AND ((p.attempt_id = $4 AND p.step >= $3 - 300) OR p.step BETWEEN 10 AND 50)
-             ORDER BY s.name, p.step, p.attempt_no DESC, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC",
-        ).bind(batch.run_id).bind(&names).bind(batch.max_step).bind(batch.attempt_id)
+        let steps: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT p.step FROM metric_points p JOIN metric_series s ON s.id = p.series_id
+             WHERE p.batch_id = $1 AND s.run_id = $2 AND s.declared AND s.rank IS NULL
+               AND s.split IN ('', 'train') AND s.name = ANY($3) ORDER BY p.step",
+        )
+        .bind(id)
+        .bind(batch.run_id)
+        .bind(&names)
+        .fetch_all(&mut *tx)
+        .await?;
+        if steps.is_empty() {
+            tx.commit().await?;
+            return Ok(());
+        }
+        // A late input can change later evaluations that already used its window.
+        let baseline_changed = steps.iter().any(|step| (10..=50).contains(step));
+        let rows: Vec<(String, i64, f64, bool)> = sqlx::query_as(
+            "WITH current_points AS (
+               SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
+               FROM metric_series s JOIN metric_points p ON p.series_id = s.id
+               WHERE s.run_id = $1 AND s.declared AND s.rank IS NULL AND s.split IN ('', 'train')
+                 AND s.name = ANY($2) AND p.attempt_id = $3 AND ($5 OR EXISTS (
+                   SELECT 1 FROM unnest($4::bigint[]) AS changed(step)
+                   WHERE p.step BETWEEN changed.step - 300 AND changed.step + 300))
+               ORDER BY s.name, p.step, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
+             ), baseline_points AS (
+               SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
+               FROM metric_series s JOIN metric_points p ON p.series_id = s.id
+               JOIN job_attempts a ON a.id = $3 AND p.attempt_no <= a.attempt_no
+               WHERE s.run_id = $1 AND s.declared AND s.rank IS NULL AND s.split IN ('', 'train')
+                 AND s.name = ANY($2) AND p.step BETWEEN 10 AND 50
+               ORDER BY s.name, p.step, p.attempt_no, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
+             )
+             SELECT name, step, value, false FROM current_points
+             UNION ALL SELECT name, step, value, true FROM baseline_points",
+        ).bind(batch.run_id).bind(&names).bind(batch.attempt_id).bind(&steps).bind(baseline_changed)
             .fetch_all(&mut *tx).await?;
         let mut history = History {
             max_grad_norm: batch
@@ -309,15 +371,70 @@ impl Watch {
                 .and_then(Value::as_f64),
             ..History::default()
         };
-        for (name, step, value) in rows {
-            history.series.entry(name).or_default().insert(step, value);
+        for (name, step, value, baseline) in rows {
+            let series = if baseline {
+                &mut history.baselines
+            } else {
+                &mut history.series
+            };
+            series.entry(name).or_default().insert(step, value);
         }
-        let mut next_job = job;
-        for detector in registry::DETECTORS {
-            if let Some(finding) = (detector.test)(&history) {
-                next_job = self
-                    .apply(&mut tx, &batch, next_job, detector, finding)
-                    .await?;
+        let evaluation_steps: std::collections::BTreeSet<_> = history
+            .series
+            .values()
+            .flat_map(|series| series.keys().copied())
+            .filter(|step| {
+                let before = steps.partition_point(|s| s <= step);
+                before > 0 && (baseline_changed || step - steps[before - 1] <= 300)
+            })
+            .collect();
+        let was_current = job.current_attempt_id == Some(batch.attempt_id);
+        let mut monitors = if was_current {
+            sqlx::query_as::<_, (String, i64, i16, i32, i32)>(
+                "SELECT detector, step, severity, clear_count, clear_after FROM safety_monitors
+                 WHERE run_id = $1 AND attempt_id = $2",
+            )
+            .bind(batch.run_id)
+            .bind(batch.attempt_id)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .map(|(id, step, level, clears, clear_after)| {
+                (
+                    id,
+                    Monitor {
+                        step,
+                        level,
+                        clears,
+                        clear_after,
+                    },
+                )
+            })
+            .collect()
+        } else {
+            HashMap::new()
+        };
+        let mut job = job;
+        for step in evaluation_steps {
+            let window = history.at(step);
+            for detector in registry::DETECTORS {
+                if let Some(finding) = (detector.test)(&window).filter(|f| f.step == step) {
+                    job = self
+                        .apply(&mut tx, &batch, job, detector, finding, &mut monitors)
+                        .await?;
+                }
+            }
+        }
+        if was_current {
+            for (id, monitor) in monitors {
+                sqlx::query(
+                    "INSERT INTO safety_monitors (run_id, detector, attempt_id, step, severity, clear_count, clear_after)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (run_id, detector) DO UPDATE SET
+                         attempt_id = EXCLUDED.attempt_id, step = EXCLUDED.step, severity = EXCLUDED.severity,
+                         clear_count = EXCLUDED.clear_count, clear_after = EXCLUDED.clear_after",
+                ).bind(batch.run_id).bind(id).bind(batch.attempt_id).bind(monitor.step)
+                    .bind(monitor.level).bind(monitor.clears).bind(monitor.clear_after)
+                    .execute(&mut *tx).await?;
             }
         }
         tx.commit().await?;
@@ -331,68 +448,68 @@ impl Watch {
         mut job: JobRow,
         detector: &detectors::Detector,
         finding: Finding,
+        monitors: &mut HashMap<String, Monitor>,
     ) -> Result<JobRow, JobsError> {
-        let prev: Option<(Uuid, i64, i16, i32)> = sqlx::query_as(
-            "SELECT attempt_id, step, severity, clear_count FROM safety_monitors
-             WHERE run_id = $1 AND detector = $2",
-        )
-        .bind(batch.run_id)
-        .bind(detector.id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let prev = prev.filter(|p| p.0 == batch.attempt_id);
-        if prev.is_some_and(|p| p.1 >= finding.step) {
-            return Ok(job);
-        }
-        let old_level = prev.map_or(0, |p| p.2);
-        let new_level = finding.level as i16;
-        let clears = if new_level == 0 && old_level > 0 {
-            prev.map_or(1, |p| p.3 + 1)
-        } else {
-            0
-        };
-        let held_level = if clears > 0 && clears < 40 {
-            old_level
-        } else {
-            new_level
-        };
-        sqlx::query(
-            "INSERT INTO safety_monitors (run_id, detector, attempt_id, step, severity, clear_count)
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (run_id, detector) DO UPDATE SET
-                 attempt_id = EXCLUDED.attempt_id, step = EXCLUDED.step, severity = EXCLUDED.severity,
-                 clear_count = EXCLUDED.clear_count",
-        ).bind(batch.run_id).bind(detector.id).bind(batch.attempt_id).bind(finding.step)
-            .bind(held_level).bind(if held_level == 0 { 0 } else { clears }).execute(&mut **tx).await?;
-        if held_level == 0 {
-            AlertSink::resolve(
-                tx,
-                job.org_id,
-                &format!("safety:{}:{}", batch.run_id, detector.code),
-                "system:safety",
-            )
-            .await?;
-        }
-        if new_level <= old_level {
-            return Ok(job);
-        }
-        let watch_only = batch.action == SafetyAction::Alert.as_str();
-        let hold = finding.level == Level::Hold && !watch_only;
+        let current = job.current_attempt_id == Some(batch.attempt_id);
+        let live = current && matches!(job.job_state()?, JobState::Running | JobState::Pausing);
+        let action = batch.options["detectors"][detector.id]
+            .as_str()
+            .unwrap_or(&batch.action);
+        let watch_only = action == SafetyAction::Alert.as_str();
+        let hold = finding.level == Level::Hold;
         let stop = !watch_only
-            && (finding.level == Level::Pause || batch.action == SafetyAction::Pause.as_str());
-        let resume = if hold || (stop && detector.id == "D-RH-02") {
+            && (finding.level == Level::Pause
+                || (finding.level == Level::Warn && action == SafetyAction::Pause.as_str()));
+        let classification = if hold || (stop && detector.id == "D-RH-02") {
             Self::flag_checkpoints(tx, batch, finding.onset).await?
         } else {
             None
         };
-        let action = if hold {
+        let classified = classification.is_some();
+        let resume = classification.flatten();
+        let raised = if live {
+            let (raised, resolved) = update_monitor(monitors, detector.id, finding);
+            if resolved {
+                if let Some(id) = AlertSink::resolve(
+                    tx,
+                    job.org_id,
+                    &format!("safety:{}:{}", batch.run_id, detector.code),
+                    "system:safety",
+                )
+                .await?
+                {
+                    guardian::alert_event(
+                        tx,
+                        &job,
+                        batch.run_id,
+                        id,
+                        "safety.alert.resolved",
+                        detector.code,
+                        detector.title,
+                        json!({"action": "resolved"}),
+                    )
+                    .await?;
+                    guardian::audit(self.1.as_ref(), tx, &job, "safety.alert_resolved").await?;
+                }
+            }
+            raised
+        } else {
+            false
+        };
+        if !raised && !classified {
+            return Ok(job);
+        }
+        let action = if live && hold && !watch_only {
             job = JobTransitions::request_cancel(tx, &job, "system:safety").await?;
             "hold"
-        } else if stop {
+        } else if live && stop {
             guardian::pause(tx, &job, "SAFETY", detector.title).await?;
             if let Some(current) = JobTransitions::lock(tx, job.org_id, job.id).await? {
                 job = current;
             }
             "pause"
+        } else if classified {
+            "checkpoint_suspect"
         } else {
             "warning"
         };
@@ -414,7 +531,7 @@ impl Watch {
             },
         )
         .await?;
-        guardian::audit(&self.0, tx, &job, "safety.detection").await?;
+        guardian::audit(self.1.as_ref(), tx, &job, "safety.detection").await?;
         Ok(job)
     }
 
@@ -422,13 +539,20 @@ impl Watch {
         tx: &mut Tx,
         batch: &Batch,
         onset: i64,
-    ) -> Result<Option<String>, JobsError> {
-        let first: i64 = sqlx::query_scalar(
+    ) -> Result<Option<Option<String>>, JobsError> {
+        let first: Option<i64> = sqlx::query_scalar(
             "INSERT INTO safety_holds (run_id, attempt_id, first_suspect_step)
              VALUES ($1, $2, $3) ON CONFLICT (run_id, attempt_id) DO UPDATE SET
-               first_suspect_step = LEAST(safety_holds.first_suspect_step, EXCLUDED.first_suspect_step)
+               first_suspect_step = EXCLUDED.first_suspect_step
+               WHERE safety_holds.first_suspect_step > EXCLUDED.first_suspect_step
              RETURNING first_suspect_step",
-        ).bind(batch.run_id).bind(batch.attempt_id).bind(onset).fetch_one(&mut **tx).await?;
+        )
+        .bind(batch.run_id)
+        .bind(batch.attempt_id)
+        .bind(onset)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(first) = first else { return Ok(None) };
         sqlx::query(
             "UPDATE checkpoints SET safety_status = 'SUSPECT'
              WHERE run_id = $1 AND attempt_id = $2 AND global_step >= $3 AND safety_status <> 'SUSPECT'",
@@ -442,6 +566,49 @@ impl Watch {
         .bind(first)
         .fetch_optional(&mut **tx)
         .await?;
-        Ok(resume.map(|id| CheckpointId::from_uuid(id).to_string()))
+        Ok(Some(
+            resume.map(|id| CheckpointId::from_uuid(id).to_string()),
+        ))
     }
+}
+
+#[derive(Default)]
+struct Monitor {
+    step: i64,
+    level: i16,
+    clears: i32,
+    clear_after: i32,
+}
+
+fn update_monitor(
+    monitors: &mut HashMap<String, Monitor>,
+    id: &str,
+    finding: Finding,
+) -> (bool, bool) {
+    let level = finding.level as i16;
+    let m = monitors.entry(id.to_owned()).or_insert_with(|| Monitor {
+        step: -1,
+        ..Monitor::default()
+    });
+    if finding.step < m.step || (finding.step == m.step && level <= m.level) {
+        return (false, false);
+    }
+    m.step = finding.step;
+    if level == 0 && m.level > 0 {
+        m.clears += 1;
+        if m.clears >= m.clear_after {
+            m.level = 0;
+            m.clears = 0;
+            return (false, true);
+        }
+    } else {
+        m.clears = 0;
+        if level >= m.level {
+            let raised = level > m.level;
+            m.level = level;
+            m.clear_after = finding.clear_after;
+            return (raised, false);
+        }
+    }
+    (false, false)
 }
