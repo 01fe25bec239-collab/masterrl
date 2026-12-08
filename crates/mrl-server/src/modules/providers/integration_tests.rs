@@ -163,6 +163,23 @@ async fn p39_notices_block_until_accepted_and_ask_again_when_the_text_changes() 
     let n = e.notice(&closed, "ai_labels", &e.owner).await;
     assert_eq!(n["blocked"], true, "{n}");
     assert_eq!(n["notices"][0]["notice"]["id"], "distillation");
+    let db = e.core.db.replica_with(&mrl_server::config::DatabaseConfig {
+        max_connections: 1,
+        ..Default::default()
+    });
+    let row = api::fetch(&db, parse_provider_id(&closed).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let blocked = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        api::notice_view(&db, &row, "ai_labels", "unacknowledged"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(blocked.blocked);
+    assert_eq!(blocked.alternatives[0].id, local);
     assert!(n["terms_url"].as_str().unwrap().starts_with("https://"));
     // "Use a local open-weight model instead".
     assert_eq!(n["alternatives"][0]["id"], local.as_str());
@@ -426,6 +443,37 @@ async fn p39_keys_never_appear_in_answers_logs_or_records() {
     let text = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
     assert!(text.contains("providers"), "the logger saw the requests");
     assert!(!text.contains(&canary), "the logs hold the key");
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (just dev)"]
+async fn p39_provider_keys_require_secret_store_on_create_and_replace() {
+    let e = env().await;
+    let key = e.secret("legacy-key", &["ai_provider"], "unused").await;
+    let body = json!({"name":"closed", "kind":"openai_compatible",
+        "base_url":"https://provider.example/v1", "model":"m", "secret_id":key});
+    let prv = e.provider(body.clone()).await;
+    let secret = key.parse::<mrl_domain::ids::SecretId>().unwrap();
+    sqlx::query("UPDATE secrets_metadata SET backend = 'env' WHERE id = $1")
+        .bind(secret.as_uuid())
+        .execute(e.core.db.pool())
+        .await
+        .unwrap();
+
+    for (method, path) in [
+        (Method::PUT, format!("/api/v1/providers/{prv}")),
+        (
+            Method::POST,
+            format!("/api/v1/projects/{}/providers", e.prj),
+        ),
+    ] {
+        let (status, reply) = e.call(method, &path, &e.owner, Some(body.clone())).await;
+        assert_eq!(
+            (status, reply["code"].as_str()),
+            (422, Some("MRL-VAL-390")),
+            "{reply}"
+        );
+    }
 }
 
 #[tokio::test]

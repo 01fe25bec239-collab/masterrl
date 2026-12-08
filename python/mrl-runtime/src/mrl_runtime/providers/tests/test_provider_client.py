@@ -8,6 +8,8 @@ import logging
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, ClassVar
 
@@ -33,6 +35,7 @@ class _Mock(BaseHTTPRequestHandler):
     lock = threading.Lock()
     fail_next: ClassVar[list[int]] = []
     delay = 0.0
+    chunk_delay = 0.0
 
     def log_message(self, format: str, *args: object) -> None:
         del format, args
@@ -43,7 +46,13 @@ class _Mock(BaseHTTPRequestHandler):
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        if self.chunk_delay:
+            with suppress(OSError):
+                for byte in raw:
+                    self.wfile.write(bytes([byte]))
+                    time.sleep(self.chunk_delay)
+        else:
+            self.wfile.write(raw)
 
     def do_POST(self) -> None:
         n = int(self.headers.get("content-length", "0"))
@@ -91,6 +100,7 @@ def server() -> Iterator[str]:
     _Mock.seen.clear()
     _Mock.fail_next.clear()
     _Mock.delay = 0.0
+    _Mock.chunk_delay = 0.0
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Mock)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -233,7 +243,8 @@ def test_failures_are_not_cached(server: str) -> None:
 
 
 def test_requests_at_once_and_per_minute_hold_under_concurrency(server: str) -> None:
-    _Mock.delay = 0.05
+    _Mock.delay = 0.0
+    _Mock.chunk_delay = 0.05
     live = 0
     peak = 0
     lock = threading.Lock()
@@ -306,3 +317,60 @@ def test_limits_are_checked() -> None:
     for bad in [{"requests_per_minute": 0}, {"max_concurrency": 65}, {"timeout_seconds": 0}]:
         with pytest.raises(ProviderError):
             Limits.from_input(bad)
+
+
+def test_timeout_counts_elapsed_time_while_reply_is_arriving(server: str) -> None:
+    _Mock.chunk_delay = 0.03
+    with pytest.raises(ProviderError, match="didn't answer within"):
+        post_json(
+            f"{server}/no-such-model/chat/completions",
+            {},
+            {"messages": [{"content": "hi"}]},
+            timeout=0.3,
+            allow_private=True,
+        )
+
+
+def test_priced_calls_wait_for_the_previous_usage(server: str) -> None:
+    _Mock.delay = 0.15
+    c = ProviderClient(
+        spec(server, "anthropic", max_spend_usd_per_job=1.0, price_in_per_mtok=1.0),
+        key=KEY,
+    )
+    start = threading.Barrier(2)
+
+    def complete(word: str) -> str:
+        start.wait(timeout=2)
+        try:
+            c.complete(word)
+        except ProviderError as exc:
+            return exc.code
+        return "ok"
+
+    with ThreadPoolExecutor(max_workers=2) as jobs:
+        assert sorted(jobs.map(complete, ["first", "second"])) == [LIMIT, "ok"]
+    assert c.spent_usd == pytest.approx(1.0)
+    assert len(_Mock.seen) == 1
+
+
+def test_non_object_usage_is_a_provider_error(server: str) -> None:
+    c = ProviderClient(
+        spec(server),
+        transport=lambda *args, **kwargs: {
+            "choices": [{"message": {"content": "answer"}}],
+            "usage": [1],
+        },
+    )
+    with pytest.raises(ProviderError):
+        c.complete("hi")
+    with pytest.raises(ProviderError, match="must be an object"):
+        ProviderSpec.from_input(
+            {"id": "p", "model": "m", "kind": "local", "base_url": server, "limits": [1]}
+        )
+
+
+def test_answer_repeating_the_credential_is_refused(server: str) -> None:
+    client = ProviderClient(spec(f"{server}/v1"), key=KEY)
+    with pytest.raises(ProviderError, match="repeated its credential") as error:
+        client.complete(KEY)
+    assert KEY not in str(error.value)

@@ -7541,7 +7541,7 @@ export interface components {
       latency_ms?: number | null;
       /** @description Every step worked. */
       ok: boolean;
-      /** @description The start of the answer (at most 200 characters). */
+      /** @description Reserved. Connection tests do not return provider output. */
       sample?: string | null;
       /** @description The steps, in order; the first failed one ends the test. */
       steps: components['schemas']['ProviderTestStep'][];

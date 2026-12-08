@@ -14536,7 +14536,7 @@ components:
           type:
           - string
           - 'null'
-          description: The start of the answer (at most 200 characters).
+          description: Reserved. Connection tests do not return provider output.
         steps:
           type: array
           items:

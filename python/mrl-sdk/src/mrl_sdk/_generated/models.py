@@ -4294,7 +4294,7 @@ class ProviderTestResult(TypedDict):
     """Every step worked."""
 
     sample: NotRequired[str | None]
-    """The start of the answer (at most 200 characters)."""
+    """Reserved. Connection tests do not return provider output."""
 
     steps: list[ProviderTestStep]
     """The steps, in order; the first failed one ends the test."""

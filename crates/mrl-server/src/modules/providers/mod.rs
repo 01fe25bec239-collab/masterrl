@@ -111,26 +111,11 @@ impl ProvidersModule {
     /// The module for this build.
     pub fn new(db: Db, config: &crate::Config) -> Self {
         let scratch = std::env::temp_dir().join("masterrl-provider-commands");
-        let mut forbidden: Vec<PathBuf> = config
-            .pgbundle
-            .data_dir
-            .clone()
-            .or_else(crate::pgbundle::default_data_dir)
-            .into_iter()
-            .collect();
-        if let Some(dir) = config
-            .desktop
-            .agent_config
-            .as_ref()
-            .and_then(|p| p.parent())
-        {
-            forbidden.push(dir.to_path_buf());
-        }
         Self {
             svc: Providers {
                 db,
                 mode: config.server.mode,
-                forbidden,
+                forbidden: forbidden_paths(config),
                 scratch,
             },
         }
@@ -140,6 +125,41 @@ impl ProvidersModule {
     pub fn with_parts(svc: Providers) -> Self {
         Self { svc }
     }
+}
+
+fn forbidden_paths(config: &crate::Config) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(dir) = crate::pgbundle::data_dir(&config.pgbundle) {
+        paths.push(dir);
+    }
+    if let Some(dir) = config
+        .object_store
+        .url
+        .as_deref()
+        .and_then(|raw| url::Url::parse(raw).ok())
+        .and_then(|url| url.to_file_path().ok())
+    {
+        paths.push(dir);
+    }
+    match mrl_agent::config::AgentConfig::load(config.desktop.agent_config.as_deref()) {
+        Ok((agent, file)) => {
+            paths.push(agent.state_dir);
+            paths.extend(agent.allowed_paths);
+            paths.extend(file.parent().map(std::path::Path::to_path_buf));
+        }
+        Err(_) => {
+            paths.push(mrl_agent::config::default_state_dir());
+            paths.extend(
+                config
+                    .desktop
+                    .agent_config
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(std::path::Path::to_path_buf),
+            );
+        }
+    }
+    paths
 }
 
 impl ServerModule for ProvidersModule {
@@ -159,6 +179,28 @@ impl ServerModule for ProvidersModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_artifact_and_agent_paths_are_forbidden() {
+        let root = tempfile::tempdir().unwrap();
+        let files = root.path().join("artifacts");
+        let state = root.path().join("node-state");
+        let data = root.path().join("node-data");
+        let agent = root.path().join("agent.toml");
+        std::fs::write(
+            &agent,
+            format!("state_dir = {:?}\nallowed_paths = [{:?}]\n", state, data),
+        )
+        .unwrap();
+        let mut config = crate::Config::default();
+        config.object_store.url = Some(url::Url::from_directory_path(&files).unwrap().into());
+        config.desktop.agent_config = Some(agent);
+
+        let paths = forbidden_paths(&config);
+        assert!(paths.contains(&files));
+        assert!(paths.contains(&state));
+        assert!(paths.contains(&data));
+    }
 
     #[test]
     fn provider_ids_round_trip() {

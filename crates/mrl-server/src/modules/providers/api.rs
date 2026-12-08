@@ -450,8 +450,8 @@ async fn check_secret(
     let legacy = (state.config.server.mode == Mode::Solo
         && ctx.principal.kind == PrincipalKind::LocalOwner)
         .then_some(artifacts::LOCAL_ORG);
-    let row: Option<(Option<String>, Vec<String>)> = sqlx::query_as(
-        "SELECT project_id, allowed_uses FROM secrets_metadata
+    let row: Option<(Option<String>, Vec<String>, String)> = sqlx::query_as(
+        "SELECT project_id, allowed_uses, backend FROM secrets_metadata
           WHERE id = $1 AND (org_id = $2 OR org_id = $3) AND NOT deleting
             AND (project_id IS NULL OR project_id = $4)",
     )
@@ -461,7 +461,8 @@ async fn check_secret(
     .bind(ProjectId::from_uuid(owner.1).to_string())
     .fetch_optional(db.pool())
     .await?;
-    let (project, uses) = row.ok_or_else(|| bad("No secret with this id is in this project."))?;
+    let (project, uses, backend) =
+        row.ok_or_else(|| bad("No secret with this id is in this project."))?;
     scope::authorize(
         state,
         ctx,
@@ -474,6 +475,9 @@ async fn check_secret(
         },
     )
     .await?;
+    if backend != "secret_store" {
+        return Err(bad("Provider keys must be stored in Secrets."));
+    }
     if !uses.iter().any(|u| u == spec::KEY_USE) {
         return Err(bad("The secret doesn't allow the ai_provider use."));
     }
@@ -788,27 +792,27 @@ pub async fn key(
     let Some(secret) = row.secret_id else {
         return Ok(None);
     };
-    let resolver =
-        crate::modules::secrets::SecretResolver::new(db.clone(), state.config.server.mode);
+    // Team resolution accepts only SecretStore-backed secrets, including old registry rows.
+    let resolver = crate::modules::secrets::SecretResolver::new(db.clone(), Mode::Team);
     let id = SecretId::from_uuid(secret);
     let org = storage_org(row.org_id);
-    let found = resolver
-        .resolve(state.seams.secrets.as_ref(), &org, id, spec::KEY_USE)
-        .await;
-    let value = match found {
-        Ok(v) => v,
-        // A Solo owner's secrets may live in the legacy local namespace.
-        Err(_) if state.config.server.mode == Mode::Solo => resolver
-            .resolve(
-                state.seams.secrets.as_ref(),
-                artifacts::LOCAL_ORG,
-                id,
-                spec::KEY_USE,
-            )
-            .await
-            .map_err(secret_error)?,
-        Err(e) => return Err(secret_error(e)),
-    };
+    let legacy = (state.config.server.mode == Mode::Solo).then_some(artifacts::LOCAL_ORG);
+    let key_org: Option<String> = sqlx::query_scalar(
+        "SELECT org_id FROM secrets_metadata
+           WHERE id = $1 AND (org_id = $2 OR org_id = $3)
+             AND (project_id IS NULL OR project_id = $4) AND backend = 'secret_store'",
+    )
+    .bind(id.as_uuid())
+    .bind(&org)
+    .bind(legacy)
+    .bind(ProjectId::from_uuid(row.project_id).to_string())
+    .fetch_optional(db.pool())
+    .await?;
+    let key_org = key_org.ok_or_else(|| JobsError::not_found("provider key"))?;
+    let value = resolver
+        .resolve(state.seams.secrets.as_ref(), &key_org, id, spec::KEY_USE)
+        .await
+        .map_err(secret_error)?;
     Ok(Some(value))
 }
 
@@ -878,13 +882,12 @@ async fn test_provider(
                     )
                     .await
                 {
-                    Ok(a) => Report::answered(
+                    Ok(_) => Report::answered(
                         vec![connect::Step {
                             step: "sandbox".into(),
                             ok: true,
                             detail: "The command's sandbox is available.".into(),
                         }],
-                        &a.text,
                         started.elapsed(),
                     ),
                     Err(e @ CallError::Sandbox(_)) => Report::failed(Vec::new(), "sandbox", &e),
@@ -967,6 +970,7 @@ pub async fn notice_view(
     let mut conn = db.pool().acquire().await?;
     let statuses =
         notices::statuses(&mut conn, (row.id, &row.kind, row.open_weight), use_, who).await?;
+    drop(conn);
     let blocked = statuses.iter().any(|s| !s.acknowledged);
     Ok(NoticeView {
         provider_id: provider_id_text(row.id),

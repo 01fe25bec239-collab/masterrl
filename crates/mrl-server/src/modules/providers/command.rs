@@ -235,6 +235,52 @@ mod tests {
         assert_eq!(args[4], "x{model}");
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "needs Linux bubblewrap with user namespaces"]
+    async fn bubblewrap_provider_runs_with_stdin_network_and_output_limits() {
+        if !Runner::available() && std::env::var_os("MRL_TEST_PROVIDER_SANDBOX").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner {
+            forbidden: vec![],
+            scratch: dir.path().to_path_buf(),
+        };
+        let run = |tpl| {
+            let runner = &runner;
+            async move {
+                runner
+                    .answer(&tpl, "", None, "one prompt", CancellationToken::new())
+                    .await
+            }
+        };
+
+        let literal = "literal ; with $(substitution) and spaces";
+        let input = tpl(
+            "/bin/sh",
+            &["-c", r#"printf '%s\n' "$1"; /bin/cat"#, "format", literal],
+        );
+        let answer = run(input).await.unwrap();
+        assert_eq!(answer.text, format!("{literal}\none prompt"));
+
+        let mut ns = tpl("/usr/bin/readlink", &["/proc/self/ns/net"]);
+        let host = std::fs::read_link("/proc/self/ns/net").unwrap();
+        assert_ne!(run(ns.clone()).await.unwrap().text, host.to_string_lossy());
+        ns.network = true;
+        assert_eq!(run(ns).await.unwrap().text, host.to_string_lossy());
+
+        let mut slow = tpl("/bin/sleep", &["10"]);
+        slow.timeout_seconds = 1;
+        let err = run(slow).await.unwrap_err();
+        assert!(err.to_string().contains("ran longer"), "{err}");
+
+        let err = run(tpl("/usr/bin/head", &["-c", "8192", "/dev/zero"]))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("printed more"), "{err}");
+    }
+
     #[test]
     fn without_an_isolating_sandbox_commands_are_refused_plainly() {
         let r = Runner {
