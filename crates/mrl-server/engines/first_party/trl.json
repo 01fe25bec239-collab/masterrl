@@ -5,7 +5,7 @@
     "apiVersion": "mrl.dev/engine/v1",
     "kind": "EngineManifest",
     "metadata": {
-      "description": "Supervised fine-tuning and continued pre-training on Transformers, with full, LoRA or QLoRA updates.",
+      "description": "Supervised fine-tuning, continued pre-training and reinforcement learning on Transformers.",
       "displayName": "Hugging Face TRL",
       "homepage": "https://huggingface.co/docs/trl",
       "license": "Apache-2.0",
@@ -13,12 +13,12 @@
         "MasterRL core"
       ],
       "name": "trl",
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     "spec": {
       "adapter": {
         "adapterApi": ">=1.0,<2",
-        "entrypoint": "mrl_adapter_trl.sft:TrlSftEngine",
+        "entrypoint": "mrl_adapter_trl.rl:TrlEngine",
         "workerProtocol": ">=1.0,<2"
       },
       "algorithms": [
@@ -726,10 +726,14 @@
       "capabilities": {
         "execution": {
           "modes": [
-            "offline"
+            "offline",
+            "on_policy_sync"
           ]
         },
         "gradientCheckpointing": true,
+        "liveWeightSync": [
+          "shared"
+        ],
         "multiNode": false,
         "onDemandCheckpoint": true,
         "parallelism": [
@@ -745,6 +749,12 @@
           "bnb-4bit"
         ],
         "resume": true,
+        "rollout": {
+          "providers": [
+            "hf-generate",
+            "vllm-colocate"
+          ]
+        },
         "streamingDatasets": false,
         "trustRemoteCode": "never",
         "updateStrategies": [

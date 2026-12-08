@@ -1606,22 +1606,29 @@ async fn an_engine_name_selects_a_version_that_can_run_the_resolved_preset() {
     let w = World::start(60).await;
     let m = w.machine(24, Answer::Estimate(6.0, 9.0)).await;
     let mut version: Value = serde_json::from_str(TRL).unwrap();
-    version["manifest"]["metadata"]["version"] = json!("0.1.1");
+    let bundled = version["manifest"]["metadata"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    version["manifest"]["metadata"]["version"] = json!("0.99.0");
     let version = Bundle::parse(&version.to_string()).unwrap();
     mrl_server::modules::engines::store::register(w.db.db(), &[&version], false)
         .await
         .unwrap();
-    w.db.seed(
+    sqlx::query(
         r#"UPDATE engine_versions SET status = 'ENABLED',
-        probe_results = CASE WHEN version = '0.1.0' THEN '{"cpu": {"status": "ENABLED"}}'::jsonb
+        probe_results = CASE WHEN version = $1 THEN '{"cpu": {"status": "ENABLED"}}'::jsonb
             ELSE '{"nvidia": {"status": "ENABLED"}}'::jsonb END"#,
     )
-    .await;
+    .bind(bundled)
+    .execute(w.pool())
+    .await
+    .unwrap();
     let mut request = sft(&w.fixture, &[m.node]);
     request["config"]["common"] = json!({"engine": "trl"});
     let (run, resolved, _) = submit(&w, request, "later-engine").await;
     assert_ne!(run["state"], "REJECTED", "{run}");
-    assert_eq!(resolved["common"]["engine"], "trl@0.1.1");
+    assert_eq!(resolved["common"]["engine"], "trl@0.99.0");
     assert_eq!(resolved["common"]["update"]["strategy"], "lora");
 }
 

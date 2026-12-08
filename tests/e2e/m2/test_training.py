@@ -24,7 +24,6 @@ from mrl_adapter_trl.failures import ConfigError
 from mrl_adapter_trl.rl import TrlEngine, installed_manifest
 from mrl_adapter_trl.rl import config as rl_config
 from mrl_adapter_trl.rl.config import METHODS, parse, schema
-from mrl_adapter_trl.rl.peer import score_model
 from mrl_adapter_trl.rl.rewards import Rewards, TrainingRewardClient
 from mrl_rewards.exec.testkit import start_local
 from mrl_runtime._generated.mrl.common.v1 import common_pb2 as common_pb
@@ -44,6 +43,8 @@ from mrl_runtime.rewards_client import SANDBOX_VIOLATION, RewardClientError, Sam
 from mrl_runtime.rl import PolicySync, PolicyVersion, RewardStats
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
 
+from .mock_rollout import MockRollout
+
 FIXTURES = Path(os.environ.get("MRL_M2_FIXTURES", Path(__file__).parents[2] / "fixtures"))
 MODEL = FIXTURES / "models/.cache/tiny-llama"
 POLICY = {
@@ -61,26 +62,6 @@ POLICY = {
         "tests": "tests.yaml",
     },
 }
-
-
-class MockRollout:
-    """Copy the trainer weights and probe the independent rollout model."""
-
-    def __init__(self, trainer):
-        self.source = trainer.model
-        self.model = copy.deepcopy(self.source)
-        self.current = ""
-        self.source.generate = self.model.generate
-
-    def transfer(self, label):
-        self.current = label
-        self.model.load_state_dict(self.source.state_dict())
-
-    def label(self):
-        return self.current
-
-    def score(self, tokens):
-        return score_model(self.model, tokens)
 
 
 class CpuEngine(TrlEngine):
@@ -249,6 +230,61 @@ class RewardAgent(FakeAgent):
         message = super()._prepare_msg()
         message.prepare.reward_socket = self.reward_socket
         return message
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("hf", 2, None),
+        ("colocate", 2, None),
+        ("server", 2, None),
+        ("hf", 32, "MRL-DATA-001"),
+        (None, 2, "MRL-VAL-003"),
+    ],
+)
+def test_cpu_probe_resolves_modes_for_an_nvidia_target(tmp_path, reward, train, case):
+    mode, batch_size, error = case
+
+    async def probe():
+        cfg = config("dapo", 1)
+        spec = {
+            "algorithm": cfg.algorithm,
+            "common": dict(cfg.common),
+            "engine": {**cfg.engine, "per_device_train_batch_size": batch_size},
+            "reward": reward[1],
+            "rollout": {"mode": mode} if mode else {},
+            "target_device": {"kind": "cuda", "memory_gib": 24, "bf16": True},
+        }
+        script = AgentScript(
+            spec, tmp_path, {"model": str(MODEL), "train": str(train)}, dry_run=True
+        )
+        agent = RewardAgent(script, reward[0])
+        await agent.start()
+        try:
+            harness = Harness(
+                CpuEngine(),
+                installed_manifest(),
+                agent.target,
+                HarnessOptions(attempt_id="att_target", nonce="m2-local-test"),
+            )
+            result = await asyncio.wait_for(harness.run(), 45)
+            if error:
+                assert result != 0
+                assert error in str(agent.exit_report)
+                return
+            assert result == 0, agent.exit_report
+            prepared = agent.of("prepared")[0].prepared
+            assert prepared.ok, prepared
+            assert prepared.estimate.gpu_mem_gib_hi > 0, prepared.estimate
+            effective = json.loads((tmp_path / "effective-config.json").read_text())
+            assert effective["effective"]["engine"]["epsilon_high"] == 0.28
+            assert effective["effective"]["rollout"]["mode"] == mode
+            if mode == "colocate":
+                assert effective["effective"]["rollout"]["gpu_memory_utilization"] > 0
+        finally:
+            await agent.close()
+
+    asyncio.run(probe())
 
 
 def test_worker_commits_and_resumes_rl(tmp_path, reward, train):

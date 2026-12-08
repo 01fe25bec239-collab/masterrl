@@ -17,7 +17,7 @@ use crate::modules::jobs::{
 };
 use crate::seams::SeamError;
 use async_trait::async_trait;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
@@ -290,12 +290,10 @@ pub async fn resolve(
             ))
         }
     };
-    let submitted: Value = Value::Object(
-        obj.iter()
-            .filter(|(k, _)| k.as_str() != "preset")
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect::<Map<_, _>>(),
-    );
+    let mut submitted = obj.clone();
+    submitted.remove("preset");
+    crate::modules::scheduler::launch::strip_launch_fields(&mut submitted);
+    let submitted = Value::Object(submitted);
     if algorithm.is_none() && preset.is_none() {
         return Ok(kept(&submitted));
     }

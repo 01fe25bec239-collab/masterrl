@@ -8,6 +8,7 @@ use mrl_domain::capability::manifest::{Bundle, BundleKind, EngineManifest, Hardw
 use mrl_domain::capability::matcher::{Device, Machine};
 use mrl_domain::resources::Platform;
 use mrl_domain::state::{EngineVersion, EngineVersionEvent, EngineVersionState, StateMachine};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -219,6 +220,8 @@ pub struct Candidate {
     pub version: String,
     /// The typed manifest.
     pub manifest: EngineManifest,
+    /// Registered manifest, including runtime details used by launch.
+    pub(super) raw_manifest: Value,
     /// Inlined schemas.
     pub schemas: BTreeMap<String, Value>,
     /// Hardware classes with a passed probe.
@@ -259,7 +262,7 @@ pub async fn candidates(db: &Db, algorithm: Option<&str>) -> Result<Vec<Candidat
         let version: String = r.try_get("version")?;
         let raw: Value = r.try_get("manifest")?;
         // Stored only after its checks passed, so it always reads; skip it loudly if not.
-        let manifest = match serde_json::from_value::<EngineManifest>(raw) {
+        let manifest = match EngineManifest::deserialize(&raw) {
             Ok(m) => m,
             Err(e) => {
                 tracing::error!(engine = %name, version = %version, error = %e, "a stored engine manifest no longer reads; skipped");
@@ -273,6 +276,7 @@ pub async fn candidates(db: &Db, algorithm: Option<&str>) -> Result<Vec<Candidat
             name,
             version,
             manifest,
+            raw_manifest: raw,
             schemas: serde_json::from_value(schemas).unwrap_or_default(),
             enabled: enabled_classes(&probes),
         });

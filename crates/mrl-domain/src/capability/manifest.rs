@@ -316,6 +316,9 @@ pub struct TopologyRole {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
+    /// Published rollout providers, if the engine offers online training.
+    #[serde(default)]
+    pub rollout: RolloutCapabilities,
     /// `full`, `lora`, `qlora`, …
     pub update_strategies: Vec<String>,
     /// `bf16`, `fp16`, `fp32`.
@@ -626,4 +629,12 @@ fn pointer(p: &str) -> &str {
     } else {
         p
     }
+}
+
+/// How an engine produces online rollouts.
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+pub struct RolloutCapabilities {
+    /// Provider names as declared by the manifest.
+    #[serde(default)]
+    pub providers: Vec<String>,
 }

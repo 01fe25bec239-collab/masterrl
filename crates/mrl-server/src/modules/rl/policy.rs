@@ -2,8 +2,15 @@ use crate::db::Tx;
 use crate::modules::jobs::AttemptRow;
 use uuid::Uuid;
 
-/// Assigns the run-wide starting version before a launch becomes visible to any node.
+// Reserve versions before a trainer can transfer weights while disconnected.
+const VERSIONS_PER_ATTEMPT: i64 = 1 << 32;
+
+/// Assigns the run-wide range before a launch becomes visible to any node.
 pub async fn assign(tx: &mut Tx, run: Uuid, attempt: &AttemptRow) -> Result<bool, sqlx::Error> {
+    sqlx::query("SELECT id FROM runs WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(run)
+        .fetch_one(&mut **tx)
+        .await?;
     let parent: Option<i64> = match attempt.resume_from_checkpoint_id {
         Some(checkpoint) => {
             sqlx::query_scalar("SELECT policy_version FROM checkpoints WHERE id=$1 AND org_id=$2")
@@ -18,24 +25,29 @@ pub async fn assign(tx: &mut Tx, run: Uuid, attempt: &AttemptRow) -> Result<bool
     let high: i64 = sqlx::query_scalar(
         "SELECT COALESCE(GREATEST(
             (SELECT max(version) FROM policy_versions WHERE run_id=$1),
-            (SELECT max(high) FROM rollout_attempt_policy WHERE run_id=$1),
+            (SELECT max(GREATEST(high, reserved_through)) FROM rollout_attempt_policy WHERE run_id=$1),
             $2), -1)",
     )
     .bind(run)
     .bind(parent)
     .fetch_one(&mut **tx)
     .await?;
-    let Some(base) = high.checked_add(1).filter(|base| *base < i64::MAX) else {
+    let Some(last) = high
+        .checked_add(VERSIONS_PER_ATTEMPT)
+        .filter(|last| *last < i64::MAX)
+    else {
         return Ok(false);
     };
+    let base = high + 1;
     sqlx::query(
-        "INSERT INTO rollout_attempt_policy (attempt_id, run_id, base, parent, high)
-         VALUES ($1,$2,$3,$4,$3)",
+        "INSERT INTO rollout_attempt_policy (attempt_id, run_id, base, parent, high, reserved_through)
+         VALUES ($1,$2,$3,$4,$3,$5)",
     )
     .bind(attempt.id)
     .bind(run)
     .bind(base)
     .bind(parent)
+    .bind(last)
     .execute(&mut **tx)
     .await?;
     orphan(tx, run, attempt.id).await?;
@@ -53,13 +65,16 @@ pub(super) async fn admitted(
     if max < min || max == i64::MAX {
         return Ok(false);
     }
-    let base: Option<(i64, Option<i64>)> =
-        sqlx::query_as("SELECT base, parent FROM rollout_attempt_policy WHERE attempt_id=$1")
-            .bind(attempt)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if let Some((base, parent)) = base {
-        if min < base && (!batch || parent != Some(min) || (max < base && max != min)) {
+    let base: Option<(i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT base, parent, reserved_through FROM rollout_attempt_policy WHERE attempt_id=$1",
+    )
+    .bind(attempt)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((base, parent, last)) = base {
+        if last.is_some_and(|last| max > last)
+            || (min < base && (!batch || parent != Some(min) || (max < base && max != min)))
+        {
             return Ok(false);
         }
         sqlx::query("UPDATE rollout_attempt_policy SET high=GREATEST(high,$2) WHERE attempt_id=$1")

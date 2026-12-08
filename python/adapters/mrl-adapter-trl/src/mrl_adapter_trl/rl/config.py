@@ -117,6 +117,18 @@ def rollout(config: ResolvedConfig) -> Mapping[str, Any]:
     return value
 
 
+def rollout_mode(config: ResolvedConfig, device_kind: str) -> str:
+    """Choose the same mode for validation and preparation."""
+    mode = rollout(config).get("mode")
+    if mode is None:
+        if device_kind == "cpu":
+            return "hf"
+        raise ConfigError("MRL-VAL-003", "Choose a rollout mode for this training device.")
+    if mode != "hf" and device_kind != "cuda":
+        raise ConfigError("MRL-CAP-381", "This vLLM setup needs an NVIDIA trainer.")
+    return str(mode)
+
+
 if __name__ == "__main__":
     for method in METHODS:
         Path(__file__).with_name(f"{method}.schema.json").write_text(

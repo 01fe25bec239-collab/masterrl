@@ -14,15 +14,15 @@ apiVersion: mrl.dev/engine/v1
 kind: EngineManifest
 metadata:
   name: trl
-  version: 0.1.0
+  version: 0.2.0
   displayName: Hugging Face TRL
-  description: Supervised fine-tuning and continued pre-training on Transformers, with full, LoRA or QLoRA updates.
+  description: Supervised fine-tuning, continued pre-training and reinforcement learning on Transformers.
   license: Apache-2.0
   homepage: https://huggingface.co/docs/trl
   maintainers: [MasterRL core]
 spec:
   adapter:
-    entrypoint: mrl_adapter_trl.sft:TrlSftEngine
+    entrypoint: mrl_adapter_trl.rl:TrlEngine
     adapterApi: ">=1.0,<2"
     workerProtocol: ">=1.0,<2"
   upstream:
@@ -71,7 +71,9 @@ spec:
     quantizedTraining: [bnb-4bit]
     parallelism: [single]
     multiNode: false
-    execution: { modes: [offline] }
+    execution: { modes: [offline, on_policy_sync] }
+    rollout: { providers: [hf-generate, vllm-colocate] }
+    liveWeightSync: [shared]
     resume: true
     pause: true # pause = checkpoint at the next step boundary, then exit
     onDemandCheckpoint: true

@@ -281,6 +281,11 @@ impl CapabilityValidator {
                 },
                 &req,
             );
+            problems.extend(check_rollout_runtime(
+                &c.name,
+                &c.raw_manifest,
+                req.rollout_mode(),
+            ));
             if choice.is_some() {
                 for problem in &mut problems {
                     if problem.code == Cap::NoEngineForMethod.code()
@@ -304,6 +309,20 @@ impl CapabilityValidator {
                 .collect(),
         ))
     }
+}
+
+fn check_rollout_runtime(engine: &str, manifest: &Value, mode: Option<&str>) -> Option<Problem> {
+    let mode = mode?;
+    (engine == "trl" && !super::launch::approved_vllm(&manifest["spec"], mode, &[])).then(|| {
+        Problem {
+            code: Cap::NoEngineForHardware.code(),
+            path: Some("/config/rollout/mode".into()),
+            message: format!(
+                "This TRL version has no approved vLLM runtime and topology for {mode} mode."
+            ),
+            hint: Some("Choose HF generation until these runtimes are available.".into()),
+        }
+    })
 }
 
 #[async_trait]
@@ -342,6 +361,20 @@ mod tests {
             cpu_millis: 1000,
             mem_bytes: 1 << 30,
         }
+    }
+
+    #[test]
+    fn bundled_trl_rejects_unavailable_vllm_runtimes_before_launch() {
+        let bundle: Value =
+            serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
+        let manifest = &bundle["manifest"];
+        for mode in ["colocate", "server"] {
+            let problem = check_rollout_runtime("trl", manifest, Some(mode)).unwrap();
+            assert_eq!(problem.path.as_deref(), Some("/config/rollout/mode"));
+            assert_eq!(problem.code, Cap::NoEngineForHardware.code());
+        }
+        assert!(check_rollout_runtime("trl", manifest, Some("hf")).is_none());
+        assert!(check_rollout_runtime("trl", manifest, None).is_none());
     }
 
     #[test]

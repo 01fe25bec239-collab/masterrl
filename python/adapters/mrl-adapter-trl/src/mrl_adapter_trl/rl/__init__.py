@@ -7,6 +7,7 @@ import os
 import tempfile
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -21,7 +22,7 @@ from mrl_adapter_trl.common import (
 )
 from mrl_adapter_trl.config import CommonBlock
 from mrl_adapter_trl.failures import ConfigError, DatasetError, classify
-from mrl_adapter_trl.rl.config import METHODS, Settings, parse, rollout
+from mrl_adapter_trl.rl.config import METHODS, Settings, parse, rollout, rollout_mode
 from mrl_adapter_trl.rl.peer import (
     SharedModel,
     StaleRolloutError,
@@ -57,6 +58,7 @@ from mrl_runtime.adapter import (
     PreparedJob,
     ResolvedConfig,
     ResourceEstimate,
+    TargetDevice,
     ValidationReport,
     ValidationRequest,
 )
@@ -191,6 +193,18 @@ def _estimate(
     ), precision
 
 
+def _check_model_pins(config: ResolvedConfig, staged: Mapping[str, Path]) -> None:
+    if "model_adapter" in staged:
+        raise ConfigError("MRL-VAL-003", "TRL online training needs a full-weight base model.")
+    inputs = config.raw.get("inputs")
+    if "reference_model" in staged or (
+        isinstance(inputs, Mapping) and "reference_model_version_id" in inputs
+    ):
+        raise ConfigError(
+            "MRL-VAL-003", "TRL online training uses the base model as its reference."
+        )
+
+
 class TrlEngine(TrlSftEngine):
     """Dispatch the installed TRL engine to SFT, CPT or one of the online methods."""
 
@@ -204,10 +218,9 @@ class TrlEngine(TrlSftEngine):
             return super().validate(req)
         try:
             common, engine = parse(req.config)
-            mode = rollout(req.config).get("mode")
-            device = _device_for(req.hardware)
-            if mode in ("colocate", "server") and device.kind != "cuda":
-                raise ConfigError("MRL-CAP-381", "This vLLM setup needs an NVIDIA trainer.")
+            _check_model_pins(req.config, req.staged_paths)
+            device = req.hardware.target or detect_device()
+            rollout_mode(req.config, device.kind)
             needs_reference = reward_needs_reference(req.config.raw.get("reward"))
             if common.update.strategy == "qlora" and device.kind != "cuda":
                 raise ConfigError("MRL-CAP-250", "QLoRA needs an NVIDIA GPU.")
@@ -263,22 +276,14 @@ class TrlEngine(TrlSftEngine):
         from trl import GRPOConfig, GRPOTrainer, RLOOConfig, RLOOTrainer  # noqa: PLC0415 (load the ML runtime only when preparing training)
 
         common, engine = parse(cfg)
+        _check_model_pins(cfg, ctx.staged_paths)
         device = detect_device()
-        mode = rollout(cfg).get("mode")
-        if mode is None and device.kind == "cpu":
-            mode = "hf"
-        if mode not in ("hf", "colocate", "server"):
-            raise ConfigError(
-                "MRL-VAL-003", "Choose HF generation, colocated vLLM, or a vLLM server."
-            )
+        target = TargetDevice.from_spec(cfg.raw.get("target_device")) if ctx.dry_run else None
+        estimated_device = target or device
+        mode = rollout_mode(cfg, estimated_device.kind)
         use_vllm = mode != "hf"
-        url = (
-            server_url(ctx.allocation.role_endpoints.get("rollout", ""))
-            if mode == "server"
-            else None
-        )
-        if use_vllm and device.kind != "cuda":
-            raise ConfigError("MRL-CAP-381", "This vLLM setup needs an NVIDIA trainer.")
+        if use_vllm and not ctx.dry_run and find_spec("vllm") is None:
+            raise ConfigError("MRL-CAP-381", "The selected trainer runtime does not include vLLM.")
         self._resume = ctx.resume_from
         self._rl_state = state = (
             _resume_state(ctx.resume_from, cfg, common) if ctx.resume_from else None
@@ -290,15 +295,20 @@ class TrlEngine(TrlSftEngine):
         model = ctx.staged_paths["model"]
         self._inspection = inspect_model(model)
         estimate, precision = _estimate(
-            self._inspection, common, engine, HardwareProfile(), mode == "colocate"
+            self._inspection, common, engine, HardwareProfile(target=target), mode == "colocate"
         )
         share = estimate.recommended_gpu_memory_utilization
         if mode == "colocate" and (share is None or estimate.verdict == "does_not_fit"):
             raise ConfigError("MRL-CAP-381", "The rollout memory share does not fit this GPU.")
-        dtype = _weight_dtype(precision, common.update.strategy)
-        tokenizer = AutoTokenizer.from_pretrained(model, trust_remote_code=False)
-        if tokenizer.pad_token is None:
-            tokenizer.pad_token = tokenizer.eos_token
+        epsilon_high = engine.epsilon_high
+        if cfg.algorithm == "dapo" and epsilon_high is None:
+            epsilon_high = 0.28
+        effective = {
+            "algorithm": cfg.algorithm,
+            "common": common.model_dump(),
+            "engine": {**engine.model_dump(), "epsilon_high": epsilon_high},
+            "rollout": {"mode": mode, "gpu_memory_utilization": share},
+        }
         paths = dataset_roles(ctx.staged_paths, ctx.scratch_dir)
         data = list(
             _rows(
@@ -311,6 +321,20 @@ class TrlEngine(TrlSftEngine):
             raise DatasetError(
                 "MRL-DATA-001", "There are not enough prompts for one training batch."
             )
+        if ctx.dry_run and (use_vllm or (target is not None and target.kind != device.kind)):
+            client = _reward_client(ctx)
+            client.close()
+            return PreparedJob(effective, self._total_steps)
+
+        url = (
+            server_url(ctx.allocation.role_endpoints.get("rollout", ""))
+            if mode == "server"
+            else None
+        )
+        dtype = _weight_dtype(precision, common.update.strategy)
+        tokenizer = AutoTokenizer.from_pretrained(model, trust_remote_code=False)
+        if tokenizer.pad_token is None:
+            tokenizer.pad_token = tokenizer.eos_token
         if any(isinstance(r["prompt"], list) for r in data):
             if tokenizer.chat_template is None:
                 raise ConfigError("MRL-CAP-016", "This model has no chat template.")
@@ -357,9 +381,11 @@ class TrlEngine(TrlSftEngine):
             client.load_state_dict(state["reward"])
         parent = None if state is None else state["policy_version"]
         next_version = cfg.raw.get("policy_version_base", 0)
+        last_version = cfg.raw.get("policy_version_limit", 2**63 - 1)
         if (
             type(next_version) is not int
-            or not 0 <= next_version < 2**63
+            or type(last_version) is not int
+            or not 0 <= next_version <= last_version < 2**63
             or (
                 parent is not None
                 and (next_version <= parent or cfg.raw.get("parent_policy_version") != parent)
@@ -368,7 +394,7 @@ class TrlEngine(TrlSftEngine):
             raise ConfigError(
                 "MRL-CAP-251", "The launch did not reserve a policy after the committed checkpoint."
             )
-        sync = PolicySync(ctx.run_id, next_version, parent, bridge.emit)
+        sync = PolicySync(ctx.run_id, next_version, parent, bridge.emit, last_version=last_version)
         rewards = Rewards(
             client, sync, engine.num_generations, engine.max_completion_length, bridge.emit
         )
@@ -378,11 +404,6 @@ class TrlEngine(TrlSftEngine):
         config_type = RLOOConfig if is_rloo else GRPOConfig
         trainer_type = RLOOTrainer if is_rloo else GRPOTrainer
         switches = {} if is_rloo else METHODS[cfg.algorithm]
-        extra = (
-            {"epsilon_high": 0.28}
-            if cfg.algorithm == "dapo" and engine.epsilon_high is None
-            else {}
-        )
         args = config_type(
             output_dir=str(ctx.work_dir / "trainer"),
             max_steps=self._total_steps,
@@ -412,7 +433,7 @@ class TrlEngine(TrlSftEngine):
             report_to=[],
             disable_tqdm=True,
             logging_nan_inf_filter=False,
-            **({"epsilon_high": engine.epsilon_high} | extra),
+            epsilon_high=epsilon_high,
             **switches,
         )
 
@@ -435,12 +456,6 @@ class TrlEngine(TrlSftEngine):
         if len(probe) < 2:
             raise ConfigError("MRL-VAL-003", "The tokenizer could not build a rollout probe.")
         _install_hooks(trainer, bridge, peer, probe, rewards, sync, cfg.algorithm)
-        effective = {
-            "algorithm": cfg.algorithm,
-            "common": common.model_dump(),
-            "engine": engine.model_dump(),
-        }
-        effective["rollout"] = {"mode": mode, "gpu_memory_utilization": share}
         return PreparedJob(effective, self._total_steps)
 
     def _peer(self, trainer: Any, use_vllm: bool, url: str | None) -> RolloutPeer:

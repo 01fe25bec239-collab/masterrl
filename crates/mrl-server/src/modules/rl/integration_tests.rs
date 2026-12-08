@@ -274,6 +274,55 @@ async fn p35_durable_rollout_admission_survives_retry() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn vanished_trainer_cannot_reuse_an_unreported_policy_version() {
+    let w = World::solo().await;
+    let seeded = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    let first = crate::p22_telemetry::next_attempt(&w.db, &seeded).await;
+    let mut tx = w.db.db().begin().await.unwrap();
+    let attempt =
+        mrl_server::modules::jobs::JobTransitions::lock_attempt(&mut tx, seeded.org, first.attempt)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(
+        mrl_server::modules::rl::policy::assign(&mut tx, seeded.run, &attempt)
+            .await
+            .unwrap()
+    );
+    let offered: i64 = sqlx::query_scalar(
+        "SELECT reserved_through FROM rollout_attempt_policy WHERE attempt_id=$1",
+    )
+    .bind(first.attempt)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // The trainer may have transferred any reserved version before sending an event.
+    let next = crate::p22_telemetry::next_attempt(&w.db, &first).await;
+    let mut tx = w.db.db().begin().await.unwrap();
+    let attempt =
+        mrl_server::modules::jobs::JobTransitions::lock_attempt(&mut tx, seeded.org, next.attempt)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(
+        mrl_server::modules::rl::policy::assign(&mut tx, seeded.run, &attempt)
+            .await
+            .unwrap()
+    );
+    let base: i64 =
+        sqlx::query_scalar("SELECT base FROM rollout_attempt_policy WHERE attempt_id=$1")
+            .bind(next.attempt)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(base, offered + 1);
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn p35_control_keeps_policy_metadata_across_sparse_and_reordered_updates() {
     let w = World::solo().await;
     let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);

@@ -68,9 +68,12 @@ class PolicySync:
         next_version: int,
         parent: int | None,
         emit: Callable[[PolicyVersion], None],
+        *,
+        last_version: int = 2**63 - 1,
     ) -> None:
         self.run = run
         self.next_version = next_version
+        self.last_version = last_version
         self.parent = parent
         self.active: int | None = None
         self._last_active: pb.PolicyVersionEvent | None = None
@@ -119,7 +122,7 @@ class PolicySync:
 
         for _ in range(2):
             version = self.next_version
-            if not 0 <= version < 2**63:
+            if not 0 <= version <= self.last_version:
                 raise SyncError("The rollout exhausted its policy version numbers.")
             self.next_version += 1
             label = f"{self.run}:{version}"

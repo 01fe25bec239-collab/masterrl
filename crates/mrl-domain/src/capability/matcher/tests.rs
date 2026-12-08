@@ -525,3 +525,18 @@ fn trl_reward_policy_requires_scalar_platform_scores_at_submission() {
     req.reward_policy = Some(policy);
     assert!(!rejected(&req));
 }
+
+#[test]
+fn trl_online_launch_refuses_unsupported_pins() {
+    let mut req = accepted_sft();
+    req.algorithm = "grpo".into();
+    let Lookup::Found(model) = &mut req.model else {
+        panic!("fixture needs a base model");
+    };
+    model.is_adapter = true;
+    req.model_signals
+        .insert("reference".into(), Lookup::Missing);
+    let mut problems = Vec::new();
+    crate::capability::rl_rules::check_trl_launch(&req, &mut problems);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}

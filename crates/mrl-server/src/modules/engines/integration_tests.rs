@@ -83,6 +83,7 @@ fn world() -> World {
     r.models.insert(
         model,
         ModelFacts {
+            is_adapter: false,
             family: "decoder".into(),
             is_moe: false,
             params: Some(1.0e8),
@@ -265,6 +266,65 @@ async fn scalar_text(db: &TestDb, sql: &str) -> Option<String> {
         .await
         .unwrap()
         .flatten()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn startup_preserves_the_pre_rl_trl_version() {
+    use mrl_domain::capability::manifest::Bundle;
+    use mrl_server::modules::engines::store;
+
+    let db = TestDb::new().await;
+    let mut prior: Value =
+        serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
+    let manifest = &mut prior["manifest"];
+    manifest["metadata"]["version"] = json!("0.1.0");
+    manifest["spec"]["adapter"]["entrypoint"] = json!("mrl_adapter_trl.sft:TrlSftEngine");
+    manifest["spec"]["algorithms"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|method| matches!(method["id"].as_str(), Some("sft" | "cpt")));
+    manifest["spec"]["constraints"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|constraint| {
+            constraint["appliesTo"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|method| matches!(method.as_str(), Some("sft" | "cpt")))
+        });
+    let old = Bundle::parse(&prior.to_string()).unwrap();
+    store::register(db.db(), &[&old], false).await.unwrap();
+
+    let secrets = Arc::new(InMemorySecretStore::default());
+    for _ in 0..2 {
+        let s = start(
+            &db,
+            &secrets,
+            engines_config(false),
+            vec![],
+            world().records,
+        )
+        .await
+        .unwrap();
+        s.shutdown().await.unwrap();
+    }
+    let versions: Vec<(String, String)> = sqlx::query_as(
+        "SELECT v.version, v.manifest #>> '{spec,adapter,entrypoint}'
+           FROM engine_versions v JOIN training_engines e ON e.id=v.engine_id
+          WHERE e.name='trl' ORDER BY v.version",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        versions,
+        [
+            ("0.1.0".into(), "mrl_adapter_trl.sft:TrlSftEngine".into()),
+            ("0.2.0".into(), "mrl_adapter_trl.rl:TrlEngine".into()),
+        ],
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
