@@ -216,7 +216,10 @@ async fn send(
 ) -> Result<Value, CallError> {
     let mut req = client.post(url).timeout(timeout).json(body);
     for (k, v) in headers {
-        req = req.header(*k, v);
+        let mut value = reqwest::header::HeaderValue::from_str(v)
+            .map_err(|_| CallError::Format("The provider's request header is invalid.".into()))?;
+        value.set_sensitive(true);
+        req = req.header(*k, value);
     }
     let mut res = req
         .send()

@@ -243,8 +243,7 @@ def test_failures_are_not_cached(server: str) -> None:
 
 
 def test_requests_at_once_and_per_minute_hold_under_concurrency(server: str) -> None:
-    _Mock.delay = 0.0
-    _Mock.chunk_delay = 0.05
+    _Mock.delay = 0.05
     live = 0
     peak = 0
     lock = threading.Lock()
