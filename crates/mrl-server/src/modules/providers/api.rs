@@ -14,6 +14,10 @@
 //! | `GET /providers/{p}/uses` | `tenancy.read` |
 
 use super::connect::{self, CallError, Report, Target};
+use super::document::{
+    self, ProviderDocument, ProviderDocumentCommand, ProviderDocumentImport,
+    ProviderDocumentLimits, ProviderDocumentSetup, ProviderRegistration,
+};
 use super::notices::{self, Status};
 use super::spec::{self, Checked, CommandTemplate, Limits, ProviderInput};
 use super::{codes, parse_provider_id, provider_id_text, Providers};
@@ -75,6 +79,8 @@ pub struct Row {
     pub project_id: Uuid,
     /// Name.
     pub name: String,
+    /// An optional display label.
+    pub display_name: Option<String>,
     /// Kind.
     pub kind: String,
     /// Local server.
@@ -101,12 +107,14 @@ pub struct Row {
     pub created_at: OffsetDateTime,
     /// Last change.
     pub updated_at: OffsetDateTime,
+    /// Monotonic provider settings revision.
+    pub limits_revision: i64,
 }
 
 const COLS: &str =
     "id, org_id, project_id, name, kind, server, base_url, model, model_version_id, \
                     secret_id, open_weight, terms_url, limits, command, created_by, created_at, \
-                    updated_at";
+                    updated_at, display_name, limits_revision";
 
 /// A provider as the API shows it. It never holds a key.
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -118,6 +126,8 @@ pub struct ProviderView {
     pub project_id: String,
     /// Name.
     pub name: String,
+    /// An optional display label.
+    pub display_name: Option<String>,
     /// Kind.
     pub kind: String,
     /// Local server.
@@ -156,6 +166,7 @@ impl From<&Row> for ProviderView {
             id: provider_id_text(r.id),
             project_id: ProjectId::from_uuid(r.project_id).to_string(),
             name: r.name.clone(),
+            display_name: r.display_name.clone(),
             kind: r.kind.clone(),
             server: r.server.clone(),
             base_url: r.base_url.clone(),
@@ -165,7 +176,11 @@ impl From<&Row> for ProviderView {
                 .map(|v| ModelVersionId::from_uuid(v).to_string()),
             secret_id: r.secret_id.map(|s| SecretId::from_uuid(s).to_string()),
             open_weight: r.open_weight,
-            terms_url: r.terms_url.clone(),
+            terms_url: r
+                .terms_url
+                .as_deref()
+                .and_then(spec::safe_terms_url)
+                .map(str::to_owned),
             limits: r.limits.0.clone(),
             command: r.command.as_ref().map(|c| c.0.clone()),
             created_by: r.created_by.clone(),
@@ -280,7 +295,9 @@ pub struct UseList {
 #[openapi(
     paths(list_providers, create_provider, get_provider, put_provider, delete_provider,
           test_provider, get_notice, acknowledge_notice, list_uses),
-    components(schemas(ProviderView, ListView, ProviderInput, Limits, CommandTemplate,
+    components(schemas(ProviderView, ListView, ProviderInput, Limits, CommandTemplate, ProviderRegistration,
+                       ProviderDocument, ProviderDocumentImport, ProviderDocumentSetup,
+                       ProviderDocumentLimits, ProviderDocumentCommand,
                        NoticeView, Alternative, AckBody, Status, notices::NoticeText,
                        Report, connect::Step, UseView, UseList)),
     tags((name = "providers", description = "Bring-your-own AI providers, their limits and terms notices."))
@@ -341,6 +358,60 @@ pub fn read_body<T: for<'de> Deserialize<'de>>(bytes: &Bytes) -> Result<T, Evals
     let raw: Value = serde_json::from_slice(bytes).map_err(bad)?;
     scope::no_nul(&raw)?;
     serde_json::from_value(raw).map_err(bad)
+}
+
+async fn read_provider(
+    db: &crate::db::Db,
+    owner: (Uuid, Uuid),
+    raw: &Bytes,
+) -> Result<ProviderInput, EvalsError> {
+    let payload: Value = read_body(raw)?;
+    let canonical = payload
+        .get("provider")
+        .or_else(|| payload.get("schema_version").map(|_| &payload));
+    if canonical.is_some_and(|raw| !document::valid_document(raw)) {
+        return Err(invalid(vec![document::field(
+            "/schema_version",
+            "The provider document does not match provider/v1.",
+            "Check its fields against the provider/v1 schema.",
+        )]));
+    }
+    let request: ProviderRegistration = serde_json::from_value(payload).map_err(|_| {
+        ApiError::new(
+            ErrorCode::FieldValue,
+            "Check the provider's field names and types.",
+        )
+    })?;
+    let (mut input, key_ref) = request.into_settings();
+    if let Some(reference) = key_ref.filter(|_| input.secret_id.is_none()) {
+        let id: Option<Uuid> = if let Ok(id) = reference.parse::<SecretId>() {
+            Some(id.as_uuid())
+        } else {
+            sqlx::query_scalar(
+                "SELECT id FROM secrets_metadata
+                 WHERE org_id = $1 AND (project_id IS NULL OR project_id = $2)
+                   AND backend = 'secret_store' AND NOT deleting
+                   AND (ref = $3 OR name = $3)
+                 ORDER BY (ref = $3) DESC, project_id NULLS LAST LIMIT 1",
+            )
+            .bind(storage_org(owner.0))
+            .bind(ProjectId::from_uuid(owner.1).to_string())
+            .bind(reference)
+            .fetch_optional(db.pool())
+            .await?
+        };
+        input.secret_id = Some(
+            id.map(|id| SecretId::from_uuid(id).to_string())
+                .ok_or_else(|| {
+                    invalid(vec![document::field(
+                        "/api_key_ref",
+                        "The provider's key is missing from this project.",
+                        "Store the key in Secrets and bind it with setup.secret_id.",
+                    )])
+                })?,
+        );
+    }
+    Ok(input)
 }
 
 fn invalid(errors: Vec<FieldError>) -> EvalsError {
@@ -595,7 +666,7 @@ async fn list_providers(
 
 #[utoipa::path(post, path = "/projects/{prj}/providers", tag = "providers", operation_id = "create_ai_provider",
     params(("prj" = String, Path, description = "Project id, `prj_…`.")),
-    request_body = ProviderInput,
+    request_body = ProviderRegistration,
     responses((status = 201, description = "The new provider.", body = ProviderView),
               (status = 404, description = "No such project.", body = crate::error::Problem),
               (status = 409, description = "The name is taken (MRL-CONFLICT-390), or a custom command on a team server (MRL-STATE-391).", body = crate::error::Problem),
@@ -608,14 +679,14 @@ async fn create_provider(
     raw: Bytes,
 ) -> Result<Response, EvalsError> {
     let owner = project_scope(&state, &ctx, &c, &prj, MANAGE).await?;
-    let input: ProviderInput = read_body(&raw)?;
+    let input = read_provider(&c.svc.db, owner, &raw).await?;
     let (k, secret, mv) = checked(&state, &ctx, &c, owner, &input).await?;
     let id = state.seams.ids.new_uuid();
     let mut tx = c.svc.db.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO ai_providers (id, org_id, project_id, name, kind, server, base_url, model,
-            model_version_id, secret_id, open_weight, terms_url, limits, command, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+            model_version_id, secret_id, open_weight, terms_url, limits, command, created_by, display_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(id)
     .bind(owner.0)
@@ -632,6 +703,7 @@ async fn create_provider(
     .bind(sqlx::types::Json(&k.limits))
     .bind(k.command.as_ref().map(sqlx::types::Json))
     .bind(&ctx.principal.id)
+    .bind(&k.display_name)
     .execute(&mut *tx)
     .await;
     match inserted {
@@ -671,7 +743,7 @@ async fn get_provider(
 
 #[utoipa::path(put, path = "/providers/{p}", tag = "providers", operation_id = "replace_ai_provider",
     params(("p" = String, Path, description = "Provider id, `prv_…`.")),
-    request_body = ProviderInput,
+    request_body = ProviderRegistration,
     responses((status = 200, description = "The provider with its new settings.", body = ProviderView),
               (status = 404, description = "No such provider.", body = crate::error::Problem),
               (status = 409, description = "The name is taken (MRL-CONFLICT-390).", body = crate::error::Problem),
@@ -684,7 +756,8 @@ async fn put_provider(
     raw: Bytes,
 ) -> Result<Json<ProviderView>, EvalsError> {
     let row = load(&state, &ctx, &c.svc.db, &p, MANAGE).await?;
-    let input: ProviderInput = read_body(&raw)?;
+    let owner = (row.org_id, row.project_id);
+    let input = read_provider(&c.svc.db, owner, &raw).await?;
     if input.kind != row.kind {
         return Err(invalid(vec![FieldError {
             path: "/kind".into(),
@@ -693,13 +766,12 @@ async fn put_provider(
             hint: "Add a new provider of the other kind instead.".into(),
         }]));
     }
-    let owner = (row.org_id, row.project_id);
     let (k, secret, mv) = checked(&state, &ctx, &c, owner, &input).await?;
     let mut tx = c.svc.db.begin().await?;
     let updated = sqlx::query(
         "UPDATE ai_providers SET name = $2, server = $3, base_url = $4, model = $5,
             model_version_id = $6, secret_id = $7, open_weight = $8, terms_url = $9,
-            limits = $10, command = $11, updated_at = now()
+            limits = $10, command = $11, display_name = $12, limits_revision = limits_revision + 1, updated_at = now()
           WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(row.id)
@@ -713,6 +785,7 @@ async fn put_provider(
     .bind(&k.terms_url)
     .bind(sqlx::types::Json(&k.limits))
     .bind(k.command.as_ref().map(sqlx::types::Json))
+    .bind(&k.display_name)
     .execute(&mut *tx)
     .await;
     match updated {
@@ -862,7 +935,7 @@ async fn test_provider(
             return Ok(Json(r).into_response());
         }
     };
-    let gate = super::limits::Gate::of(row.id, &row.limits.0);
+    let gate = super::limits::Gate::of(row.id, &row.limits.0, row.limits_revision);
     let report = match gate.acquire(Duration::from_secs(5)).await {
         Err(e) => Report::failed(Vec::new(), "limits", &e),
         Ok(_slot) => match (&row.kind[..], &row.command) {
@@ -874,7 +947,10 @@ async fn test_provider(
                 let started = std::time::Instant::now();
                 match runner
                     .answer(
-                        &cmd.0,
+                        &super::command::Runner::bounded_template(
+                            &cmd.0,
+                            row.limits.0.timeout_seconds,
+                        ),
                         &row.model,
                         key.as_ref(),
                         connect::TEST_PROMPT,
@@ -977,7 +1053,11 @@ pub async fn notice_view(
         use_: use_.to_owned(),
         blocked,
         notices: statuses,
-        terms_url: row.terms_url.clone(),
+        terms_url: row
+            .terms_url
+            .as_deref()
+            .and_then(spec::safe_terms_url)
+            .map(str::to_owned),
         alternatives: if blocked {
             alternatives(db, (row.org_id, row.project_id), row.id).await?
         } else {

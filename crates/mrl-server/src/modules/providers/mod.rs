@@ -24,6 +24,7 @@
 pub mod api;
 pub mod command;
 pub mod connect;
+mod document;
 pub mod limits;
 pub mod notices;
 pub mod spec;

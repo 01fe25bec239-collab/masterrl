@@ -12,20 +12,33 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OnceCell};
 use tokio::time::Instant;
 use uuid::Uuid;
 
 /// Requests per minute and at once for one provider.
 pub struct Gate {
-    per_minute: u32,
-    at_once: Arc<Semaphore>,
-    sent: Mutex<VecDeque<Instant>>,
-    limits: Limits,
+    state: Mutex<GateState>,
+    changed: Notify,
+}
+
+struct GateState {
+    per_minute: usize,
+    max_concurrency: usize,
+    in_flight: usize,
+    sent: VecDeque<Instant>,
+    revision: Option<i64>,
 }
 
 /// Holding one of the provider's request slots.
-pub struct Slot(#[allow(dead_code)] OwnedSemaphorePermit);
+pub struct Slot<'a>(&'a Gate);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.state().in_flight -= 1;
+        self.0.changed.notify_waiters();
+    }
+}
 
 static GATES: LazyLock<Mutex<HashMap<Uuid, Arc<Gate>>>> = LazyLock::new(Default::default);
 
@@ -33,65 +46,85 @@ impl Gate {
     /// A gate for `limits`.
     pub fn new(limits: &Limits) -> Self {
         Self {
-            per_minute: limits.requests_per_minute.max(1),
-            at_once: Arc::new(Semaphore::new(limits.max_concurrency.max(1) as usize)),
-            sent: Mutex::new(VecDeque::new()),
-            limits: limits.clone(),
+            state: Mutex::new(GateState {
+                per_minute: limits.requests_per_minute.max(1) as usize,
+                max_concurrency: limits.max_concurrency.max(1) as usize,
+                in_flight: 0,
+                sent: VecDeque::new(),
+                revision: None,
+            }),
+            changed: Notify::new(),
         }
     }
 
-    /// The process-wide gate of `provider` (a new one when its limits changed).
-    pub fn of(provider: Uuid, limits: &Limits) -> Arc<Self> {
-        let mut all = GATES
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let g = all
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Apply the latest settings without losing active requests or minute history.
+    pub fn of(provider: Uuid, limits: &Limits, revision: i64) -> Arc<Self> {
+        let gate = GATES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(provider)
-            .or_insert_with(|| Arc::new(Self::new(limits)));
-        if g.limits != *limits {
-            *g = Arc::new(Self::new(limits));
+            .or_insert_with(|| Arc::new(Self::new(limits)))
+            .clone();
+        {
+            let mut state = gate.state();
+            if state.revision.is_none_or(|old| old < revision) {
+                state.revision = Some(revision);
+                state.per_minute = limits.requests_per_minute.max(1) as usize;
+                state.max_concurrency = limits.max_concurrency.max(1) as usize;
+                gate.changed.notify_waiters();
+            }
         }
-        g.clone()
+        gate
     }
 
     /// Waits for a free slot and room in the last minute's budget, up to `wait`.
-    pub async fn acquire(&self, wait: Duration) -> Result<Slot, CallError> {
+    pub async fn acquire(&self, wait: Duration) -> Result<Slot<'_>, CallError> {
+        const MINUTE: Duration = Duration::from_secs(60);
         let deadline = Instant::now() + wait;
-        let busy = || {
-            CallError::Limit(format!(
-                "The provider's limit of {} requests per minute was reached.",
-                self.per_minute
-            ))
-        };
-        let permit = tokio::time::timeout(wait, self.at_once.clone().acquire_owned())
-            .await
-            .map_err(|_| busy())?
-            .map_err(|_| busy())?;
         loop {
-            let pause = {
-                let mut sent = self
-                    .sent
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = self.changed.notified();
+            let (wake_at, busy) = {
+                let mut state = self.state();
                 let now = Instant::now();
-                while sent
+                while state
+                    .sent
                     .front()
-                    .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60))
+                    .is_some_and(|t| now.duration_since(*t) >= MINUTE)
                 {
-                    sent.pop_front();
+                    state.sent.pop_front();
                 }
-                if sent.len() < self.per_minute as usize {
-                    sent.push_back(now);
-                    None
+                if state.sent.len() >= state.per_minute {
+                    let oldest = state.sent[state.sent.len() - state.per_minute];
+                    (
+                        deadline.min(oldest + MINUTE),
+                        CallError::Limit(format!(
+                            "The provider's limit of {} requests per minute was reached.",
+                            state.per_minute
+                        )),
+                    )
+                } else if state.in_flight >= state.max_concurrency {
+                    (
+                        deadline,
+                        CallError::Limit("Too many calls are using this provider.".into()),
+                    )
                 } else {
-                    sent.front()
-                        .map(|t| Duration::from_secs(60).saturating_sub(now.duration_since(*t)))
+                    state.sent.push_back(now);
+                    state.in_flight += 1;
+                    return Ok(Slot(self));
                 }
             };
-            match pause {
-                None => return Ok(Slot(permit)),
-                Some(p) if Instant::now() + p <= deadline => tokio::time::sleep(p).await,
-                Some(_) => return Err(busy()),
+            if Instant::now() >= deadline {
+                return Err(busy);
+            }
+            tokio::select! {
+                () = changed => {},
+                () = tokio::time::sleep_until(wake_at) => {},
             }
         }
     }
@@ -295,6 +328,27 @@ mod tests {
             refused.acquire(Duration::from_secs(1)).await,
             Err(CallError::Limit(_))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settings_edits_preserve_rate_and_active_slots() {
+        let id = Uuid::now_v7();
+        let before = 0;
+        let mut limits = Limits {
+            requests_per_minute: 2,
+            max_concurrency: 1,
+            ..Limits::default()
+        };
+        let original = Gate::of(id, &limits, before);
+        let active = original.acquire(Duration::ZERO).await.unwrap();
+        limits.cache = !limits.cache;
+        let updated = Gate::of(id, &limits, before + 1);
+        assert!(updated.acquire(Duration::ZERO).await.is_err());
+        drop(active);
+        drop(updated.acquire(Duration::ZERO).await.unwrap());
+        assert!(updated.acquire(Duration::ZERO).await.is_err());
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(updated.acquire(Duration::ZERO).await.is_ok());
     }
 
     #[test]

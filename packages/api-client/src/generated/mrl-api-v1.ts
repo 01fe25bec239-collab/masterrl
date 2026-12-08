@@ -7321,6 +7321,8 @@ export interface components {
       created_at: string;
       /** @description Who made it. */
       created_by: string;
+      /** @description An optional display label. */
+      display_name?: string | null;
       /** @description `prv_…`. */
       id: string;
       /** @description Kind. */
@@ -7385,11 +7387,61 @@ export interface components {
        */
       timeout_seconds?: number;
     };
+    /** @description The fields of schemas/provider/v1.schema.json. The checked-in schema validates their values. */
+    ProviderDocument: {
+      api_key_ref?: string | null;
+      base_url?: string | null;
+      command?: components['schemas']['ProviderDocumentCommand'] | null;
+      display_name: string;
+      id: string;
+      limits?: components['schemas']['ProviderDocumentLimits'] | null;
+      model_version_id?: string | null;
+      models?: string[] | null;
+      open_weight: boolean;
+      schema_version: string;
+      type: string;
+    };
+    /** @description Command and timeout in a provider/v1 document. */
+    ProviderDocumentCommand: {
+      argv: string[];
+      /** Format: int32 */
+      timeout_s: number;
+    };
+    /** @description A portable document with local settings that cannot travel with it. */
+    ProviderDocumentImport: {
+      /** @description The provider/v1 document. */
+      provider: components['schemas']['ProviderDocument'];
+      /** @description Local endpoints, model selection, credentials and prices. */
+      setup: components['schemas']['ProviderDocumentSetup'];
+    };
+    /** @description Request and spend limits in a provider/v1 document. */
+    ProviderDocumentLimits: {
+      /** Format: int32 */
+      max_requests_per_minute?: number | null;
+      /** Format: double */
+      max_spend_per_run_usd?: number | null;
+    };
+    /** @description Local configuration for an imported provider. Canonical limits take precedence. */
+    ProviderDocumentSetup: {
+      /** @description Machine-specific API address, such as the address serving a MasterRL version. */
+      base_url?: string | null;
+      limits?: components['schemas']['ProviderLimits'] | null;
+      /** @description One model to use. Defaults to the first model in the document. */
+      model?: string | null;
+      /** @description An absolute program path if the document names a command without one. */
+      program?: string | null;
+      /** @description The locally stored key to bind to the document's credential reference. */
+      secret_id?: string | null;
+      /** @description The local-server software when its address uses a nondefault port. */
+      server?: string | null;
+    };
     /** @description `POST /projects/{prj}/providers` and `PUT /providers/{p}`. */
     ProviderInput: {
       /** @description The API address. Defaults: Anthropic, Gemini and each local server have one. */
       base_url?: string | null;
       command?: components['schemas']['ProviderCommand'] | null;
+      /** @description The display label from a provider/v1 document. */
+      display_name?: string | null;
       /**
        * @description `openai_compatible`, `anthropic`, `gemini`, `local`, `masterrl_model` or
        *     `custom_command`.
@@ -7530,6 +7582,11 @@ export interface components {
        */
       version: number;
     };
+    /** @description A provider entry or a portable provider/v1 document with optional local setup. */
+    ProviderRegistration:
+      | components['schemas']['ProviderInput']
+      | components['schemas']['ProviderDocumentImport']
+      | components['schemas']['ProviderDocument'];
     /** @description A connection test's result. */
     ProviderTestResult: {
       /** @description The failure's code, like `MRL-LINK-390`. */
@@ -13347,7 +13404,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['ProviderInput'];
+        'application/json': components['schemas']['ProviderRegistration'];
       };
     };
     responses: {
@@ -13789,7 +13846,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['ProviderInput'];
+        'application/json': components['schemas']['ProviderRegistration'];
       };
     };
     responses: {

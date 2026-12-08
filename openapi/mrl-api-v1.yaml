@@ -3833,7 +3833,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProviderInput'
+              $ref: '#/components/schemas/ProviderRegistration'
         required: true
       responses:
         '201':
@@ -4220,7 +4220,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProviderInput'
+              $ref: '#/components/schemas/ProviderRegistration'
         required: true
       responses:
         '200':
@@ -14164,6 +14164,11 @@ components:
         created_by:
           type: string
           description: Who made it.
+        display_name:
+          type:
+          - string
+          - 'null'
+          description: An optional display label.
         id:
           type: string
           description: '`prv_…`.'
@@ -14266,6 +14271,134 @@ components:
           description: Seconds one answer may take (1–600, default 60).
           minimum: 0
       additionalProperties: false
+    ProviderDocument:
+      type: object
+      description: The fields of schemas/provider/v1.schema.json. The checked-in schema validates their values.
+      required:
+      - schema_version
+      - id
+      - display_name
+      - type
+      - open_weight
+      properties:
+        api_key_ref:
+          type:
+          - string
+          - 'null'
+        base_url:
+          type:
+          - string
+          - 'null'
+        command:
+          oneOf:
+          - $ref: '#/components/schemas/ProviderDocumentCommand'
+          - type: 'null'
+        display_name:
+          type: string
+        id:
+          type: string
+        limits:
+          oneOf:
+          - $ref: '#/components/schemas/ProviderDocumentLimits'
+          - type: 'null'
+        model_version_id:
+          type:
+          - string
+          - 'null'
+        models:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+        open_weight:
+          type: boolean
+        schema_version:
+          type: string
+        type:
+          type: string
+      additionalProperties: false
+    ProviderDocumentCommand:
+      type: object
+      description: Command and timeout in a provider/v1 document.
+      required:
+      - argv
+      - timeout_s
+      properties:
+        argv:
+          type: array
+          items:
+            type: string
+        timeout_s:
+          type: integer
+          format: int32
+          minimum: 0
+      additionalProperties: false
+    ProviderDocumentImport:
+      type: object
+      description: A portable document with local settings that cannot travel with it.
+      required:
+      - provider
+      - setup
+      properties:
+        provider:
+          $ref: '#/components/schemas/ProviderDocument'
+          description: The provider/v1 document.
+        setup:
+          $ref: '#/components/schemas/ProviderDocumentSetup'
+          description: Local endpoints, model selection, credentials and prices.
+      additionalProperties: false
+    ProviderDocumentLimits:
+      type: object
+      description: Request and spend limits in a provider/v1 document.
+      properties:
+        max_requests_per_minute:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        max_spend_per_run_usd:
+          type:
+          - number
+          - 'null'
+          format: double
+      additionalProperties: false
+    ProviderDocumentSetup:
+      type: object
+      description: Local configuration for an imported provider. Canonical limits take precedence.
+      properties:
+        base_url:
+          type:
+          - string
+          - 'null'
+          description: Machine-specific API address, such as the address serving a MasterRL version.
+        limits:
+          oneOf:
+          - $ref: '#/components/schemas/ProviderLimits'
+            description: Local prices and request settings.
+          - type: 'null'
+        model:
+          type:
+          - string
+          - 'null'
+          description: One model to use. Defaults to the first model in the document.
+        program:
+          type:
+          - string
+          - 'null'
+          description: An absolute program path if the document names a command without one.
+        secret_id:
+          type:
+          - string
+          - 'null'
+          description: The locally stored key to bind to the document's credential reference.
+        server:
+          type:
+          - string
+          - 'null'
+          description: The local-server software when its address uses a nondefault port.
+      additionalProperties: false
     ProviderInput:
       type: object
       description: '`POST /projects/{prj}/providers` and `PUT /providers/{p}`.'
@@ -14283,6 +14416,11 @@ components:
           - $ref: '#/components/schemas/ProviderCommand'
             description: Custom commands only.
           - type: 'null'
+        display_name:
+          type:
+          - string
+          - 'null'
+          description: The display label from a provider/v1 document.
         kind:
           type: string
           description: |-
@@ -14510,6 +14648,15 @@ components:
           format: int32
           description: Raised whenever the text changes.
           minimum: 0
+    ProviderRegistration:
+      oneOf:
+      - $ref: '#/components/schemas/ProviderInput'
+        description: The existing registry request.
+      - $ref: '#/components/schemas/ProviderDocumentImport'
+        description: A document with machine-specific choices and secret bindings.
+      - $ref: '#/components/schemas/ProviderDocument'
+        description: A document with enough information to register on its own.
+      description: A provider entry or a portable provider/v1 document with optional local setup.
     ProviderTestResult:
       type: object
       description: A connection test's result.

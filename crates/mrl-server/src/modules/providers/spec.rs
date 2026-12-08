@@ -125,6 +125,9 @@ fn default_output_limit() -> u64 {
 pub struct ProviderInput {
     /// Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1–64).
     pub name: String,
+    /// The display label from a provider/v1 document.
+    #[serde(default)]
+    pub display_name: Option<String>,
     /// `openai_compatible`, `anthropic`, `gemini`, `local`, `masterrl_model` or
     /// `custom_command`.
     pub kind: String,
@@ -163,6 +166,8 @@ pub struct ProviderInput {
 pub struct Checked {
     /// Name.
     pub name: String,
+    /// The optional display label.
+    pub display_name: Option<String>,
     /// Kind.
     pub kind: String,
     /// Local server.
@@ -337,6 +342,17 @@ fn check_command(c: &CommandTemplate, out: &mut Vec<FieldError>) {
     }
 }
 
+/// A terms URL safe to store or display, including rows saved before validation.
+pub fn safe_terms_url(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let url = url::Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && raw.len() <= 2048)
+        .then_some(raw)
+}
+
 /// Checks `input`. `has_secret` and `has_model_version` say whether the referenced items
 /// were given (the caller checks that they exist and may be used).
 pub fn check(input: &ProviderInput) -> Result<Checked, Vec<FieldError>> {
@@ -346,6 +362,17 @@ pub fn check(input: &ProviderInput) -> Result<Checked, Vec<FieldError>> {
             "/name",
             "Use 1 to 64 lowercase letters, digits, dots, dashes or underscores.",
             "Start and end with a letter or digit, like local-judge.",
+        ));
+    }
+    if input
+        .display_name
+        .as_ref()
+        .is_some_and(|name| name.trim().is_empty() || name.len() > 256)
+    {
+        out.push(problem(
+            "/display_name",
+            "Use a label of 1–256 bytes.",
+            "Shorten the provider's label.",
         ));
     }
     let kind = input.kind.as_str();
@@ -494,12 +521,12 @@ pub fn check(input: &ProviderInput) -> Result<Checked, Vec<FieldError>> {
         (_, None) => None,
     };
     let terms_url = match input.terms_url.as_deref().filter(|u| !u.trim().is_empty()) {
-        Some(raw) => match url::Url::parse(raw.trim()) {
-            Ok(u) if u.scheme() == "https" && raw.len() <= 2048 => Some(raw.trim().to_owned()),
-            _ => {
+        Some(raw) => match safe_terms_url(raw) {
+            Some(url) => Some(url.to_owned()),
+            None => {
                 out.push(problem(
                     "/terms_url",
-                    "Use the https address of the terms page.",
+                    "Use the https address of the terms page without credentials.",
                     "Copy it from the provider's website.",
                 ));
                 None
@@ -514,6 +541,7 @@ pub fn check(input: &ProviderInput) -> Result<Checked, Vec<FieldError>> {
     }
     Ok(Checked {
         name: input.name.clone(),
+        display_name: input.display_name.clone(),
         kind: kind.to_owned(),
         server,
         base_url,
@@ -561,6 +589,20 @@ mod tests {
             .into_iter()
             .map(|e| e.path)
             .collect()
+    }
+
+    #[test]
+    fn terms_links_cannot_contain_credentials() {
+        let input = ProviderInput {
+            name: "local".into(),
+            kind: "local".into(),
+            server: Some("ollama".into()),
+            model: "tiny".into(),
+            terms_url: Some("https://reader:example@provider.test/terms".into()),
+            ..Default::default()
+        };
+        let errors = check(&input).unwrap_err();
+        assert!(errors.iter().any(|field| field.path == "/terms_url"));
     }
 
     #[test]

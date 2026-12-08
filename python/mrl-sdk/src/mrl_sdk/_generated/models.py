@@ -4060,6 +4060,9 @@ class Provider(TypedDict):
     created_by: str
     """Who made it."""
 
+    display_name: NotRequired[str | None]
+    """An optional display label."""
+
     id: str
     """`prv_…`."""
 
@@ -4135,6 +4138,79 @@ class ProviderCommand(TypedDict):
     """Seconds one answer may take (1-600, default 60)."""
 
 
+class ProviderDocument(TypedDict):
+    """The fields of schemas/provider/v1.schema.json. The checked-in schema validates their values."""
+
+    api_key_ref: NotRequired[str | None]
+
+    base_url: NotRequired[str | None]
+
+    command: NotRequired[dict[str, Any]]
+
+    display_name: str
+
+    id: str
+
+    limits: NotRequired[dict[str, Any]]
+
+    model_version_id: NotRequired[str | None]
+
+    models: NotRequired[list[str] | None]
+
+    open_weight: bool
+
+    schema_version: str
+
+    type: str
+
+
+class ProviderDocumentCommand(TypedDict):
+    """Command and timeout in a provider/v1 document."""
+
+    argv: list[str]
+
+    timeout_s: int
+
+
+class ProviderDocumentImport(TypedDict):
+    """A portable document with local settings that cannot travel with it."""
+
+    provider: ProviderDocument
+    """The provider/v1 document."""
+
+    setup: ProviderDocumentSetup
+    """Local endpoints, model selection, credentials and prices."""
+
+
+class ProviderDocumentLimits(TypedDict):
+    """Request and spend limits in a provider/v1 document."""
+
+    max_requests_per_minute: NotRequired[int | None]
+
+    max_spend_per_run_usd: NotRequired[float | None]
+
+
+class ProviderDocumentSetup(TypedDict):
+    """Local configuration for an imported provider. Canonical limits take precedence."""
+
+    base_url: NotRequired[str | None]
+    """Machine-specific API address, such as the address serving a MasterRL version."""
+
+    limits: NotRequired[dict[str, Any]]
+
+    model: NotRequired[str | None]
+    """One model to use. Defaults to the first model in the document."""
+
+    program: NotRequired[str | None]
+    """An absolute program path if the document names a command without one."""
+
+    secret_id: NotRequired[str | None]
+    """The locally stored key to bind to the document's credential reference."""
+
+    server: NotRequired[str | None]
+    """The local-server software when its address uses a nondefault port."""
+
+
 class ProviderInput(TypedDict):
     """`POST /projects/{prj}/providers` and `PUT /providers/{p}`."""
 
@@ -4142,6 +4218,9 @@ class ProviderInput(TypedDict):
     """The API address. Defaults: Anthropic, Gemini and each local server have one."""
 
     command: NotRequired[dict[str, Any]]
+
+    display_name: NotRequired[str | None]
+    """The display label from a provider/v1 document."""
 
     kind: str
     """`openai_compatible`, `anthropic`, `gemini`, `local`, `masterrl_model` or"""
@@ -4279,6 +4358,10 @@ class ProviderNoticeText(TypedDict):
 
     version: int
     """Raised whenever the text changes."""
+
+
+ProviderRegistration = dict[str, Any]
+"""A provider entry or a portable provider/v1 document with optional local setup."""
 
 
 class ProviderTestResult(TypedDict):
@@ -6053,6 +6136,11 @@ __all__ = [
     "Provider",
     "ProviderAlternative",
     "ProviderCommand",
+    "ProviderDocument",
+    "ProviderDocumentCommand",
+    "ProviderDocumentImport",
+    "ProviderDocumentLimits",
+    "ProviderDocumentSetup",
     "ProviderInput",
     "ProviderLimits",
     "ProviderList",
@@ -6060,6 +6148,7 @@ __all__ = [
     "ProviderNoticeAcknowledge",
     "ProviderNoticeStatus",
     "ProviderNoticeText",
+    "ProviderRegistration",
     "ProviderTestResult",
     "ProviderTestStep",
     "ProviderUse",

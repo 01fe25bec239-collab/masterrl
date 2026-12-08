@@ -144,6 +144,48 @@ impl Env {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL (just dev)"]
+async fn p39_registry_accepts_portable_provider_documents() {
+    let e = env().await;
+    let local: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/contracts/examples/provider/v1/valid-local-server.json"
+    ))
+    .unwrap();
+    let id = e.provider(local.clone()).await;
+    let path = format!("/api/v1/providers/{id}");
+    let (status, view) = e.call(Method::PUT, &path, &e.owner, Some(local)).await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["server"], "ollama");
+    assert_eq!(view["model"], "qwen3:8b");
+    assert_eq!(view["display_name"], "Ollama on this computer");
+
+    let openrouter: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/contracts/examples/provider/v1/valid-openai-compatible.json"
+    ))
+    .unwrap();
+    let key = e.secret("router-key", &["ai_provider"], "test-key").await;
+    let id = e
+        .provider(json!({
+            "provider": openrouter,
+            "setup": {
+                "secret_id": key, "limits": {"price_in_per_mtok": 1.0, "price_out_per_mtok": 2.0}
+            }
+        }))
+        .await;
+    let (status, view) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/providers/{id}"),
+            &e.owner,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["secret_id"], key);
+    assert_eq!(view["limits"]["max_spend_usd_per_job"], 5.0);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (just dev)"]
 async fn p39_notices_block_until_accepted_and_ask_again_when_the_text_changes() {
     let e = env().await;
     let key = e

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -382,3 +383,26 @@ def test_invalid_credential_has_no_raw_exception_text(server: str) -> None:
     assert KEY not in str(error.value)
     assert error.value.__suppress_context__
     assert not _Mock.seen
+
+
+def test_deadline_includes_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    entered, finish = threading.Event(), threading.Event()
+
+    def resolve(*_args: Any, **_kwargs: Any) -> Any:
+        entered.set()
+        finish.wait(timeout=2)
+        raise socket.gaierror("test resolver")
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    try:
+        with pytest.raises(ProviderError, match="didn't answer within"):
+            post_json("https://provider.test/v1", {}, {}, timeout=0.2, allow_private=False)
+        assert entered.is_set()
+    finally:
+        finish.set()
+
+
+def test_private_network_setting_must_be_boolean(server: str) -> None:
+    raw = {"id": "p", "kind": "local", "model": "m", "base_url": server, "allow_private": "false"}
+    with pytest.raises(ProviderError, match="must be true or false"):
+        ProviderSpec.from_input(raw)

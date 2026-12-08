@@ -37,6 +37,7 @@ import time
 import urllib.parse
 from collections import deque
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any, cast, override
@@ -61,6 +62,7 @@ INVALID = "MRL-VAL-390"
 
 API_KINDS = ("openai_compatible", "anthropic", "gemini", "local", "masterrl_model")
 MAX_BODY = 4 << 20
+_DNS_SLOTS = threading.BoundedSemaphore(8)
 RETRIES = 2
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
@@ -132,6 +134,9 @@ class ProviderSpec:
     def from_input(cls, raw: Mapping[str, Any]) -> ProviderSpec:
         """Reads ``{id, kind, base_url, model, limits?, credential_env?, allow_private?,
         open_weight?}``."""
+        allow_private = raw.get("allow_private", False)
+        if not isinstance(allow_private, bool):
+            raise ProviderError(INVALID, "The private-network setting must be true or false.")
         try:
             spec = cls(
                 id=str(raw["id"]),
@@ -140,7 +145,7 @@ class ProviderSpec:
                 model=str(raw["model"]),
                 limits=Limits.from_input(raw.get("limits")),
                 credential_env=(str(raw["credential_env"]) if raw.get("credential_env") else None),
-                allow_private=bool(raw.get("allow_private", False)),
+                allow_private=allow_private,
                 open_weight=bool(raw.get("open_weight", False)),
             )
         except (KeyError, TypeError, ValueError) as exc:
@@ -281,6 +286,39 @@ def _addresses(host: str, port: int, allow_private: bool) -> list[str]:
     return out
 
 
+def _resolve(host: str, port: int, allow_private: bool, deadline: float) -> list[str]:
+    # The system resolver cannot be cancelled. Keep overdue lookups bounded and let jobs exit.
+    if not _DNS_SLOTS.acquire(timeout=_remaining(deadline)):
+        raise TimeoutError
+    result: Future[list[str]] = Future()
+
+    def lookup() -> None:
+        try:
+            result.set_result(_addresses(host, port, allow_private))
+        except Exception as exc:
+            result.set_exception(exc)
+        finally:
+            _DNS_SLOTS.release()
+
+    try:
+        threading.Thread(target=lookup, daemon=True).start()
+    except RuntimeError:
+        _DNS_SLOTS.release()
+        raise
+    return result.result(timeout=_remaining(deadline))
+
+
+def _resolve_for_request(
+    host: str, port: int, allow_private: bool, deadline: float, timeout: float
+) -> list[str]:
+    try:
+        return _resolve(host, port, allow_private, deadline)
+    except TimeoutError as exc:
+        raise ProviderError(
+            UNREACHABLE, f"The provider didn't answer within {timeout:g} seconds."
+        ) from exc
+
+
 def _remaining(deadline: float) -> float:
     seconds = deadline - time.monotonic()
     if seconds <= 0:
@@ -349,7 +387,7 @@ def post_json(
     host = parts.hostname or ""
     tls = parts.scheme == "https"
     port = parts.port or (443 if tls else 80)
-    ips = _addresses(host, port, allow_private)
+    ips = _resolve_for_request(host, port, allow_private, deadline, timeout)
     conn_type = _PinnedTLS if tls else _Pinned
     conn = conn_type(host, port, ips, deadline)
     path = parts.path or "/"
