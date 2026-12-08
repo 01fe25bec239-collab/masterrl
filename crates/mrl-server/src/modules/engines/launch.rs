@@ -140,18 +140,22 @@ fn approved_vllm(spec: &Value, mode: &str, roles: &[mrl_proto::agent::v1::RoleLa
                         .any(|entry| entry["role"] == kind && entry["runtime_ref"] == env["id"])
             })
     };
-    let rollout = spec["topology"]["roles"]
+    let has_rollout = spec["topology"]["roles"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|role| role["kind"].as_str())
-        .find(|kind| matches!(*kind, "rollout" | "rollout_server"));
+        .any(|role| role["kind"] == "rollout_server");
     has_provider
         && approved("trainer", None)
-        && (mode == "colocate" || rollout.is_some_and(|kind| approved(kind, None)))
-        && roles
-            .iter()
-            .all(|role| approved(&role.kind, Some(role.runtime_ref.as_str())))
+        && (mode == "colocate" || (has_rollout && approved("rollout", None)))
+        && roles.iter().all(|role| {
+            let kind = if role.kind == "rollout_server" {
+                "rollout"
+            } else {
+                &role.kind
+            };
+            approved(kind, Some(role.runtime_ref.as_str()))
+        })
 }
 
 /// Launch contributor: engine name, version and each role's runtime.
@@ -323,7 +327,7 @@ mod tests {
             std::slice::from_ref(&role)
         ));
         assert!(!approved_vllm(&spec, "server", std::slice::from_ref(&role)));
-        spec["topology"]["roles"] = json!([{"kind":"trainer"}, {"kind":"rollout"}]);
+        spec["topology"]["roles"] = json!([{"kind":"trainer"}, {"kind":"rollout_server"}]);
         let rollout = RoleLaunch {
             kind: "rollout".into(),
             ..role.clone()

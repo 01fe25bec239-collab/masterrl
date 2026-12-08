@@ -103,7 +103,7 @@ def install_mock_rollout(stack: Stack) -> None:
                 ev.manifest, '{spec,capabilities,rollout,providers}',
                 (ev.manifest #> '{spec,capabilities,rollout,providers}') - 'hf-generate'),
                 '{spec,topology,roles}', (ev.manifest #> '{spec,topology,roles}')
-                  || '[{"id":"rollout","kind":"rollout","environment":"cpu-uv",
+                  || '[{"id":"rollout","kind":"rollout_server","environment":"cpu-uv",
                          "count":1,"reportsVia":"worker_protocol"}]'::jsonb),
                 '{spec,runtimes}', (ev.manifest #> '{spec,runtimes}')
                   || '[{"role":"rollout","runtime_ref":"cpu-uv"}]'::jsonb)
