@@ -13,9 +13,11 @@
 use super::connect::{Answer, CallError};
 use super::spec::CommandTemplate;
 use crate::seams::Secret;
+use mrl_agent::exec::logs::LogMask;
 use mrl_agent::sandbox::profiles::command::{self as profile, CommandSpec};
 use mrl_agent::sandbox::profiles::{Ending, ProfileError};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -93,6 +95,14 @@ impl Runner {
         Self::backend().is_ok()
     }
 
+    /// Bound the command by both the template and provider time limits.
+    pub fn bounded_template(tpl: &CommandTemplate, timeout_seconds: u32) -> CommandTemplate {
+        CommandTemplate {
+            timeout_seconds: tpl.timeout_seconds.min(timeout_seconds),
+            ..tpl.clone()
+        }
+    }
+
     /// One answer from the command for `prompt`.
     pub async fn answer(
         &self,
@@ -168,9 +178,19 @@ impl Runner {
             &mrl_agent::config::ExecConfig::default(),
         )
         .map_err(|_| CallError::Command("The command could not be started.".into()))?;
+        let mask = key.and_then(|key| LogMask::new(key.expose())).map(Arc::new);
+        let executor = match &mask {
+            Some(mask) => executor.with_log_mask(mask.clone()),
+            None => executor,
+        };
         let result = profile::run(&executor, backend, &spec, cancel)
             .await
             .map_err(|e| sandbox_error(&e))?;
+        if mask.is_some_and(|mask| mask.was_seen()) {
+            return Err(CallError::Command(
+                "The command printed its credential.".into(),
+            ));
+        }
         match result.ending {
             Ending::Ok => {}
             Ending::OutOfMemory => {
@@ -264,14 +284,31 @@ mod tests {
         let answer = run(input).await.unwrap();
         assert_eq!(answer.text, format!("{literal}\none prompt"));
 
+        let credential = Secret::new("fixture-provider-key");
+        for print in [
+            r#"printf '%s' "$MRL_PROVIDER_KEY""#,
+            r#"printf OK; printf '%s' "$MRL_PROVIDER_KEY" >&2"#,
+        ] {
+            let err = runner
+                .answer(
+                    &tpl("/bin/sh", &["-c", print]),
+                    "",
+                    Some(&credential),
+                    "fixture prompt",
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.to_string(), "The command printed its credential.");
+        }
+
         let mut ns = tpl("/usr/bin/readlink", &["/proc/self/ns/net"]);
         let host = std::fs::read_link("/proc/self/ns/net").unwrap();
         assert_ne!(run(ns.clone()).await.unwrap().text, host.to_string_lossy());
         ns.network = true;
         assert_eq!(run(ns).await.unwrap().text, host.to_string_lossy());
 
-        let mut slow = tpl("/bin/sleep", &["10"]);
-        slow.timeout_seconds = 1;
+        let slow = Runner::bounded_template(&tpl("/bin/sleep", &["10"]), 1);
         let err = run(slow).await.unwrap_err();
         assert!(err.to_string().contains("ran longer"), "{err}");
 
