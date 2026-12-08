@@ -105,6 +105,55 @@ pub fn runtime_ref(env: &Value) -> Option<String> {
     }
 }
 
+fn approved_vllm(spec: &Value, mode: &str, roles: &[mrl_proto::agent::v1::RoleLaunch]) -> bool {
+    let provider = match mode {
+        "colocate" => "vllm-colocate",
+        "server" => "vllm-server",
+        _ => return true,
+    };
+    let has_provider = spec["capabilities"]["rollout"]["providers"]
+        .as_array()
+        .is_some_and(|providers| providers.iter().any(|p| p == provider));
+    let approved = |kind: &str, selected: Option<&str>| {
+        spec["runtime"]["environments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|env| {
+                let pinned = env["image"]
+                    .as_str()
+                    .and_then(|image| image.rsplit_once("@sha256:"));
+                env["kind"] == "oci"
+                    && env["accelerator"]["vendor"] == "nvidia"
+                    && pinned.is_some_and(|(image, digest)| {
+                        !image.is_empty()
+                            && digest.len() == 64
+                            && digest
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    && selected.is_none_or(|selected| runtime_ref(env).as_deref() == Some(selected))
+                    && spec["runtimes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|entry| entry["role"] == kind && entry["runtime_ref"] == env["id"])
+            })
+    };
+    let rollout = spec["topology"]["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|role| role["kind"].as_str())
+        .find(|kind| matches!(*kind, "rollout" | "rollout_server"));
+    has_provider
+        && approved("trainer", None)
+        && (mode == "colocate" || rollout.is_some_and(|kind| approved(kind, None)))
+        && roles
+            .iter()
+            .all(|role| approved(&role.kind, Some(role.runtime_ref.as_str())))
+}
+
 /// Launch contributor: engine name, version and each role's runtime.
 pub struct EngineRuntime {
     db: Db,
@@ -174,6 +223,23 @@ impl LaunchContributor for EngineRuntime {
                     env["lockSha256"].as_str().unwrap_or_default().to_owned();
             }
         }
+        if name == "trl" {
+            let job_spec: Value =
+                serde_json::from_str(&plan.launch.job_spec_json).map_err(|_| {
+                    LaunchError::Fail(
+                        FailureClass::HarnessError,
+                        "The launch settings do not read.".into(),
+                    )
+                })?;
+            if let Some(mode) = job_spec.pointer("/rollout/mode").and_then(Value::as_str) {
+                if !approved_vllm(spec, mode, &plan.launch.roles) {
+                    return Err(LaunchError::Fail(
+                        FailureClass::DependencyEnv,
+                        "This vLLM launch needs approved GPU runtimes and topology. Choose HF generation until those are available.".into(),
+                    ));
+                }
+            }
+        }
         plan.launch.engine_name = name;
         plan.launch.engine_version = version;
         Ok(())
@@ -224,6 +290,55 @@ impl PauseSupport for EnginePause {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn vllm_requires_declared_digest_pinned_gpu_role_runtimes() {
+        use mrl_proto::agent::v1::RoleLaunch;
+
+        let image = format!("approved@sha256:{}", "a".repeat(64));
+        let mut spec = json!({
+            "capabilities": {"rollout": {"providers": ["vllm-colocate", "vllm-server"]}},
+            "runtime": {"environments": [
+                {"id":"gpu", "kind":"oci", "image":image,
+                 "accelerator":{"vendor":"nvidia"}}
+            ]},
+            "runtimes": [{"role":"trainer", "runtime_ref":"gpu"}],
+            "topology": {"roles":[{"kind":"trainer"}]}
+        });
+        let mut role = RoleLaunch {
+            kind: "trainer".into(),
+            runtime_ref: "uv:sha256:lock".into(),
+            ..RoleLaunch::default()
+        };
+        assert!(approved_vllm(&spec, "hf", std::slice::from_ref(&role)));
+        assert!(!approved_vllm(
+            &spec,
+            "colocate",
+            std::slice::from_ref(&role)
+        ));
+        role.runtime_ref = format!("oci:{image}");
+        assert!(approved_vllm(
+            &spec,
+            "colocate",
+            std::slice::from_ref(&role)
+        ));
+        assert!(!approved_vllm(&spec, "server", std::slice::from_ref(&role)));
+        spec["topology"]["roles"] = json!([{"kind":"trainer"}, {"kind":"rollout"}]);
+        let rollout = RoleLaunch {
+            kind: "rollout".into(),
+            ..role.clone()
+        };
+        assert!(!approved_vllm(
+            &spec,
+            "server",
+            &[role.clone(), rollout.clone()]
+        ));
+        spec["runtimes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"rollout","runtime_ref":"gpu"}));
+        assert!(approved_vllm(&spec, "server", &[role, rollout]));
+    }
 
     fn spec() -> Value {
         json!({

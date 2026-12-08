@@ -527,15 +527,9 @@ fn trl_reward_policy_requires_scalar_platform_scores_at_submission() {
 }
 
 #[test]
-fn trl_online_launch_refuses_pending_runtimes_and_unsupported_pins() {
+fn trl_online_launch_refuses_unsupported_pins() {
     let mut req = accepted_sft();
     req.algorithm = "grpo".into();
-    for mode in ["server", "colocate", "hf"] {
-        req.config = Some(json!({"rollout": {"mode": mode}}));
-        let mut problems = Vec::new();
-        crate::capability::rl_rules::check_trl_launch(&req, &mut problems);
-        assert_eq!(problems.is_empty(), mode == "hf", "{problems:?}");
-    }
     let Lookup::Found(model) = &mut req.model else {
         panic!("fixture needs a base model");
     };

@@ -21,6 +21,7 @@ pub(super) struct RewardService {
     task: Option<JoinHandle<Outcome>>,
     cancel: CancellationToken,
     outcome: Option<Outcome>,
+    recovered: bool,
 }
 
 impl Drop for RewardService {
@@ -30,11 +31,15 @@ impl Drop for RewardService {
 }
 
 /// Read evidence left by the host-side keeper if the supervisor stopped first.
-pub(in crate::attempts) fn saved_violation(job_dir: &Path, rec: &AttemptRecord) -> Option<Outcome> {
-    if !RewardService::required(&rec.spec) {
-        return None;
+pub(in crate::attempts) async fn collect_violation(
+    job_dir: &Path,
+    rec: &AttemptRecord,
+) -> Option<Outcome> {
+    if RewardService::required(&rec.spec) {
+        collect_keeper_violation(job_dir, &rec.nonce).await
+    } else {
+        None
     }
-    keeper_violation(job_dir, &rec.nonce)
 }
 
 fn reward_name(nonce: &str) -> String {
@@ -42,10 +47,34 @@ fn reward_name(nonce: &str) -> String {
 }
 
 fn keeper_violation(job_dir: &Path, nonce: &str) -> Option<Outcome> {
-    let status =
-        std::fs::read_to_string(reward::launcher_status(job_dir, &reward_name(nonce))).ok()?;
-    (status.trim().parse::<i32>().ok()? == 128 + crate::sandbox::profiles::SIGSYS)
+    violation(keeper_status(job_dir, nonce)?)
+}
+
+fn keeper_status(job_dir: &Path, nonce: &str) -> Option<i32> {
+    std::fs::read_to_string(reward::launcher_status(job_dir, &reward_name(nonce)))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn violation(status: i32) -> Option<Outcome> {
+    (status == 128 + crate::sandbox::profiles::SIGSYS)
         .then(|| Outcome::Violation("the reward sandbox stopped the program".into()))
+}
+
+async fn collect_keeper_violation(job_dir: &Path, nonce: &str) -> Option<Outcome> {
+    // The keeper publishes its verdict by rename after the sandbox child has exited.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if let Some(status) = keeper_status(job_dir, nonce) {
+            return violation(status);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 const BUILD_BUNDLE: &str = r#"
@@ -290,7 +319,21 @@ impl RewardService {
     }
 
     pub(super) fn recover(&mut self, job_dir: &Path, rec: &AttemptRecord) {
-        self.outcome = saved_violation(job_dir, rec);
+        self.recovered = Self::required(&rec.spec);
+        if self.recovered {
+            self.outcome = keeper_violation(job_dir, &rec.nonce);
+        }
+    }
+
+    pub(super) async fn recovered_failure(
+        &self,
+        job_dir: &Path,
+        rec: &AttemptRecord,
+    ) -> Option<Failure> {
+        if !self.recovered {
+            return None;
+        }
+        failure(&collect_violation(job_dir, rec).await?)
     }
 
     /// Fail and retry a re-adopted trainer when its reward supervisor was lost.
@@ -332,6 +375,22 @@ mod tests {
     use super::*;
     use crate::attempts::exit::{decide, ExitEvidence};
     use mrl_proto::common::v1::FailureClass;
+
+    #[tokio::test]
+    async fn recovery_collects_a_late_keeper_violation_before_finishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let nonce = "recovering-attempt";
+        let path = reward::launcher_status(dir.path(), &reward_name(nonce));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(keeper_violation(dir.path(), nonce), None);
+        let (outcome, ()) = tokio::join!(collect_keeper_violation(dir.path(), nonce), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            crate::state::atomic_write(&path, b"159\n").unwrap();
+        });
+        let failure = failure(&outcome.unwrap()).unwrap();
+        assert_eq!(failure.class, FailureClass::SandboxViolation as i32);
+        assert!(!failure.retryable_hint);
+    }
 
     #[test]
     fn supervisor_outcomes_reach_attempt_results() {

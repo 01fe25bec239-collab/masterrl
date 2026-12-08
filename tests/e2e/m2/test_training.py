@@ -232,8 +232,19 @@ class RewardAgent(FakeAgent):
         return message
 
 
-@pytest.mark.parametrize("batch_size", [2, 32])
-def test_cpu_prepare_validates_an_hf_nvidia_target(tmp_path, reward, train, batch_size):
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("hf", 2, None),
+        ("colocate", 2, None),
+        ("server", 2, None),
+        ("hf", 32, "MRL-DATA-001"),
+        (None, 2, "MRL-VAL-003"),
+    ],
+)
+def test_cpu_probe_resolves_modes_for_an_nvidia_target(tmp_path, reward, train, case):
+    mode, batch_size, error = case
+
     async def probe():
         cfg = config("dapo", 1)
         spec = {
@@ -241,7 +252,7 @@ def test_cpu_prepare_validates_an_hf_nvidia_target(tmp_path, reward, train, batc
             "common": dict(cfg.common),
             "engine": {**cfg.engine, "per_device_train_batch_size": batch_size},
             "reward": reward[1],
-            "rollout": {"mode": "hf"},
+            "rollout": {"mode": mode} if mode else {},
             "target_device": {"kind": "cuda", "memory_gib": 24, "bf16": True},
         }
         script = AgentScript(
@@ -257,9 +268,9 @@ def test_cpu_prepare_validates_an_hf_nvidia_target(tmp_path, reward, train, batc
                 HarnessOptions(attempt_id="att_target", nonce="m2-local-test"),
             )
             result = await asyncio.wait_for(harness.run(), 45)
-            if batch_size == 32:
+            if error:
                 assert result != 0
-                assert "MRL-DATA-001" in str(agent.exit_report)
+                assert error in str(agent.exit_report)
                 return
             assert result == 0, agent.exit_report
             prepared = agent.of("prepared")[0].prepared
@@ -267,6 +278,9 @@ def test_cpu_prepare_validates_an_hf_nvidia_target(tmp_path, reward, train, batc
             assert prepared.estimate.gpu_mem_gib_hi > 0, prepared.estimate
             effective = json.loads((tmp_path / "effective-config.json").read_text())
             assert effective["effective"]["engine"]["epsilon_high"] == 0.28
+            assert effective["effective"]["rollout"]["mode"] == mode
+            if mode == "colocate":
+                assert effective["effective"]["rollout"]["gpu_memory_utilization"] > 0
         finally:
             await agent.close()
 

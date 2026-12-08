@@ -1,6 +1,7 @@
 """Exercise RL launch, policy/reward relay, checkpoint and resume on the real CPU stack."""
 
 import hashlib
+import json
 import sys
 import urllib.request
 import uuid
@@ -96,24 +97,25 @@ def published_reward(stack: Stack, project: str) -> str:
 
 
 def install_mock_rollout(stack: Stack) -> None:
-    """Replace only the peer in the isolated agent's installed worker entry point."""
+    """Give this stack a CPU rollout role and its test backend."""
+    stack.sql(
+        """UPDATE engine_versions ev SET manifest = jsonb_set(jsonb_set(jsonb_set(
+                ev.manifest, '{spec,capabilities,rollout,providers}',
+                (ev.manifest #> '{spec,capabilities,rollout,providers}') - 'hf-generate'),
+                '{spec,topology,roles}', (ev.manifest #> '{spec,topology,roles}')
+                  || '[{"id":"rollout","kind":"rollout","environment":"cpu-uv",
+                         "count":1,"reportsVia":"worker_protocol"}]'::jsonb),
+                '{spec,runtimes}', (ev.manifest #> '{spec,runtimes}')
+                  || '[{"role":"rollout","runtime_ref":"cpu-uv"}]'::jsonb)
+           FROM training_engines te
+           WHERE te.id=ev.engine_id AND te.name='trl' AND ev.version='0.2.0'"""
+    )
     digest = sha256_file(TRL / "uv.lock")
     envs = stack.work / "agent-state" / "envs"
     (worker,) = envs.glob(f"uv-sha256-{digest}-*/bin/mrl-worker")
     source = worker.read_text(encoding="utf-8")
-    body = Path(__file__).with_name("mock_rollout.py").read_text(encoding="utf-8")
-    inject = (
-        body
-        + """
-from mrl_adapter_trl.rl import TrlEngine
-
-def mock_peer(self, trainer, use_vllm, url):
-    print("M2 independent CPU rollout ready", flush=True)
-    return MockRollout(trainer)
-
-TrlEngine._peer = mock_peer
-"""
-    )
+    body = Path(__file__).with_name("stack_peer.py").read_text(encoding="utf-8")
+    inject = body + "\ninstall()\n"
     marker = 'if __name__ == "__main__":'
     assert source.count(marker) == 1, worker
     patched = worker.with_name("mrl-worker-m2")
@@ -172,6 +174,13 @@ def check_run(stack: Stack, run: str, step: int, reward: str) -> tuple[str, int]
         )
 
     stack.wait(recorded, 30, "stored policy proof, attributed zero-lag rollouts and reward metrics")
+    (attempt,) = stack.api("GET", f"/runs/{run}/attempts")["items"]
+    saved = stack.work / "agent-state" / "jobs" / attempt["id"] / "attempt.json"
+    record = json.loads(saved.read_text(encoding="utf-8"))
+    assert set(record["prepared"]) == set(record["started"]) == {"trainer", "rollout"}, record
+    workers = {worker["role_id"]: worker["identity"] for worker in record["workers"]}
+    assert workers.keys() == {"trainer", "rollout"}
+    assert workers["trainer"] != workers["rollout"]
     return final, policy
 
 
@@ -205,6 +214,15 @@ def main() -> None:
         assert "reward" not in checked["resolved_config"], checked
         assert checked["checked"] == "l1", checked
         install_mock_rollout(stack)
+        sub["resources"]["roles"].append(
+            {
+                "role": "rollout",
+                "replicas": 1,
+                "gpu_count": 0,
+                "cpu_millis": 1000,
+                "mem_bytes": 1 << 30,
+            }
+        )
         run = stack.api("POST", f"/projects/{project}/runs", sub, key="m2-first")["id"]
         checkpoint, policy = check_run(stack, run, 1, reward)
         branch = stack.api(
@@ -216,13 +234,13 @@ def main() -> None:
         assert branch["parent_checkpoint_id"] == checkpoint, branch
         final, newer = check_run(stack, branch["id"], 2, reward)
         assert newer > policy, (policy, newer)
-        jobs = stack.work / "agent-state" / "jobs"
-        mock_runs = [
-            path
-            for path in jobs.glob("*/staging/logs/*.stdout.log")
-            if "M2 independent CPU rollout ready" in path.read_text(errors="replace")
-        ]
-        assert len(mock_runs) == 2, mock_runs
+        recovered = stack.sql(
+            """SELECT EXISTS (SELECT FROM policy_versions WHERE run_id=:'run' AND version<:'newer'
+               AND summary->>'state'='POLICY_VERSION_STATE_ABORTED')""",
+            run=db_id(branch["id"]),
+            newer=newer,
+        )
+        assert recovered == "t", "The resumed rollout did not reject and retry its stale policy."
         violations = stack.invariants()
         assert not violations, violations
         log(f"M2 PASS: {run} committed {checkpoint} and {branch['id']} resumed to {final}")

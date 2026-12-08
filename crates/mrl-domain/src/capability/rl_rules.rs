@@ -21,19 +21,10 @@ fn grouped_method(algorithm: &str) -> bool {
     )
 }
 
-/// Refuse TRL rollouts and model pins that the online trainer cannot use yet.
+/// Refuse model pins that the online trainer cannot use yet.
 pub fn check_trl_launch(req: &Request, out: &mut Vec<Problem>) {
     if !grouped_method(&req.algorithm) {
         return;
-    }
-    if matches!(req.rollout_mode(), Some("colocate" | "server")) {
-        out.push(Problem {
-            code: crate::errors::ErrorCode::known(crate::errors::ErrorFamily::Cap, 381),
-            path: Some("/config/rollout/mode".into()),
-            message: "vLLM rollouts are unavailable until the runtime and hardware checks pass."
-                .into(),
-            hint: Some("Choose HF generation.".into()),
-        });
     }
     for (unsupported, path, message) in [
         (

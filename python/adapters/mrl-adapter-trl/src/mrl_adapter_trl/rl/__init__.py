@@ -7,6 +7,7 @@ import os
 import tempfile
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -21,7 +22,7 @@ from mrl_adapter_trl.common import (
 )
 from mrl_adapter_trl.config import CommonBlock
 from mrl_adapter_trl.failures import ConfigError, DatasetError, classify
-from mrl_adapter_trl.rl.config import METHODS, Settings, parse, rollout
+from mrl_adapter_trl.rl.config import METHODS, Settings, parse, rollout, rollout_mode
 from mrl_adapter_trl.rl.peer import (
     SharedModel,
     StaleRolloutError,
@@ -217,9 +218,9 @@ class TrlEngine(TrlSftEngine):
             return super().validate(req)
         try:
             common, engine = parse(req.config)
-            rollout(req.config)
             _check_model_pins(req.config, req.staged_paths)
-            device = _device_for(req.hardware)
+            device = req.hardware.target or detect_device()
+            rollout_mode(req.config, device.kind)
             needs_reference = reward_needs_reference(req.config.raw.get("reward"))
             if common.update.strategy == "qlora" and device.kind != "cuda":
                 raise ConfigError("MRL-CAP-250", "QLoRA needs an NVIDIA GPU.")
@@ -279,16 +280,10 @@ class TrlEngine(TrlSftEngine):
         device = detect_device()
         target = TargetDevice.from_spec(cfg.raw.get("target_device")) if ctx.dry_run else None
         estimated_device = target or device
-        mode = rollout(cfg).get("mode")
-        if mode is None and estimated_device.kind == "cpu":
-            mode = "hf"
-        if mode not in ("hf", "colocate", "server"):
-            raise ConfigError(
-                "MRL-VAL-003", "Choose HF generation, colocated vLLM, or a vLLM server."
-            )
+        mode = rollout_mode(cfg, estimated_device.kind)
         use_vllm = mode != "hf"
-        if use_vllm and estimated_device.kind != "cuda":
-            raise ConfigError("MRL-CAP-381", "This vLLM setup needs an NVIDIA trainer.")
+        if use_vllm and not ctx.dry_run and find_spec("vllm") is None:
+            raise ConfigError("MRL-CAP-381", "The selected trainer runtime does not include vLLM.")
         self._resume = ctx.resume_from
         self._rl_state = state = (
             _resume_state(ctx.resume_from, cfg, common) if ctx.resume_from else None

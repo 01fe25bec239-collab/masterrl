@@ -102,11 +102,6 @@ def rollout(config: ResolvedConfig) -> Mapping[str, Any]:
         raise ConfigError("MRL-VAL-003", "Rollout settings must be an object.")
     if "mode" in value and value["mode"] not in ("hf", "colocate", "server"):
         raise ConfigError("MRL-VAL-003", "Choose HF, colocated vLLM, or a vLLM server.")
-    if value.get("mode") in ("colocate", "server"):
-        raise ConfigError(
-            "MRL-CAP-381",
-            "vLLM rollouts are unavailable until the runtime and hardware checks pass.",
-        )
     sync = value.get("sync", {})
     if not isinstance(sync, dict):
         raise ConfigError("MRL-VAL-003", "Rollout synchronization settings must be an object.")
@@ -120,6 +115,18 @@ def rollout(config: ResolvedConfig) -> Mapping[str, Any]:
         if key in sync and (type(sync[key]) is not type(expected) or sync[key] != expected):
             raise ConfigError("MRL-CAP-381", f"This TRL method requires {key} = {expected}.")
     return value
+
+
+def rollout_mode(config: ResolvedConfig, device_kind: str) -> str:
+    """Choose the same mode for validation and preparation."""
+    mode = rollout(config).get("mode")
+    if mode is None:
+        if device_kind == "cpu":
+            return "hf"
+        raise ConfigError("MRL-VAL-003", "Choose a rollout mode for this training device.")
+    if mode != "hf" and device_kind != "cuda":
+        raise ConfigError("MRL-CAP-381", "This vLLM setup needs an NVIDIA trainer.")
+    return str(mode)
 
 
 if __name__ == "__main__":
