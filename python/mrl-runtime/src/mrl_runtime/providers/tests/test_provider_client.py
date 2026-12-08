@@ -373,3 +373,12 @@ def test_answer_repeating_the_credential_is_refused(server: str) -> None:
     with pytest.raises(ProviderError, match="repeated its credential") as error:
         client.complete(KEY)
     assert KEY not in str(error.value)
+
+
+def test_invalid_credential_has_no_raw_exception_text(server: str) -> None:
+    client = ProviderClient(spec(f"{server}/v1"), key=f"{KEY}\ninvalid")
+    with pytest.raises(ProviderError, match="request header or URL is invalid") as error:
+        client.complete("hi")
+    assert KEY not in str(error.value)
+    assert error.value.__suppress_context__
+    assert not _Mock.seen

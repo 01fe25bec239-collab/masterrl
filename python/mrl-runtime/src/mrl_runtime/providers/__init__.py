@@ -354,10 +354,9 @@ def post_json(
     conn = conn_type(host, port, ips, deadline)
     path = parts.path or "/"
     data = None if body is None else json.dumps(body).encode()
-    all_headers = {"accept": "application/json", "user-agent": "masterrl-provider/1"}
+    all_headers = {"accept": "application/json", "user-agent": "masterrl-provider/1", **headers}
     if data is not None:
-        all_headers["content-type"] = "application/json"
-    all_headers.update(headers)
+        all_headers.setdefault("content-type", "application/json")
 
     def expire(sock: socket.socket) -> None:
         with suppress(OSError):
@@ -376,6 +375,9 @@ def post_json(
         with conn.getresponse() as res:
             raw = res.read(MAX_BODY + 1) if 200 <= res.status < 300 else b""
         _remaining(deadline)
+    except ValueError:
+        # http.client can include a rejected header's value in its exception text.
+        raise ProviderError(INVALID, "A provider request header or URL is invalid.") from None
     except (OSError, http.client.HTTPException) as exc:
         if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
             raise ProviderError(
