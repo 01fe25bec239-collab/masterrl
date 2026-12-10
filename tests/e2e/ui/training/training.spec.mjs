@@ -319,12 +319,37 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await accessible(page);
   const beforeStop = (await (await api(request, 'GET', '/runs/' + run)).json())
     .latest_committed_checkpoint_id;
-  await page.getByRole('button', { name: 'Save first and stop' }).click();
+  const checkpointRoute = '**/api/v1/runs/' + run + ':checkpoint';
+  let stopCheckpoint;
+  let stopKey;
+  await page.route(checkpointRoute, async (route) => {
+    const response = await route.fetch({ timeout: 120_000 });
+    expect(response.status()).toBe(200);
+    const { checkpoint_id: checkpointId } = await response.json();
+    const key = (await route.request().allHeaders())['idempotency-key'];
+    if (!stopCheckpoint) {
+      expect(key).toBeTruthy();
+      stopKey = key;
+      stopCheckpoint = checkpointId;
+      await route.abort();
+    } else {
+      expect(key).toBe(stopKey);
+      expect(checkpointId).toBe(stopCheckpoint);
+      await route.fulfill({ response });
+    }
+  });
+  const saveAndStop = page.getByRole('button', { name: 'Save first and stop' });
+  await saveAndStop.click();
+  await expect.poll(() => stopCheckpoint, { timeout: 120_000 }).toMatch(/^ckpt_/);
+  await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+  expect((await (await api(request, 'GET', '/runs/' + run)).json()).state).toBe('RUNNING');
+  await saveAndStop.click();
   await expect(page.getByRole('status').filter({ hasText: /^Stopped$/ })).toBeVisible({
     timeout: 120_000,
   });
+  await page.unroute(checkpointRoute);
   const stopped = await (await api(request, 'GET', '/runs/' + run)).json();
-  expect(stopped.latest_committed_checkpoint_id).toMatch(/^ckpt_/);
+  expect(stopped.latest_committed_checkpoint_id).toBe(stopCheckpoint);
   expect(stopped.latest_committed_checkpoint_id).not.toBe(beforeStop);
 
   await page.getByRole('button', { name: 'Branch from checkpoint' }).click();
