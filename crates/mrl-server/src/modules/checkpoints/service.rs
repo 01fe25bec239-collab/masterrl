@@ -1766,6 +1766,40 @@ pub(crate) async fn lock_run(tx: &mut Tx, run: Uuid) -> Result<(), JobsError> {
     Ok(())
 }
 
+/// Validate the save-and-stop checkpoint while the caller holds the job lock.
+pub(crate) async fn require_stop_checkpoint(
+    tx: &mut Tx,
+    job: &JobRow,
+    checkpoint: Uuid,
+) -> Result<(), JobsError> {
+    let stopped = matches!(job.state.as_str(), "CANCELLING" | "CANCELLED");
+    if !stopped && job.state != "RUNNING" {
+        return Err(JobsError::illegal(
+            "The attempt is no longer running. Refresh the run before stopping it.",
+        ));
+    }
+    let saved: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM checkpoints
+          WHERE id = $1 AND job_id = $2 AND org_id = $3 AND state = 'COMMITTED'
+            AND attempt_epoch = $5 AND (attempt_id = $4 OR ($4 IS NULL AND $6))
+          FOR UPDATE",
+    )
+    .bind(checkpoint)
+    .bind(job.id)
+    .bind(job.org_id)
+    .bind(job.current_attempt_id)
+    .bind(job.epoch)
+    .bind(stopped)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if saved.is_none() {
+        return Err(JobsError::illegal(
+            "The saved checkpoint is gone or belongs to an earlier attempt. Save the current progress before stopping.",
+        ));
+    }
+    Ok(())
+}
+
 /// Reads and locks one checkpoint.
 pub(crate) async fn lock_row(tx: &mut Tx, id: Uuid) -> Result<Option<CheckpointRow>, JobsError> {
     Ok(sqlx::query_as::<_, CheckpointRow>(concat!(

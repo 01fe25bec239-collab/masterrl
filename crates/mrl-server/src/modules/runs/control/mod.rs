@@ -280,7 +280,7 @@ async fn act(
     };
     tx.commit().await.map_err(DbError::from)?;
     if let Some(answer) = receipt.answer {
-        return Ok(answer.0);
+        return checked_answer(db, &row, answer.0).await;
     }
     let answer = wait(db, &commands, &row, &receipt).await?;
     // Concurrent waiters all return the same final answer, even across the deadline.
@@ -295,7 +295,31 @@ async fn act(
     .bind(DbJson(answer))
     .fetch_one(db.pool())
     .await?;
-    Ok(answer.0)
+    checked_answer(db, &row, answer.0).await
+}
+
+async fn checked_answer(
+    db: &Db,
+    run: &RunRow,
+    answer: RunControlAnswer,
+) -> Result<RunControlAnswer, JobsError> {
+    if let RunControlAnswer::Committed { checkpoint_id } = &answer {
+        let checkpoint: CheckpointId = scope::parse_id(checkpoint_id, "checkpoint")?;
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM checkpoints
+              WHERE id = $1 AND run_id = $2 AND state = 'COMMITTED')",
+        )
+        .bind(checkpoint.as_uuid())
+        .bind(run.id)
+        .fetch_one(db.pool())
+        .await?;
+        if !present {
+            return Ok(refused(
+                "The saved checkpoint was removed. Save the current progress again.",
+            ));
+        }
+    }
+    Ok(answer)
 }
 
 fn refused(message: impl Into<String>) -> RunControlAnswer {
@@ -365,7 +389,7 @@ async fn wait(
     })?;
     loop {
         let done: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM checkpoints WHERE job_id = $1 AND committed_at IS NOT NULL
+            "SELECT id FROM checkpoints WHERE job_id = $1 AND state = 'COMMITTED' AND committed_at IS NOT NULL
                AND attempt_id = $2 AND attempt_epoch = $3 AND committed_at <= $6
                AND ($4 = ANY(request_ids) OR (request_ids = '{}' AND created_at >= $5))
              ORDER BY ($4 = ANY(request_ids)) DESC, global_step DESC, id LIMIT 1",

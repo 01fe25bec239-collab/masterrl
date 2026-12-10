@@ -4,7 +4,7 @@
 //! missing run or checkpoint is the same 404. Reads need `checkpoints.read`; verify and delete
 //! need `checkpoints.write`.
 
-use super::cleanup::{in_use, tombstone};
+use super::cleanup::{in_use, policy, tombstone, EffectiveRetention};
 use super::service::{
     ckpt_cols, hex, lock_job, lock_row, lock_run, CheckpointRow, CheckpointService, FileRow,
 };
@@ -209,6 +209,78 @@ pub async fn list(
         items: rows.iter().map(|r| view(r, None)).collect(),
         next_cursor: next,
     }))
+}
+
+/// Lists the visible checkpoints of the project's runs, most recently created first.
+#[utoipa::path(get, path = "/projects/{prj}/checkpoints",
+    operation_id = "list_project_checkpoints", tag = "checkpoints",
+    params(("prj" = String, Path, description = "Project id, `prj_…`."), PageQuery),
+    responses((status = 200, body = Page<CheckpointInfo>),
+              (status = 404, description = "No such project.", body = crate::error::Problem)))]
+pub async fn project_checkpoints(
+    State(state): State<AppState>,
+    Extension(service): Extension<Arc<CheckpointService>>,
+    ctx: RequestContext,
+    Path(project): Path<String>,
+    Query(q): Query<PageQuery>,
+) -> Result<Json<Page<CheckpointInfo>>, JobsError> {
+    let db = service.db();
+    let projects = crate::modules::jobs::Projects::registered(db);
+    let (org, project) = crate::modules::runs::experiments::project_scope(
+        &state,
+        &ctx,
+        &projects,
+        &project,
+        "checkpoints.read",
+    )
+    .await?;
+    let page = q.resolve()?;
+    let after = scope::after::<CheckpointId>(&page, |c| c.as_uuid())?;
+    let rows = sqlx::query_as::<_, CheckpointRow>(concat!(
+        "SELECT ",
+        ckpt_cols!(),
+        " FROM checkpoints c WHERE c.org_id = $1 AND c.state <> 'TOMBSTONED'
+           AND EXISTS (SELECT 1 FROM runs r WHERE r.id = c.run_id AND r.org_id = c.org_id
+                        AND r.project_id = $2)
+           AND ($3::uuid IS NULL OR c.id < $3)
+         ORDER BY c.id DESC LIMIT $4"
+    ))
+    .bind(org)
+    .bind(project)
+    .bind(after)
+    .bind(page.fetch() as i64)
+    .fetch_all(db.pool())
+    .await?;
+    let (rows, next_cursor) =
+        scope::cut(rows, &page, |r| CheckpointId::from_uuid(r.id).to_string());
+    Ok(Json(Page {
+        items: rows.iter().map(|r| view(r, None)).collect(),
+        next_cursor,
+    }))
+}
+
+/// Effective checkpoint retention for one run.
+#[utoipa::path(get, path = "/runs/{run}/checkpoint-retention",
+    operation_id = "get_effective_checkpoint_retention", tag = "checkpoints",
+    params(("run" = String, Path, description = "Run id, `run_…`.")),
+    responses((status = 200, body = EffectiveRetention),
+              (status = 404, description = "No such run.", body = crate::error::Problem)))]
+pub async fn retention(
+    State(state): State<AppState>,
+    Extension(service): Extension<Arc<CheckpointService>>,
+    ctx: RequestContext,
+    Path(run): Path<String>,
+) -> Result<Json<EffectiveRetention>, JobsError> {
+    let id: RunId = scope::parse_id(&run, "run")?;
+    let (org, _) =
+        authorize_run(&state, service.db(), &ctx, id.as_uuid(), "checkpoints.read").await?;
+    let resolved: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT resolved FROM run_configs WHERE run_id = $1 AND org_id = $2")
+            .bind(id.as_uuid())
+            .bind(org)
+            .fetch_optional(service.db().pool())
+            .await?;
+    Ok(Json(policy(&service, &resolved.unwrap_or_default())))
 }
 
 /// `GET /checkpoints/{ckpt}`.

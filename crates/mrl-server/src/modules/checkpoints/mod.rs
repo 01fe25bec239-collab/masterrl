@@ -209,8 +209,8 @@ impl CheckpointsModule {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(api::list, api::get, api::action, api::delete),
-    components(schemas(api::CheckpointInfo, api::CheckpointFileInfo)),
+    paths(api::list, api::project_checkpoints, api::retention, api::get, api::action, api::delete),
+    components(schemas(api::CheckpointInfo, api::CheckpointFileInfo, cleanup::EffectiveRetention)),
     tags((name = "checkpoints", description = "Checkpoints: listing, verification and deletion."))
 )]
 struct Doc;
@@ -223,6 +223,8 @@ impl ServerModule for CheckpointsModule {
     fn routes(&self) -> Router<AppState> {
         Router::new()
             .route("/runs/{run}/checkpoints", get(api::list))
+            .route("/runs/{run}/checkpoint-retention", get(api::retention))
+            .route("/projects/{prj}/checkpoints", get(api::project_checkpoints))
             .route(
                 "/checkpoints/{ckpt}",
                 get(api::get).post(api::action).delete(api::delete),
@@ -298,6 +300,8 @@ mod tests {
         let mut ids = Vec::new();
         for p in [
             "/runs/{run}/checkpoints",
+            "/runs/{run}/checkpoint-retention",
+            "/projects/{prj}/checkpoints",
             "/checkpoints/{ckpt}",
             "/checkpoints/{ckpt}:verify",
         ] {
@@ -316,7 +320,9 @@ mod tests {
             [
                 "delete_checkpoint",
                 "get_checkpoint",
+                "get_effective_checkpoint_retention",
                 "list_checkpoints",
+                "list_project_checkpoints",
                 "verify_checkpoint"
             ]
         );

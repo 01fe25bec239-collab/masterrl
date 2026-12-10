@@ -177,3 +177,114 @@ async fn hidden_and_denied_plan_and_control_actions() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn shared_controls_use_verified_checkpoints_and_effective_retention() {
+    use crate::p22_telemetry::next_attempt;
+    use mrl_domain::ids::CheckpointId;
+
+    let sb = MockSupabase::start().await;
+    let core = CoreServer::start(Mode::Team, &sb, TestDb::new().await, Arc::default()).await;
+    let (org, prj) = project(&core, "saved-stop").await;
+    let auth = member(&core, &sb, org, Role::Owner).await;
+    let run = seed_run_in(
+        &core.db,
+        Seeded {
+            org: org.as_uuid(),
+            project: prj.as_uuid(),
+            run: Uuid::now_v7(),
+            job: Uuid::now_v7(),
+            attempt: Uuid::now_v7(),
+            attempt_no: 1,
+            node: Uuid::now_v7(),
+        },
+        json!({"checkpoint": {"retention": {"keep_best_n": 7}}}),
+    )
+    .await;
+    let pool = core.db.pool();
+    let save = |attempt: Seeded, checkpoint: CheckpointId| async move {
+        sqlx::query(
+            "INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,
+                         attempt_epoch, global_step, kind, layout, state, committed_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'full_resume', 'fake-v1', 'COMMITTED', now())",
+        )
+        .bind(checkpoint.as_uuid())
+        .bind(attempt.org)
+        .bind(org.to_string())
+        .bind(attempt.run)
+        .bind(attempt.job)
+        .bind(attempt.attempt)
+        .bind(attempt.attempt_no)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    let old = CheckpointId::new();
+    save(run, old).await;
+    let retention = core
+        .call(
+            Method::GET,
+            &format!(
+                "/api/v1/runs/{}/checkpoint-retention",
+                RunId::from_uuid(run.run)
+            ),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(retention.status, 200, "{}", retention.text());
+    assert_eq!(retention.json()["keep_best_n"], 7);
+    assert_eq!(
+        retention.json()["keep_last_n"],
+        mrl_server::modules::checkpoints::CheckpointsConfig::default().keep_last_n
+    );
+    let list = core
+        .call(
+            Method::GET,
+            &format!("/api/v1/projects/{prj}/checkpoints"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(list.status, 200, "{}", list.text());
+    assert_eq!(list.json()["items"][0]["id"], old.to_string());
+
+    let newer = next_attempt(&core.db, &run).await;
+    sqlx::query("UPDATE jobs SET current_attempt_id = $2, epoch = 2 WHERE id = $1")
+        .bind(run.job)
+        .bind(newer.attempt)
+        .execute(pool)
+        .await
+        .unwrap();
+    let current = CheckpointId::new();
+    save(newer, current).await;
+    let path = format!("/api/v1/runs/{}:cancel", RunId::from_uuid(run.run));
+    let stop = |id| {
+        core.call(
+            Method::POST,
+            &path,
+            &auth,
+            Some(json!({"checkpoint_id": id})),
+        )
+    };
+    let stale = stop(old).await;
+    assert_eq!(stale.status, 409, "{}", stale.text());
+    let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
+        .bind(run.job)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "RUNNING");
+    for _ in 0..2 {
+        let response = stop(current).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+    }
+    sqlx::query("UPDATE checkpoints SET state = 'TOMBSTONED' WHERE id = $1")
+        .bind(current.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    let removed = stop(current).await;
+    assert_eq!(removed.status, 409, "{}", removed.text());
+}

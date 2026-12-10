@@ -3229,6 +3229,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/checkpoints:
+    get:
+      tags:
+      - checkpoints
+      summary: Lists the visible checkpoints of the project's runs, most recently created first.
+      operationId: list_project_checkpoints
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_CheckpointInfo'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/projects/{prj}/datasets:
     get:
       tags:
@@ -4585,6 +4622,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Page_Attempt'
+  /api/v1/runs/{run}/checkpoint-retention:
+    get:
+      tags:
+      - checkpoints
+      summary: Effective checkpoint retention for one run.
+      operationId: get_effective_checkpoint_retention
+      parameters:
+      - name: run
+        in: path
+        description: Run id, `run_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EffectiveRetention'
+        '404':
+          description: No such run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/runs/{run}/checkpoints:
     get:
       tags:
@@ -5119,6 +5181,13 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - $ref: '#/components/schemas/CancelRunRequest'
+              - type: 'null'
       responses:
         '200':
           description: The run, now CANCELLING or CANCELLED.
@@ -5126,8 +5195,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Run'
+        '400':
+          description: The stop settings are invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '409':
-          description: The run already finished (MRL-STATE-170).
+          description: The run finished, the attempt changed, or its checkpoint is unavailable.
           content:
             application/json:
               schema:
@@ -6747,6 +6822,15 @@ components:
           - 'null'
           description: Name for that token.
       additionalProperties: false
+    CancelRunRequest:
+      type: object
+      description: An optional fence for the save-and-stop flow.
+      properties:
+        checkpoint_id:
+          type:
+          - string
+          - 'null'
+          description: The committed checkpoint from the attempt to stop.
     CapabilityItem:
       type: object
       description: One method of one engine version.
@@ -8308,6 +8392,34 @@ components:
         to:
           type: string
           description: Target node id.
+    EffectiveRetention:
+      type: object
+      description: Server retention defaults with this run's checkpoint overrides applied.
+      required:
+      - keep_last_n
+      - keep_best_n
+      - best_metric
+      - best_mode
+      - keep_every_k
+      properties:
+        best_metric:
+          type: string
+          description: Metric for ranking the best checkpoints.
+        best_mode:
+          type: string
+          description: Which direction is better, "min" or "max".
+        keep_best_n:
+          type: integer
+          description: Keep this many of the best measured checkpoints.
+          minimum: 0
+        keep_every_k:
+          type: integer
+          format: int64
+          description: Also keep checkpoint steps that are a multiple of this number. Zero disables it.
+        keep_last_n:
+          type: integer
+          description: Keep this many of the latest verified checkpoints.
+          minimum: 0
     Endpoint:
       oneOf:
       - type: object

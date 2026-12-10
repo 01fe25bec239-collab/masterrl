@@ -487,6 +487,13 @@ class CallbackRequest(TypedDict):
     """Name for that token."""
 
 
+class CancelRunRequest(TypedDict):
+    """An optional fence for the save-and-stop flow."""
+
+    checkpoint_id: NotRequired[str | None]
+    """The committed checkpoint from the attempt to stop."""
+
+
 class CapabilityItem(TypedDict):
     """One method of one engine version."""
 
@@ -1460,6 +1467,25 @@ class Edge(TypedDict):
 
     to: str
     """Target node id."""
+
+
+class EffectiveRetention(TypedDict):
+    """Server retention defaults with this run's checkpoint overrides applied."""
+
+    best_metric: str
+    """Metric for ranking the best checkpoints."""
+
+    best_mode: str
+    """Which direction is better, "min" or "max"."""
+
+    keep_best_n: int
+    """Keep this many of the best measured checkpoints."""
+
+    keep_every_k: int
+    """Also keep checkpoint steps that are a multiple of this number. Zero disables it."""
+
+    keep_last_n: int
+    """Keep this many of the latest verified checkpoints."""
 
 
 Endpoint = dict[str, Any]
@@ -5636,6 +5662,7 @@ __all__ = [
     "BenchmarkVersion",
     "CalibrationView",
     "CallbackRequest",
+    "CancelRunRequest",
     "CapabilityItem",
     "CapabilityProblem",
     "CapabilityReport",
@@ -5692,6 +5719,7 @@ __all__ = [
     "DesktopUpdateReadiness",
     "DownloadRequest",
     "Edge",
+    "EffectiveRetention",
     "Endpoint",
     "EngineAlgorithm",
     "EngineList",

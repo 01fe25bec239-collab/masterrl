@@ -37,15 +37,19 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
               await mrl().POST('/api/v1/runs/{run}:pause', { path, headers });
               return { message: 'Pause requested.' };
             }
-            if (kind !== 'checkpoint') {
+            if (kind === 'stop') {
               const latest = await mrl().GET('/api/v1/runs/{run}', { path });
-              if (['CANCELLING', 'CANCELLED'].includes(latest.state))
-                return { message: 'Stop requested.' };
+              if (!['CANCELLING', 'CANCELLED'].includes(latest.state))
+                await mrl().POST('/api/v1/runs/{run}:cancel', { path });
+              return { message: 'Stop requested.' };
             }
-            if (kind !== 'stop')
-              await mrl().POST('/api/v1/runs/{run}:checkpoint', { path, headers });
-            if (kind !== 'checkpoint') await mrl().POST('/api/v1/runs/{run}:cancel', { path });
-            return { message: kind === 'checkpoint' ? 'Checkpoint saved.' : 'Stop requested.' };
+            const saved = await mrl().POST('/api/v1/runs/{run}:checkpoint', { path, headers });
+            if (kind === 'checkpoint') return { message: 'Checkpoint saved.' };
+            await mrl().POST('/api/v1/runs/{run}:cancel', {
+              path,
+              body: { checkpoint_id: saved.checkpoint_id },
+            });
+            return { message: 'Stop requested.' };
           },
         );
       } finally {

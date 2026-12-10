@@ -8,7 +8,7 @@ use crate::modules::estimates::Verdict;
 use crate::modules::jobs::{scope, Chains, JobsError, Projects};
 use crate::modules::preflight::{self, MachineFacts};
 use crate::modules::runs::{api::default_resources, experiments::project_scope};
-use crate::modules::submission::{api::check, resolve::methods, Ctx};
+use crate::modules::submission::{api::check_for_ranking, resolve::methods, Ctx};
 use crate::seams::RequestContext;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -297,7 +297,15 @@ async fn plan(
                                 format!("could not read recipe settings: {e}"),
                             )
                         })?;
-                        let checked = check(&state, &ctx, &req, org, project, &submission).await?;
+                        let checked = check_for_ranking(
+                            &state,
+                            &ctx,
+                            &req,
+                            (org, project),
+                            &submission,
+                            &machines,
+                        )
+                        .await?;
                         if let Some(wall) = checked.estimate.wall_seconds {
                             item.minutes = Some(GuidedRange {
                                 min: wall.lo / 60.0,

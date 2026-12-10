@@ -129,6 +129,30 @@ pub async fn check(
     project: Uuid,
     sub: &RunSubmission,
 ) -> Result<ValidateResponse, JobsError> {
+    check_with_inventory(state, ctx, req, (org, project), sub, None).await
+}
+
+/// Rank against a caller-owned inventory snapshot. Reuse matching estimates; only explicit
+/// validation starts worker probes, so planning retries have no probe side effects.
+pub async fn check_for_ranking(
+    state: &AppState,
+    ctx: &Ctx,
+    req: &RequestContext,
+    scope: (Uuid, Uuid),
+    sub: &RunSubmission,
+    machines: &[preflight::MachineFacts],
+) -> Result<ValidateResponse, JobsError> {
+    check_with_inventory(state, ctx, req, scope, sub, Some(machines)).await
+}
+
+async fn check_with_inventory(
+    state: &AppState,
+    ctx: &Ctx,
+    req: &RequestContext,
+    (org, project): (Uuid, Uuid),
+    sub: &RunSubmission,
+    snapshot: Option<&[preflight::MachineFacts]>,
+) -> Result<ValidateResponse, JobsError> {
     // Submit's own read-only checks (body rules, experiment, parent run and checkpoint,
     // artifact inputs, secrets): validate answers exactly as submit would.
     crate::modules::runs::api::check_inputs(state, &ctx.db, req, (org, project), sub).await?;
@@ -230,7 +254,14 @@ pub async fn check(
     let mut checked = "l0";
     let mut ok = true;
     let mut estimate = RunEstimate::unknown("No machine checked these settings.");
-    let all = preflight::machines(&ctx.db, org, None).await?;
+    let inventory;
+    let all = match snapshot {
+        Some(all) => all,
+        None => {
+            inventory = preflight::machines(&ctx.db, org, None).await?;
+            &inventory
+        }
+    };
     let eligible: Vec<NodeId> = all
         .iter()
         .map(|m| NodeId::from_uuid(m.node_id))
@@ -260,6 +291,13 @@ pub async fn check(
                 None,
                 "No machine is connected, so the settings were checked by the app alone and the memory is not estimated.",
             ));
+        }
+        (Some(_), Some(_)) if snapshot.is_some() => {
+            if let Some(previous) =
+                estimates::latest(&ctx.db, org, project, &estimates::inputs_sha256(&spec)).await?
+            {
+                estimate = RunEstimate::of(&previous);
+            }
         }
         (Some(m), Some(engine)) => {
             let inputs_sha256 = estimates::inputs_sha256(&spec);
@@ -351,7 +389,7 @@ pub async fn check(
         supports_qlora: method.as_ref().is_some_and(resolve::Method::supports_qlora),
         probe_steps: ctx.config.probe_steps,
     };
-    let (mut pre, mut adjusted) = preflight::decide(&input, &all, &ctx.config.headroom);
+    let (mut pre, mut adjusted) = preflight::decide(&input, all, &ctx.config.headroom);
     if !pre.changes.is_empty() {
         let mut adjusted_spec = spec;
         adjusted_spec.resolved = adjusted.clone();

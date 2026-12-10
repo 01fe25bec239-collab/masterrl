@@ -45,7 +45,9 @@ async function validate(page) {
   await expect(page.getByText('These settings can start.')).toBeVisible({ timeout: 100_000 });
 }
 
-test('the guided planner is repeatable and agrees with preflight', async ({ request }) => {
+test('the guided planner is repeatable and reuses an explicit preflight estimate', async ({
+  request,
+}) => {
   test.skip(!origin, 'Requires the enrolled CPU stack.');
   const body = {
     project_id: inputs.project,
@@ -62,12 +64,16 @@ test('the guided planner is repeatable and agrees with preflight', async ({ requ
   expect(await plan()).toEqual(plans);
   const runnable = plans.find((p) => p.submission);
   expect(runnable).toBeTruthy();
+  expect(runnable.verdict).toBe('unknown');
   const checked = await api(request, 'POST', '/runs:preflight', {
     project_id: inputs.project,
     run: runnable.submission,
   });
   expect(checked.status()).toBe(200);
-  expect((await checked.json()).verdict).toEqual(runnable.verdict);
+  const verified = (await plan()).find(
+    (item) => JSON.stringify(item.submission) === JSON.stringify(runnable.submission),
+  );
+  expect(verified?.verdict).toEqual((await checked.json()).verdict);
 });
 
 test('Guided training through the saved model, with axe on every screen', async ({ page }) => {
@@ -100,6 +106,10 @@ test('Guided training through the saved model, with axe on every screen', async 
   await expect(page.getByRole('heading', { name: 'Try your model' })).toBeVisible({
     timeout: 240_000,
   });
+  const canonical = new URL(page.url());
+  canonical.hash = canonical.hash.replace('/dashboard', '');
+  await page.goto(canonical.href);
+  await expect(page.getByRole('heading', { name: 'Try your model' })).toBeVisible();
   await accessible(page);
   await page.getByRole('link', { name: 'Open training samples' }).click();
   await expect(page.getByRole('heading', { name: 'Samples', exact: true })).toBeVisible();
