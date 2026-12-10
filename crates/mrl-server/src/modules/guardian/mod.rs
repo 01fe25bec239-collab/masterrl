@@ -440,6 +440,16 @@ impl Reports {
         } else {
             None
         };
+        let paused = if !should_stop {
+            None
+        } else if signal == GuardSignal::DiskFree {
+            // A regular pause asks the worker to save. A full disk requires stopping
+            // without a new write and keeping the checkpoint already in storage.
+            JobTransitions::request_cancel(&mut tx, &job, "system:guardian").await?;
+            None
+        } else {
+            Some(pause(&mut tx, &job, "GUARD", title).await?)
+        };
         let detail = json!({
             "node_id": NodeId::from_uuid(item.node_id).to_string(),
             "attempt_id": attempt.to_string(),
@@ -448,6 +458,7 @@ impl Reports {
                 else if action == GuardAction::BlockSleep { "block_sleep" }
                 else if signal == GuardSignal::Battery { "review_battery" }
                 else if signal == GuardSignal::GpuTemperature { "thermal_warning" } else { "warning" },
+            "message": paused.as_ref().and_then(pause_message),
             "resume_checkpoint_id": smaller_batch.map(|(id, _)| mrl_domain::ids::CheckpointId::from_uuid(id).to_string()),
             "resume_batch_size": smaller_batch.map(|(_, batch)| batch),
             "eta_seconds": eta,
@@ -474,15 +485,6 @@ impl Reports {
             },
         )
         .await?;
-        if should_stop {
-            if signal == GuardSignal::DiskFree {
-                // A regular pause asks the worker to save. A full disk requires stopping
-                // without a new write and keeping the checkpoint already in storage.
-                JobTransitions::request_cancel(&mut tx, &job, "system:guardian").await?;
-            } else {
-                pause(&mut tx, &job, "GUARD", title).await?;
-            }
-        }
         audit(self.1.as_ref(), &mut tx, &job, "guardian.report").await?;
         tx.commit().await?;
         Ok(())
@@ -537,6 +539,18 @@ impl EventConsumer for StalledWorker {
         let Some(run) = job.run_id.filter(|_| job.kind == "TRAIN") else {
             return Ok(());
         };
+        let Some(reason) = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT NULLIF(exit_report #>> '{failure,message}', '') FROM job_attempts
+             WHERE id = $1 AND org_id = $2 AND job_id = $3",
+        )
+        .bind(event.aggregate_id)
+        .bind(org)
+        .bind(job.id)
+        .fetch_optional(&mut **tx)
+        .await?
+        else {
+            return Ok(());
+        };
         notify(
             tx,
             &job,
@@ -547,6 +561,7 @@ impl EventConsumer for StalledWorker {
                 title,
                 severity: Severity::Error,
                 detail: json!({"action": "worker_stalled",
+                "message": reason,
                 "attempt_id": AttemptId::from_uuid(event.aggregate_id).to_string()}),
             },
         )
@@ -670,21 +685,22 @@ pub(crate) async fn pause(
     job: &JobRow,
     code: &str,
     title: &str,
-) -> Result<(), JobsError> {
-    if job.job_state()? == JobState::Running {
-        JobTransitions::apply(
-            tx,
-            job,
-            JobEvent::RequestPause,
-            Owner::Jobs,
-            JobChange {
-                reason: Some(json!({"code": code, "message": title})),
-                ..JobChange::default()
-            },
-        )
-        .await?;
-    }
-    Ok(())
+) -> Result<JobRow, JobsError> {
+    JobTransitions::apply(
+        tx,
+        job,
+        JobEvent::RequestPause,
+        Owner::Jobs,
+        JobChange {
+            reason: Some(json!({"code": code, "message": title})),
+            ..JobChange::default()
+        },
+    )
+    .await
+}
+
+pub(crate) fn pause_message(job: &JobRow) -> Option<&str> {
+    job.state_reason.as_ref()?.get("message")?.as_str()
 }
 
 pub(crate) async fn audit(

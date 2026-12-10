@@ -93,11 +93,12 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
     assert_eq!(state, "RUNNING");
     sink.deliver(item(s.node, 1, 0, 42)).await.unwrap();
     sink.deliver(item(s.node, 1, 0, 42)).await.unwrap();
-    let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
-        .bind(s.job)
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
+    let (state, reason): (String, String) =
+        sqlx::query_as("SELECT state, state_reason->>'message' FROM jobs WHERE id = $1")
+            .bind(s.job)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
     assert_eq!(state, "PAUSING");
     let (count, title, details): (i32, String, serde_json::Value) = sqlx::query_as(
         "SELECT fire_count, title, details FROM alerts WHERE details->>'action' = 'pause'",
@@ -107,6 +108,7 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
     .unwrap();
     assert_eq!(count, 1);
     assert!(!title.contains("untrusted"));
+    assert_eq!(details["message"], reason);
     assert_eq!(details["resume_batch_size"], 2);
     assert_eq!(
         details["resume_checkpoint_id"],
@@ -114,6 +116,73 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
     );
     assert_eq!(db.count("guardian_reports").await, 2);
     assert!(invariants::check(db.db()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_stall_alert_and_history_show_the_recorded_exit_reason() {
+    use mrl_domain::{
+        failure::{FailureClass, FailureCode},
+        state::JobAttemptEvent,
+    };
+    use mrl_server::modules::{
+        events::{Event, EventConsumer},
+        guardian::StalledWorker,
+        jobs::transitions::{AttemptChange, JobTransitions},
+    };
+
+    let db = TestDb::new().await;
+    let s = running(&db).await;
+    let reason = "The training worker stopped sending updates, so the agent stopped it.";
+    let mut tx = db.db().begin().await.unwrap();
+    let attempt = JobTransitions::lock_attempt(&mut tx, s.org, s.attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    JobTransitions::apply_attempt(
+        &mut tx,
+        &attempt,
+        JobAttemptEvent::ExitError,
+        AttemptChange {
+            failure: Some(FailureCode::class_only(FailureClass::Stalled)),
+            exit_report: Some(json!({"failure": {"message": reason}})),
+            ..AttemptChange::default()
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let event: Event = sqlx::query_as(
+        "SELECT id, event_id, org_id, aggregate_kind, aggregate_id, aggregate_seq, type,
+                schema_version, payload, trace_context, created_at, xid::text::bigint AS xid
+         FROM outbox_events WHERE type = 'attempt.errored' AND aggregate_id = $1",
+    )
+    .bind(s.attempt)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    let mut tx = db.db().begin().await.unwrap();
+    StalledWorker(db.db().clone())
+        .handle(&mut tx, &event)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let expected = json!({
+        "action": "worker_stalled",
+        "message": reason,
+        "attempt_id": s.attempt_id(),
+    });
+    let alert: serde_json::Value = sqlx::query_scalar("SELECT details FROM alerts")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let history: serde_json::Value =
+        sqlx::query_scalar("SELECT payload->'details' FROM safety_action_events")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(alert, expected);
+    assert_eq!(history, expected);
 }
 
 pub(crate) async fn checkpoint(db: &TestDb, s: &p22_telemetry::Seeded, step: i64) -> Uuid {

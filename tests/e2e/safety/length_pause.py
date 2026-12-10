@@ -45,10 +45,27 @@ def length_pause(services: Stack, project: str, model: str, dataset: str) -> dic
         attempt=db_id(checkpoint["attempt_id"]),
     )
     services.wait_run(run, {"PAUSED"}, seconds=300)
+    reason = services.sql(
+        "SELECT payload #>> '{reason,message}' FROM outbox_events "
+        "WHERE type = 'job.pause_requested' AND payload->>'run_id' = :'run'",
+        run=run,
+    )
+    alerts = services.api("GET", f"/alerts?run={run}")["items"]
     events = services.api("GET", f"/runs/{run}/safety-events")["items"]
-    if not any(e["code"] == "MRL-RWD-372" and e["details"]["action"] == "pause" for e in events):
-        raise StackError(f"The length detector did not request the pause: {events}")
+    for items in (alerts, events):
+        if not reason or not any(
+            item["code"] == "MRL-RWD-372"
+            and item["details"]["action"] == "pause"
+            and item["details"].get("message") == reason
+            for item in items
+        ):
+            raise StackError(f"The length detector's pause reason was missing: {items}")
     status, problem = services.call("POST", f"/checkpoints/{checkpoint['id']}:promote")
     if status != 409 or problem.get("code") != "MRL-MODEL-377":
         raise StackError(f"Promotion of the suspect checkpoint answered {status}: {problem}")
-    return {"state": "PAUSED", "checkpoint": checkpoint["id"], "promotion": status}
+    return {
+        "state": "PAUSED",
+        "reason": reason,
+        "checkpoint": checkpoint["id"],
+        "promotion": status,
+    }

@@ -451,7 +451,8 @@ impl Watch {
         monitors: &mut HashMap<String, Monitor>,
     ) -> Result<JobRow, JobsError> {
         let current = job.current_attempt_id == Some(batch.attempt_id);
-        let live = current && matches!(job.job_state()?, JobState::Running | JobState::Pausing);
+        let state = job.job_state()?;
+        let live = current && matches!(state, JobState::Running | JobState::Pausing);
         let action = batch.options["detectors"][detector.id]
             .as_str()
             .unwrap_or(&batch.action);
@@ -499,19 +500,16 @@ impl Watch {
         if !raised && !classified {
             return Ok(job);
         }
-        let action = if live && hold && !watch_only {
+        let (action, message) = if live && hold && !watch_only {
             job = JobTransitions::request_cancel(tx, &job, "system:safety").await?;
-            "hold"
-        } else if live && stop {
-            guardian::pause(tx, &job, "SAFETY", detector.title).await?;
-            if let Some(current) = JobTransitions::lock(tx, job.org_id, job.id).await? {
-                job = current;
-            }
-            "pause"
+            ("hold", None)
+        } else if current && state == JobState::Running && stop {
+            job = guardian::pause(tx, &job, "SAFETY", detector.title).await?;
+            ("pause", guardian::pause_message(&job))
         } else if classified {
-            "checkpoint_suspect"
+            ("checkpoint_suspect", None)
         } else {
-            "warning"
+            ("warning", None)
         };
         guardian::notify(
             tx,
@@ -526,8 +524,13 @@ impl Watch {
                 } else {
                     Severity::Warning
                 },
-                detail: json!({"detector": detector.id, "step": finding.step,
-                "action": action, "resume_checkpoint_id": resume}),
+                detail: json!({
+                    "detector": detector.id,
+                    "step": finding.step,
+                    "action": action,
+                    "message": message,
+                    "resume_checkpoint_id": resume,
+                }),
             },
         )
         .await?;

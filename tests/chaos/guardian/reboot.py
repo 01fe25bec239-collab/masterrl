@@ -84,11 +84,19 @@ def main() -> int:
                     )
             else:
                 end = services.wait_run(run, {"FAILED"}, seconds=300)
-                if "twice" not in json.dumps(end.get("state_reason")):
+                reason = (end.get("state_reason") or {}).get("message", "")
+                if "twice" not in reason:
                     raise StackError(f"The third interruption did not ask the owner: {end}")
                 alerts = services.api("GET", f"/alerts?run={run}")["items"]
-                if not any(alert["code"] == "MRL-NODE-371" for alert in alerts):
-                    raise StackError("The recovery limit did not raise an alert.")
+                events = services.api("GET", f"/runs/{run}/safety-events")["items"]
+                for items in (alerts, events):
+                    if not any(
+                        item["code"] == "MRL-NODE-371"
+                        and item["details"]["action"] == "review_resume"
+                        and item["details"].get("message") == reason
+                        for item in items
+                    ):
+                        raise StackError(f"The recovery decision was missing: {items}")
             remaining = {
                 checkpoint["id"]
                 for checkpoint in e2e.checkpoints(run)

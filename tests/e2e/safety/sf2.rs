@@ -6,12 +6,23 @@ use mrl_server::modules::{
     safety::{check_checkpoint, SafetyModule},
     telemetry::{IngestedBatch, MetricObservers},
 };
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn p37_sf2_length_reward_requests_pause_and_flags_the_save() {
+    length_reward(false).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_sf2_reports_the_checkpoint_hold_when_a_pause_is_already_pending() {
+    length_reward(true).await;
+}
+
+async fn length_reward(already_pausing: bool) {
     let db = TestDb::new().await;
     let s = p37_guardian::running(&db).await;
     let clean = p37_guardian::checkpoint(&db, &s, 50).await;
@@ -40,6 +51,15 @@ async fn p37_sf2_length_reward_requests_pause_and_flags_the_save() {
     }
     publish(&db, &observers, &s, batch, 1).await;
     assert_eq!(db.count("alerts").await, 0);
+    if already_pausing {
+        db.seed(&format!(
+            "UPDATE jobs SET state = 'PAUSING', state_reason = '{{\"code\":\"USER\",\"message\":\"User requested a pause.\"}}'
+             WHERE id = '{}';
+             UPDATE runs SET status_summary = 'PAUSING' WHERE id = '{}';",
+            s.job, s.run,
+        ))
+        .await;
+    }
     let correlation: i64 = sqlx::query_scalar(
         "INSERT INTO metric_batches (org_id, run_id, attempt_id, agent_seq, point_count, min_step, max_step)
          VALUES ($1, $2, $3, 2, 51, 10, 60) RETURNING id",
@@ -54,26 +74,41 @@ async fn p37_sf2_length_reward_requests_pause_and_flags_the_save() {
     )
     .await;
     publish(&db, &observers, &s, correlation, 2).await;
-    let job: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
-        .bind(s.job)
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-    assert_eq!(job, "PAUSING");
-    let alert: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT FROM alerts WHERE code = 'MRL-RWD-372')")
+    let (state, reason): (String, String) =
+        sqlx::query_as("SELECT state, state_reason->>'message' FROM jobs WHERE id = $1")
+            .bind(s.job)
             .fetch_one(db.pool())
             .await
             .unwrap();
-    assert!(alert);
+    assert_eq!(state, "PAUSING");
+    let alert: Value = sqlx::query_scalar("SELECT details FROM alerts WHERE code = 'MRL-RWD-372'")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    if already_pausing {
+        assert_eq!(reason, "User requested a pause.");
+        assert_eq!(alert["action"], "checkpoint_suspect");
+        assert_eq!(alert["message"], Value::Null);
+    } else {
+        assert_eq!(alert["action"], "pause");
+        assert_eq!(alert["message"], reason);
+    }
     db.seed("DELETE FROM outbox_events WHERE type = 'safety.alert.raised'")
         .await;
-    assert_eq!(db.count("safety_action_events").await, 1);
+    let history: Value = sqlx::query_scalar("SELECT payload->'details' FROM safety_action_events")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(history, alert);
     assert!(check_checkpoint(db.db(), clean).await.is_ok());
     assert!(matches!(
         check_checkpoint(db.db(), drifted).await,
         Err(mrl_server::modules::jobs::JobsError::Domain(p)) if p.status == 409
     ));
+    if already_pausing {
+        assert!(invariants::check(db.db()).await.unwrap().is_empty());
+        return;
+    }
     // A failed audit must leave the alert open and the batch available for retry.
     db.seed(
         "CREATE SEQUENCE p37_failed_audits;

@@ -57,7 +57,7 @@ export default function SafetyTab({ runId }: RunTabProps) {
                 .map((event) => (
                   <li className="rounded-md border border-border p-4" key={event.id}>
                     <h3 className="font-semibold">{event.title}</h3>
-                    <AlertActionText details={event.details} />
+                    <AlertActionText details={event.details} title={event.title} />
                     <time className="text-sm text-muted" dateTime={event.at}>
                       {new Date(event.at).toLocaleString()}
                     </time>

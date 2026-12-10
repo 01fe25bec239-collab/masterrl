@@ -12,6 +12,14 @@ import { server } from '../../mocks/test-setup';
 const id = 'alr_01AAAAAAAAAAAAAAAAAAAAAAAA';
 const run = 'run_01AAAAAAAAAAAAAAAAAAAAAAAA';
 const url = (path: string) => `${API_URL}/api/v1${path}`;
+const stall = {
+  code: 'MRL-NODE-370',
+  title: 'The training worker stopped answering.',
+  details: {
+    action: 'worker_stalled',
+    message: 'The training worker stopped sending updates, so the agent stopped it.',
+  },
+};
 
 afterEach(() => {
   setDesktopBridge(undefined);
@@ -58,6 +66,29 @@ it('explains guard alerts from guidance and marks them as seen by keyboard', asy
   expect(await axeViolations(container)).toEqual([]);
 });
 
+it('shows the recorded worker stop and reason in the alert centre', async () => {
+  server.use(
+    http.get(url('/alerts'), () =>
+      HttpResponse.json({
+        items: [
+          {
+            ...stall,
+            id,
+            scope_kind: 'run',
+            scope_id: run,
+            state: 'OPEN',
+            last_fired_at: '2026-12-04T08:33:00Z',
+            fire_count: 1,
+          },
+        ],
+      }),
+    ),
+  );
+  await renderDesktop('/alerts', { core: fakeCore({ step: 'done' }) });
+  expect(await screen.findByText(stall.details.message)).toBeTruthy();
+  expect(screen.getByText('Training stopped.')).toBeTruthy();
+});
+
 it('shows the safety timeline and makes missing readings explicit', async () => {
   setPrefs({ mode: 'advanced' });
   server.use(
@@ -71,6 +102,7 @@ it('shows the safety timeline and makes missing readings explicit', async () => 
     http.get(url(`/runs/${run}/safety-events`), () =>
       HttpResponse.json({
         items: [
+          { ...stall, id: '4', at: '2026-12-04T08:33:00Z' },
           {
             id: '3',
             code: 'MRL-NODE-371',
@@ -113,12 +145,14 @@ it('shows the safety timeline and makes missing readings explicit', async () => 
   });
   expect(await screen.findByText('Waiting for readings')).toBeTruthy();
   expect(await screen.findByText('Training has already tried to recover twice.')).toBeTruthy();
+  expect(screen.getByText(stall.details.message)).toBeTruthy();
+  expect(screen.getByText('Training stopped.')).toBeTruthy();
   expect(
     screen
       .getAllByRole('listitem')
       .map((item) => item.querySelector('h3')?.textContent)
       .filter(Boolean),
-  ).toEqual(['Recovery held', 'Heat warning', 'Recovery held']);
+  ).toEqual([stall.title, 'Recovery held', 'Heat warning', 'Recovery held']);
   expect(screen.getByText(/Estimated time remaining at this reading: 3 min/)).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Safety timeline' })).toBeTruthy();
   expect(await axeViolations(container)).toEqual([]);

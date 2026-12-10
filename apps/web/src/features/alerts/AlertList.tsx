@@ -17,11 +17,12 @@ const actions: Record<string, string> = {
   review_battery: 'Plug in to continue training or open the run to pause after a save.',
   thermal_warning: 'Heat can slow training while the GPU cools.',
   checkpoint_suspect: 'This checkpoint needs a safety review.',
+  worker_stalled: 'Training stopped.',
   resolved: 'The warning cleared.',
 };
 
 /** Explains the action and the reason recorded with an alert or timeline event. */
-export function AlertActionText({ details }: { details: unknown }) {
+export function AlertActionText({ details, title }: { details: unknown; title: string }) {
   if (typeof details !== 'object' || details === null) return null;
   const action = 'action' in details ? details.action : undefined;
   const message = 'message' in details ? details.message : undefined;
@@ -31,7 +32,7 @@ export function AlertActionText({ details }: { details: unknown }) {
   return (
     <>
       {summary && <p>{summary}</p>}
-      {typeof message === 'string' && <p>{message}</p>}
+      {typeof message === 'string' && message !== title && <p>{message}</p>}
       {typeof eta === 'number' && eta > 0 && (
         <p>Estimated time remaining at this reading: {Math.ceil(eta / 60)} min.</p>
       )}
@@ -52,6 +53,7 @@ function AlertItem({ alert, showRun }: { alert: Alert; showRun: boolean }) {
     onSuccess: () => query.invalidateQueries({ queryKey: ['guardian-alerts'] }),
   });
   const Heading = showRun ? 'h2' : 'h3';
+  const title = explanation.known ? explanation.title : alert.title;
   const timestamp = new Date(alert.last_fired_at);
   const details: Record<string, unknown> = alert.details;
   const checkpointId =
@@ -87,12 +89,10 @@ function AlertItem({ alert, showRun }: { alert: Alert; showRun: boolean }) {
   return (
     <li className="flex flex-col gap-2 rounded-md border border-border p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <Heading className="font-semibold">
-          {explanation.known ? explanation.title : alert.title}
-        </Heading>
+        <Heading className="font-semibold">{title}</Heading>
         <span className="text-sm text-muted">{state}</span>
       </div>
-      <AlertActionText details={details} />
+      <AlertActionText details={details} title={title} />
       {explanation.known && <p>{explanation.why}</p>}
       {explanation.known && explanation.what_to_do.steps.length > 0 && (
         <ul className="list-disc space-y-1 pl-5">
