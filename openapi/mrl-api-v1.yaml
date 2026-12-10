@@ -1715,6 +1715,479 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/items/{fi}:
+    get:
+      tags:
+      - feedback
+      operationId: get_feedback_item
+      parameters:
+      - name: fi
+        in: path
+        description: Item id, `fbi_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The item, as labellers see it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackItem'
+        '404':
+          description: No such item, or not assigned to you.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/items/{fi}/records:
+    get:
+      tags:
+      - feedback
+      operationId: list_feedback_records
+      parameters:
+      - name: fi
+        in: path
+        description: Item id, `fbi_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Every record of the item (append-only) and the latest decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackRecordList'
+        '404':
+          description: No such item.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - feedback
+      operationId: create_feedback_record
+      parameters:
+      - name: fi
+        in: path
+        description: Item id, `fbi_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackRecordInput'
+        required: true
+      responses:
+        '200':
+          description: 'The same request again with the same key: the first answer.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackRecordReceipt'
+        '201':
+          description: Your label is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackRecordReceipt'
+        '404':
+          description: No such item, or not assigned to you.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The task is closed or the assignment ran out (MRL-STATE-392).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The label doesn't fit the task (MRL-VAL-391), or the key was used for another request (MRL-IDEM-002).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/items/{fi}:resolve:
+    post:
+      tags:
+      - feedback
+      operationId: resolve_feedback_item
+      parameters:
+      - name: fi
+        in: path
+        description: Item id, `fbi_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackResolveInput'
+        required: true
+      responses:
+        '200':
+          description: The item's records and the new decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackRecordList'
+        '404':
+          description: No such item.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The label doesn't fit the task (MRL-VAL-391).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}:
+    get:
+      tags:
+      - feedback
+      operationId: get_feedback_task
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The task and its guidelines.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackTask'
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}/agreement:
+    get:
+      tags:
+      - feedback
+      operationId: get_feedback_agreement
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Agreement, gold accuracy, disputed items and fast labellers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackAgreement'
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}/exports:
+    get:
+      tags:
+      - feedback
+      operationId: list_feedback_exports
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The task's exports, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackExportList'
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}/guidelines:
+    post:
+      tags:
+      - feedback
+      operationId: update_feedback_guidelines
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackGuidelinesInput'
+        required: true
+      responses:
+        '200':
+          description: The task with its new guideline version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackTask'
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Too long (MRL-VAL-391).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}/items:
+    post:
+      tags:
+      - feedback
+      operationId: add_feedback_items
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackItemsInput'
+        required: true
+      responses:
+        '201':
+          description: The new items.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackItemsAdded'
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The task is closed (MRL-STATE-392).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Fields to change (MRL-VAL-391).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}/labelings:
+    get:
+      tags:
+      - feedback
+      operationId: list_feedback_labelings
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: AI labelling runs, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackLabelingList'
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}/next-item:
+    post:
+      tags:
+      - feedback
+      operationId: next_feedback_item
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Your next item (the same one until you answer it or it runs out).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackItem'
+        '204':
+          description: Nothing is left for you in this task.
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The task is closed (MRL-STATE-392).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}:close:
+    post:
+      tags:
+      - feedback
+      operationId: close_feedback_task
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The task, closed (also when it already was).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackTask'
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}:export:
+    post:
+      tags:
+      - feedback
+      operationId: export_feedback_task
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key to retry an export.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackExportInput'
+        required: true
+      responses:
+        '202':
+          description: A new dataset version; P27 checks it next.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackExport'
+        '403':
+          description: You may not add versions to the dataset, or override the gate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such task or dataset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Agreement is below the task's minimum (MRL-STATE-393).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: No usable labels, or fields to change (MRL-VAL-391).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}:label:
+    post:
+      tags:
+      - feedback
+      operationId: label_feedback_task
+      parameters:
+      - name: ft
+        in: path
+        description: Task id, `fbt_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackLabelInput'
+        required: true
+      responses:
+        '202':
+          description: AI labelling started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackLabeling'
+        '404':
+          description: No such task or provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Accept the provider's notice first (MRL-STATE-390), another run uses the provider (MRL-CONFLICT-392), a team server never runs commands (MRL-STATE-391), or commands need Linux with bubblewrap (MRL-CAP-390).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Only pairwise tasks, and only pairs without a label from this provider (MRL-VAL-391).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/jobs:
     get:
       tags:
@@ -3520,6 +3993,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/feedback/tasks:
+    get:
+      tags:
+      - feedback
+      operationId: list_feedback_tasks
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's feedback tasks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackTaskList'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - feedback
+      operationId: create_feedback_task
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackTaskInput'
+        required: true
+      responses:
+        '201':
+          description: The new task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackTask'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The name is taken (MRL-CONFLICT-391).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Fields to change (MRL-VAL-391).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/projects/{prj}/models:
     get:
       tags:
@@ -4380,6 +4920,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/providers/{p}:generate:
+    post:
+      tags:
+      - providers
+      operationId: generate_with_ai_provider
+      parameters:
+      - name: p
+        in: path
+        description: Provider id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderGenerate'
+        required: true
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderJob'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/providers/{p}:test:
     post:
       tags:
@@ -4392,13 +4966,26 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - $ref: '#/components/schemas/ProviderTest'
+              - type: 'null'
       responses:
         '200':
-          description: Each step of the test, with plain diagnostics (MRL-LINK-390, MRL-QUOTA-390, MRL-CAP-390 when one fails).
+          description: Each step of the command test, with plain diagnostics (MRL-LINK-390, MRL-QUOTA-390, MRL-CAP-390 when one fails).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProviderTestResult'
+        '202':
+          description: HTTP check queued on the selected machine.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderJob'
         '404':
           description: No such provider.
           content:
@@ -9563,6 +10150,736 @@ components:
           - 'null'
           description: '`s3://bucket/prefix` (s3).'
       additionalProperties: false
+    FeedbackAgreement:
+      type: object
+      description: '`GET /feedback/tasks/{ft}/agreement`.'
+      required:
+      - items
+      - complete
+      - kappa_pairs
+      - annotators
+      - disputed
+      - ai
+      properties:
+        ai:
+          $ref: '#/components/schemas/FeedbackAiCounts'
+          description: 'AI labels: labelled, and dropped as inconsistent or unreadable.'
+        alpha:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Krippendorff's α over people's labels (none for corrections or without overlap).
+        annotators:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeedbackAnnotatorQuality'
+          description: People.
+        complete:
+          type: integer
+          format: int64
+          description: Items with at least `overlap` labels from people.
+          minimum: 0
+        disputed:
+          type: array
+          items:
+            type: string
+          description: Items with no clear majority and no decision yet (`fbi_…`, at most 200).
+        items:
+          type: integer
+          format: int64
+          description: Items in the task.
+          minimum: 0
+        kappa:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Mean Cohen's κ over pairs of people who share at least 5 items.
+        kappa_pairs:
+          type: integer
+          format: int64
+          description: Pairs of people that κ averages.
+          minimum: 0
+    FeedbackAiCounts:
+      type: object
+      description: AI labels of the task.
+      required:
+      - labelled
+      - inconsistent
+      - invalid
+      properties:
+        inconsistent:
+          type: integer
+          format: int64
+          description: 'Dropped: the two orders disagreed.'
+          minimum: 0
+        invalid:
+          type: integer
+          format: int64
+          description: 'Dropped: the answer couldn''t be read.'
+          minimum: 0
+        labelled:
+          type: integer
+          format: int64
+          description: Usable labels.
+          minimum: 0
+    FeedbackAnnotatorQuality:
+      type: object
+      description: One person's numbers.
+      required:
+      - annotator
+      - labels
+      - skipped
+      - gold_labelled
+      - fails_gold
+      - too_fast
+      properties:
+        annotator:
+          type: string
+          description: The person's id when you manage feedback; otherwise "Labeller N".
+        fails_gold:
+          type: boolean
+          description: Below the task's minimum with at least 3 gold labels.
+        gold_accuracy:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Share of gold items matched (none before the first gold label).
+        gold_labelled:
+          type: integer
+          format: int64
+          description: Gold items labelled, and how many matched.
+          minimum: 0
+        labels:
+          type: integer
+          format: int64
+          description: Labels given (skips not counted).
+          minimum: 0
+        median_seconds:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Median seconds per label.
+        skipped:
+          type: integer
+          format: int64
+          description: Items skipped.
+          minimum: 0
+        too_fast:
+          type: boolean
+          description: Much faster than everyone else (median under a quarter of the task's).
+    FeedbackExport:
+      type: object
+      description: '`POST /feedback/tasks/{ft}:export` answer.'
+      required:
+      - dataset_version_id
+      - schema_id
+      - rows
+      - dropped
+      - overridden
+      properties:
+        agreement:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Krippendorff's α at export time.
+        dataset_version_id:
+          type: string
+          description: The new dataset version, `dsv_…` (P27 checks it, then it becomes READY).
+        dropped:
+          $ref: '#/components/schemas/FeedbackExportDropped'
+          description: Items left out, by reason.
+        overridden:
+          type: boolean
+          description: The gate was overridden.
+        rows:
+          type: integer
+          format: int64
+          description: Rows written.
+          minimum: 0
+        schema_id:
+          type: string
+          description: The dataset schema.
+    FeedbackExportDropped:
+      type: object
+      description: Why items were left out.
+      required:
+      - gold
+      - unlabelled
+      - no_majority
+      - discarded
+      - failing_gold_labels
+      properties:
+        discarded:
+          type: integer
+          format: int64
+          description: Dropped by a maintainer's decision.
+          minimum: 0
+        failing_gold_labels:
+          type: integer
+          format: int64
+          description: Labels left out because their person failed gold.
+          minimum: 0
+        gold:
+          type: integer
+          format: int64
+          description: Gold items.
+          minimum: 0
+        no_majority:
+          type: integer
+          format: int64
+          description: No majority, or a pairwise tie.
+          minimum: 0
+        unlabelled:
+          type: integer
+          format: int64
+          description: No labels from the chosen source.
+          minimum: 0
+    FeedbackExportInput:
+      type: object
+      description: '`POST /feedback/tasks/{ft}:export`.'
+      required:
+      - dataset_id
+      properties:
+        dataset_id:
+          type: string
+          description: The dataset that gets the new version, `ds_…` (same project).
+        exclude_failing_gold:
+          type: boolean
+          description: Leave out people below the task's gold minimum.
+        override_gate:
+          type: boolean
+          description: |-
+            Export below the task's agreement minimum anyway (maintainers; recorded in the
+            audit log).
+        source:
+          type: string
+          description: '`human`, `ai` or `both`.'
+      additionalProperties: false
+    FeedbackExportList:
+      type: object
+      description: '`GET /feedback/tasks/{ft}/exports`.'
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+            propertyNames:
+              type: string
+          description: 'Newest first: `{dataset_version_id, filters, provenance, created_by, created_at}`.'
+    FeedbackGuidelinesInput:
+      type: object
+      description: '`POST /feedback/tasks/{ft}/guidelines`.'
+      required:
+      - body
+      properties:
+        body:
+          type: string
+          description: The new text (Markdown, up to 64 KiB). Records keep the version their person saw.
+      additionalProperties: false
+    FeedbackItem:
+      type: object
+      description: |-
+        An item as a person labelling it sees it. Pairwise answers are "left" and "right"; which
+        one came from where stays on the server.
+      required:
+      - id
+      - task_id
+      - kind
+      - seq
+      - prompt
+      - scale_min
+      - scale_max
+      - guideline_version
+      - guidelines
+      properties:
+        expires_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Your assignment ends (then the item goes back to the queue).
+        guideline_version:
+          type: integer
+          format: int32
+          description: The guideline version shown.
+        guidelines:
+          type: string
+          description: The guidelines for this assignment.
+        id:
+          type: string
+          description: '`fbi_…`.'
+        kind:
+          type: string
+          description: The task's kind.
+        left:
+          type:
+          - string
+          - 'null'
+          description: 'Pairwise: the left answer.'
+        prompt:
+          type: string
+          description: The request.
+        response:
+          type:
+          - string
+          - 'null'
+          description: The answer (thumbs, rating, correction).
+        right:
+          type:
+          - string
+          - 'null'
+          description: 'Pairwise: the right answer.'
+        scale_max:
+          type: integer
+          format: int64
+          description: Rating scale.
+        scale_min:
+          type: integer
+          format: int64
+          description: Rating scale.
+        seq:
+          type: integer
+          format: int32
+          description: Its number in the task.
+        task_id:
+          type: string
+          description: '`fbt_…`.'
+    FeedbackItemInput:
+      type: object
+      description: One item to label.
+      required:
+      - prompt
+      - response_a
+      properties:
+        gold:
+          description: A gold item's expected label, in the task's label shape.
+        origin:
+          type: object
+          description: 'Where the answers came from, like `{"model_a": "mv_…", "made_by": "usr_…"}`.'
+        prompt:
+          type: string
+          description: The request the answers respond to.
+        response_a:
+          type: string
+          description: The answer (thumbs, rating, correction) or the first of two (pairwise).
+        response_b:
+          type:
+          - string
+          - 'null'
+          description: 'Pairwise: the second answer.'
+      additionalProperties: false
+    FeedbackItemsAdded:
+      type: object
+      description: '`POST /feedback/tasks/{ft}/items` answer.'
+      required:
+      - ids
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+          description: The new items' ids, in order.
+    FeedbackItemsInput:
+      type: object
+      description: '`POST /feedback/tasks/{ft}/items`.'
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeedbackItemInput'
+          description: Up to 2000 items.
+      additionalProperties: false
+    FeedbackLabelInput:
+      type: object
+      description: '`POST /feedback/tasks/{ft}:label`.'
+      required:
+      - provider_id
+      properties:
+        node_id:
+          type:
+          - string
+          - 'null'
+          description: The selected machine for HTTP providers. Omit for a Solo custom command.
+        provider_id:
+          type: string
+          description: The provider, `prv_…` (same project).
+      additionalProperties: false
+    FeedbackLabeling:
+      type: object
+      description: An AI labelling run.
+      required:
+      - id
+      - provider_id
+      - state
+      - counts
+      - items
+      - created_at
+      properties:
+        counts:
+          type: object
+          description: '`{labelled, inconsistent, invalid_output, call_failed}`.'
+          additionalProperties: {}
+          propertyNames:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        id:
+          type: string
+          description: Id.
+        items:
+          type: integer
+          format: int64
+          description: Pairs to label.
+          minimum: 0
+        job_id:
+          type:
+          - string
+          - 'null'
+          description: The built-in job, `job_…` (none when the core runs a custom command).
+        provider_id:
+          type: string
+          description: '`prv_…`.'
+        reason:
+          type:
+          - object
+          - 'null'
+          description: Why it failed.
+          additionalProperties: {}
+          propertyNames:
+            type: string
+        state:
+          type: string
+          description: '`RUNNING`, `DONE` or `FAILED`.'
+    FeedbackLabelingList:
+      type: object
+      description: '`GET /feedback/tasks/{ft}/labelings`.'
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeedbackLabeling'
+          description: Newest first (at most 50).
+    FeedbackRecord:
+      type: object
+      description: One record as people who read feedback see it.
+      required:
+      - id
+      - annotator
+      - annotator_kind
+      - source
+      - guideline_version
+      - created_at
+      properties:
+        annotator:
+          type: string
+          description: |-
+            The person's id when you manage feedback; otherwise a pseudonym (`ann_…`). AI labels
+            show `ai:prv_…`.
+        annotator_kind:
+          type: string
+          description: '`human` or `ai_judge`.'
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        guideline_version:
+          type: integer
+          format: int32
+          description: Guideline version seen.
+        id:
+          type: string
+          description: '`fbr_…`.'
+        skip_reason:
+          type:
+          - string
+          - 'null'
+          description: Why it was skipped or dropped.
+        source:
+          type: string
+          description: '`human_pref` or `ai_pref`.'
+        supersedes_id:
+          type:
+          - string
+          - 'null'
+          description: The record it replaces.
+        time_ms:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Milliseconds spent.
+        value:
+          type:
+          - object
+          - 'null'
+          description: The label in stored terms (`a` is the item's first answer).
+          additionalProperties: {}
+          propertyNames:
+            type: string
+    FeedbackRecordInput:
+      type: object
+      description: '`POST /feedback/items/{fi}/records`.'
+      properties:
+        client_key:
+          type:
+          - string
+          - 'null'
+          description: A key you choose; sending the same request again with it answers the same record.
+        skip_reason:
+          type:
+          - string
+          - 'null'
+          description: Why you skip (up to 200 characters).
+        supersedes_id:
+          type:
+          - string
+          - 'null'
+          description: Your earlier record of this item that this one replaces, `fbr_…`.
+        time_ms:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Milliseconds you spent.
+        value:
+          type:
+          - object
+          - 'null'
+          description: |-
+            The label: `{"thumb": "up"}`, `{"rating": 4}`, `{"choice": "left" | "right" | "tie"}`
+            or `{"text": "…"}`. Leave it out to skip.
+          additionalProperties: {}
+          propertyNames:
+            type: string
+      additionalProperties: false
+    FeedbackRecordList:
+      type: object
+      description: '`GET /feedback/items/{fi}/records`.'
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeedbackRecord'
+          description: Oldest first.
+        resolution:
+          type:
+          - object
+          - 'null'
+          description: The latest decision, when there is one.
+          additionalProperties: {}
+          propertyNames:
+            type: string
+    FeedbackRecordReceipt:
+      type: object
+      description: A record as its maker sees it.
+      required:
+      - id
+      - item_id
+      - skipped
+      - created_at
+      properties:
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        id:
+          type: string
+          description: '`fbr_…`.'
+        item_id:
+          type: string
+          description: '`fbi_…`.'
+        skipped:
+          type: boolean
+          description: Skipped instead of labelled.
+        supersedes_id:
+          type:
+          - string
+          - 'null'
+          description: The record it replaces.
+    FeedbackResolveInput:
+      type: object
+      description: '`POST /feedback/items/{fi}:resolve`.'
+      properties:
+        discard:
+          type: boolean
+          description: Leave the item out of exports instead.
+        value:
+          type:
+          - object
+          - 'null'
+          description: The label that counts. Pairwise choices can use the displayed left/right or the stored a/b.
+          additionalProperties: {}
+          propertyNames:
+            type: string
+      additionalProperties: false
+    FeedbackTask:
+      type: object
+      description: A task as the API shows it.
+      required:
+      - id
+      - project_id
+      - name
+      - kind
+      - state
+      - config
+      - guideline_version
+      - guidelines
+      - items
+      - complete
+      - labelled_by_you
+      - created_by
+      - created_at
+      properties:
+        complete:
+          type: integer
+          format: int64
+          description: Items with at least `overlap` people's labels.
+        config:
+          $ref: '#/components/schemas/FeedbackTaskConfig'
+          description: Settings.
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        created_by:
+          type: string
+          description: Who made it.
+        guideline_version:
+          type: integer
+          format: int32
+          description: The guidelines' current version.
+        guidelines:
+          type: string
+          description: The guidelines (Markdown).
+        id:
+          type: string
+          description: '`fbt_…`.'
+        items:
+          type: integer
+          format: int64
+          description: Items in the task.
+        kind:
+          type: string
+          description: '`thumbs`, `rating`, `pairwise` or `correction`.'
+        labelled_by_you:
+          type: integer
+          format: int64
+          description: Items you labelled.
+        name:
+          type: string
+          description: Name.
+        project_id:
+          type: string
+          description: '`prj_…`.'
+        state:
+          type: string
+          description: '`OPEN` or `CLOSED`.'
+    FeedbackTaskConfig:
+      type: object
+      description: How a task hands out and checks work.
+      properties:
+        assignment_ttl_seconds:
+          type: integer
+          format: int32
+          description: Seconds a person has for an assigned item before it goes back to the queue (60–86400).
+          default: 1800
+          minimum: 0
+        gold_ratio:
+          type: number
+          format: double
+          description: |-
+            The share of items that are gold (known answers), 0–0.5. Informational: gold items
+            are the ones added with a `gold` value.
+          default: 0.0
+        min_agreement:
+          type: number
+          format: double
+          description: |-
+            The export gate: Krippendorff's α must reach this (when at least 2 people labelled
+            the same items). 0 turns the gate off.
+          default: 0.0
+        min_gold_accuracy:
+          type: number
+          format: double
+          description: |-
+            People below this gold accuracy (with at least 3 gold labels) are left out of
+            exports when asked.
+          default: 0.7
+        no_self_review:
+          type: boolean
+          description: People never label items whose answers they made (`origin.made_by`).
+          default: true
+        overlap:
+          type: integer
+          format: int32
+          description: How many people label each item (1–10).
+          default: 1
+          minimum: 0
+        scale_max:
+          type: integer
+          format: int64
+          description: 'Ratings: the highest score (scale_min+1 to 10).'
+          default: 5
+        scale_min:
+          type: integer
+          format: int64
+          description: 'Ratings: the lowest score (0–10).'
+          default: 1
+      additionalProperties: false
+    FeedbackTaskInput:
+      type: object
+      description: '`POST /projects/{prj}/feedback/tasks`.'
+      required:
+      - name
+      - kind
+      properties:
+        config:
+          oneOf:
+          - $ref: '#/components/schemas/FeedbackTaskConfig'
+            description: Settings; defaults fill missing fields.
+          - type: 'null'
+        guidelines:
+          type: string
+          description: What labellers read first (Markdown, up to 64 KiB).
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeedbackItemInput'
+          description: Items to label (up to 2000; more can be added later).
+        kind:
+          type: string
+          description: '`thumbs`, `rating`, `pairwise` or `correction`.'
+        name:
+          type: string
+          description: 'Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1–64).'
+      additionalProperties: false
+    FeedbackTaskList:
+      type: object
+      description: '`GET /projects/{prj}/feedback/tasks`.'
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeedbackTask'
+          description: Newest first (at most 200).
     FieldError:
       type: object
       description: One field problem inside a 422 response.
@@ -14399,6 +15716,24 @@ components:
           - 'null'
           description: The local-server software when its address uses a nondefault port.
       additionalProperties: false
+    ProviderGenerate:
+      type: object
+      description: One selected machine and the prompts it will send to a provider.
+      required:
+      - node_id
+      - use
+      - prompts
+      properties:
+        node_id:
+          type: string
+        prompts:
+          type: array
+          items:
+            type: string
+        use:
+          type: string
+          description: '`teacher_outputs` or `synthetic_data`.'
+      additionalProperties: false
     ProviderInput:
       type: object
       description: '`POST /projects/{prj}/providers` and `PUT /providers/{p}`.'
@@ -14465,6 +15800,14 @@ components:
           - 'null'
           description: The provider's terms page.
       additionalProperties: false
+    ProviderJob:
+      type: object
+      description: A request accepted on the selected machine. Read its result through the Jobs API.
+      required:
+      - job_id
+      properties:
+        job_id:
+          type: string
     ProviderLimits:
       type: object
       description: Request and spending limits.
@@ -14657,6 +16000,15 @@ components:
       - $ref: '#/components/schemas/ProviderDocument'
         description: A document with enough information to register on its own.
       description: A provider entry or a portable provider/v1 document with optional local setup.
+    ProviderTest:
+      type: object
+      description: The machine for an HTTP connection check.
+      properties:
+        node_id:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
     ProviderTestResult:
       type: object
       description: A connection test's result.
@@ -16926,5 +18278,7 @@ tags:
   description: Promotion gates and approvals.
 - name: machines
   description: Adding machines, installing the agent, and the Environment and Link Doctors.
+- name: feedback
+  description: Feedback tasks, labels, quality and exports.
 - name: providers
   description: Bring-your-own AI providers, their limits and terms notices.

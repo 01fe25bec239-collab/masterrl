@@ -52,4 +52,10 @@ export const settingsSections: readonly SettingsSection[] = [
   },
   // <mrl:entries P37> P37 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.
+  {
+    id: 'providers',
+    title: 'Providers',
+    description: 'Connect AI providers and manage their limits and terms.',
+    load: () => import('../features/providers/ProvidersSettings'),
+  },
 ];

@@ -1,0 +1,983 @@
+//! P39 feedback tests against a real core and PostgreSQL (compiled by mrl-testkit as
+//! `p39_feedback`; run with `cargo test -p mrl-testkit --lib -- --ignored p39_`).
+//!
+//! FB-1: items reach exactly `overlap` people; records are append-only and idempotent; an
+//! export is a new dataset version that later labels never change. AI labels need the
+//! provider's notice, come from the judge job's outputs under the server's rules, and stay
+//! tagged `ai_pref`. Other orgs see nothing; annotators see only their own items.
+
+use crate::pg::TestDb;
+use crate::supabase::core::{config, Auth, CoreServer};
+use crate::supabase::{MockSupabase, MockUser};
+use axum::http::Method;
+use mrl_domain::ids::{DatasetVersionId, OrgId, ProjectId, UserId, WorkspaceId};
+use mrl_domain::rbac::Role;
+use mrl_server::config::Mode;
+use mrl_server::modules::artifacts::{ArtifactStore, ArtifactsModule};
+use mrl_server::modules::feedback::parse_item_id;
+use mrl_server::modules::tenancy::{bind_role, Scope};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+struct Env {
+    sb: MockSupabase,
+    core: CoreServer,
+    store: Arc<ArtifactStore>,
+    org: OrgId,
+    prj: ProjectId,
+    owner: Auth,
+    _objects: tempfile::TempDir,
+}
+
+async fn seed_org(core: &CoreServer, org: OrgId, prj: ProjectId) {
+    let (o, w, p) = (org.as_uuid(), WorkspaceId::new().as_uuid(), prj.as_uuid());
+    core.db
+        .seed(&format!(
+            "INSERT INTO organizations (id, slug, name, kind) VALUES ('{o}', 'o{n}', 'Lab', 'team');
+             INSERT INTO workspaces (id, org_id, slug, name) VALUES ('{w}', '{o}', 'main', 'Main');
+             INSERT INTO projects (id, org_id, workspace_id, slug, name)
+             VALUES ('{p}', '{o}', '{w}', 'ai', 'AI');",
+            n = o.simple(),
+        ))
+        .await;
+}
+
+impl Env {
+    async fn start() -> Self {
+        let sb = MockSupabase::start().await;
+        let objects = tempfile::tempdir().unwrap();
+        let mut cfg = config(Mode::Team, &sb);
+        // Job outputs are placed by the tests; no scheduler or node runs the jobs.
+        cfg.server
+            .roles
+            .retain(|role| *role != mrl_server::config::Role::Scheduler);
+        cfg.object_store.url = Some(
+            reqwest::Url::from_directory_path(objects.path())
+                .unwrap()
+                .into(),
+        );
+        let core = CoreServer::try_start(cfg.clone(), TestDb::new().await, Arc::default())
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.explain()));
+        let store = ArtifactsModule::new(core.db.db().clone(), &cfg).store();
+        let (org, prj) = (OrgId::new(), ProjectId::new());
+        seed_org(&core, org, prj).await;
+        let mut env = Self {
+            sb,
+            core,
+            store,
+            org,
+            prj,
+            owner: Auth::None,
+            _objects: objects,
+        };
+        env.owner = env.person("owner", org, Role::Owner).await;
+        env
+    }
+
+    async fn person(&self, name: &str, org: OrgId, role: Role) -> Auth {
+        let user = MockUser::new(&format!("{name}@example.com"), name);
+        let auth = Auth::Bearer(self.sb.access_token(&user, 600));
+        let (s, v) = self.call(Method::GET, "/api/v1/auth/me", &auth, None).await;
+        assert_eq!(s, 200, "{v}");
+        let id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE supabase_user_id = $1")
+            .bind(user.id)
+            .fetch_one(self.core.db.pool())
+            .await
+            .unwrap();
+        let mut tx = self.core.db.db().begin().await.unwrap();
+        bind_role(&mut tx, org, UserId::from_uuid(id), role, Scope::Org)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        auth
+    }
+
+    async fn call(&self, m: Method, path: &str, auth: &Auth, body: Option<Value>) -> (u16, Value) {
+        let r = self.core.call(m, path, auth, body).await;
+        let v = if r.text().is_empty() {
+            Value::Null
+        } else {
+            r.json()
+        };
+        (r.status, v)
+    }
+
+    async fn task(&self, body: Value) -> String {
+        let path = format!("/api/v1/projects/{}/feedback/tasks", self.prj);
+        let (s, v) = self
+            .call(Method::POST, &path, &self.owner, Some(body))
+            .await;
+        assert_eq!(s, 201, "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn node(&self, org: OrgId) -> mrl_domain::ids::NodeId {
+        let pool = Uuid::now_v7();
+        let node = mrl_domain::ids::NodeId::new();
+        self.core
+            .db
+            .seed(&format!(
+                "INSERT INTO compute_pools (id, org_id, name) VALUES ('{pool}', '{}', '{pool}');
+             INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+             VALUES ('{}', '{pool}', 'provider-node', 'STATIC', 'ONLINE');",
+                org.as_uuid(),
+                node.as_uuid(),
+            ))
+            .await;
+        node
+    }
+
+    async fn dataset(&self, name: &str) -> String {
+        let path = format!("/api/v1/projects/{}/datasets", self.prj);
+        let (s, v) = self
+            .call(
+                Method::POST,
+                &path,
+                &self.owner,
+                Some(json!({"name": name})),
+            )
+            .await;
+        assert_eq!(s, 201, "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Labels everything `who` is handed with `pick(item view)`; returns the item ids.
+    async fn label_all(&self, ft: &str, who: &Auth, pick: impl Fn(&Value) -> Value) -> Vec<String> {
+        let mut done = Vec::new();
+        loop {
+            let next = format!("/api/v1/feedback/tasks/{ft}/next-item");
+            let (s, item) = self.call(Method::POST, &next, who, None).await;
+            if s == 204 {
+                return done;
+            }
+            assert_eq!(s, 200, "{item}");
+            for hidden in ["gold", "origin", "swapped", "response_a", "response_b"] {
+                assert!(item.get(hidden).is_none(), "{hidden} leaked: {item}");
+            }
+            // Asking again before answering hands back the same item.
+            let (_, again) = self.call(Method::POST, &next, who, None).await;
+            assert_eq!(again["id"], item["id"]);
+            let id = item["id"].as_str().unwrap().to_owned();
+            let path = format!("/api/v1/feedback/items/{id}/records");
+            let (s, v) = self
+                .call(
+                    Method::POST,
+                    &path,
+                    who,
+                    Some(json!({"value": pick(&item), "time_ms": 9000})),
+                )
+                .await;
+            assert_eq!(s, 201, "{v}");
+            done.push(id);
+            assert!(done.len() < 50, "the queue never ended");
+        }
+    }
+
+    /// The original file of a dataset version.
+    async fn version_file(&self, dsv: &str) -> (Vec<u8>, Vec<u8>) {
+        let id: DatasetVersionId = dsv.parse().unwrap();
+        let (key, sha): (String, Vec<u8>) = sqlx::query_as(
+            "SELECT object_key, sha256 FROM dataset_files
+              WHERE dataset_version_id = $1 AND role = 'original'",
+        )
+        .bind(id.as_uuid())
+        .fetch_one(self.core.db.pool())
+        .await
+        .unwrap();
+        let st = self.store.org_store(&self.org.to_string()).await.unwrap();
+        let bytes = st.get(&key).await.unwrap().to_vec();
+        (bytes, sha)
+    }
+
+    /// Places `labels.jsonl` as the finished outputs of `job`; the completion chain runs.
+    async fn finish_job(&self, job: Uuid, labels: &[u8]) {
+        let st = self.store.org_store(&self.org.to_string()).await.unwrap();
+        let sha = mrl_storage::sha256_hex(labels);
+        st.put(&st.keys().blob(&sha).unwrap(), labels.to_vec().into())
+            .await
+            .unwrap();
+        let manifest = json!({"schema_version": "artifact-manifest/v1", "kind": "dataset",
+            "created_at": "2026-12-01T00:00:00Z",
+            "files": [{"path": "labels.jsonl", "size": labels.len(), "sha256": sha, "role": "data"}]});
+        let artifact = Uuid::now_v7();
+        let attempt = Uuid::now_v7();
+        let org = self.org.as_uuid();
+        let mut tx = self.core.db.db().begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO artifacts (id,org_id,project_id,name,kind,prefix,manifest,size_bytes,state,created_by,committed_at)
+             VALUES ($1,$2,$3,$4,'dataset',$5,$6,0,'COMMITTED','system',now())",
+        )
+        .bind(artifact)
+        .bind(self.org.to_string())
+        .bind(self.prj.to_string())
+        .bind(artifact.to_string())
+        .bind(format!("orgs/{}/fixture/{artifact}", self.org))
+        .bind(manifest)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO job_attempts (id,org_id,job_id,attempt_no,epoch,state)
+             VALUES ($1,$2,$3,1,1,'EXITED_OK')",
+        )
+        .bind(attempt)
+        .bind(org)
+        .bind(job)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE jobs SET state='FINALIZING',epoch=1,current_attempt_id=$2 WHERE id=$1")
+            .bind(job)
+            .bind(attempt)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE builtin_jobs SET upload_attempt_id=$2,artifact_id=$3 WHERE job_id=$1")
+            .bind(job)
+            .bind(attempt)
+            .bind(artifact)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+}
+
+fn left() -> impl Fn(&Value) -> Value {
+    |_| json!({"choice": "left"})
+}
+
+/// Prefers the answer `x` wherever it is shown.
+fn prefer_x(item: &Value) -> Value {
+    json!({"choice": if item["left"] == "x" { "left" } else { "right" }})
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
+    let e = Env::start().await;
+    let items: Vec<Value> = (0..4)
+        .map(|n| json!({"prompt": format!("q{n}"), "response_a": "x", "response_b": "y"}))
+        .chain([
+            json!({"prompt": "gold", "response_a": "x", "response_b": "y",
+            "gold": {"choice": "a"}}),
+        ])
+        .collect();
+    let ft = e
+        .task(
+            json!({"name": "pairs", "kind": "pairwise", "guidelines": "Pick the better answer.",
+            "config": {"overlap": 3}, "items": items}),
+        )
+        .await;
+    // Overlap 3: three people each label every item; a fourth gets nothing.
+    let mut ann: Vec<Auth> = Vec::new();
+    for n in 0..4 {
+        ann.push(e.person(&format!("ann{n}"), e.org, Role::Annotator).await);
+    }
+    for a in &ann[..3] {
+        let done = e.label_all(&ft, a, prefer_x).await;
+        assert_eq!(done.len(), 5);
+    }
+    let (s, _) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/feedback/tasks/{ft}/next-item"),
+            &ann[3],
+            None,
+        )
+        .await;
+    assert_eq!(s, 204);
+    let per_item: Vec<i64> = sqlx::query_scalar(
+        "SELECT count(DISTINCT annotator) FROM feedback_records GROUP BY item_id",
+    )
+    .fetch_all(e.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(per_item, vec![3; 5]);
+    // Annotators see the task, not other people's records or the quality report.
+    let (s, v) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/feedback/tasks/{ft}"),
+            &ann[0],
+            None,
+        )
+        .await;
+    assert_eq!((s, v["labelled_by_you"].as_i64()), (200, Some(5)), "{v}");
+    let (s, _) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/feedback/tasks/{ft}/agreement"),
+            &ann[0],
+            None,
+        )
+        .await;
+    assert_eq!(s, 403);
+    // Everyone agreed, and the gold item was answered right.
+    let (s, report) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/feedback/tasks/{ft}/agreement"),
+            &e.owner,
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{report}");
+    assert_eq!(report["complete"], 5);
+    assert_eq!(report["disputed"], json!([]));
+    for a in report["annotators"].as_array().unwrap() {
+        assert_eq!(a["gold_accuracy"], 1.0, "{report}");
+    }
+
+    // Records are append-only, even for the database's own users.
+    let edited = sqlx::query("UPDATE feedback_records SET value = '{\"choice\":\"b\"}'")
+        .execute(e.core.db.pool())
+        .await;
+    assert!(edited.is_err(), "records changed in place");
+    assert!(sqlx::query("DELETE FROM feedback_records")
+        .execute(e.core.db.pool())
+        .await
+        .is_err());
+
+    // Export 1: four rows (gold is never exported), pseudonymous people.
+    let ds = e.dataset("prefs").await;
+    let export = format!("/api/v1/feedback/tasks/{ft}:export");
+    let export_once = || {
+        e.core.call_with(
+            Method::POST,
+            &export,
+            &e.owner,
+            Some(json!({"dataset_id": ds})),
+            &[("Idempotency-Key", "fb1-hash")],
+        )
+    };
+    let (a, b) = tokio::join!(export_once(), export_once());
+    assert!(matches!(
+        (a.status, b.status),
+        (202, 409) | (409, 202) | (202, 202)
+    ));
+    let first = if a.status == 202 { a.json() } else { b.json() };
+    let replay = export_once().await;
+    assert_eq!(replay.status, 202, "{}", replay.text());
+    assert_eq!(replay.json(), first);
+    assert_eq!(
+        (first["rows"].as_u64(), first["dropped"]["gold"].as_u64()),
+        (Some(4), Some(1))
+    );
+    assert_eq!(first["schema_id"], "pref.pairwise.v1");
+    let dsv1 = first["dataset_version_id"].as_str().unwrap().to_owned();
+    let id: mrl_domain::ids::DatasetVersionId = dsv1.parse().unwrap();
+    let related: Vec<String> = sqlx::query_scalar(
+        "SELECT to_kind FROM lineage_edges WHERE from_kind = 'dsv' AND from_id = $1",
+    )
+    .bind(id.as_uuid())
+    .fetch_all(e.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(related, ["fbt"]);
+    let (status, graph) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/lineage/{dsv1}?direction=up"),
+            &e.owner,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{graph}");
+    assert!(graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["id"] == ft));
+    let (bytes1, sha1) = e.version_file(&dsv1).await;
+    let text = String::from_utf8(bytes1.clone()).unwrap();
+    println!("FB-1 export SHA-256 {}", mrl_storage::sha256_hex(&bytes1));
+    assert_eq!(text.lines().count(), 4);
+    for line in text.lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            (row["chosen"].as_str(), row["rejected"].as_str()),
+            (Some("x"), Some("y"))
+        );
+        assert_eq!(row["meta"]["source"], "human_pref");
+        assert!(!line.contains("usr_") && !line.contains("ann0"), "{line}");
+    }
+
+    // A person changes their mind about one item: a new record naming the old one, sent
+    // twice with the same key (one record), then the key with another label (refused).
+    let item: Uuid = sqlx::query_scalar("SELECT id FROM feedback_items WHERE prompt = 'q0'")
+        .fetch_one(e.core.db.pool())
+        .await
+        .unwrap();
+    let fi = mrl_server::modules::feedback::item_id_text(item);
+    let (s, recs) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/feedback/items/{fi}/records"),
+            &e.owner,
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{recs}");
+    let first_rec = recs["items"][0].clone();
+    // Find which annotator owns the first record by asking each to supersede it.
+    let path = format!("/api/v1/feedback/items/{fi}/records");
+    let mut owner_of = None;
+    for a in &ann[..3] {
+        let body = json!({"value": {"choice": "tie"}, "supersedes_id": first_rec["id"],
+            "client_key": "change-1"});
+        let (s, v) = e.call(Method::POST, &path, a, Some(body.clone())).await;
+        if s == 201 {
+            let (s2, v2) = e.call(Method::POST, &path, a, Some(body)).await;
+            assert_eq!(
+                (s2, &v2["id"]),
+                (200, &v["id"]),
+                "a retry answers the same record"
+            );
+            let (s3, v3) = e
+                .call(
+                    Method::POST,
+                    &path,
+                    a,
+                    Some(json!({"value": {"choice": "left"}, "client_key": "change-1"})),
+                )
+                .await;
+            assert_eq!(
+                (s3, v3["code"].as_str()),
+                (422, Some("MRL-IDEM-002")),
+                "{v3}"
+            );
+            owner_of = Some(v["supersedes_id"].clone());
+        } else {
+            // Someone else's record can't be replaced.
+            assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-391")), "{v}");
+        }
+    }
+    assert_eq!(owner_of, Some(first_rec["id"].clone()));
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM feedback_records WHERE item_id = $1")
+        .bind(item)
+        .fetch_one(e.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(total, 4, "the edit is one new record; the old one stays");
+
+    // Export 2 sees the edit (q0 is now 2 x and a tie: still x by majority); export 1 is
+    // untouched, byte for byte.
+    let (s, second) = e
+        .call(
+            Method::POST,
+            &export,
+            &e.owner,
+            Some(json!({"dataset_id": ds})),
+        )
+        .await;
+    assert_eq!(s, 202, "{second}");
+    let dsv2 = second["dataset_version_id"].as_str().unwrap().to_owned();
+    assert_ne!(dsv1, dsv2);
+    let (again, sha_again) = e.version_file(&dsv1).await;
+    assert_eq!((again, sha_again), (bytes1, sha1));
+    let (s, list) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/feedback/tasks/{ft}/exports"),
+            &e.owner,
+            None,
+        )
+        .await;
+    assert_eq!((s, list["items"].as_array().map(Vec::len)), (200, Some(2)));
+    assert_eq!(list["items"][1]["dataset_version_id"], dsv1);
+    assert!(list["items"][0]["provenance"]["records_up_to"].is_string());
+
+    // The quality gate: a strict minimum blocks the export unless a maintainer overrides,
+    // and a researcher may not override.
+    let strict = e
+        .task(
+            json!({"name": "strict", "kind": "pairwise", "config": {"overlap": 2,
+            "min_agreement": 0.99},
+            "items": [{"prompt": "a", "response_a": "x", "response_b": "y"},
+                      {"prompt": "b", "response_a": "x", "response_b": "y"},
+                      {"prompt": "c", "response_a": "x", "response_b": "y"}]}),
+        )
+        .await;
+    e.label_all(&strict, &ann[0], prefer_x).await;
+    e.label_all(&strict, &ann[1], left()).await;
+    let export = format!("/api/v1/feedback/tasks/{strict}:export");
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &export,
+            &e.owner,
+            Some(json!({"dataset_id": ds})),
+        )
+        .await;
+    assert_eq!((s, v["code"].as_str()), (409, Some("MRL-STATE-393")), "{v}");
+    let researcher = e.person("res", e.org, Role::Researcher).await;
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &export,
+            &researcher,
+            Some(json!({"dataset_id": ds, "override_gate": true})),
+        )
+        .await;
+    assert_eq!(s, 403, "{v}");
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &export,
+            &e.owner,
+            Some(json!({"dataset_id": ds, "override_gate": true})),
+        )
+        .await;
+    assert!(
+        s == 202 || (s == 422 && v["code"] == "MRL-VAL-391"),
+        "{s} {v}"
+    );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action = 'feedback.export.override'",
+    )
+    .fetch_one(e.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(audited, i64::from(s == 202));
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_jd1_ai_labels_need_the_notice_and_follow_the_servers_rules() {
+    let e = Env::start().await;
+    let items: Vec<Value> = (0..4)
+        .map(|n| {
+            json!({"prompt": format!("q{n}"), "response_a": format!("a{n}"),
+            "response_b": format!("b{n}")})
+        })
+        .collect();
+    let ft = e
+        .task(json!({"name": "judge", "kind": "pairwise", "items": items}))
+        .await;
+    let path = format!("/api/v1/projects/{}/providers", e.prj);
+    let (s, p) = e
+        .call(
+            Method::POST,
+            &path,
+            &e.owner,
+            Some(json!({"name": "closed", "kind": "openai_compatible",
+                "base_url": "https://api.example.com/v1", "model": "m"})),
+        )
+        .await;
+    assert_eq!(s, 201, "{p}");
+    let prv = p["id"].as_str().unwrap().to_owned();
+    let label = format!("/api/v1/feedback/tasks/{ft}:label");
+    // A closed model's labels are training data: its notice comes first.
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &label,
+            &e.owner,
+            Some(json!({"provider_id": prv})),
+        )
+        .await;
+    assert_eq!((s, v["code"].as_str()), (409, Some("MRL-STATE-390")), "{v}");
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/providers/{prv}/notice:acknowledge"),
+            &e.owner,
+            Some(json!({"use": "ai_labels", "notice": "distillation", "version": 1})),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let node = e.node(e.org).await;
+    let foreign = e.node(OrgId::new()).await;
+    let missing = e
+        .call(
+            Method::POST,
+            &label,
+            &e.owner,
+            Some(json!({"provider_id": prv})),
+        )
+        .await;
+    assert_eq!(missing.0, 422, "{missing:?}");
+    let hidden = e
+        .call(
+            Method::POST,
+            &label,
+            &e.owner,
+            Some(json!({"provider_id": prv, "node_id": foreign})),
+        )
+        .await;
+    assert_eq!(hidden.0, 404, "{hidden:?}");
+    let check = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/providers/{prv}:test"),
+            &e.owner,
+            Some(json!({"node_id": node})),
+        )
+        .await;
+    assert_eq!(check.0, 202, "{check:?}");
+    let check_job: mrl_domain::ids::JobId = check.1["job_id"].as_str().unwrap().parse().unwrap();
+    let check_resource: Value =
+        sqlx::query_scalar("SELECT resource_request FROM jobs WHERE id = $1")
+            .bind(check_job.as_uuid())
+            .fetch_one(e.core.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(check_resource["roles"][0]["node_ids"], json!([node]));
+    let (s, run) = e
+        .call(
+            Method::POST,
+            &label,
+            &e.owner,
+            Some(json!({"provider_id": prv, "node_id": node})),
+        )
+        .await;
+    assert_eq!(s, 202, "{run}");
+    assert_eq!(
+        (run["state"].as_str(), run["items"].as_u64()),
+        (Some("RUNNING"), Some(4))
+    );
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &label,
+            &e.owner,
+            Some(json!({"provider_id": prv, "node_id": node})),
+        )
+        .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (409, Some("MRL-CONFLICT-392")),
+        "{v}"
+    );
+    let job: mrl_domain::ids::JobId = run["job_id"].as_str().unwrap().parse().unwrap();
+    // The job carries the template and the provider's public settings, never a key.
+    let (kind, inputs, request): (String, Value, Value) = sqlx::query_as(
+        "SELECT j.kind, b.inputs, j.resource_request FROM jobs j JOIN builtin_jobs b ON b.job_id = j.id WHERE j.id = $1",
+    )
+    .bind(job.as_uuid())
+    .fetch_one(e.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(kind, "GENERATE");
+    assert_eq!(request["roles"][0]["node_ids"], json!([node]));
+    assert_eq!(inputs["template_version"], 1);
+    assert!(inputs["template"].as_str().unwrap().contains("<<<ANSWER_1"));
+    let uses: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM provider_uses WHERE use_kind = 'ai_labels' AND job_id = $1",
+    )
+    .bind(job.as_uuid())
+    .fetch_one(e.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(uses, 1);
+
+    // The job's raw replies: one consistent pair, one position-biased, one unreadable, one
+    // failed call, plus lines the server ignores (unknown item, a repeat, junk).
+    let ids: BTreeMap<String, String> =
+        sqlx::query_as::<_, (String, Uuid)>("SELECT prompt, id FROM feedback_items ORDER BY seq")
+            .fetch_all(e.core.db.pool())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(p, id)| (p, mrl_server::modules::feedback::item_id_text(id)))
+            .collect();
+    let lines = [
+        json!({"item": ids["q0"], "ab": "2", "ba": "1."}),
+        json!({"item": ids["q1"], "ab": "1", "ba": "1"}),
+        json!({"item": ids["q2"], "ab": "Answer 1 is better", "ba": "2"}),
+        json!({"item": ids["q3"], "error": "PROVIDER_UNREACHABLE"}),
+        json!({"item": mrl_server::modules::feedback::item_id_text(Uuid::now_v7()), "ab": "1", "ba": "2"}),
+        json!({"item": ids["q0"], "ab": "1", "ba": "2"}),
+    ];
+    let mut out: Vec<u8> = lines
+        .iter()
+        .flat_map(|l| format!("{l}\n").into_bytes())
+        .collect();
+    out.extend_from_slice(b"not json\n");
+    e.finish_job(job.as_uuid(), &out).await;
+    let runs = format!("/api/v1/feedback/tasks/{ft}/labelings");
+    let done = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (_, v) = e.call(Method::GET, &runs, &e.owner, None).await;
+            if v["items"][0]["state"] == "DONE" {
+                return v["items"][0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the labelling run never finished");
+    assert_eq!(
+        done["counts"],
+        json!({"labelled": 1, "inconsistent": 1, "invalid_output": 1, "call_failed": 1,
+            "ignored_lines": 3}),
+        "{done}"
+    );
+    let rows: Vec<(Uuid, Option<Value>, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT item_id, value, skip_reason, source, annotator FROM feedback_records
+          WHERE annotator_kind = 'ai_judge' ORDER BY created_at",
+    )
+    .fetch_all(e.core.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 4);
+    for (item, value, skip, source, who) in &rows {
+        assert_eq!(source, "ai_pref");
+        assert!(who.starts_with("ai:prv_"), "{who}");
+        if mrl_server::modules::feedback::item_id_text(*item) == ids["q0"] {
+            assert_eq!(value, &Some(json!({"choice": "b"})));
+        } else {
+            assert!(value.is_none() && skip.is_some());
+        }
+    }
+    // A finished run frees the provider; only unlabelled pairs remain (none: every pair has
+    // a record from this provider).
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &label,
+            &e.owner,
+            Some(json!({"provider_id": prv})),
+        )
+        .await;
+    assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-391")), "{v}");
+
+    // Exports keep the sources apart: AI labels only with `ai` (or `both`).
+    let ds = e.dataset("ai-prefs").await;
+    let export = format!("/api/v1/feedback/tasks/{ft}:export");
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &export,
+            &e.owner,
+            Some(json!({"dataset_id": ds})),
+        )
+        .await;
+    assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-391")), "{v}");
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &export,
+            &e.owner,
+            Some(json!({"dataset_id": ds, "source": "ai"})),
+        )
+        .await;
+    assert_eq!((s, v["rows"].as_u64()), (202, Some(1)), "{v}");
+    let dsv: mrl_domain::ids::DatasetVersionId =
+        v["dataset_version_id"].as_str().unwrap().parse().unwrap();
+    let edges: Vec<(String, String, Uuid)> = sqlx::query_as(
+        "SELECT relation, to_kind, to_id FROM lineage_edges WHERE from_kind = 'dsv' AND from_id = $1 ORDER BY relation",
+    ).bind(dsv.as_uuid()).fetch_all(e.core.db.pool()).await.unwrap();
+    let p_id = mrl_server::modules::providers::parse_provider_id(&prv).unwrap();
+    let task: mrl_domain::ids::FeedbackTaskId = ft.parse().unwrap();
+    assert_eq!(
+        edges,
+        vec![
+            ("generated_by".into(), "prv".into(), p_id),
+            ("labelled_from".into(), "fbt".into(), task.as_uuid()),
+        ]
+    );
+    let (bytes, _) = e
+        .version_file(v["dataset_version_id"].as_str().unwrap())
+        .await;
+    let row: Value = serde_json::from_slice(bytes.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(
+        (row["chosen"].as_str(), row["meta"]["source"].as_str()),
+        (Some("b0"), Some("ai_pref"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_feedback_other_orgs_see_nothing_and_annotators_only_their_items() {
+    let e = Env::start().await;
+    let ft = e
+        .task(
+            json!({"name": "pairs", "kind": "pairwise", "config": {"overlap": 1},
+            "items": [{"prompt": "q", "response_a": "x", "response_b": "y"},
+                      {"prompt": "r", "response_a": "x", "response_b": "y"}]}),
+        )
+        .await;
+    let ann = e.person("ann", e.org, Role::Annotator).await;
+    let other = e.person("other", e.org, Role::Annotator).await;
+    let (s, item) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/feedback/tasks/{ft}/next-item"),
+            &ann,
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{item}");
+    let fi = item["id"].as_str().unwrap().to_owned();
+    assert!(parse_item_id(&fi).is_some());
+    // Another annotator neither sees nor labels an item that isn't theirs.
+    let (s, _) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/feedback/items/{fi}"),
+            &other,
+            None,
+        )
+        .await;
+    assert_eq!(s, 404);
+    let (s, _) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/feedback/items/{fi}/records"),
+            &other,
+            Some(json!({"value": {"choice": "left"}})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    let (s, _) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/feedback/items/{fi}"),
+            &ann,
+            None,
+        )
+        .await;
+    assert_eq!(s, 200);
+    // A bad label shape is a field problem; skipping needs a reason.
+    let rec = format!("/api/v1/feedback/items/{fi}/records");
+    for bad in [
+        json!({"value": {"choice": "a"}}),
+        json!({}),
+        json!({"skip_reason": " "}),
+    ] {
+        let (s, v) = e.call(Method::POST, &rec, &ann, Some(bad)).await;
+        assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-391")), "{v}");
+    }
+    // Closing stops new labels.
+    let (s, _) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/feedback/tasks/{ft}:close"),
+            &e.owner,
+            None,
+        )
+        .await;
+    assert_eq!(s, 200);
+    let (s, v) = e
+        .call(
+            Method::POST,
+            &rec,
+            &ann,
+            Some(json!({"value": {"choice": "left"}})),
+        )
+        .await;
+    assert_eq!((s, v["code"].as_str()), (409, Some("MRL-STATE-392")), "{v}");
+
+    // Another org's owner gets 404 everywhere.
+    let (far, far_prj) = (OrgId::new(), ProjectId::new());
+    seed_org(&e.core, far, far_prj).await;
+    let stranger = e.person("stranger", far, Role::Owner).await;
+    let ds = e.dataset("mine").await;
+    let prv = format!("prv_{}", "0".repeat(26));
+    let routes: Vec<(Method, String, Option<Value>)> = vec![
+        (
+            Method::GET,
+            format!("/api/v1/projects/{}/feedback/tasks", e.prj),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/projects/{}/feedback/tasks", e.prj),
+            Some(json!({"name": "x", "kind": "thumbs"})),
+        ),
+        (Method::GET, format!("/api/v1/feedback/tasks/{ft}"), None),
+        (
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{ft}/items"),
+            Some(json!({"items": [{"prompt": "q", "response_a": "x", "response_b": "y"}]})),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{ft}/guidelines"),
+            Some(json!({"body": "x"})),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{ft}/next-item"),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/api/v1/feedback/tasks/{ft}/agreement"),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/api/v1/feedback/tasks/{ft}/exports"),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/api/v1/feedback/tasks/{ft}/labelings"),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{ft}:close"),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{ft}:export"),
+            Some(json!({"dataset_id": ds})),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{ft}:label"),
+            Some(json!({"provider_id": prv})),
+        ),
+        (Method::GET, format!("/api/v1/feedback/items/{fi}"), None),
+        (
+            Method::GET,
+            format!("/api/v1/feedback/items/{fi}/records"),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/feedback/items/{fi}/records"),
+            Some(json!({"value": {"choice": "left"}})),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/feedback/items/{fi}:resolve"),
+            Some(json!({"discard": true})),
+        ),
+    ];
+    for (m, p, b) in &routes {
+        let (s, v) = e.call(m.clone(), p, &stranger, b.clone()).await;
+        assert_eq!(s, 404, "{m} {p}: {v}");
+    }
+    // The owner's export to a dataset of another project is a 404 as well.
+    let far_ds = {
+        let (s, v) = e
+            .call(
+                Method::POST,
+                &format!("/api/v1/projects/{far_prj}/datasets"),
+                &stranger,
+                Some(json!({"name": "theirs"})),
+            )
+            .await;
+        assert_eq!(s, 201, "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    };
+    let (s, _) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/feedback/tasks/{ft}:export"),
+            &e.owner,
+            Some(json!({"dataset_id": far_ds})),
+        )
+        .await;
+    assert_eq!(s, 404);
+}

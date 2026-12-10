@@ -25,7 +25,8 @@ use crate::app::AppState;
 use crate::config::Mode;
 use crate::db::Tx;
 use crate::error::{ApiError, ErrorCode, FieldError};
-use crate::modules::artifacts;
+use crate::modules::artifacts::{self, ArtifactsModule};
+use crate::modules::builtin::{self, BuiltinJob};
 use crate::modules::checkpoints::service::storage_org;
 use crate::modules::evals::EvalsError;
 use crate::modules::jobs::{scope, JobsError, Projects};
@@ -36,7 +37,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
-use mrl_domain::ids::{ModelVersionId, ProjectId, SecretId};
+use mrl_domain::ids::{JobId, ModelVersionId, ProjectId, SecretId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -294,12 +295,12 @@ pub struct UseList {
 #[derive(OpenApi)]
 #[openapi(
     paths(list_providers, create_provider, get_provider, put_provider, delete_provider,
-          test_provider, get_notice, acknowledge_notice, list_uses),
+          test_provider, generate, get_notice, acknowledge_notice, list_uses),
     components(schemas(ProviderView, ListView, ProviderInput, Limits, CommandTemplate, ProviderRegistration,
                        ProviderDocument, ProviderDocumentImport, ProviderDocumentSetup,
                        ProviderDocumentLimits, ProviderDocumentCommand,
                        NoticeView, Alternative, AckBody, Status, notices::NoticeText,
-                       Report, connect::Step, UseView, UseList)),
+                       Report, connect::Step, UseView, UseList, ProviderJob, ProviderTest, ProviderGenerate)),
     tags((name = "providers", description = "Bring-your-own AI providers, their limits and terms notices."))
 )]
 struct Doc;
@@ -849,9 +850,11 @@ async fn provider_action(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(segment): Path<String>,
+    raw: Bytes,
 ) -> Result<Response, EvalsError> {
     match segment.split_once(':') {
-        Some((p, "test")) => test_provider(&state, &c, &ctx, p).await,
+        Some((p, "test")) => test_provider(&state, &c, &ctx, p, &raw).await,
+        Some((p, "generate")) => generate(&state, &c, &ctx, p, &raw).await,
         _ => Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into()),
     }
 }
@@ -916,17 +919,203 @@ pub fn target(mode: Mode, row: &Row, key: Option<Secret>) -> Target {
     }
 }
 
+/// The machine for an HTTP connection check.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct ProviderTest {
+    node_id: Option<String>,
+}
+
+/// One selected machine and the prompts it will send to a provider.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct ProviderGenerate {
+    node_id: String,
+    /// `teacher_outputs` or `synthetic_data`.
+    #[serde(rename = "use")]
+    use_kind: String,
+    prompts: Vec<String>,
+}
+
+/// A request accepted on the selected machine. Read its result through the Jobs API.
+#[derive(Serialize, ToSchema)]
+struct ProviderJob {
+    job_id: String,
+}
+
+async fn http_job(
+    state: &AppState,
+    c: &Ctx,
+    ctx: &RequestContext,
+    row: &Row,
+    node: Uuid,
+    prompts: &[String],
+    usage: Option<(&str, Value)>,
+) -> Result<Response, EvalsError> {
+    let (provider, grants) = super::work::provider_inputs(&c.svc.db, row, c.svc.mode).await?;
+    let store = ArtifactsModule::new(c.svc.db.clone(), &state.config).store();
+    let rows: Vec<_> = prompts
+        .iter()
+        .enumerate()
+        .map(|(id, prompt)| json!({"id": id.to_string(), "prompt": prompt}))
+        .collect();
+    let input = crate::modules::feedback::label::stage(
+        &store,
+        row.org_id,
+        "prompts",
+        "prompts.jsonl",
+        crate::modules::feedback::export::jsonl(&rows),
+    )
+    .await
+    .map_err(JobsError::from)?;
+    let mut tx = c.svc.db.begin().await?;
+    let probe = usage.is_none();
+    let job = builtin::submit(&mut tx, BuiltinJob {
+        org_id: row.org_id,
+        project_id: row.project_id,
+        kind: super::work::GENERATE.into(),
+        task: "generate".into(),
+        inputs: json!({"provider": provider, "probe": probe, "max_tokens": if probe { 8 } else { 512 }}),
+        files: vec![input],
+        subject: json!({"provider_id": provider_id_text(row.id),
+                        "kind": if probe { "provider_test" } else { "provider_generation" }}),
+        created_by: ctx.principal.id.clone(),
+        grants,
+        node_id: Some(node),
+    }).await?;
+    let action = if let Some((purpose, accepted)) = usage {
+        record_use(
+            &mut tx,
+            row,
+            purpose,
+            Some(job.id),
+            None,
+            &accepted,
+            &ctx.principal.id,
+        )
+        .await?;
+        "providers.generate"
+    } else {
+        "providers.test"
+    };
+    audit(
+        &mut tx,
+        state,
+        ctx,
+        (row.org_id, row.project_id, row.id),
+        action,
+    )
+    .await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(ProviderJob {
+            job_id: JobId::from_uuid(job.id).to_string(),
+        }),
+    )
+        .into_response())
+}
+
+#[utoipa::path(post, path = "/providers/{p}:generate", tag = "providers", operation_id = "generate_with_ai_provider",
+    params(("p" = String, Path, description = "Provider id")),
+    request_body = ProviderGenerate,
+    responses((status = 202, body = ProviderJob), (status = 409, body = crate::error::Problem),
+              (status = 422, body = crate::error::Problem)))]
+async fn generate(
+    state: &AppState,
+    c: &Ctx,
+    ctx: &RequestContext,
+    p: &str,
+    raw: &Bytes,
+) -> Result<Response, EvalsError> {
+    let input: ProviderGenerate = read_body(raw)?;
+    let permission = match input.use_kind.as_str() {
+        "teacher_outputs" => "runs.submit",
+        "synthetic_data" => "datasets.import",
+        _ => {
+            return Err(ApiError::new(
+                ErrorCode::FieldValue,
+                "Choose teacher_outputs or synthetic_data.",
+            )
+            .into());
+        }
+    };
+    let row = load(state, ctx, &c.svc.db, p, permission).await?;
+    if row.kind == "custom_command" {
+        return Err(ApiError::new(
+            ErrorCode::FieldValue,
+            "Choose an HTTP provider for generation on a machine.",
+        )
+        .into());
+    }
+    if input.prompts.is_empty()
+        || input.prompts.len() > 500
+        || input
+            .prompts
+            .iter()
+            .any(|p| p.trim().is_empty() || p.len() > 32768)
+    {
+        return Err(ApiError::new(
+            ErrorCode::FieldValue,
+            "Give 1 to 500 non-empty prompts, each at most 32 KiB.",
+        )
+        .into());
+    }
+    let accepted = require_notices(&c.svc.db, &row, &input.use_kind, &ctx.principal.id).await?;
+    let node =
+        super::work::selected_node(state, &c.svc.db, ctx, row.org_id, Some(&input.node_id)).await?;
+    http_job(
+        state,
+        c,
+        ctx,
+        &row,
+        node,
+        &input.prompts,
+        Some((&input.use_kind, accepted)),
+    )
+    .await
+}
+
 #[utoipa::path(post, path = "/providers/{p}:test", tag = "providers", operation_id = "test_ai_provider",
     params(("p" = String, Path, description = "Provider id, `prv_…`.")),
-    responses((status = 200, description = "Each step of the test, with plain diagnostics (MRL-LINK-390, MRL-QUOTA-390, MRL-CAP-390 when one fails).", body = Report),
+    request_body = Option<ProviderTest>,
+    responses((status = 202, description = "HTTP check queued on the selected machine.", body = ProviderJob),
+              (status = 200, description = "Each step of the command test, with plain diagnostics (MRL-LINK-390, MRL-QUOTA-390, MRL-CAP-390 when one fails).", body = Report),
               (status = 404, description = "No such provider.", body = crate::error::Problem)))]
 async fn test_provider(
     state: &AppState,
     c: &Ctx,
     ctx: &RequestContext,
     p: &str,
+    raw: &Bytes,
 ) -> Result<Response, EvalsError> {
     let row = load(state, ctx, &c.svc.db, p, MANAGE).await?;
+    let node = if raw.is_empty() {
+        None
+    } else {
+        read_body::<ProviderTest>(raw)?.node_id
+    };
+    if row.kind != "custom_command" {
+        let node =
+            super::work::selected_node(state, &c.svc.db, ctx, row.org_id, node.as_deref()).await?;
+        return http_job(
+            state,
+            c,
+            ctx,
+            &row,
+            node,
+            &[connect::TEST_PROMPT.into()],
+            None,
+        )
+        .await;
+    }
+    if node.is_some() {
+        return Err(ApiError::new(
+            ErrorCode::FieldValue,
+            "Custom commands run on this desktop. Clear the machine selection.",
+        )
+        .into());
+    }
     let key = match key(state, &c.svc.db, &row).await {
         Ok(k) => k,
         Err(e) => {
@@ -978,12 +1167,11 @@ async fn test_provider(
                     ),
                 }
             }
-            ("custom_command", _) => Report::failed(
+            _ => Report::failed(
                 Vec::new(),
                 "sandbox",
                 &CallError::Sandbox("A team server never runs people's own commands.".into()),
             ),
-            _ => connect::test(&target(c.svc.mode, &row, key)).await,
         },
     };
     let mut tx = c.svc.db.begin().await?;

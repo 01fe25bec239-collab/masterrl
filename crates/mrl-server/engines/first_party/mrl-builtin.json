@@ -40,6 +40,10 @@
         {
           "kind": "LINK_CHECK",
           "sandbox": "fetch"
+        },
+        {
+          "kind": "GENERATE",
+          "sandbox": "fetch"
         }
       ],
       "runtime": {

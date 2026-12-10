@@ -30,5 +30,6 @@ export const pageRoutes: readonly PageRoute[] = [
   // <mrl:entries P37> P37 entries go right below this line.
   // <mrl:entries P38> P38 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.
+  { path: '/feedback/$id', load: () => import('../features/feedback/FeedbackTaskPage') },
   // <mrl:entries P40> P40 entries go right below this line.
 ];

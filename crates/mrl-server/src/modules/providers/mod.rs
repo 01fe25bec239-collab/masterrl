@@ -28,6 +28,30 @@ mod document;
 pub mod limits;
 pub mod notices;
 pub mod spec;
+pub(crate) mod work;
+
+/// Provider lookups use the same scope and permission as the provider detail route.
+pub struct LineageLookup(pub Db);
+
+#[async_trait::async_trait]
+impl crate::modules::artifacts::NodeLookup for LineageLookup {
+    async fn find(
+        &self,
+        org: &str,
+        id: Uuid,
+    ) -> Result<Option<(&'static str, crate::seams::Resource)>, crate::modules::artifacts::Error>
+    {
+        Ok(api::fetch(&self.0, id)
+            .await?
+            .filter(|row| crate::modules::checkpoints::service::storage_org(row.org_id) == org)
+            .map(|row| {
+                (
+                    api::READ,
+                    api::resource(row.org_id, row.project_id, Some(id)),
+                )
+            }))
+    }
+}
 
 use crate::app::{AppState, ServerModule};
 use crate::config::Mode;
@@ -125,6 +149,11 @@ impl ProvidersModule {
     /// The module with explicit parts (tests).
     pub fn with_parts(svc: Providers) -> Self {
         Self { svc }
+    }
+
+    /// The parts other modules (feedback) run providers with.
+    pub fn shared(&self) -> Providers {
+        self.svc.clone()
     }
 }
 

@@ -437,8 +437,7 @@ async fn p39_keys_never_appear_in_answers_logs_or_records() {
         .await;
     assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-390")), "{v}");
     bodies.push(v.to_string());
-    // The test reads the key, then fails at the address (a team core never calls a private
-    // one): its report names no key.
+    // HTTP checks require a selected machine before retrieving any credentials.
     for (m, p) in [
         (Method::POST, format!("/api/v1/providers/{prv}:test")),
         (Method::GET, format!("/api/v1/providers/{prv}")),
@@ -450,14 +449,11 @@ async fn p39_keys_never_appear_in_answers_logs_or_records() {
         (Method::GET, format!("/api/v1/providers/{prv}/uses")),
     ] {
         let (s, v) = e.call(m.clone(), &p, &e.owner, None).await;
-        assert_eq!(s, 200, "{m} {p}: {v}");
+        assert_eq!(s, if m == Method::POST { 422 } else { 200 }, "{m} {p}: {v}");
         bodies.push(v.to_string());
     }
     let report = serde_json::from_str::<Value>(&bodies[bodies.len() - 5]).unwrap();
-    assert_eq!(
-        (report["ok"].as_bool(), report["code"].as_str()),
-        (Some(false), Some("MRL-LINK-390"))
-    );
+    assert_eq!(report["code"], "MRL-VAL-003");
     let row = api::fetch(e.core.db.db(), parse_provider_id(&prv).unwrap())
         .await
         .unwrap()
