@@ -384,7 +384,7 @@ wheels = [
 
 [[package]]
 name = "mrl-adapter-mlx"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "." }
 dependencies = [
     { name = "mlx", marker = "sys_platform == 'darwin'" },

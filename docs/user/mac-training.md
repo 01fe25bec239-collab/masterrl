@@ -9,7 +9,8 @@ settings to pick for your Mac, and what to do when something goes wrong.
 - A Mac with Apple Silicon (M1, M2, M3, M4 or later). Intel Macs can't run MLX.
 - macOS 14 (Sonoma) or later.
 - The MasterRL agent running on the Mac as a native Apple Silicon program.
-- `uv` on the agent's PATH and a checkout of this MasterRL release on the Mac.
+- `uv 0.11.28` on the agent's PATH and a checkout of this MasterRL release on the Mac.
+  The agent uses the local `uv` to build the packages pinned to `uv_build 0.11.28`.
 
 On a fresh agent, register the pinned MLX runtime from the root of that checkout:
 
@@ -37,9 +38,6 @@ memory and whether MLX can run there.
 | SFT, full fine-tuning | Yes, up to 3 billion parameters | Updates every weight. Needs the most memory. |
 | Preference methods (DPO, ORPO, KTO and others) | No | MLX has no support for them yet. Use an NVIDIA machine. |
 | Reinforcement learning (GRPO and others) | No | Use an NVIDIA machine. |
-
-This release still refuses QLoRA runs on a Mac when you submit them, because it expects QLoRA
-to need an NVIDIA GPU. Use LoRA (the `mlx-24gb` preset or larger) until an update fixes this.
 
 The MLX engine trains text-only Llama and Qwen2 models, including Qwen2.5.
 

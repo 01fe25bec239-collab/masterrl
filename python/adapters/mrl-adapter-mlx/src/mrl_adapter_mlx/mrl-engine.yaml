@@ -11,7 +11,7 @@ apiVersion: mrl.dev/engine/v1
 kind: EngineManifest
 metadata:
   name: mlx
-  version: 0.1.1
+  version: 0.1.2
   displayName: Apple MLX
   description: Fine-tuning on Apple Silicon Macs with MLX, with LoRA, QLoRA or full updates.
   license: Apache-2.0
@@ -32,7 +32,7 @@ spec:
       - id: mlx-uv
         kind: uv
         lockfile: uv.lock
-        lockSha256: ee6a5c73f6db2e03baf869e31bc43e2daa931965546438665c3f557337a92ce9
+        lockSha256: cd3fb56ee5dce70e475daa9eaf64ec4b89d8eea2055bca00c374ae8a26a73268
         python: "3.12"
         platform: darwin/arm64
         accelerator: { vendor: apple, runtime: mlx }
@@ -42,7 +42,7 @@ spec:
       - id: mlx-check-uv
         kind: uv
         lockfile: uv.lock
-        lockSha256: ee6a5c73f6db2e03baf869e31bc43e2daa931965546438665c3f557337a92ce9
+        lockSha256: cd3fb56ee5dce70e475daa9eaf64ec4b89d8eea2055bca00c374ae8a26a73268
         python: "3.12"
         platform: darwin/arm64
         accelerator: { vendor: cpu }
@@ -52,6 +52,7 @@ spec:
     - { role: trainer, runtime_ref: mlx-check-uv }
   capabilities:
     updateStrategies: [full, lora, qlora]
+    quantizedTraining: [mlx-4bit]
     precision: [bf16, fp32]
     parallelism: [single]
     multiNode: false

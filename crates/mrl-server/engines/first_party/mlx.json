@@ -13,7 +13,7 @@
         "MasterRL core"
       ],
       "name": "mlx",
-      "version": "0.1.1"
+      "version": "0.1.2"
     },
     "spec": {
       "adapter": {
@@ -326,6 +326,9 @@
           "bf16",
           "fp32"
         ],
+        "quantizedTraining": [
+          "mlx-4bit"
+        ],
         "resume": true,
         "streamingDatasets": false,
         "trustRemoteCode": "never",
@@ -427,7 +430,7 @@
             },
             "id": "mlx-uv",
             "kind": "uv",
-            "lockSha256": "ee6a5c73f6db2e03baf869e31bc43e2daa931965546438665c3f557337a92ce9",
+            "lockSha256": "cd3fb56ee5dce70e475daa9eaf64ec4b89d8eea2055bca00c374ae8a26a73268",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "darwin/arm64",
@@ -439,7 +442,7 @@
             },
             "id": "mlx-check-uv",
             "kind": "uv",
-            "lockSha256": "ee6a5c73f6db2e03baf869e31bc43e2daa931965546438665c3f557337a92ce9",
+            "lockSha256": "cd3fb56ee5dce70e475daa9eaf64ec4b89d8eea2055bca00c374ae8a26a73268",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "darwin/arm64",

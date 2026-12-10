@@ -39,6 +39,7 @@ def test_manifest_matches_schema_and_declares_only_sft() -> None:
     assert set(m.algorithms) == {"sft"}  # mlx-lm has no preference method to offer
     assert m.checkpoint_format == "mlx-sft-v1"
     spec = m.raw["spec"]
+    assert spec["capabilities"]["quantizedTraining"] == ["mlx-4bit"]
     assert spec["hardware"]["apple_silicon"] is True
     assert spec["hardware"]["os"] == ["macos"]
     assert "mlx" in spec["exports"]

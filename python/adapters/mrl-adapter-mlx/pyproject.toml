@@ -6,7 +6,7 @@
 # estimate tests run in CI while the MLX tests skip.
 [project]
 name = "mrl-adapter-mlx"
-version = "0.1.1"
+version = "0.1.2"
 description = "MasterRL adapter for MLX on Apple Silicon"
 license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"
