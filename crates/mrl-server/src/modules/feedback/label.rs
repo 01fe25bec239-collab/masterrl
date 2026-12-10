@@ -366,6 +366,17 @@ impl EventConsumer for LabelingEnded {
 /// Items per transaction of the core's own labelling.
 const BATCH: i64 = 4;
 
+#[derive(sqlx::FromRow)]
+struct CommandRun {
+    id: Uuid,
+    org_id: Uuid,
+    task_id: Uuid,
+    provider_id: Uuid,
+    guideline_version: i32,
+    provider_revision: i64,
+    item_ids: Vec<Uuid>,
+}
+
 /// One step of the core's labelling of custom-command runs: a few items of one run.
 /// `Ok(true)` when it did something.
 pub async fn step(
@@ -373,7 +384,7 @@ pub async fn step(
     secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Result<bool, SeamError> {
     let mut tx = svc.db.begin().await.map_err(seam)?;
-    let run: Option<(Uuid, Uuid, Uuid, Uuid, i32, i64, Vec<Uuid>)> = sqlx::query_as(
+    let run: Option<CommandRun> = sqlx::query_as(
         "SELECT id, org_id, task_id, provider_id, guideline_version, provider_revision, item_ids
          FROM feedback_labelings WHERE state = 'RUNNING' AND job_id IS NULL
          ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED",
@@ -381,7 +392,16 @@ pub async fn step(
     .fetch_optional(&mut *tx)
     .await
     .map_err(seam)?;
-    let Some((labeling, org, task, provider_id, guideline_version, revision, targets)) = run else {
+    let Some(CommandRun {
+        id: labeling,
+        org_id: org,
+        task_id: task,
+        provider_id,
+        guideline_version,
+        provider_revision: revision,
+        item_ids: targets,
+    }) = run
+    else {
         return Ok(false);
     };
     let finish = |state: &'static str, reason: Option<Value>| (state, reason);

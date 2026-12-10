@@ -369,8 +369,8 @@ mod tests {
             let (rows, _, _) = rows(
                 task,
                 kind,
-                &[it.clone()],
-                &[l.clone()],
+                std::slice::from_ref(&it),
+                std::slice::from_ref(&l),
                 &BTreeMap::new(),
                 "human",
                 &BTreeSet::new(),

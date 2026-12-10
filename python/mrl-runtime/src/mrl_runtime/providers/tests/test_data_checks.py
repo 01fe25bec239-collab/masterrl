@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from mrl_runtime.data.checks.neardup import estimate, near_duplicates, signature
-from mrl_runtime.data.checks.preference import check_pairs
+# The checks ship as typed source in an implicit namespace package.
+from mrl_runtime.data.checks.neardup import (  # pyright: ignore[reportMissingTypeStubs]
+    estimate,
+    near_duplicates,
+    signature,
+)
+from mrl_runtime.data.checks.preference import check_pairs  # pyright: ignore[reportMissingTypeStubs]
 
 
 def test_preference_findings() -> None:

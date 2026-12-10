@@ -718,7 +718,8 @@ async fn p39_jd1_ai_labels_need_the_notice_and_follow_the_servers_rules() {
             "ignored_lines": 3}),
         "{done}"
     );
-    let rows: Vec<(Uuid, Option<Value>, Option<String>, String, String)> = sqlx::query_as(
+    type StoredLabel = (Uuid, Option<Value>, Option<String>, String, String);
+    let rows: Vec<StoredLabel> = sqlx::query_as(
         "SELECT item_id, value, skip_reason, source, annotator FROM feedback_records
           WHERE annotator_kind = 'ai_judge' ORDER BY created_at",
     )
