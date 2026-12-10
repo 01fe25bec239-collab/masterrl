@@ -1,6 +1,15 @@
 import { ProblemError } from '@mrl/api-client';
 import { submitOnce } from '../models/submission';
 
+export function canRetryTrainingAction(error: unknown) {
+  return (
+    !(error instanceof ProblemError) ||
+    error.status >= 500 ||
+    error.status === 429 ||
+    error.code === 'MRL-IDEM-001'
+  );
+}
+
 /** Preserve the key if the request may have committed without an answer. */
 export async function submitTrainingAction<T>(
   scope: string,
@@ -8,20 +17,13 @@ export async function submitTrainingAction<T>(
 ) {
   const receipt = await submitOnce(scope, {}, async (headers) => {
     try {
-      return { value: await send(headers) } as const;
+      return { ok: true, value: await send(headers) } as const;
     } catch (error) {
-      if (
-        !(error instanceof ProblemError) ||
-        error.status >= 500 ||
-        error.status === 429 ||
-        error.code === 'MRL-IDEM-001'
-      ) {
-        throw error;
-      }
-      return { error } as const;
+      if (canRetryTrainingAction(error)) throw error;
+      return { ok: false, error } as const;
     }
   });
-  if (receipt.value.error) {
+  if (!receipt.value.ok) {
     await receipt.acknowledge?.();
     throw receipt.value.error;
   }

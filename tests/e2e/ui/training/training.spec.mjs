@@ -106,9 +106,8 @@ test('Guided training through the saved model, with axe on every screen', async 
   await expect(page.getByRole('heading', { name: 'Try your model' })).toBeVisible({
     timeout: 240_000,
   });
-  const canonical = new URL(page.url());
-  canonical.hash = canonical.hash.replace('/dashboard', '');
-  await page.goto(canonical.href);
+  await expect(page).toHaveURL(/#\/runs\/run_[^/?]+\?guided=1$/);
+  await page.reload();
   await expect(page.getByRole('heading', { name: 'Try your model' })).toBeVisible();
   await accessible(page);
   await page.getByRole('link', { name: 'Open training samples' }).click();
@@ -222,7 +221,8 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   const firstStep = await metricStep();
   await expect.poll(metricStep, { timeout: 30_000 }).toBeGreaterThan(firstStep);
   await accessible(page);
-  const run = /#\/runs\/([^/]+)/.exec(page.url())[1];
+  await expect(page).toHaveURL(/#\/runs\/run_[^/?]+\?tab=metrics$/);
+  const run = /#\/runs\/([^/?]+)/.exec(page.url())[1];
   const checkpointResponse = page.waitForResponse((response) =>
     response.url().endsWith('/runs/' + run + ':checkpoint'),
   );
@@ -317,9 +317,13 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await expect(page.getByRole('button', { name: 'Checkpoint now' })).toBeVisible();
   await page.getByRole('button', { name: 'Stop run', exact: true }).click();
   await accessible(page);
-  const beforeStop = (await (await api(request, 'GET', '/runs/' + run)).json())
-    .latest_committed_checkpoint_id;
-  const checkpointRoute = '**/api/v1/runs/' + run + ':checkpoint';
+  const runPath = '/runs/' + run;
+  const runState = async () => (await (await api(request, 'GET', runPath)).json()).state;
+  const lastAttempt = async () =>
+    (await (await api(request, 'GET', runPath + '/attempts')).json()).items.at(-1);
+  const previousAttempt = await lastAttempt();
+  const checkpointRoute = '**/api/v1' + runPath + ':checkpoint';
+  const cancelRoute = '**/api/v1' + runPath + ':cancel';
   let stopCheckpoint;
   let stopKey;
   await page.route(checkpointRoute, async (route) => {
@@ -338,23 +342,73 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
       await route.fulfill({ response });
     }
   });
-  const saveAndStop = page.getByRole('button', { name: 'Save first and stop' });
+  const saveAndStop = page.getByRole('button', { name: 'Save first and stop', exact: true });
+  const retryStop = page.getByRole('button', { name: 'Retry save and stop', exact: true });
+  const stopError = page.getByRole('dialog').getByRole('alert');
   await saveAndStop.click();
   await expect.poll(() => stopCheckpoint, { timeout: 120_000 }).toMatch(/^ckpt_/);
-  await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
-  expect((await (await api(request, 'GET', '/runs/' + run)).json()).state).toBe('RUNNING');
-  await saveAndStop.click();
-  await expect(page.getByRole('status').filter({ hasText: /^Stopped$/ })).toBeVisible({
-    timeout: 120_000,
-  });
+  await expect(stopError).toBeVisible();
+  expect(await runState()).toBe('RUNNING');
+
+  const pause = await api(
+    request,
+    'POST',
+    runPath + ':pause',
+    undefined,
+    'pause-before-stop-retry',
+  );
+  expect(pause.status()).toBe(200);
+  await expect.poll(runState, { timeout: 90_000 }).toBe('PAUSED');
+  const resume = await api(request, 'POST', runPath + ':resume', {}, 'resume-before-stop-retry');
+  expect(resume.ok()).toBeTruthy();
+  await expect.poll(runState, { timeout: 120_000 }).toBe('RUNNING');
+  const currentAttempt = await lastAttempt();
+  expect(currentAttempt.id).not.toBe(previousAttempt.id);
+  const staleStop = page.waitForResponse((response) =>
+    response.url().endsWith(runPath + ':cancel'),
+  );
+  await retryStop.click();
+  const refused = await staleStop;
+  expect(refused.request().postDataJSON()).toEqual({ checkpoint_id: stopCheckpoint });
+  expect(refused.status()).toBe(409);
+  await expect(stopError).toContainText('belongs to an earlier attempt');
+  expect(await runState()).toBe('RUNNING');
+  expect((await lastAttempt()).id).toBe(currentAttempt.id);
   await page.unroute(checkpointRoute);
-  const stopped = await (await api(request, 'GET', '/runs/' + run)).json();
-  expect(stopped.latest_committed_checkpoint_id).toBe(stopCheckpoint);
-  expect(stopped.latest_committed_checkpoint_id).not.toBe(beforeStop);
+
+  let currentCheckpoint;
+  await page.route(cancelRoute, async (route) => {
+    const { checkpoint_id: checkpointId } = route.request().postDataJSON();
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    if (!currentCheckpoint) {
+      expect(checkpointId).toMatch(/^ckpt_/);
+      expect(checkpointId).not.toBe(stopCheckpoint);
+      currentCheckpoint = checkpointId;
+      await route.abort();
+    } else {
+      expect(checkpointId).toBe(currentCheckpoint);
+      await route.fulfill({ response });
+    }
+  });
+  await saveAndStop.click();
+  await expect(retryStop).toBeVisible({ timeout: 120_000 });
+  await expect.poll(runState, { timeout: 120_000 }).toBe('CANCELLED');
+  const replayedStop = page.waitForResponse((response) =>
+    response.url().endsWith(runPath + ':cancel'),
+  );
+  await retryStop.click();
+  expect((await replayedStop).status()).toBe(200);
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByRole('status').filter({ hasText: /^Stopped$/ })).toBeVisible();
+  await page.unroute(cancelRoute);
+  const stopped = await (await api(request, 'GET', runPath)).json();
+  expect(stopped.latest_committed_checkpoint_id).toBe(currentCheckpoint);
 
   await page.getByRole('button', { name: 'Branch from checkpoint' }).click();
   await expect(page.getByRole('heading', { name: /Advanced CPU test.*branch/i })).toBeVisible();
-  const branch = /#\/runs\/([^/]+)/.exec(page.url())[1];
+  await expect(page).toHaveURL(/#\/runs\/run_[^/?]+$/);
+  const branch = /#\/runs\/([^/?]+)/.exec(page.url())[1];
   expect(branch).not.toBe(run);
   const branchRun = await (await api(request, 'GET', '/runs/' + branch)).json();
   expect(branchRun.parent_run_id).toBe(run);
@@ -373,17 +427,38 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await page.getByRole('checkbox', { name: 'Just learn how fine-tuning works' }).check();
   await page.getByRole('button', { name: 'Compare selected runs' }).click();
   await expect(page.getByRole('heading', { name: 'Compared runs' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Advanced CPU test', exact: true })).toHaveAttribute(
+    'href',
+    '#' + runPath,
+  );
   await accessible(page);
+  const projectCheckpoints = page.waitForResponse((response) =>
+    response.url().endsWith('/projects/' + inputs.project + '/checkpoints'),
+  );
   await page.goto('/#/checkpoints');
-  await page.getByLabel('Training run').selectOption(run);
+  expect((await projectCheckpoints).status()).toBe(200);
   await expect(
-    page.getByText('This run uses the core’s default retention settings.'),
-  ).toBeVisible();
+    page.getByRole('link', { name: 'Advanced CPU test', exact: true }).first(),
+  ).toHaveAttribute('href', '#' + runPath);
+  await page.getByLabel('Training run').selectOption(run);
+  const retention = await api(request, 'GET', runPath + '/checkpoint-retention');
+  expect(retention.status()).toBe(200);
+  const policy = await retention.json();
+  await expect(
+    page
+      .getByRole('region', { name: 'Retention' })
+      .getByText('Keep newest checkpoints')
+      .locator('..')
+      .locator('dd'),
+  ).toHaveText(String(policy.keep_last_n));
   await expect(
     page.getByRole('button', { name: 'Promote to Model Registry' }).first(),
   ).toBeVisible();
   await accessible(page);
   await page.goto('/#/runs');
-  await expect(page.getByRole('link', { name: 'Advanced CPU test', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Advanced CPU test', exact: true })).toHaveAttribute(
+    'href',
+    '#' + runPath,
+  );
   await accessible(page);
 });

@@ -1,5 +1,5 @@
-import { useParams } from '@tanstack/react-router';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { useParams, useSearch } from '@tanstack/react-router';
+import { lazy, Suspense } from 'react';
 import { LoadingState, PageHeader } from '@mrl/ui';
 import { z } from 'zod';
 import { usePrefs } from '../../app/prefs';
@@ -15,21 +15,8 @@ const stateEvent = z.object({ aggregate_id: z.string(), at: z.string() });
 const tabs = ordered(runTabs).map((tab) => ({ ...tab, Page: lazy(tab.load) }));
 const trySlots = guidedTrySlots.map((slot) => ({ id: slot.id, Page: lazy(slot.load) }));
 
-const search = () => new URLSearchParams(window.location.hash.split('?')[1]);
-
 function Run({ runId }: { runId: string }) {
-  const [active, activate] = useState(() => search().get('tab') ?? 'overview');
-  const [guided, setGuided] = useState(() => search().get('guided') === '1');
-  useEffect(() => {
-    const update = () => {
-      activate(search().get('tab') ?? 'overview');
-      setGuided(search().get('guided') === '1');
-    };
-    window.addEventListener('hashchange', update);
-    return () => {
-      window.removeEventListener('hashchange', update);
-    };
-  }, []);
+  const { tab: active = 'overview', guided } = useSearch({ strict: false });
   const run = useRun(runId);
   const progress = useProgress(runId);
   const freshness = useRunFeed(
@@ -49,7 +36,7 @@ function Run({ runId }: { runId: string }) {
   const visible = tabs.filter((tab) => tab.level !== 'advanced' || mode === 'advanced');
   const tab = visible.find((tab) => tab.id === active) ?? visible[0];
   const href = (id: string) =>
-    recordHref('runs', runId) + '/dashboard?tab=' + id + (guided ? '&guided=1' : '');
+    recordHref('runs', runId) + '?tab=' + id + (guided ? '&guided=1' : '');
   return (
     <>
       <PageHeader

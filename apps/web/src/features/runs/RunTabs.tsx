@@ -52,10 +52,7 @@ export function Overview({ runId }: RunTabProps) {
             <>
               <dt>Started from</dt>
               <dd>
-                <a
-                  className={linkClass}
-                  href={recordHref('runs', run.data.parent_run_id) + '/dashboard'}
-                >
+                <a className={linkClass} href={recordHref('runs', run.data.parent_run_id)}>
                   View parent run
                 </a>
               </dd>

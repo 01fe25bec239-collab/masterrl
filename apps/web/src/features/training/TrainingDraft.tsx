@@ -121,7 +121,7 @@ export function StartRun({ guided = false }: { guided?: boolean }) {
       submitOnce('training:' + project, run, (headers) =>
         mrl().POST('/api/v1/projects/{prj}/runs', { path: { prj: project }, body: run, headers }),
       ),
-    (run) => recordHref('runs', run.id) + '/dashboard' + (guided ? '?guided=1' : ''),
+    (run) => recordHref('runs', run.id) + (guided ? '?guided=1' : ''),
   );
   return (
     <div className="grid gap-3">

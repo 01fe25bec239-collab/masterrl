@@ -4,7 +4,7 @@ import { Button, Dialog } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, recordHref } from '../models/registry-ui';
 import { useRegistrySubmission } from '../models/submission';
-import { submitTrainingAction } from '../training/actions';
+import { canRetryTrainingAction, submitTrainingAction } from '../training/actions';
 import { runKey } from './live';
 
 type Action = 'pause' | 'checkpoint' | 'stop' | 'save and stop' | 'branch' | 'resume';
@@ -13,6 +13,7 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
   const path = { run: run.id };
   const query = useQueryClient();
   const [dialog, setDialog] = useState(false);
+  const [savingFirst, setSavingFirst] = useState(false);
   const action = useRegistrySubmission(
     async (kind: Action) => {
       try {
@@ -29,8 +30,7 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
                   next.state === 'REJECTED'
                     ? 'The new run could not start.'
                     : 'Run request accepted.',
-                destination:
-                  next.id === run.id ? undefined : recordHref('runs', next.id) + '/dashboard',
+                destination: next.id === run.id ? undefined : recordHref('runs', next.id),
               };
             }
             if (kind === 'pause') {
@@ -57,11 +57,19 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
       }
     },
     ({ message, destination }) => {
-      if (message === 'Stop requested.') setDialog(false);
+      if (message === 'Stop requested.') {
+        setDialog(false);
+        setSavingFirst(false);
+      }
       return destination;
     },
   );
+  const startAction = (kind: Action) => {
+    setSavingFirst(kind === 'save and stop');
+    action.mutate(kind);
+  };
   const running = run.state === 'RUNNING';
+  const retrySaveAndStop = savingFirst && !!action.error && canRetryTrainingAction(action.error);
   const canStop = [
     'QUEUED',
     'ALLOCATING',
@@ -84,7 +92,7 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
             variant="secondary"
             disabled={action.isPending}
             onClick={() => {
-              action.mutate('pause');
+              startAction('pause');
             }}
           >
             Pause
@@ -95,13 +103,13 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
             variant="secondary"
             disabled={action.isPending}
             onClick={() => {
-              action.mutate('checkpoint');
+              startAction('checkpoint');
             }}
           >
             Checkpoint now
           </Button>
         )}
-        {canStop && (
+        {(canStop || retrySaveAndStop) && (
           <Button
             variant="secondary"
             disabled={action.isPending}
@@ -117,7 +125,7 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
             variant="secondary"
             disabled={action.isPending}
             onClick={() => {
-              action.mutate('branch');
+              startAction('branch');
             }}
           >
             Branch from checkpoint
@@ -127,7 +135,7 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
           <Button
             disabled={action.isPending}
             onClick={() => {
-              action.mutate('resume');
+              startAction('resume');
             }}
           >
             Resume
@@ -143,25 +151,27 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
       >
         <div className="grid gap-3">
           {running && <p>Save a checkpoint first to keep the progress made so far.</p>}
-          {running && (
+          {(running || retrySaveAndStop || (savingFirst && action.isPending)) && (
             <Button
               disabled={action.isPending}
               onClick={() => {
-                action.mutate('save and stop');
+                startAction('save and stop');
               }}
             >
-              Save first and stop
+              {retrySaveAndStop ? 'Retry save and stop' : 'Save first and stop'}
             </Button>
           )}
-          <Button
-            variant="secondary"
-            disabled={action.isPending}
-            onClick={() => {
-              action.mutate('stop');
-            }}
-          >
-            {running ? 'Stop without saving' : 'Stop run'}
-          </Button>
+          {canStop && (
+            <Button
+              variant="secondary"
+              disabled={action.isPending}
+              onClick={() => {
+                startAction('stop');
+              }}
+            >
+              {running ? 'Stop without saving' : 'Stop run'}
+            </Button>
+          )}
           <Failure error={action.error} />
         </div>
       </Dialog>
