@@ -121,14 +121,20 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn p37_stall_alert_and_history_show_the_recorded_exit_reason() {
+    use crate::server::{TestServer, TEST_SECRET};
     use mrl_domain::{
         failure::{FailureClass, FailureCode},
         state::JobAttemptEvent,
     };
-    use mrl_server::modules::{
-        events::{Event, EventConsumer},
-        guardian::StalledWorker,
-        jobs::transitions::{AttemptChange, JobTransitions},
+    use mrl_server::{
+        config::{Mode, Role},
+        modules::{
+            alerts::AlertsModule,
+            events::{Event, EventConsumer},
+            guardian::StalledWorker,
+            jobs::transitions::{AttemptChange, JobTransitions},
+        },
+        Config,
     };
 
     let db = TestDb::new().await;
@@ -172,17 +178,29 @@ async fn p37_stall_alert_and_history_show_the_recorded_exit_reason() {
         "message": reason,
         "attempt_id": s.attempt_id(),
     });
-    let alert: serde_json::Value = sqlx::query_scalar("SELECT details FROM alerts")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-    let history: serde_json::Value =
-        sqlx::query_scalar("SELECT payload->'details' FROM safety_action_events")
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
-    assert_eq!(alert, expected);
-    assert_eq!(history, expected);
+    let mut config = Config::default();
+    config.server.roles = vec![Role::Api];
+    config.server.listeners.api = "127.0.0.1:0".parse().unwrap();
+    let server = TestServer::start(
+        config,
+        crate::seams::build(crate::seams::solo(TEST_SECRET), Mode::Solo),
+        vec![
+            Box::new(AlertsModule::new(db.db().clone())),
+            Box::new(SafetyModule::new(db.db().clone())),
+        ],
+    )
+    .await
+    .unwrap();
+    let run = s.run_id();
+    for path in [
+        format!("/api/v1/alerts?run={run}"),
+        format!("/api/v1/runs/{run}/safety-events"),
+    ] {
+        let response = server.get_authed(&path).await;
+        assert_eq!(response.status, 200, "{path}: {}", response.text());
+        assert_eq!(response.json()["items"][0]["details"], expected);
+    }
+    server.shutdown().await.unwrap();
 }
 
 pub(crate) async fn checkpoint(db: &TestDb, s: &p22_telemetry::Seeded, step: i64) -> Uuid {
