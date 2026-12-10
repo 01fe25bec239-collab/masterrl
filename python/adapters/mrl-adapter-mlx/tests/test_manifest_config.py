@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from mrl_adapter_mlx import MANIFEST_DIR, manifest
+from mrl_adapter_mlx import MANIFEST_DIR, __version__, manifest
 from mrl_adapter_mlx.config import ENGINE_MODELS, parse, schema_path, schema_text
 from mrl_runtime.protocol.schemas import schema_errors
 
@@ -35,6 +35,7 @@ def _merge_patch(target: Any, patch: Any) -> Any:
 def test_manifest_matches_schema_and_declares_only_sft() -> None:
     m = manifest()
     assert not schema_errors(dict(m.raw), "engine-manifest/v1")
+    assert m.raw["metadata"]["version"] == __version__
     assert set(m.algorithms) == {"sft"}  # mlx-lm has no preference method to offer
     assert m.checkpoint_format == "mlx-sft-v1"
     spec = m.raw["spec"]

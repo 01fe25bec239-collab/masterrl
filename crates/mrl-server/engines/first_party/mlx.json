@@ -13,7 +13,7 @@
         "MasterRL core"
       ],
       "name": "mlx",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "spec": {
       "adapter": {
@@ -427,7 +427,7 @@
             },
             "id": "mlx-uv",
             "kind": "uv",
-            "lockSha256": "afc7edc1bc2a6962b9f2ad625152bf852aa17ce72594be8c4a5d22b4dc61a93d",
+            "lockSha256": "ee6a5c73f6db2e03baf869e31bc43e2daa931965546438665c3f557337a92ce9",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "darwin/arm64",
@@ -439,7 +439,7 @@
             },
             "id": "mlx-check-uv",
             "kind": "uv",
-            "lockSha256": "afc7edc1bc2a6962b9f2ad625152bf852aa17ce72594be8c4a5d22b4dc61a93d",
+            "lockSha256": "ee6a5c73f6db2e03baf869e31bc43e2daa931965546438665c3f557337a92ce9",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "darwin/arm64",
