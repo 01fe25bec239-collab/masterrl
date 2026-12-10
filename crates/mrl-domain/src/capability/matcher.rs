@@ -9,7 +9,8 @@
 //!
 //! The submitted config has two blocks: `common` (platform settings) and `engine` (the
 //! engine's own block, checked against the method's config schema). From `common` the matcher
-//! reads `update_strategy` (default `full`), `precision`, `parallelism` (default `single`),
+//! reads `update.strategy` (legacy `update_strategy`, default `full`), `precision`,
+//! `parallelism` (default `single`),
 //! `teacher_model_version_id` and `engine` (an engine name or `name@version`, used by the
 //! caller to pick candidates).
 
@@ -18,7 +19,7 @@ use super::manifest::{EngineManifest, Environment, HardwareClass};
 use crate::errors::ErrorCode;
 use crate::resources::{Platform, ResourceRequest, RoleRequest, WorkloadRole};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Codes this part adds (guidance/fragments/errors/p24.yaml).
@@ -383,8 +384,8 @@ struct Settings<'a> {
     parallelism: &'a str,
 }
 
-fn text<'a>(common: Option<&'a Map<String, Value>>, key: &str) -> Result<Option<&'a str>, ()> {
-    match common.and_then(|c| c.get(key)) {
+fn text(value: Option<&Value>) -> Result<Option<&str>, ()> {
+    match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
         Some(_) => Err(()),
@@ -393,25 +394,7 @@ fn text<'a>(common: Option<&'a Map<String, Value>>, key: &str) -> Result<Option<
 
 /// Whether the listing can offer QLoRA on its connected machines.
 pub fn offers_qlora(engine: Engine<'_>, req: &Request) -> bool {
-    engine
-        .manifest
-        .spec
-        .capabilities
-        .quantized_training
-        .iter()
-        .any(|q| q == "bnb-4bit")
-        && !hardware(
-            engine,
-            req,
-            &Settings {
-                update: "qlora",
-                precision: None,
-                parallelism: "single",
-            },
-            &engine.manifest.hardware_classes(),
-            &mut Vec::new(),
-        )
-        .is_empty()
+    !hardware_matches(engine, req, "qlora", &mut Vec::new()).is_empty()
 }
 
 /// What the matcher decides for `engine` and `req`: no problems means it can run.
@@ -609,9 +592,19 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
         precision: None,
         parallelism: "single",
     };
-    if req.config.is_some() {
-        for (key, slot) in [("update_strategy", 0), ("precision", 1), ("parallelism", 2)] {
-            match text(common, key) {
+    if let Some(config) = &req.config {
+        let field = |key| common.and_then(|c| c.get(key));
+        let (update_key, update) = config
+            .pointer("/common/update/strategy")
+            .map_or(("update_strategy", field("update_strategy")), |v| {
+                ("update/strategy", Some(v))
+            });
+        for (key, value, slot) in [
+            (update_key, update, 0),
+            ("precision", field("precision"), 1),
+            ("parallelism", field("parallelism"), 2),
+        ] {
+            match text(value) {
                 Err(()) => out.push(Problem::new(
                     codes::FIELD_VALUE,
                     Some(&format!("/config/common/{key}")),
@@ -633,7 +626,7 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
         if !updates.iter().any(|u| u == settings.update) {
             out.push(Problem::new(
                 codes::SETTING_UNSUPPORTED,
-                Some("/config/common/update_strategy"),
+                Some(&format!("/config/common/{update_key}")),
                 format!(
                     "{} with {name} can't use the `{}` update strategy. It can use: {}.",
                     algo.display_name,
@@ -642,12 +635,15 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
                 ),
             ));
         } else if settings.update == "qlora"
-            && !caps.quantized_training.iter().any(|q| q == "bnb-4bit")
+            && !caps
+                .quantized_training
+                .iter()
+                .any(|q| matches!(q.as_str(), "bnb-4bit" | "mlx-4bit"))
         {
             out.push(Problem::new(
                 codes::SETTING_UNSUPPORTED,
-                Some("/config/common/update_strategy"),
-                format!("{name} lists QLoRA but not 4-bit quantized training (bnb-4bit), which QLoRA needs."),
+                Some(&format!("/config/common/{update_key}")),
+                format!("{name} lists QLoRA but does not declare bnb-4bit or mlx-4bit training."),
             ));
         }
         // `auto` lets the engine choose from its own list.
@@ -703,8 +699,7 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
     }
 
     // Hardware.
-    let runnable = m.hardware_classes();
-    let hardware = hardware(engine, req, &settings, &runnable, &mut out);
+    let hardware = hardware_matches(engine, req, settings.update, &mut out);
     check_topology(m, req, &mut out);
 
     // Config schema and pinned fields.
@@ -799,12 +794,40 @@ pub fn check(engine: Engine<'_>, req: &Request) -> Vec<Problem> {
     out
 }
 
-/// Checks the hardware request; returns the class the run would use, if one fits.
-fn hardware(
+/// The first Apple trainer environment on macOS, in the same order as launch.
+fn mlx_trainer_environment(m: &EngineManifest) -> Option<&str> {
+    let trainers: BTreeSet<_> = m
+        .spec
+        .runtimes
+        .iter()
+        .filter(|r| r.role == "trainer")
+        .map(|r| r.runtime_ref.as_str())
+        .collect();
+    m.spec
+        .runtime
+        .environments
+        .iter()
+        .find(|e| {
+            (trainers.is_empty() || trainers.contains(e.id.as_str()))
+                && e.platform.starts_with("darwin/")
+                && e.accelerator
+                    .as_ref()
+                    .is_some_and(|a| a.vendor == HardwareClass::Apple)
+        })
+        .filter(|e| {
+            e.platform == "darwin/arm64"
+                && e.accelerator
+                    .as_ref()
+                    .is_some_and(|a| a.runtime.as_deref() == Some("mlx"))
+        })
+        .map(|e| e.id.as_str())
+}
+
+/// Checks the hardware request and returns the eligible machine fits.
+fn hardware_matches(
     engine: Engine<'_>,
     req: &Request,
-    settings: &Settings<'_>,
-    runnable: &BTreeSet<HardwareClass>,
+    update: &str,
     out: &mut Vec<Problem>,
 ) -> Vec<Fit> {
     let m = engine.manifest;
@@ -820,11 +843,21 @@ fn hardware(
         ],
         Wanted::Any => HardwareClass::ALL.to_vec(),
     };
-    let needs_cuda = settings.update == "qlora";
+    let runnable = m.hardware_classes();
+    let qlora = update == "qlora";
+    let formats = &m.spec.capabilities.quantized_training;
+    let bnb = qlora && formats.iter().any(|q| q == "bnb-4bit");
+    let mlx = qlora && formats.iter().any(|q| q == "mlx-4bit");
+    let mlx_environment = mlx.then(|| mlx_trainer_environment(m)).flatten();
     let fits: Vec<HardwareClass> = classes
         .iter()
         .copied()
-        .filter(|c| runnable.contains(c) && (!needs_cuda || *c == HardwareClass::Nvidia))
+        .filter(|c| {
+            runnable.contains(c)
+                && (!qlora
+                    || (bnb && *c == HardwareClass::Nvidia)
+                    || (mlx_environment.is_some() && *c == HardwareClass::Apple))
+        })
         .collect();
     let wanted_words = match hw.wanted {
         Wanted::Class(c) => c.describe().to_owned(),
@@ -832,7 +865,14 @@ fn hardware(
         Wanted::Any => "any machine".to_owned(),
     };
     if fits.is_empty() {
-        let message = if needs_cuda && classes.iter().any(|c| runnable.contains(c)) {
+        let message = if mlx {
+            let supported = if bnb {
+                "an Apple Silicon Mac with an MLX trainer runtime or an NVIDIA GPU with bitsandbytes"
+            } else {
+                "an Apple Silicon Mac with an MLX trainer runtime"
+            };
+            format!("QLoRA with {name} needs {supported}; this run asks for {wanted_words}.")
+        } else if qlora && classes.iter().any(|c| runnable.contains(c)) {
             format!("QLoRA trains with 4-bit bitsandbytes, which needs an NVIDIA GPU; this run asks for {wanted_words}.")
         } else {
             format!(
@@ -890,8 +930,12 @@ fn hardware(
         .and_then(|r| r.roles.iter().find(|r| r.role == WorkloadRole::Trainer));
     let mut physical = Vec::new();
     for class in &connected {
+        let environment = mlx_environment.filter(|_| *class == HardwareClass::Apple);
         let matches = req.machines.as_ref().map_or_else(
             || {
+                if environment.is_some() {
+                    return Vec::new();
+                }
                 vec![Fit {
                     class: Some(*class),
                     accelerator: Some(class.as_str().into()),
@@ -909,7 +953,7 @@ fn hardware(
                             *class,
                             (hw.wanted != Wanted::Any).then_some(hw.gpus),
                             trainer,
-                            None,
+                            environment,
                         )
                     })
                     .collect()
