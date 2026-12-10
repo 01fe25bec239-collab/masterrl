@@ -61,6 +61,24 @@ def test_a_good_job_for_a_24gb_mac_passes(model_dir: Path, train_file: Path) -> 
         assert report.ok, report.issues
 
 
+@pytest.mark.parametrize("strategy", ["lora", "qlora"])
+@pytest.mark.parametrize("targets", [["q_proj"], ["q_projj"], ["q_proj", "q_projj"]])
+def test_preflight_checks_each_lora_target(
+    model_dir: Path, train_file: Path, strategy: str, targets: list[str]
+) -> None:
+    common = {"update": {"strategy": strategy, "lora": {"target_modules": targets}}}
+    report = MlxEngine().validate(
+        request(GOOD, _staged(model_dir, train_file), common=common, hardware=MAC_24GB)
+    )
+    if "q_projj" in targets:
+        [issue] = [i for i in report.issues if i.severity == "error"]
+        assert issue.code == "MRL-VAL-003"
+        assert issue.path == "/common/update/lora/target_modules"
+        assert "q_projj" in issue.message
+    else:
+        assert report.ok, report.issues
+
+
 def test_missing_inputs_and_unknown_methods_are_named() -> None:
     report = MlxEngine().validate(request(GOOD, {}, hardware=MAC_24GB))
     assert _codes(report.issues) == [

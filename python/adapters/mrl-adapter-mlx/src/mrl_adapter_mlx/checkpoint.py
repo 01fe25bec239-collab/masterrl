@@ -164,12 +164,16 @@ def resume_issues(path: Path, fixed: Mapping[str, Any]) -> list[Issue]:
         state = read_state(path)
     except ValueError as exc:
         return [Issue(CANNOT_RESUME, str(exc), path=where)]
-    # Older checkpoints have no optimizer name. Restore checks their optimizer tensor layout.
-    changed = [
-        key
-        for key in FIXED
-        if key in fixed and state.get(key) != fixed[key] and (key != "optimizer" or key in state)
-    ]
+    if "optimizer" in fixed and "optimizer" not in state:
+        return [
+            Issue(
+                CANNOT_RESUME,
+                "This checkpoint doesn't record which optimizer it used.",
+                path=where,
+                hint="Use a checkpoint that records the optimizer, or start a new run.",
+            )
+        ]
+    changed = [key for key in FIXED if key in fixed and state.get(key) != fixed[key]]
     if changed:
         return [
             Issue(

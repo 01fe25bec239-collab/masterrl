@@ -311,24 +311,23 @@ def test_common_step_budget_limits_training(
     assert [step for _, step, _ in run.committed()] == [2]
 
 
-def test_resume_rejects_changed_optimizer_and_keeps_legacy_checkpoints(
+def test_resume_rejects_changed_or_unknown_optimizer(
     tmp_path: Path, model_dir: Path, train_file: Path
 ) -> None:
     staged = {"model": model_dir, "train": train_file}
     # Match the original data order for this legacy checkpoint fixture.
-    engine = {**FAST, "max_steps": 4, "save_steps": 2}
+    engine = {**FAST, "max_steps": 4, "save_steps": 2, "optim": "adamw"}
     first = attempt(tmp_path, "sft", engine, staged)
     _completed(first)
     _, _, where = first.committed()[0]
     changed = attempt(
-        tmp_path, "sft", {**engine, "optim": "adafactor"}, {**staged, "resume_from": where}
+        tmp_path, "sft", {**engine, "optim": "adam"}, {**staged, "resume_from": where}
     )
     assert "MRL-CAP-251" in issue_codes(changed)
 
-    # Pre-fix checkpoints recorded neither the optimizer name nor the packing rule.
+    # Older batch plans still resume when the optimizer is known.
     old = where / "trainer_state.json"
     state = json.loads(old.read_text(encoding="utf-8"))
-    del state["optimizer"]
     del state["plan"]["epoch_bounded"]
     old.write_text(json.dumps(state), encoding="utf-8")
     resumed = attempt(tmp_path, "sft", engine, {**staged, "resume_from": where})
@@ -336,7 +335,10 @@ def test_resume_rejects_changed_optimizer_and_keeps_legacy_checkpoints(
     assert sorted(_losses(resumed)) == [3, 4]
     assert max(abs(_losses(first)[step] - loss) for step, loss in _losses(resumed).items()) < 1e-5
 
-    old_changed = attempt(
-        tmp_path, "sft", {**engine, "optim": "adafactor"}, {**staged, "resume_from": where}
-    )
-    assert _failure(old_changed) == ("FAILURE_CLASS_USER_CONFIG", "MRL-CAP-251")
+    # The tensor layout is identical for Adam and AdamW.
+    del state["optimizer"]
+    old.write_text(json.dumps(state), encoding="utf-8")
+    legacy = attempt(tmp_path, "sft", {**engine, "optim": "adam"}, {**staged, "resume_from": where})
+    assert "MRL-CAP-251" in issue_codes(legacy)
+    assert legacy.prepared is not None
+    assert any("optimizer" in issue.message for issue in legacy.prepared.issues)

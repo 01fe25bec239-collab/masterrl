@@ -91,6 +91,17 @@ class Fit:
         return tuple(out)
 
 
+def linear_target_names(inspection: ModelInspection) -> set[str]:
+    """The linear weight names inside transformer blocks on verified model layouts."""
+    return {
+        tensor.name.rsplit(".", 2)[-2]
+        for tensor in inspection.tensors
+        if tensor.name.startswith("model.layers.")
+        and tensor.name.endswith(".weight")
+        and len(tensor.shape) == 2
+    }
+
+
 def fit(
     inspection: ModelInspection,
     settings: Settings,
@@ -102,20 +113,11 @@ def fit(
     MLX's GPU cap on that Mac, when it is this one."""
     e = settings.engine
     lora = settings.common.update.lora
-    targets = tuple(
-        sorted(
-            {
-                t.name.rsplit(".", 2)[-2]
-                for t in inspection.tensors
-                if t.name.startswith("model.layers.")
-                and t.name.endswith(".weight")
-                and len(t.shape) == 2
-                and (
-                    lora.target_modules == "all-linear"
-                    or t.name.rsplit(".", 2)[-2] in lora.target_modules
-                )
-            }
-        )
+    available = linear_target_names(inspection)
+    targets = sorted(
+        available
+        if lora.target_modules == "all-linear"
+        else available.intersection(lora.target_modules)
     )
     dtype = "bfloat16" if train_dtype == "bf16" else "float32"
     config = TrainConfig(
@@ -127,7 +129,7 @@ def fit(
         grad_checkpointing=e.gradient_checkpointing,
         activation_dtype=dtype,
         lora_rank=lora.r,
-        lora_targets=targets,
+        lora_targets=tuple(targets),
         dataloader_workers=0,
     )
     spec = DeviceSpec(

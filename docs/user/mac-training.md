@@ -106,9 +106,9 @@ Your dataset can hold conversations (`sft.messages.v1`) or prompt and completion
 
 The run also saves a checkpoint every `save_steps` steps (100 by default).
 
-A run can only resume with the settings it started with. If you change the method, the LoRA
-rank, the batch size or the precision, the app refuses to resume (`MRL-CAP-251`). Start a new
-run instead.
+To resume, keep the original method, LoRA rank, batch size, optimizer, and precision.
+If a checkpoint lacks the optimizer name, MLX refuses to resume from it (`MRL-CAP-251`).
+You can still export its weights and use them in a new run.
 
 ## Use the trained model
 

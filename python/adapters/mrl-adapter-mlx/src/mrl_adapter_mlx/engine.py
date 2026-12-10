@@ -50,7 +50,14 @@ from mrl_adapter_mlx.failures import (
     MlxUnavailableError,
     classify,
 )
-from mrl_adapter_mlx.memory import fit, gpu_working_set_gib, memory_gib, on_apple_silicon, precision
+from mrl_adapter_mlx.memory import (
+    fit,
+    gpu_working_set_gib,
+    linear_target_names,
+    memory_gib,
+    on_apple_silicon,
+    precision,
+)
 from mrl_runtime.adapter import (
     BaseEngine,
     EngineEvent,
@@ -527,6 +534,24 @@ class MlxEngine(BaseEngine):
             issues += ck.resume_issues(staged["resume_from"], _fixed(settings, train_dtype, None))
         if inspection is None:
             return issues
+        if settings.adapter:
+            targets = settings.common.update.lora.target_modules
+            available = linear_target_names(inspection)
+            missing = [] if targets == "all-linear" else sorted(set(targets) - available)
+            if missing or not available:
+                message = (
+                    f"No matching LoRA layers: {', '.join(missing)}."
+                    if missing
+                    else "This model has no linear layers that can use LoRA."
+                )
+                issues.append(
+                    Issue(
+                        FIELD_INVALID,
+                        message,
+                        path="/common/update/lora/target_modules",
+                        hint="Use a supported model and select all-linear or valid layer names.",
+                    )
+                )
         params = inspection.param_count or 0
         if settings.strategy == "full" and params > FULL_MAX_PARAMS:
             issues.append(
