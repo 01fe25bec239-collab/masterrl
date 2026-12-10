@@ -169,11 +169,7 @@ class TierG:
         gpus = [(g.get("model"), g.get("vram_bytes")) for g in node.get("gpus", [])]
         self.run.step("connect", node=s.node_id, transport=node.get("transport"), gpus=gpus)
 
-        def probed() -> bool:
-            versions = [v for e in s.api("GET", "/engines")["items"] for v in e.get("versions", [])]
-            return bool(versions) and not any(v["status"] == "PROBING" for v in versions)
-
-        s.wait(probed, 1800, "the engines to be probed on the laptop", every=5)
+        s.wait_for_engines({"trl"}, 1800, every=5)
 
     def prepare(self) -> None:
         """Seed (project, datasets) and import the pinned L1/L2 models from the Hub."""

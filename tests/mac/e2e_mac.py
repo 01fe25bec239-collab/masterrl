@@ -440,7 +440,7 @@ def main() -> int:
     e2e = MacRun(stack)
     e2e.summary["machine"] = {"chip": platform.processor(), "macos": platform.mac_ver()[0]}
     try:
-        stack.up()
+        stack.up({"mlx", "lmeval"})
         e2e.step("stack", node=stack.node_id)
         prj, dsv = e2e.seed()
         mv = e2e.import_l2(prj)
