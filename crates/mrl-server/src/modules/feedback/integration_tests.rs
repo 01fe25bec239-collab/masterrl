@@ -849,19 +849,20 @@ async fn p39_jd1_ai_labels_need_the_notice_and_follow_the_servers_rules() {
         .await;
     assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-391")), "{v}");
 
-    let provider = |path: &str, name: &str| {
+    let provider = |path: &str, name: &str, auth: &Auth| {
+        let auth = auth.clone();
         let path = path.to_owned();
         let body = json!({"name": name, "kind": "openai_compatible",
             "base_url": "https://api.example.com/v1", "model": "m"});
         let e = &e;
         async move {
-            let (status, out) = e.call(Method::POST, &path, &e.owner, Some(body)).await;
+            let (status, out) = e.call(Method::POST, &path, &auth, Some(body)).await;
             assert_eq!(status, 201, "{out}");
             out["id"].as_str().unwrap().to_owned()
         }
     };
-    let winner = provider(&path, "second-winner").await;
-    let loser = provider(&path, "losing-vote").await;
+    let winner = provider(&path, "second-winner", &e.owner).await;
+    let loser = provider(&path, "losing-vote", &e.owner).await;
     let task: mrl_domain::ids::FeedbackTaskId = ft.parse().unwrap();
     for (provider, choice) in [(&winner, "b"), (&loser, "a")] {
         sqlx::query(
@@ -959,31 +960,47 @@ async fn p39_jd1_ai_labels_need_the_notice_and_follow_the_servers_rules() {
         "{human_graph}"
     );
 
-    // Add legacy edges across project scopes to exercise both P39 lineage lookups.
-    let sibling = e.sibling_project().await;
+    // P19 requires org-wide lineage.read before checking individual nodes.
+    let reader = e
+        .person_in("project-reader", e.org, Role::Viewer, Scope::Project(e.prj))
+        .await;
+    let (status, _) = e
+        .call(Method::GET, &format!("/api/v1/runs/{run}"), &reader, None)
+        .await;
+    assert_eq!(status, 200);
+    let (status, _) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/lineage/{run}"),
+            &reader,
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+
+    // Even a graph reader must see redacted nodes for legacy edges into another org's project.
+    let (foreign_org, foreign_project) = (OrgId::new(), ProjectId::new());
+    seed_org(&e.core, foreign_org, foreign_project).await;
+    let other_owner = e.person("foreign-owner", foreign_org, Role::Owner).await;
     let (status, task) = e
         .call(
             Method::POST,
-            &format!("/api/v1/projects/{sibling}/feedback/tasks"),
-            &e.owner,
+            &format!("/api/v1/projects/{foreign_project}/feedback/tasks"),
+            &other_owner,
             Some(json!({"name": "private-task", "kind": "pairwise"})),
         )
         .await;
     assert_eq!(status, 201, "{task}");
     let foreign_task = task["id"].as_str().unwrap();
     let foreign_provider = provider(
-        &format!("/api/v1/projects/{sibling}/providers"),
+        &format!("/api/v1/projects/{foreign_project}/providers"),
         "private-provider",
+        &other_owner,
     )
     .await;
     e.link(dsv, Relation::LabelledFrom, foreign_task).await;
     e.link(dsv, Relation::GeneratedBy, &foreign_provider).await;
-    let owner_ids = ids_in(&e.lineage(&run, &e.owner).await);
-    assert!(owner_ids.contains(foreign_task) && owner_ids.contains(&foreign_provider));
-    let reader = e
-        .person_in("project-reader", e.org, Role::Viewer, Scope::Project(e.prj))
-        .await;
-    let scoped = e.lineage(&run, &reader).await;
+    let scoped = e.lineage(&run, &e.owner).await;
     let visible = scoped["nodes"].as_array().unwrap();
     assert_eq!(
         visible.iter().filter(|n| n["redacted"] == true).count(),
