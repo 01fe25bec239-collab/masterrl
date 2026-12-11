@@ -6,18 +6,20 @@
 //! provider's notice, come from the judge job's outputs under the server's rules, and stay
 //! tagged `ai_pref`. Other orgs see nothing; annotators see only their own items.
 
+use crate::p22_telemetry::{seed_run_in, Seeded};
 use crate::pg::TestDb;
 use crate::supabase::core::{config, Auth, CoreServer};
 use crate::supabase::{MockSupabase, MockUser};
 use axum::http::Method;
-use mrl_domain::ids::{DatasetVersionId, OrgId, ProjectId, UserId, WorkspaceId};
+use mrl_domain::ids::{DatasetVersionId, OrgId, ProjectId, ProviderId, UserId, WorkspaceId};
 use mrl_domain::rbac::Role;
 use mrl_server::config::Mode;
 use mrl_server::modules::artifacts::{ArtifactStore, ArtifactsModule};
 use mrl_server::modules::feedback::parse_item_id;
+use mrl_server::modules::lineage::{LineageWriter, NodeRef, Relation};
 use mrl_server::modules::tenancy::{bind_role, Scope};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -79,6 +81,10 @@ impl Env {
     }
 
     async fn person(&self, name: &str, org: OrgId, role: Role) -> Auth {
+        self.person_in(name, org, role, Scope::Org).await
+    }
+
+    async fn person_in(&self, name: &str, org: OrgId, role: Role, scope: Scope) -> Auth {
         let user = MockUser::new(&format!("{name}@example.com"), name);
         let auth = Auth::Bearer(self.sb.access_token(&user, 600));
         let (s, v) = self.call(Method::GET, "/api/v1/auth/me", &auth, None).await;
@@ -89,7 +95,7 @@ impl Env {
             .await
             .unwrap();
         let mut tx = self.core.db.db().begin().await.unwrap();
-        bind_role(&mut tx, org, UserId::from_uuid(id), role, Scope::Org)
+        bind_role(&mut tx, org, UserId::from_uuid(id), role, scope)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -143,6 +149,85 @@ impl Env {
             .await;
         assert_eq!(s, 201, "{v}");
         v["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn run_on(&self, version: &str) -> String {
+        let run = seed_run_in(
+            &self.core.db,
+            Seeded {
+                org: self.org.as_uuid(),
+                project: self.prj.as_uuid(),
+                run: Uuid::now_v7(),
+                job: Uuid::now_v7(),
+                attempt: Uuid::now_v7(),
+                attempt_no: 1,
+                node: self.node(self.org).await.as_uuid(),
+            },
+            json!({}),
+        )
+        .await
+        .run_id();
+        self.link(&run, Relation::TrainedOn, version).await;
+        run
+    }
+
+    async fn link(&self, from: &str, relation: Relation, to: &str) {
+        let mut tx = self.core.db.db().begin().await.unwrap();
+        LineageWriter::link(
+            &mut tx,
+            &self.org.to_string(),
+            NodeRef::parse(from).unwrap(),
+            relation,
+            NodeRef::parse(to).unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn lineage(&self, run: &str, auth: &Auth) -> Value {
+        let (status, graph) = self
+            .call(
+                Method::GET,
+                &format!("/api/v1/lineage/{run}?direction=up&depth=2"),
+                auth,
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{graph}");
+        graph
+    }
+
+    async fn eval_version(&self, project: ProjectId, name: &str) -> DatasetVersionId {
+        let ds = Uuid::now_v7();
+        let v = DatasetVersionId::new();
+        self.core.db.seed(&format!(
+            "INSERT INTO datasets (id, org_id, project_id, name, eval_set, created_by)
+             VALUES ('{ds}', '{org}', '{project}', '{name}', true, 'fixture');
+             INSERT INTO dataset_versions
+                (id, org_id, dataset_id, seq, schema_id, state, source_kind, content_sha256, ready_at, created_by)
+             VALUES ('{version}', '{org}', '{ds}', 1, 'pref.pairwise.v1', 'READY', 'upload',
+                decode(repeat('aa', 32), 'hex'), now(), 'fixture');
+             INSERT INTO dataset_files (dataset_version_id, org_id, path, role, object_key, sha256, size_bytes)
+             VALUES ('{version}', '{org}', 'content_hashes.txt', 'derived', 'fixture/{name}.txt',
+                decode(repeat('bb', 32), 'hex'), 65);",
+            version = v.as_uuid(), org = self.org.as_uuid(), project = project.as_uuid(),
+        )).await;
+        v
+    }
+
+    async fn sibling_project(&self) -> ProjectId {
+        let project = ProjectId::new();
+        sqlx::query(
+            "INSERT INTO projects (id, org_id, workspace_id, slug, name)
+             SELECT $1, org_id, workspace_id, 'sibling', 'Sibling' FROM projects WHERE id=$2",
+        )
+        .bind(project.as_uuid())
+        .bind(self.prj.as_uuid())
+        .execute(self.core.db.pool())
+        .await
+        .unwrap();
+        project
     }
 
     /// Labels everything `who` is handed with `pick(item view)`; returns the item ids.
@@ -345,6 +430,9 @@ async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
 
     // Export 1: four rows (gold is never exported), pseudonymous people.
     let ds = e.dataset("prefs").await;
+    let eval = e.eval_version(e.prj, "holdout").await;
+    let sibling = e.sibling_project().await;
+    e.eval_version(sibling, "foreign-holdout").await;
     let export = format!("/api/v1/feedback/tasks/{ft}:export");
     let export_once = || {
         e.core.call_with(
@@ -361,38 +449,51 @@ async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
         (202, 409) | (409, 202) | (202, 202)
     ));
     let first = if a.status == 202 { a.json() } else { b.json() };
+    let counts = || {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT (SELECT count(*) FROM feedback_exports),
+                    (SELECT count(*) FROM dataset_versions), (SELECT count(*) FROM jobs)",
+        )
+        .fetch_one(e.core.db.pool())
+    };
+    let before_replay = counts().await.unwrap();
+    assert_eq!(before_replay, (1, 3, 1)); // Two seeded eval versions and one export.
     let replay = export_once().await;
     assert_eq!(replay.status, 202, "{}", replay.text());
     assert_eq!(replay.json(), first);
+    assert_eq!(counts().await.unwrap(), before_replay);
     assert_eq!(
         (first["rows"].as_u64(), first["dropped"]["gold"].as_u64()),
         (Some(4), Some(1))
     );
     assert_eq!(first["schema_id"], "pref.pairwise.v1");
     let dsv1 = first["dataset_version_id"].as_str().unwrap().to_owned();
-    let id: mrl_domain::ids::DatasetVersionId = dsv1.parse().unwrap();
-    let related: Vec<String> = sqlx::query_scalar(
-        "SELECT to_kind FROM lineage_edges WHERE from_kind = 'dsv' AND from_id = $1",
+    let id: DatasetVersionId = dsv1.parse().unwrap();
+    let (inputs, files, task, kind): (Value, Value, String, String) = sqlx::query_as(
+        "SELECT b.inputs, b.files, b.task, j.kind FROM dataset_versions v
+         JOIN jobs j ON j.id = v.job_id JOIN builtin_jobs b ON b.job_id = j.id WHERE v.id=$1",
     )
     .bind(id.as_uuid())
-    .fetch_all(e.core.db.pool())
+    .fetch_one(e.core.db.pool())
     .await
     .unwrap();
-    assert_eq!(related, ["fbt"]);
-    let (status, graph) = e
-        .call(
-            Method::GET,
-            &format!("/api/v1/lineage/{dsv1}?direction=up"),
-            &e.owner,
-            None,
-        )
-        .await;
-    assert_eq!(status, 200, "{graph}");
-    assert!(graph["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|node| node["id"] == ft));
+    assert_eq!((task.as_str(), kind.as_str()), ("data_prep", "DATA_PREP"));
+    assert_eq!(inputs["against"], json!({"against_0": eval}));
+    let files = files.as_array().unwrap();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(
+        files
+            .iter()
+            .any(|f| f["local_path"] == "source/feedback.jsonl"),
+        "{files:?}"
+    );
+    assert!(
+        files.contains(&json!({
+            "name": "against_0", "local_path": "against_0/content_hashes.txt",
+            "key": "fixture/holdout.txt", "sha256": "bb".repeat(32), "size": 65
+        })),
+        "{files:?}"
+    );
     let (bytes1, sha1) = e.version_file(&dsv1).await;
     let text = String::from_utf8(bytes1.clone()).unwrap();
     println!("FB-1 export SHA-256 {}", mrl_storage::sha256_hex(&bytes1));
@@ -748,6 +849,38 @@ async fn p39_jd1_ai_labels_need_the_notice_and_follow_the_servers_rules() {
         .await;
     assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-391")), "{v}");
 
+    let provider = |path: &str, name: &str| {
+        let path = path.to_owned();
+        let body = json!({"name": name, "kind": "openai_compatible",
+            "base_url": "https://api.example.com/v1", "model": "m"});
+        let e = &e;
+        async move {
+            let (status, out) = e.call(Method::POST, &path, &e.owner, Some(body)).await;
+            assert_eq!(status, 201, "{out}");
+            out["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let winner = provider(&path, "second-winner").await;
+    let loser = provider(&path, "losing-vote").await;
+    let task: mrl_domain::ids::FeedbackTaskId = ft.parse().unwrap();
+    for (provider, choice) in [(&winner, "b"), (&loser, "a")] {
+        sqlx::query(
+            "INSERT INTO feedback_records (id, org_id, task_id, item_id, annotator,
+                annotator_kind, source, provider_id, judge_template, value, guideline_version)
+             VALUES ($1,$2,$3,$4,$5,'ai_judge','ai_pref',$6,1,$7,1)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(e.org.as_uuid())
+        .bind(task.as_uuid())
+        .bind(parse_item_id(&ids["q0"]).unwrap())
+        .bind(format!("ai:{provider}"))
+        .bind(provider.parse::<ProviderId>().unwrap().as_uuid())
+        .bind(json!({"choice": choice}))
+        .execute(e.core.db.pool())
+        .await
+        .unwrap();
+    }
+
     // Exports keep the sources apart: AI labels only with `ai` (or `both`).
     let ds = e.dataset("ai-prefs").await;
     let export = format!("/api/v1/feedback/tasks/{ft}:export");
@@ -769,19 +902,99 @@ async fn p39_jd1_ai_labels_need_the_notice_and_follow_the_servers_rules() {
         )
         .await;
     assert_eq!((s, v["rows"].as_u64()), (202, Some(1)), "{v}");
-    let dsv: mrl_domain::ids::DatasetVersionId =
-        v["dataset_version_id"].as_str().unwrap().parse().unwrap();
-    let edges: Vec<(String, String, Uuid)> = sqlx::query_as(
-        "SELECT relation, to_kind, to_id FROM lineage_edges WHERE from_kind = 'dsv' AND from_id = $1 ORDER BY relation",
-    ).bind(dsv.as_uuid()).fetch_all(e.core.db.pool()).await.unwrap();
-    let p_id = mrl_server::modules::providers::parse_provider_id(&prv).unwrap();
-    let task: mrl_domain::ids::FeedbackTaskId = ft.parse().unwrap();
+    let dsv = v["dataset_version_id"].as_str().unwrap();
+    let run = e.run_on(dsv).await;
+    let graph = e.lineage(&run, &e.owner).await;
+    let ids_in = |graph: &Value| -> BTreeSet<String> {
+        graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
     assert_eq!(
-        edges,
-        vec![
-            ("generated_by".into(), "prv".into(), p_id),
-            ("labelled_from".into(), "fbt".into(), task.as_uuid()),
-        ]
+        ids_in(&graph),
+        BTreeSet::from([
+            run.clone(),
+            dsv.into(),
+            ft.clone(),
+            prv.clone(),
+            winner.clone()
+        ])
+    );
+    let edges = graph["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 4, "{graph}");
+    for edge in [
+        json!({"from": run, "relation": "trained_on", "to": dsv}),
+        json!({"from": dsv, "relation": "labelled_from", "to": ft}),
+        json!({"from": dsv, "relation": "generated_by", "to": prv}),
+        json!({"from": dsv, "relation": "generated_by", "to": winner}),
+    ] {
+        assert!(edges.contains(&edge), "{graph}");
+    }
+    assert!(!graph.to_string().contains(&loser), "{graph}");
+
+    // The same task already has accepted AI votes. A human export only links the task.
+    e.label_all(&ft, &e.owner, left()).await;
+    let (status, human) = e
+        .call(
+            Method::POST,
+            &export,
+            &e.owner,
+            Some(json!({"dataset_id": ds, "source": "human"})),
+        )
+        .await;
+    assert_eq!(status, 202, "{human}");
+    let human_version = human["dataset_version_id"].as_str().unwrap();
+    let human_run = e.run_on(human_version).await;
+    let human_graph = e.lineage(&human_run, &e.owner).await;
+    assert_eq!(
+        ids_in(&human_graph),
+        BTreeSet::from([human_run, human_version.into(), ft.clone()])
+    );
+    assert_eq!(
+        human_graph["edges"].as_array().unwrap().len(),
+        2,
+        "{human_graph}"
+    );
+
+    // Add legacy edges across project scopes to exercise both P39 lineage lookups.
+    let sibling = e.sibling_project().await;
+    let (status, task) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{sibling}/feedback/tasks"),
+            &e.owner,
+            Some(json!({"name": "private-task", "kind": "pairwise"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{task}");
+    let foreign_task = task["id"].as_str().unwrap();
+    let foreign_provider = provider(
+        &format!("/api/v1/projects/{sibling}/providers"),
+        "private-provider",
+    )
+    .await;
+    e.link(dsv, Relation::LabelledFrom, foreign_task).await;
+    e.link(dsv, Relation::GeneratedBy, &foreign_provider).await;
+    let owner_ids = ids_in(&e.lineage(&run, &e.owner).await);
+    assert!(owner_ids.contains(foreign_task) && owner_ids.contains(&foreign_provider));
+    let reader = e
+        .person_in("project-reader", e.org, Role::Viewer, Scope::Project(e.prj))
+        .await;
+    let scoped = e.lineage(&run, &reader).await;
+    let visible = scoped["nodes"].as_array().unwrap();
+    assert_eq!(
+        visible.iter().filter(|n| n["redacted"] == true).count(),
+        2,
+        "{scoped}"
+    );
+    assert_eq!(visible.len(), 7, "{scoped}");
+    let body = scoped.to_string();
+    assert!(
+        !body.contains(foreign_task) && !body.contains(&foreign_provider),
+        "{body}"
     );
     let (bytes, _) = e
         .version_file(v["dataset_version_id"].as_str().unwrap())

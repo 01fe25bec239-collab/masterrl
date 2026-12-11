@@ -116,7 +116,7 @@ pub struct Report {
     pub items: u64,
     /// Items with at least `overlap` labels from people.
     pub complete: u64,
-    /// Krippendorff's α over people's labels (none for corrections or without overlap).
+    /// Krippendorff's alpha over people's labels (none for corrections or without overlap).
     pub alpha: Option<f64>,
     /// Mean Cohen's κ over pairs of people who share at least 5 items.
     pub kappa: Option<f64>,

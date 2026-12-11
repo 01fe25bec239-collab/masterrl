@@ -2177,7 +2177,7 @@ class FeedbackAgreement(TypedDict):
     """AI labels: labelled, and dropped as inconsistent or unreadable."""
 
     alpha: NotRequired[float | None]
-    """Krippendorff's α over people's labels (none for corrections or without overlap)."""
+    """Krippendorff's alpha over people's labels (none for corrections or without overlap)."""
 
     annotators: list[FeedbackAnnotatorQuality]
     """People."""
@@ -2243,7 +2243,7 @@ class FeedbackExport(TypedDict):
     """`POST /feedback/tasks/{ft}:export` answer."""
 
     agreement: NotRequired[float | None]
-    """Krippendorff's α at export time."""
+    """Krippendorff's alpha at export time."""
 
     dataset_version_id: str
     """The new dataset version, `dsv_…` (P27 checks it, then it becomes READY)."""
@@ -2576,7 +2576,7 @@ class FeedbackTaskConfig(TypedDict):
     """The share of items that are gold (known answers), 0-0.5. Informational: gold items"""
 
     min_agreement: NotRequired[float]
-    """The export gate: Krippendorff's α must reach this (when at least 2 people labelled"""
+    """The export gate: Krippendorff's alpha must reach this (when at least 2 people labelled"""
 
     min_gold_accuracy: NotRequired[float]
     """People below this gold accuracy (with at least 3 gold labels) are left out of"""

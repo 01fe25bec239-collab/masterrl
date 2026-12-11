@@ -45,7 +45,7 @@ pub struct TaskConfig {
     /// People below this gold accuracy (with at least 3 gold labels) are left out of
     /// exports when asked.
     pub min_gold_accuracy: f64,
-    /// The export gate: Krippendorff's α must reach this (when at least 2 people labelled
+    /// The export gate: Krippendorff's alpha must reach this (when at least 2 people labelled
     /// the same items). 0 turns the gate off.
     pub min_agreement: f64,
 }

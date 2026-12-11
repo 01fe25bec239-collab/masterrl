@@ -4961,7 +4961,7 @@ export interface components {
       ai: components['schemas']['FeedbackAiCounts'];
       /**
        * Format: double
-       * @description Krippendorff's α over people's labels (none for corrections or without overlap).
+       * @description Krippendorff's alpha over people's labels (none for corrections or without overlap).
        */
       alpha?: number | null;
       /** @description People. */
@@ -5045,7 +5045,7 @@ export interface components {
     FeedbackExport: {
       /**
        * Format: double
-       * @description Krippendorff's α at export time.
+       * @description Krippendorff's alpha at export time.
        */
       agreement?: number | null;
       /** @description The new dataset version, `dsv_…` (P27 checks it, then it becomes READY). */
@@ -5380,7 +5380,7 @@ export interface components {
       gold_ratio: number;
       /**
        * Format: double
-       * @description The export gate: Krippendorff's α must reach this (when at least 2 people labelled
+       * @description The export gate: Krippendorff's alpha must reach this (when at least 2 people labelled
        *     the same items). 0 turns the gate off.
        * @default 0
        */

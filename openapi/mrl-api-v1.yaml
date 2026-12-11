@@ -10169,7 +10169,7 @@ components:
           - number
           - 'null'
           format: double
-          description: Krippendorff's α over people's labels (none for corrections or without overlap).
+          description: Krippendorff's alpha over people's labels (none for corrections or without overlap).
         annotators:
           type: array
           items:
@@ -10286,7 +10286,7 @@ components:
           - number
           - 'null'
           format: double
-          description: Krippendorff's α at export time.
+          description: Krippendorff's alpha at export time.
         dataset_version_id:
           type: string
           description: The new dataset version, `dsv_…` (P27 checks it, then it becomes READY).
@@ -10811,7 +10811,7 @@ components:
           type: number
           format: double
           description: |-
-            The export gate: Krippendorff's α must reach this (when at least 2 people labelled
+            The export gate: Krippendorff's alpha must reach this (when at least 2 people labelled
             the same items). 0 turns the gate off.
           default: 0.0
         min_gold_accuracy:

@@ -301,7 +301,7 @@ pub struct ExportView {
     pub rows: u64,
     /// Items left out, by reason.
     pub dropped: Dropped,
-    /// Krippendorff's α at export time.
+    /// Krippendorff's alpha at export time.
     pub agreement: Option<f64>,
     /// The gate was overridden.
     pub overridden: bool,
