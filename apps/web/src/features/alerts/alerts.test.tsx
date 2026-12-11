@@ -20,6 +20,15 @@ const stall = {
     message: 'The training worker stopped sending updates, so the agent stopped it.',
   },
 };
+const recovery = {
+  code: 'MRL-NODE-371',
+  title: 'Recovery held',
+  details: {
+    action: 'review_resume',
+    message: 'Training has already tried to recover twice.',
+    resume_checkpoint_id: 'ckpt_01AAAAAAAAAAAAAAAAAAAAAAAA',
+  },
+};
 
 afterEach(() => {
   setDesktopBridge(undefined);
@@ -66,13 +75,16 @@ it('explains guard alerts from guidance and marks them as seen by keyboard', asy
   expect(await axeViolations(container)).toEqual([]);
 });
 
-it('shows the recorded worker stop and reason in the alert centre', async () => {
+it.each([
+  { alert: stall, action: 'Training stopped.' },
+  { alert: recovery, action: 'Review the run before restarting it.' },
+])('shows $alert.code and its recorded action in the alert centre', async ({ alert, action }) => {
   server.use(
     http.get(url('/alerts'), () =>
       HttpResponse.json({
         items: [
           {
-            ...stall,
+            ...alert,
             id,
             scope_kind: 'run',
             scope_id: run,
@@ -85,8 +97,8 @@ it('shows the recorded worker stop and reason in the alert centre', async () => 
     ),
   );
   await renderDesktop('/alerts', { core: fakeCore({ step: 'done' }) });
-  expect(await screen.findByText(stall.details.message)).toBeTruthy();
-  expect(screen.getByText('Training stopped.')).toBeTruthy();
+  expect(await screen.findByText(alert.details.message)).toBeTruthy();
+  expect(screen.getByText(action)).toBeTruthy();
 });
 
 it('shows the safety timeline and makes missing readings explicit', async () => {
@@ -103,16 +115,7 @@ it('shows the safety timeline and makes missing readings explicit', async () => 
       HttpResponse.json({
         items: [
           { ...stall, id: '4', at: '2026-12-04T08:33:00Z' },
-          {
-            id: '3',
-            code: 'MRL-NODE-371',
-            title: 'Recovery held',
-            at: '2026-12-04T08:32:00Z',
-            details: {
-              action: 'review_resume',
-              message: 'Training has already tried to recover twice.',
-            },
-          },
+          { ...recovery, id: '3', at: '2026-12-04T08:32:00Z' },
           {
             id: '2',
             code: 'MRL-ENV-373',
@@ -144,7 +147,8 @@ it('shows the safety timeline and makes missing readings explicit', async () => 
     core: fakeCore({ step: 'done' }),
   });
   expect(await screen.findByText('Waiting for readings')).toBeTruthy();
-  expect(await screen.findByText('Training has already tried to recover twice.')).toBeTruthy();
+  expect(await screen.findByText(recovery.details.message)).toBeTruthy();
+  expect(screen.getAllByText('Review the run before restarting it.')).toHaveLength(2);
   expect(screen.getByText(stall.details.message)).toBeTruthy();
   expect(screen.getByText('Training stopped.')).toBeTruthy();
   expect(
