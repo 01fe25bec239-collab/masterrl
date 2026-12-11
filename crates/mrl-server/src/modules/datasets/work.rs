@@ -91,8 +91,8 @@ pub(super) async fn dataset_inputs(
         .collect())
 }
 
-pub(super) async fn eval_inputs(
-    db: &Db,
+pub(super) async fn eval_inputs<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     (org, project): (Uuid, Uuid),
     inputs: &mut Value,
     files: &mut Vec<InputFile>,
@@ -104,7 +104,7 @@ pub(super) async fn eval_inputs(
          JOIN dataset_files f ON f.dataset_version_id=v.id AND f.org_id=d.org_id
          WHERE d.org_id=$1 AND d.project_id=$2 AND d.deleted_at IS NULL AND d.eval_set
            AND f.path='content_hashes.txt' ORDER BY v.id",
-    ).bind(org).bind(project).fetch_all(db.pool()).await?;
+    ).bind(org).bind(project).fetch_all(executor).await?;
     for (i, (id, key, sha, size)) in sets.into_iter().enumerate() {
         let role = format!("against_{i}");
         inputs["against"][&role] = json!(DatasetVersionId::from_uuid(id));
@@ -248,9 +248,14 @@ async fn inspect(svc: &Datasets, p: &Pending) -> Result<Option<Decision>, Output
             }
             let mut inputs = json!({"schema_id": p.schema_id});
             let mut files = files;
-            eval_inputs(&svc.db, (p.org_id, p.project_id), &mut inputs, &mut files)
-                .await
-                .map_err(|e| OutputsError::Transient(e.to_string()))?;
+            eval_inputs(
+                svc.db.pool(),
+                (p.org_id, p.project_id),
+                &mut inputs,
+                &mut files,
+            )
+            .await
+            .map_err(|e| OutputsError::Transient(e.to_string()))?;
             // Keep the pinned revision and checked inventory. The remote URL can carry credentials.
             let mut source = source;
             if let Some(doc) = source.as_object_mut() {

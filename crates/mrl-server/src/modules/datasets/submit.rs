@@ -2,6 +2,7 @@
 
 use super::{api, store, work, Datasets};
 use crate::app::AppState;
+use crate::db::Tx;
 use crate::error::{ApiError, ErrorCode, FieldError};
 use crate::modules::artifacts::{self, Idempotency, InputFile};
 use crate::modules::builtin::BuiltinGrant;
@@ -437,7 +438,7 @@ async fn prepare(
             .collect::<Vec<_>>());
     }
     if matches!(plan.source, "upload" | "transform") {
-        work::eval_inputs(&svc.db, owner, &mut plan.inputs, &mut plan.files).await?;
+        work::eval_inputs(svc.db.pool(), owner, &mut plan.inputs, &mut plan.files).await?;
     }
     Ok(plan)
 }
@@ -470,13 +471,7 @@ pub async fn create_version(
     scope::no_nul(&serde_json::to_value(&source).map_err(work::seam)?)?;
     let p = prepare(&state, &svc, &ctx, owner, source).await?;
     let mut tx = svc.db.begin().await?;
-    let (seq,): (i32,) = sqlx::query_as(
-        "SELECT next_seq FROM datasets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(dataset.id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| JobsError::not_found("dataset"))?;
+    let seq = lock_next_seq(&mut tx, &dataset).await?;
     if let Some(key) = &idem {
         if let Some(id) = earlier(&mut tx, dataset.id, &ctx.principal.id, key).await? {
             tx.rollback().await.map_err(crate::db::DbError::from)?;
@@ -484,6 +479,66 @@ pub async fn create_version(
         }
     }
     let id = state.seams.ids.new_uuid();
+    insert_version(&mut tx, &state, &ctx, &dataset, (id, seq), p, idem.as_ref()).await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
+    accepted(&svc, id).await
+}
+
+async fn lock_next_seq(tx: &mut Tx, dataset: &store::DatasetRow) -> Result<i32, JobsError> {
+    sqlx::query_scalar(
+        "SELECT next_seq FROM datasets WHERE id=$1 AND org_id=$2 AND project_id=$3
+         AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(dataset.id)
+    .bind(dataset.org_id)
+    .bind(dataset.project_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| JobsError::not_found("dataset"))
+}
+
+/// Stages a generated version and its DATA_PREP job in the caller's transaction.
+/// The caller authorizes the dataset and commits its own provenance and lineage together with it.
+pub(crate) async fn create_generated_version_in(
+    tx: &mut Tx,
+    state: &AppState,
+    ctx: &RequestContext,
+    dataset: &store::DatasetRow,
+    schema_id: &str,
+    provenance: Value,
+    files: Vec<InputFile>,
+) -> Result<Uuid, JobsError> {
+    if !schema_ok(schema_id) {
+        return Err(bad("/schema_id", "Choose a canonical dataset schema."));
+    }
+    let seq = lock_next_seq(tx, dataset).await?;
+    let mut p = Prepared {
+        schema: schema_id.into(),
+        source: "generated",
+        provenance,
+        parent: None,
+        spec: None,
+        inputs: json!({"schema_id": schema_id}),
+        files,
+        grants: vec![],
+    };
+    let owner = (dataset.org_id, dataset.project_id);
+    work::eval_inputs(&mut **tx, owner, &mut p.inputs, &mut p.files).await?;
+    let id = state.seams.ids.new_uuid();
+    insert_version(tx, state, ctx, dataset, (id, seq), p, None).await?;
+    Ok(id)
+}
+
+async fn insert_version(
+    tx: &mut Tx,
+    state: &AppState,
+    ctx: &RequestContext,
+    dataset: &store::DatasetRow,
+    (id, seq): (Uuid, i32),
+    p: Prepared,
+    idem: Option<&Idempotency>,
+) -> Result<(), JobsError> {
+    let owner = (dataset.org_id, dataset.project_id);
     let (purpose, task, status) = match p.source {
         "hub" | "remote_ref" => ("fetch", ("IMPORT", "import_dataset"), "INGESTING"),
         "transform" => ("prepare", ("DATA_PREP", "transform"), "VALIDATING"),
@@ -506,14 +561,14 @@ pub async fn create_version(
     .bind(p.parent.map(|(id, _)| id))
     .bind(p.spec)
     .bind(&ctx.principal.id)
-    .bind(idem.as_ref().map(|k| &k.key))
-    .bind(idem.as_ref().map(|k| &k.request_sha256))
+    .bind(idem.map(|k| &k.key))
+    .bind(idem.map(|k| &k.request_sha256))
     .bind(p.parent.is_some_and(|(_, restricted)| restricted))
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    work::originals(&mut tx, id, owner.0, &p.files).await?;
+    work::originals(tx, id, owner.0, &p.files).await?;
     let job = work::queue(
-        &mut tx,
+        tx,
         id,
         purpose,
         work::job(
@@ -530,23 +585,22 @@ pub async fn create_version(
     sqlx::query("UPDATE dataset_versions SET job_id=$1 WHERE id=$2")
         .bind(job)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query("UPDATE datasets SET next_seq=next_seq+1 WHERE id=$1")
         .bind(dataset.id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     scope::audit(
-        &mut tx,
-        &state,
-        &ctx,
+        tx,
+        state,
+        ctx,
         owner,
         "datasets.version.create",
         DatasetVersionId::from_uuid(id).to_string(),
     )
     .await?;
-    tx.commit().await.map_err(crate::db::DbError::from)?;
-    accepted(&svc, id).await
+    Ok(())
 }
 
 async fn earlier(

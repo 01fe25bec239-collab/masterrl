@@ -1547,18 +1547,7 @@ async fn export_task(
         "agreement": report.alpha, "guideline_version": guideline_version,
         "records_up_to": until.and_then(|u| u.format(&time::format_description::well_known::Rfc3339).ok()),
         "filters": filters});
-    let id = state.seams.ids.new_uuid();
     let mut tx = c.svc.db.begin().await?;
-    let (seq,): (i32,) = sqlx::query_as(
-        "SELECT next_seq FROM datasets WHERE id = $1 AND org_id = $2 AND project_id = $3
-         AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(dataset.id)
-    .bind(t.org_id)
-    .bind(t.project_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| JobsError::not_found("dataset"))?;
     // Serialize keyed requests on the feedback task even if they name different datasets.
     sqlx::query("SELECT id FROM feedback_tasks WHERE id = $1 FOR UPDATE")
         .bind(t.id)
@@ -1569,64 +1558,16 @@ async fn export_task(
             return Ok((StatusCode::ACCEPTED, Json(result)).into_response());
         }
     }
-    sqlx::query(
-        "INSERT INTO dataset_versions (id, org_id, dataset_id, seq, schema_id, state, source_kind,
-            source_ref, created_by)
-         VALUES ($1, $2, $3, $4, $5, 'VALIDATING', 'generated', $6, $7)",
-    )
-    .bind(id)
-    .bind(t.org_id)
-    .bind(dataset.id)
-    .bind(seq)
-    .bind(schema)
-    .bind(&provenance)
-    .bind(&ctx.principal.id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO dataset_files (dataset_version_id, org_id, path, role, object_key, sha256,
-            size_bytes)
-         VALUES ($1, $2, 'originals/feedback.jsonl', 'original', $3, decode($4, 'hex'), $5)",
-    )
-    .bind(id)
-    .bind(t.org_id)
-    .bind(&file.key)
-    .bind(&file.sha256)
-    .bind(i64::try_from(file.size).unwrap_or(i64::MAX))
-    .execute(&mut *tx)
-    .await?;
-    let job = builtin::submit(
+    let id = crate::modules::datasets::create_generated_version_in(
         &mut tx,
-        BuiltinJob {
-            org_id: t.org_id,
-            project_id: t.project_id,
-            kind: "DATA_PREP".into(),
-            task: "data_prep".into(),
-            inputs: json!({"schema_id": schema}),
-            files: vec![file],
-            subject: json!({"dataset_version_id": DatasetVersionId::from_uuid(id)}),
-            created_by: ctx.principal.id.clone(),
-            grants: Vec::new(),
-            node_id: None,
-        },
+        state,
+        ctx,
+        &dataset,
+        schema,
+        provenance.clone(),
+        vec![file],
     )
     .await?;
-    sqlx::query(
-        "INSERT INTO dataset_work (job_id, version_id, purpose) VALUES ($1, $2, 'prepare')",
-    )
-    .bind(job.id)
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("UPDATE dataset_versions SET job_id = $1 WHERE id = $2")
-        .bind(job.id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE datasets SET next_seq = next_seq + 1 WHERE id = $1")
-        .bind(dataset.id)
-        .execute(&mut *tx)
-        .await?;
     let result = ExportView {
         dataset_version_id: DatasetVersionId::from_uuid(id).to_string(),
         schema_id: schema.into(),
