@@ -168,7 +168,7 @@ async fn p37_stall_alert_and_history_show_the_recorded_exit_reason() {
     .await
     .unwrap();
     let mut tx = db.db().begin().await.unwrap();
-    StalledWorker(db.db().clone())
+    StalledWorker(db.db().clone(), Arc::new(PgAuditSink::new(db.db().clone())))
         .handle(&mut tx, &event)
         .await
         .unwrap();
@@ -358,7 +358,7 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
         cpu_millis: 0,
         mem_bytes: 0,
     };
-    let contributor = GuardianLaunch(db.db().clone());
+    let contributor = GuardianLaunch(db.db().clone(), Arc::new(PgAuditSink::new(db.db().clone())));
     let mut plan = LaunchPlan::default();
     plan.launch.job_spec_json = "{}".into();
     contributor

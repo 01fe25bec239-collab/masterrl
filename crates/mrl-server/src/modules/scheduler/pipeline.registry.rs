@@ -8,10 +8,11 @@ use super::placement::SingleNodePacking;
 use super::SchedulerConfig;
 use crate::db::Db;
 use crate::modules::compute::LocalAgentPool;
+use crate::seams::AuditSink;
 use std::sync::Arc;
 
 /// Every registered member.
-pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
+pub fn pipeline(db: &Db, cfg: &SchedulerConfig, audit: Arc<dyn AuditSink>) -> Pipeline {
     Pipeline::new(
         vec![
             Arc::new(PoolMembership),
@@ -74,7 +75,7 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig) -> Pipeline {
             // <mrl:launch-contributors P36> P36 launch contributors go right below this line.
             // <mrl:launch-contributors P37> P37 launch contributors go right below this line.
             std::sync::Arc::new(crate::modules::safety::SafeResume(db.clone())),
-            std::sync::Arc::new(crate::modules::guardian::GuardianLaunch(db.clone())),
+            std::sync::Arc::new(crate::modules::guardian::GuardianLaunch(db.clone(), audit)),
             // <mrl:launch-contributors P38> P38 launch contributors go right below this line.
             // <mrl:launch-contributors P39> P39 launch contributors go right below this line.
             // <mrl:launch-contributors P40> P40 launch contributors go right below this line.

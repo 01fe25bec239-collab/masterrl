@@ -4,7 +4,6 @@ use crate::app::{AppState, ServerModule};
 use crate::db::{Db, Tx};
 use crate::error::{ApiError, ErrorCode};
 use crate::modules::alerts::{AlertScope, AlertSink, NewAlert, Severity};
-use crate::modules::audit::PgAuditSink;
 use crate::modules::events::{ConsumerError, Event, EventConsumer, NewEvent, OutboxWriter};
 use crate::modules::jobs::{
     transitions::{JobChange, JobTransitions},
@@ -159,7 +158,7 @@ impl ServerModule for GuardianModule {
 }
 
 /// Carries the selected machine's thresholds on each training launch.
-pub struct GuardianLaunch(pub Db);
+pub struct GuardianLaunch(pub Db, pub Arc<dyn AuditSink>);
 
 #[async_trait::async_trait]
 impl LaunchContributor for GuardianLaunch {
@@ -303,13 +302,7 @@ impl GuardianLaunch {
                 },
             )
             .await?;
-            audit(
-                &PgAuditSink::new(self.0.clone()),
-                &mut tx,
-                &job,
-                "guardian.recovery_held",
-            )
-            .await?;
+            audit(self.1.as_ref(), &mut tx, &job, "guardian.recovery_held").await?;
         }
         tx.commit().await?;
         Ok(())
@@ -505,7 +498,7 @@ fn current_reading(time: Option<&prost_types::Timestamp>, now: time::OffsetDateT
 }
 
 /// Shows the existing attempt watchdog's terminal stall in the alert centre.
-pub struct StalledWorker(pub Db);
+pub struct StalledWorker(pub Db, pub Arc<dyn AuditSink>);
 
 #[async_trait::async_trait]
 impl EventConsumer for StalledWorker {
@@ -566,13 +559,7 @@ impl EventConsumer for StalledWorker {
             },
         )
         .await?;
-        audit(
-            &PgAuditSink::new(self.0.clone()),
-            tx,
-            &job,
-            "guardian.worker_stalled",
-        )
-        .await?;
+        audit(self.1.as_ref(), tx, &job, "guardian.worker_stalled").await?;
         Ok(())
     }
 }
