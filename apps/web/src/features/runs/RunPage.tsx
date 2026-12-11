@@ -80,7 +80,7 @@ function Run({ runId }: { runId: string }) {
               )}
             </section>
           )}
-          <nav aria-label="Run views" className="flex flex-wrap gap-3">
+          <nav aria-label="Run sections" className="flex flex-wrap gap-3">
             {visible.map((item) => (
               <a
                 key={item.id}
