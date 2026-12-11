@@ -308,6 +308,97 @@ fn constraints_try_other_vendors_and_the_listing_checks_the_gpu_minimum() {
 }
 
 #[test]
+fn qlora_discovery_and_submission_require_the_declared_format_and_runtime() {
+    use HardwareClass::{Apple, Cpu, Nvidia};
+
+    let b = bundle("golden");
+    let mut raw = b.raw;
+    raw["spec"]["capabilities"]["quantizedTraining"] = json!(["mlx-4bit"]);
+    raw["spec"]["hardware"]["accelerators"] = json!(["apple", "nvidia", "cpu"]);
+    raw["spec"]["hardware"]["os"] = json!(["macos", "linux"]);
+    let envs = raw["spec"]["runtime"]["environments"]
+        .as_array_mut()
+        .unwrap();
+    envs.push(json!({
+        "id": "mlx-uv", "kind": "uv", "lockfile": "uv.lock", "lockSha256": "a".repeat(64),
+        "python": "3.12", "platform": "darwin/arm64", "mrlRuntime": "0.1.0",
+        "accelerator": {"vendor": "apple", "runtime": "mlx"}
+    }));
+    raw["spec"]["runtimes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role": "trainer", "runtime_ref": "mlx-uv"}));
+    let manifest = EngineManifest::check(&raw, &b.schemas).unwrap();
+    let hardware = Some(Cap::NoEngineForHardware.code());
+    let unprobed = Some(codes::NOT_PROBED);
+    let unsupported = Some(codes::SETTING_UNSUPPORTED);
+    for (format, runtime, arch, class, probed, expected) in [
+        ("mlx-4bit", "mlx", "aarch64", Apple, true, None),
+        ("mlx-4bit", "mps", "aarch64", Apple, true, hardware),
+        ("mlx-4bit", "mlx", "x86_64", Apple, true, hardware),
+        ("mlx-4bit", "mlx", "aarch64", Apple, false, unprobed),
+        ("mlx-4bit", "mlx", "aarch64", Cpu, true, hardware),
+        ("mlx-4bit", "mlx", "aarch64", Nvidia, true, hardware),
+        ("bnb-4bit", "mlx", "aarch64", Apple, true, hardware),
+        ("bnb-4bit", "mlx", "aarch64", Nvidia, true, None),
+        ("bnb-8bit", "mlx", "aarch64", Apple, true, unsupported),
+    ] {
+        let mut m = manifest.clone();
+        m.spec.capabilities.quantized_training = vec![format.into()];
+        m.spec
+            .runtime
+            .environments
+            .last_mut()
+            .unwrap()
+            .accelerator
+            .as_mut()
+            .unwrap()
+            .runtime = Some(runtime.into());
+        let enabled = if probed {
+            [class].into()
+        } else {
+            BTreeSet::new()
+        };
+        let engine = Engine {
+            manifest: &m,
+            schemas: &b.schemas,
+            enabled: &enabled,
+        };
+        let machine = match class {
+            Apple => Machine {
+                platform: Some(Platform::AppleSilicon),
+                arch: arch.into(),
+                devices: vec![device(Apple, "0.0")],
+            },
+            Nvidia => linux(vec![device(Nvidia, "8.0")]),
+            Cpu => linux(vec![]),
+            _ => unreachable!(),
+        };
+        let mut req = accepted_sft();
+        req.available = machine.classes().collect();
+        req.machines = Some(vec![machine]);
+        req.config = None;
+        req.hardware.wanted = Wanted::Any;
+        req.hardware.gpus = 0;
+        assert_eq!(
+            offers_qlora(engine, &req),
+            expected.is_none(),
+            "{format} {runtime} {arch} {class:?}"
+        );
+
+        req.config = Some(json!({"common": {"update": {"strategy": "qlora"}}}));
+        req.hardware.wanted = Wanted::Class(class);
+        req.hardware.gpus = u32::from(class != Cpu);
+        let problems = check(engine, &req);
+        assert_eq!(
+            problems.first().map(|p| p.code),
+            expected,
+            "{format} {runtime} {arch} {class:?}: {problems:?}"
+        );
+    }
+}
+
+#[test]
 fn inputs_model_policy_streaming_and_selected_topology_are_checked() {
     let b = bundle("golden");
     let mut manifest = b.engine.unwrap();
