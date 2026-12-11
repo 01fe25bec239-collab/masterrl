@@ -325,6 +325,7 @@ async fn start_point(
     .fetch_optional(db.pool())
     .await?;
     let found = found.ok_or_else(|| JobsError::not_found("committed checkpoint of this run"))?;
+    crate::modules::safety::check_checkpoint(db, found).await?;
     checkpoints.require_full_verification(found).await?;
     Ok(found)
 }

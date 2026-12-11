@@ -40,11 +40,18 @@ pub const SUSPECT: ErrorCode = match ErrorCode::new(ErrorFamily::Model, 377) {
 
 /// Blocks promotion of a checkpoint held for review.
 pub async fn check_checkpoint(db: &Db, id: Uuid) -> Result<(), JobsError> {
+    check_checkpoint_in(db.pool(), id).await
+}
+
+pub(crate) async fn check_checkpoint_in<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    id: Uuid,
+) -> Result<(), JobsError> {
     let suspect: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM checkpoints WHERE id = $1 AND safety_status = 'SUSPECT')",
     )
     .bind(id)
-    .fetch_one(db.pool())
+    .fetch_one(executor)
     .await?;
     if suspect {
         return Err(JobsError::Domain(crate::modules::jobs::DomainProblem {

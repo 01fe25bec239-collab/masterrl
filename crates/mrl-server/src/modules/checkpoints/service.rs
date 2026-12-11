@@ -1191,20 +1191,27 @@ impl CheckpointService {
 
     // ---- resume ----
 
-    /// The checkpoint a new attempt of `run` resumes from: the latest COMMITTED one whose
+    async fn latest_resumable<'e>(
+        executor: impl sqlx::PgExecutor<'e>,
+        run: Uuid,
+    ) -> Result<Option<Uuid>, JobsError> {
+        Ok(sqlx::query_scalar(
+            "SELECT c.id FROM runs r JOIN checkpoints c ON c.run_id = r.id AND c.org_id = r.org_id
+             WHERE r.id = $1 AND c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT'
+             ORDER BY (c.id = r.latest_committed_checkpoint_id) DESC NULLS LAST,
+                 c.global_step DESC, c.committed_at DESC, c.id DESC LIMIT 1",
+        )
+        .bind(run)
+        .fetch_optional(executor)
+        .await?)
+    }
+
+    /// The checkpoint a new attempt of `run` resumes from: the latest safe COMMITTED one whose
     /// objects are unchanged since commit. A changed or missing one becomes CORRUPT and the
     /// previous COMMITTED one is tried.
     pub async fn resume_point(&self, run: Uuid) -> Result<Option<Uuid>, JobsError> {
         loop {
-            let latest: Option<Uuid> =
-                sqlx::query_scalar(
-                    "SELECT c.id FROM runs r JOIN checkpoints c ON c.id = r.latest_committed_checkpoint_id
-                     WHERE r.id = $1 AND c.state = 'COMMITTED'",
-                )
-                .bind(run)
-                .fetch_optional(self.db.pool())
-                .await?;
-            let Some(id) = latest else {
+            let Some(id) = Self::latest_resumable(self.db.pool(), run).await? else {
                 return Ok(None);
             };
             let Some(row) = self.find(id).await? else {
@@ -1216,15 +1223,12 @@ impl CheckpointService {
             let unchanged = self.unchanged(&row).await?;
             let mut tx = self.db.begin().await?;
             lock_run(&mut tx, run).await?;
-            let latest: Option<Uuid> =
-                sqlx::query_scalar("SELECT latest_committed_checkpoint_id FROM runs WHERE id = $1")
-                    .bind(run)
-                    .fetch_one(&mut *tx)
-                    .await?;
             let Some(current) = lock_row(&mut tx, id).await? else {
                 continue;
             };
-            if latest != Some(id) || !same_committed_files(&current, &row) {
+            if Self::latest_resumable(&mut *tx, run).await? != Some(id)
+                || !same_committed_files(&current, &row)
+            {
                 continue;
             }
             if unchanged {

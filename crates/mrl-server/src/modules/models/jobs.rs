@@ -453,6 +453,7 @@ async fn start(
                 "The checkpoint is no longer committed.",
             ));
         }
+        crate::modules::safety::check_checkpoint_in(&mut *tx, checkpoint).await?;
     }
     let model =
         store::get_or_create_model(&mut tx, org, project, &job.model, &ctx.principal.id).await?;

@@ -1160,6 +1160,18 @@ async fn missing_short_and_changed_files_make_checkpoints_corrupt_and_resume_fal
     let newer = env.engine.checkpoint(40, false, &[]);
     env.wait_state(newer, "COMMITTED").await;
     assert_eq!(env.service.resume_point(run).await.unwrap(), Some(newer));
+    sqlx::query("UPDATE checkpoints SET safety_status = 'SUSPECT' WHERE id = $1")
+        .bind(newer)
+        .execute(env.service.db().pool())
+        .await
+        .unwrap();
+    assert_eq!(env.latest(run).await, Some(newer));
+    assert_eq!(env.service.resume_point(run).await.unwrap(), Some(good));
+    sqlx::query("UPDATE checkpoints SET safety_status = 'UNKNOWN' WHERE id = $1")
+        .bind(newer)
+        .execute(env.service.db().pool())
+        .await
+        .unwrap();
     // A byte flipped in storage: the rehash finds it, the run falls back to `good`.
     let store = env.store.org_store("local").await.unwrap();
     let key = env.object(newer, "weights").await;

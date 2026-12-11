@@ -1050,6 +1050,7 @@ async fn hold_and_launch(
                 "SELECT c.id FROM checkpoints c
                JOIN runs r ON c.run_id = r.id OR c.id = r.parent_checkpoint_id
              WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id AND c.state = 'COMMITTED'
+               AND c.safety_status <> 'SUSPECT'
                AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
                      AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
                      AND s.ended_at > COALESCE(c.verified_at, '-infinity'))
