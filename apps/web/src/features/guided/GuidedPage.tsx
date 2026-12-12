@@ -8,7 +8,8 @@ import { applyGuidedPlan, object, text } from '../training/draft';
 import { RunCheck, StartRun, TrainingDraft, useTrainingDraft } from '../training/TrainingDraft';
 import { ModelStep } from '../training/steps';
 import { GuidedData } from './GuidedData';
-import { guidedRecommendationSlots } from './guided-slots.registry';
+import { guidedRecommendationSlots, guidedRewardSlots } from './guided-slots.registry';
+import { recipeDraft } from '../rewards/GuidedLink';
 
 const slots = guidedRecommendationSlots.map((slot) => ({ id: slot.id, Page: lazy(slot.load) }));
 
@@ -27,24 +28,27 @@ function processor(plan: Schemas['GuidedPlan']) {
 }
 
 function Guide() {
-  const { project, draft, onChange } = useTrainingDraft();
+  const { project, draft, onChange, checked } = useTrainingDraft();
   const [step, setStep] = useState(1);
+  const [reward, setReward] = useState('');
   const [machinePlans, setMachinePlans] = useState<Schemas['GuidedPlan'][]>([]);
   const [changing, change] = useState(false);
   const [pendingPlan, setPendingPlan] = useState<Schemas['GuidedPlan']>();
   const heading = useRef<HTMLHeadingElement>(null);
   function go(next: number) {
+    if (next === 2) setReward('');
     setStep(next);
     requestAnimationFrame(() => heading.current?.focus());
   }
   const guided = object(draft.guided);
   const goal = getGoal(text(guided.goal));
+  const needsReward = guidedRewardSlots.some((slot) => slot.goalId === goal?.id);
   const dataset = text(
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
   );
   const model = text(draft.base_model_version_id);
   const parentModel = text(draft.model);
-  const waitingForVersion = !!parentModel && !model;
+  const waitingForVersion = (needsReward || !!parentModel) && !model;
   const query = useQuery({
     queryKey: ['guided plans', project, goal?.id, dataset, parentModel, model],
     enabled: step === 3 && !!goal && !!dataset && !waitingForVersion,
@@ -59,10 +63,22 @@ function Guide() {
         },
       }),
   });
-  const options = waitingForVersion ? [] : (query.data?.plans ?? []);
+  function settings(plan: Schemas['GuidedPlan']) {
+    return needsReward ? recipeDraft(plan, model, dataset, reward) : plan.submission;
+  }
+  const options = (waitingForVersion ? [] : (query.data?.plans ?? [])).map((plan) =>
+    needsReward && !plan.submission && settings(plan)
+      ? {
+          ...plan,
+          verdict: 'unknown' as const,
+          fix: 'The planner checked this machine without a reward. Check again with your selected version before starting.',
+        }
+      : plan,
+  );
   function choose(plan: Schemas['GuidedPlan'], keepSettings: boolean) {
-    if (waitingForVersion || !plan.submission) return;
-    onChange(applyGuidedPlan(draft, plan.submission, keepSettings));
+    const candidate = settings(plan);
+    if (waitingForVersion || !candidate) return;
+    onChange(applyGuidedPlan(draft, candidate, keepSettings));
     setPendingPlan(undefined);
     setMachinePlans(options.filter((item) => item.recipe_id === plan.recipe_id));
     go(4);
@@ -116,10 +132,10 @@ function Guide() {
         )}
         {step === 2 && goal && (
           <>
-            <GuidedData key={goal.id} goal={goal} />
+            <GuidedData key={goal.id} goal={goal} onRewardReady={setReward} />
             <div>
               <Button
-                disabled={!dataset}
+                disabled={!dataset || (needsReward && !reward)}
                 onClick={() => {
                   go(3);
                 }}
@@ -138,7 +154,7 @@ function Guide() {
                 <Button onClick={() => void query.refetch()}>Check again</Button>
               </div>
             )}
-            <details>
+            <details open={needsReward || undefined}>
               <summary>Choose a starting model</summary>
               <ModelStep
                 fullWeightsOnly
@@ -185,7 +201,7 @@ function Guide() {
                     Connect a machine
                   </a>
                 )}
-                {plan.submission && (
+                {settings(plan) && (
                   <div>
                     <Button
                       onClick={() => {
@@ -253,20 +269,24 @@ function Guide() {
         )}
         {step === 4 && (
           <>
-            <p>
-              These recommendations use the suggested settings. Check your current settings below
-              before starting.
-            </p>
-            <ul className="grid gap-2">
-              {machinePlans.map((plan, index) => (
-                <li key={index}>
-                  <strong>
-                    {verdictWords[plan.verdict]} · {plan.machine}
-                  </strong>
-                  <p>{plan.fix}</p>
-                </li>
-              ))}
-            </ul>
+            {(!needsReward || !checked) && (
+              <>
+                <p>
+                  These recommendations use the suggested settings. Check your current settings
+                  below before starting.
+                </p>
+                <ul className="grid gap-2">
+                  {machinePlans.map((plan, index) => (
+                    <li key={index}>
+                      <strong>
+                        {verdictWords[plan.verdict]} · {plan.machine}
+                      </strong>
+                      <p>{plan.fix}</p>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
             <RunCheck />
             <div>
               <Button
