@@ -128,15 +128,18 @@ def _rows(path: Path, limit: int | None = None, *, needs: RewardInputs) -> Itera
                 f"{needs.max_tests_chars} characters.",
             )
         if needs.languages:
-            if "lang" in needs.required and (
-                not isinstance(reference, str) or reference.lower() not in needs.languages
-            ):
-                raise DatasetError(
-                    REWARD_POLICY_ERROR,
-                    f"The reward needs a supported language code for record {record.number}.",
-                )
+            language = reference.lower() if isinstance(reference, str) else None
+            if language not in needs.languages:
+                if "lang" in needs.required:
+                    raise DatasetError(
+                        REWARD_POLICY_ERROR,
+                        f"The reward needs a supported language code for record {record.number}.",
+                    )
+                language = None
             if reference is not None:
-                reference = {"answer": reference, "lang": reference}
+                reference = {"answer": reference}
+                if language is not None:
+                    reference["lang"] = language
         yield {"prompt": prompt, "reference": reference, "verifier_tests": tests}
 
 

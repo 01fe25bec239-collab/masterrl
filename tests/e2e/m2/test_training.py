@@ -574,6 +574,27 @@ def test_conditional_language_forwards_reference_without_requiring_it(
     assert_train(events, [0, 1])
 
 
+def optional_language_and_exact_answer():
+    policy = reward_policy("text.exact_match", {})["policy"]
+    policy["spec"]["components"].append(
+        {
+            "id": "lang",
+            "use": "builtin/lang.match@1",
+            "weight": 1.0,
+            "when": "sample.reference.lang != null",
+        }
+    )
+    return policy
+
+
+@pytest.mark.parametrize("reward", [optional_language_and_exact_answer()], indirect=True)
+def test_optional_language_does_not_consume_an_ordinary_answer(tmp_path, train, reward):
+    cfg = config("grpo", 1, reward=reward[1])
+    train.write_text(json.dumps({"prompt": "Question", "reference": "2"}) + "\n")
+    events = run(tmp_path / "mixed-reward", cfg, reward, train)
+    assert_train(events, [0, 1])
+
+
 def test_verifier_size_limit(tmp_path, train, reward):
     cfg = config("grpo", 1, reward=reward_policy("code.unit_tests", {}))
     for length, expected in [(MAX_TESTS_CHARS, []), (MAX_TESTS_CHARS + 1, ["MRL-CAP-383"])]:
