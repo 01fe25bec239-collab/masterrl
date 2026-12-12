@@ -914,13 +914,8 @@ impl CheckpointService {
         {
             let store = self.org_store(&row.storage_org).await?;
             Some(
-                super::hf::verified_files(
-                    &store,
-                    &row,
-                    &files,
-                    engine.as_ref().and_then(|e| e.mlx_config.as_ref()),
-                )
-                .await?,
+                self.resume_files(&mut *tx, &store, &row, &files, engine.as_ref())
+                    .await?,
             )
         } else {
             None
@@ -1549,6 +1544,45 @@ impl CheckpointService {
         log("legacy training saves", self.check_legacy_saves().await);
     }
 
+    // Use only the producing run's immutable model blobs. A checkpoint's own
+    // config, index and manifest cannot establish which tensors should exist.
+    async fn resume_files<'e>(
+        &self,
+        executor: impl sqlx::PgExecutor<'e>,
+        store: &Store,
+        row: &CheckpointRow,
+        files: &[FileRow],
+        engine: Option<&Engine>,
+    ) -> Result<Vec<String>, JobsError> {
+        let mlx = if row.layout == "mlx-sft-v1" {
+            let Some(resolved) = engine.and_then(|e| e.mlx_config.as_ref()) else {
+                return Ok(vec![]);
+            };
+            let model = sqlx::query_as(
+                "SELECT f.path, f.object_key, f.size_bytes
+                   FROM runs r JOIN model_versions v ON v.id = r.base_model_version_id
+                     AND v.project_id = r.project_id AND v.org_id = r.org_id
+                   JOIN model_files f ON f.model_version_id = v.id AND f.org_id = v.org_id
+                  WHERE r.id = $1 AND r.org_id = $2 AND v.state = 'READY'
+                    AND v.kind = 'full_weights' AND v.quantization IS NULL
+                    AND (f.path = 'config.json' OR
+                        (f.path LIKE 'model%.safetensors' AND f.path NOT LIKE '%/%'))",
+            )
+            .bind(row.run_id)
+            .bind(row.org_id)
+            .fetch_all(executor)
+            .await?;
+            Some(super::hf::MlxInput {
+                resolved,
+                store: self.org_store(&storage_org(row.org_id)).await?,
+                model,
+            })
+        } else {
+            None
+        };
+        super::hf::verified_files(store, row, files, mlx).await
+    }
+
     // Pre-upgrade saves need the same proof as new ones. Until checked, they
     // cannot displace another save and cleanup keeps them. Final flags may
     // have changed since publication, but the manifest and files must agree.
@@ -1598,13 +1632,9 @@ impl CheckpointService {
                 let engine = engine_for(self.db.pool(), row.run_id).await?;
                 let bytes = store.get(key).await.map_err(storage)?;
                 if manifest_problem(row, &files, &bytes, engine.as_ref()).is_none() {
-                    verified = super::hf::verified_files(
-                        &store,
-                        row,
-                        &files,
-                        engine.as_ref().and_then(|e| e.mlx_config.as_ref()),
-                    )
-                    .await?;
+                    verified = self
+                        .resume_files(self.db.pool(), &store, row, &files, engine.as_ref())
+                        .await?;
                 }
             }
         }

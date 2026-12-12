@@ -1,4 +1,5 @@
 //! Check the immutable, hash-verified copies. Never load tensor data or deserialize pickle.
+use super::mlx;
 use super::service::{file_path, published_key, storage, CheckpointRow, FileRow};
 use crate::modules::jobs::JobsError;
 use mrl_storage::Store;
@@ -33,52 +34,14 @@ impl Files<'_> {
         } else {
             f.object_key.clone()
         };
-        let size = f.size_bytes as u64;
-        let range = if tensor {
-            if size <= 8 || !name.ends_with(".safetensors") {
-                return Ok(Value::Null);
-            }
-            let bytes = self.store.get_range(&key, 0..8).await.map_err(storage)?;
-            let Ok(prefix) = bytes.as_ref().try_into() else {
-                return Ok(Value::Null);
-            };
-            let len = u64::from_le_bytes(prefix);
-            if len == 0 || len > MAX_JSON || 8 + len >= size {
-                return Ok(Value::Null);
-            }
-            8..8 + len
-        } else if size <= MAX_JSON {
-            0..size
-        } else {
-            return Ok(Value::Null);
-        };
-        let data_len = size - range.end;
-        let bytes = self.store.get_range(&key, range).await.map_err(storage)?;
-        let mut doc: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-        if tensor {
-            let Some(header) = doc.as_object_mut() else {
-                return Ok(Value::Null);
-            };
-            if header.remove("__metadata__").is_some_and(|m| {
-                !m.as_object()
-                    .is_some_and(|fields| fields.values().all(Value::is_string))
-            }) {
-                return Ok(Value::Null);
-            }
-            if !valid_tensors(header, data_len) {
-                return Ok(Value::Null);
-            }
-        }
-        Ok(doc)
+        read_doc(self.store, &key, f.size_bytes as u64, name, tensor).await
     }
 
-    async fn weights(&self, mlx: Option<&Value>) -> Result<Vec<String>, JobsError> {
+    async fn weights(&self, mlx: Option<&mlx::Expected>) -> Result<Vec<String>, JobsError> {
         if self.row.kind == "adapter_only" {
             let config = self.read(CONFIG, "adapter", false).await?;
             let weights = self.read(ADAPTER, "adapter", true).await?;
-            if lora(&config, &weights)
-                && mlx.is_none_or(|state| super::mlx::valid_adapter(state, &config, &weights))
-            {
+            if lora(&config, &weights) && mlx.is_none_or(|m| m.valid_adapter(&config, &weights)) {
                 return Ok(vec![CONFIG.into(), ADAPTER.into()]);
             }
             return Ok(vec![]);
@@ -95,11 +58,16 @@ impl Files<'_> {
                 return Ok(vec![]);
             }
             let weights = self.read(MODEL, "weights", true).await?;
-            return Ok(if weights.as_object().is_some_and(has_base_weights) {
-                vec![MODEL.into()]
-            } else {
-                vec![]
-            });
+            return Ok(
+                if weights.as_object().is_some_and(|h| {
+                    has_base_weights(h)
+                        && mlx.is_none_or(|m| m.weights.len() == h.len() && m.matches(h))
+                }) {
+                    vec![MODEL.into()]
+                } else {
+                    vec![]
+                },
+            );
         }
         // Trainer can prefer the single file over a valid index.
         if self.files.contains_key(MODEL) {
@@ -119,11 +87,12 @@ impl Files<'_> {
                 return Ok(vec![]);
             }
         }
-        if mlx.is_some() {
+        if let Some(expected) = mlx {
             // P40 numbers shards from one and writes the total in every name.
             // A truncated index can otherwise omit an entire missing shard.
             let n = shards.len();
-            if mlx_weights().count() != n
+            if expected.weights.len() != map.len()
+                || mlx_weights().count() != n
                 || !(1..=n).all(|i| {
                     let name = format!("model-{i:05}-of-{n:05}.safetensors");
                     shards.contains_key(name.as_str())
@@ -140,6 +109,7 @@ impl Files<'_> {
                 return Ok(vec![]);
             };
             if header.len() != count
+                || mlx.is_some_and(|m| !m.matches(header))
                 || header
                     .keys()
                     .any(|name| map.get(name).and_then(Value::as_str) != Some(path))
@@ -150,6 +120,87 @@ impl Files<'_> {
             verified.push(path.to_owned());
         }
         Ok(if has_base { verified } else { vec![] })
+    }
+}
+
+// Read the same bounded JSON and safetensors headers from model registry
+// blobs and published checkpoint files.
+async fn read_doc(
+    store: &Store,
+    key: &str,
+    size: u64,
+    name: &str,
+    tensor: bool,
+) -> Result<Value, JobsError> {
+    let range = if tensor {
+        if size <= 8 || !name.ends_with(".safetensors") {
+            return Ok(Value::Null);
+        }
+        let bytes = store.get_range(key, 0..8).await.map_err(storage)?;
+        let Ok(prefix) = bytes.as_ref().try_into() else {
+            return Ok(Value::Null);
+        };
+        let len = u64::from_le_bytes(prefix);
+        if len == 0 || len > MAX_JSON || 8 + len >= size {
+            return Ok(Value::Null);
+        }
+        8..8 + len
+    } else if size <= MAX_JSON {
+        0..size
+    } else {
+        return Ok(Value::Null);
+    };
+    let data_len = size - range.end;
+    let bytes = store.get_range(key, range).await.map_err(storage)?;
+    let mut doc: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    if tensor {
+        let Some(header) = doc.as_object_mut() else {
+            return Ok(Value::Null);
+        };
+        if header.remove("__metadata__").is_some_and(|m| {
+            // mx.save_safetensors writes null when called without metadata.
+            if name == "optimizer.safetensors" && m.is_null() {
+                return false;
+            }
+            !m.as_object()
+                .is_some_and(|fields| fields.values().all(Value::is_string))
+        }) {
+            return Ok(Value::Null);
+        }
+        if !valid_tensors(header, data_len) {
+            return Ok(Value::Null);
+        }
+    }
+    Ok(doc)
+}
+
+pub(super) struct MlxInput<'a> {
+    pub resolved: &'a Value,
+    pub store: Store,
+    pub model: Vec<(String, String, i64)>,
+}
+
+impl MlxInput<'_> {
+    async fn expected(&self, state: &Value) -> Result<Option<mlx::Expected>, JobsError> {
+        let mut config = Value::Null;
+        let mut shapes = HashMap::new();
+        for (path, key, size) in &self.model {
+            let tensor = path != "config.json";
+            let doc = read_doc(&self.store, key, *size as u64, path, tensor).await?;
+            if !tensor {
+                config = doc;
+                continue;
+            }
+            let Some(header) = doc.as_object() else {
+                return Ok(None);
+            };
+            for (name, t) in header {
+                if shapes.insert(name.clone(), t["shape"].clone()).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(mlx::Expected::new(state, &config, shapes))
     }
 }
 
@@ -249,7 +300,7 @@ pub(super) async fn verified_files(
     store: &Store,
     row: &CheckpointRow,
     files: &[FileRow],
-    mlx_config: Option<&Value>,
+    mlx: Option<MlxInput<'_>>,
 ) -> Result<Vec<String>, JobsError> {
     let files = files.iter().map(|f| (file_path(row.id, f), f)).collect();
     let files = Files { store, row, files };
@@ -257,22 +308,21 @@ pub(super) async fn verified_files(
         .read("trainer_state.json", "trainer_state", false)
         .await?;
     if row.layout == "mlx-sft-v1" {
-        if !mlx_config.is_some_and(|config| {
-            super::mlx::valid_state(&state, row.global_step, &row.kind, config)
-        }) {
+        let Some(input) = mlx
+            .filter(|input| mlx::valid_state(&state, row.global_step, &row.kind, input.resolved))
+        else {
             return Ok(vec![]);
-        }
+        };
+        let Some(expected) = input.expected(&state).await? else {
+            return Ok(vec![]);
+        };
         let optimizer = files
             .read("optimizer.safetensors", "optimizer", true)
             .await?;
-        if !["step", "learning_rate"].iter().all(|key| {
-            optimizer[*key]["shape"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-        }) {
+        if !expected.valid_optimizer(&optimizer) {
             return Ok(vec![]);
         }
-        files.weights(Some(&state)).await
+        files.weights(Some(&expected)).await
     } else if state["global_step"].as_i64() == Some(row.global_step) {
         files.weights(None).await
     } else {

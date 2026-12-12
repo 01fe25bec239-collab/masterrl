@@ -2178,6 +2178,7 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
 
     let w = World::start(60).await;
     seed_resume_inputs(&w).await;
+    crate::p23_checkpoints::seed_mlx_model(&w.db, &w.store, w.fixture.model.as_uuid()).await;
     let chains = Chains::new(vec![], vec![], vec![]);
     let checkpoints = CheckpointsModule::with_parts(
         w.db.db().clone(),

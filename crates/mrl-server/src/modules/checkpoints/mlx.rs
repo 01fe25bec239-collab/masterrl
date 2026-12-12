@@ -1,7 +1,7 @@
 //! The fixed settings written by mlx-sft-v1. Tokenization determines the number
 //! of examples, and the base model's dtype can select either adapter precision.
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) fn valid_state(state: &Value, step: i64, kind: &str, resolved: &Value) -> bool {
     let common = &resolved["common"];
@@ -70,42 +70,189 @@ pub(super) fn valid_state(state: &Value, step: i64, kind: &str, resolved: &Value
         )
 }
 
-// MLX restores plain PEFT pairs only. Reject extra tensors (including embedding
-// adapters) and make sure the config describes the layers actually present.
-pub(super) fn valid_adapter(state: &Value, config: &Value, weights: &Value) -> bool {
-    let lora = &state["lora"];
-    if config["r"] != lora["r"]
-        || config["lora_alpha"].as_f64() != lora["alpha"].as_f64()
-        || config["lora_dropout"].as_f64() != lora["dropout"].as_f64()
-    {
-        return false;
-    }
-    let (Some(targets), Some(header)) = (config["target_modules"].as_array(), weights.as_object())
-    else {
-        return false;
-    };
-    let mut modules = HashSet::new();
-    for name in header.keys() {
-        let Some(module) = name.strip_prefix("base_model.model.").and_then(|key| {
-            key.strip_suffix(".lora_A.weight")
-                .or_else(|| key.strip_suffix(".lora_B.weight"))
-        }) else {
-            return false;
-        };
-        let leaf = module.rsplit('.').next().unwrap_or_default();
-        if leaf.is_empty() {
-            return false;
+// mlx-lm 0.32.2 loads Llama and Qwen2 weights strictly after removing
+// rotary frequencies and an optional duplicate of the tied output head.
+// P40 then trains either all parameters or the selected block linears.
+pub(super) struct Expected {
+    pub weights: HashMap<String, Value>,
+    optimizer: HashMap<String, Value>,
+    modules: BTreeSet<String>,
+    lora: Value,
+}
+
+impl Expected {
+    pub fn new(state: &Value, config: &Value, model: HashMap<String, Value>) -> Option<Self> {
+        if !matches!(config["model_type"].as_str(), Some("llama" | "qwen2")) {
+            return None;
         }
-        modules.insert(leaf);
+        let tied = config
+            .get("tie_word_embeddings")
+            .map_or(Some(true), Value::as_bool)?;
+        let lora = &state["lora"];
+        let targets = &lora["target_modules"];
+        let mut expected = Self {
+            weights: HashMap::new(),
+            optimizer: HashMap::from([
+                ("step".into(), json!([])),
+                ("learning_rate".into(), json!([])),
+            ]),
+            modules: BTreeSet::new(),
+            lora: lora.clone(),
+        };
+        let optim = state["optimizer"].as_str()?;
+        for (name, shape) in model {
+            if name.contains("self_attn.rotary_emb.inv_freq") || tied && name == "lm_head.weight" {
+                continue;
+            }
+            if lora.is_null() {
+                expected.parameter(optim, &name, &shape)?;
+                expected.weights.insert(name, shape);
+                continue;
+            }
+            let Some(module) = name
+                .strip_suffix(".weight")
+                .filter(|m| m.starts_with("model.layers."))
+            else {
+                continue;
+            };
+            let [out, input] = shape.as_array()?.as_slice() else {
+                continue;
+            };
+            let leaf = module.rsplit('.').next()?;
+            if targets != "all-linear" && !targets.as_array()?.iter().any(|t| t == leaf) {
+                continue;
+            }
+            let r = lora["r"].as_u64()?;
+            expected.modules.insert(leaf.into());
+            // Only the PEFT weights are transposed. MLX optimizer slots
+            // retain the original parameter names and dimensions.
+            for (side, rows, cols) in [("a", input, &lora["r"]), ("b", &lora["r"], out)] {
+                expected.parameter(
+                    optim,
+                    &format!("{module}.lora_{side}"),
+                    &json!([rows, cols]),
+                )?;
+            }
+            expected.weights.insert(
+                format!("base_model.model.{module}.lora_A.weight"),
+                json!([r, input]),
+            );
+            expected.weights.insert(
+                format!("base_model.model.{module}.lora_B.weight"),
+                json!([out, r]),
+            );
+        }
+        (!expected.weights.is_empty()).then_some(expected)
     }
-    targets.len() == modules.len()
-        && targets.iter().all(|t| {
-            t.as_str().is_some_and(|s| {
-                modules.remove(s)
-                    && (lora["target_modules"] == "all-linear"
-                        || lora["target_modules"]
-                            .as_array()
-                            .is_some_and(|list| list.contains(t)))
-            })
+
+    // mlx.optimizers 0.32.4 init_single, with P40's optimizer defaults.
+    // SGD initializes v even without momentum. Adafactor factors matrices.
+    fn parameter(&mut self, optim: &str, name: &str, shape: &Value) -> Option<()> {
+        let mut slot = |suffix: &str, dims| self.optimizer.insert(format!("{name}.{suffix}"), dims);
+        match optim {
+            "sgd" | "adam" | "adamw" => {
+                slot("v", shape.clone());
+                if optim != "sgd" {
+                    slot("m", shape.clone());
+                }
+            }
+            "adafactor" => match shape.as_array()?.as_slice() {
+                [rows, cols] => {
+                    slot("exp_avg_sq_row", json!([rows]));
+                    slot("exp_avg_sq_col", json!([cols]));
+                }
+                [_] => {
+                    slot("exp_avg_sq", shape.clone());
+                }
+                _ => return None,
+            },
+            _ => return None,
+        }
+        Some(())
+    }
+
+    pub fn valid_optimizer(&self, optimizer: &Value) -> bool {
+        optimizer.as_object().is_some_and(|h| {
+            h.len() == self.optimizer.len()
+                && h.iter()
+                    .all(|(name, t)| self.optimizer.get(name) == Some(&t["shape"]))
         })
+    }
+
+    pub fn matches(&self, header: &serde_json::Map<String, Value>) -> bool {
+        header
+            .iter()
+            .all(|(name, t)| self.weights.get(name) == Some(&t["shape"]))
+    }
+
+    pub fn valid_adapter(&self, config: &Value, weights: &Value) -> bool {
+        config["r"] == self.lora["r"]
+            && config["lora_alpha"].as_f64() == self.lora["alpha"].as_f64()
+            && config["lora_dropout"].as_f64() == self.lora["dropout"].as_f64()
+            && config["target_modules"] == json!(self.modules)
+            && weights
+                .as_object()
+                .is_some_and(|h| h.len() == self.weights.len() && self.matches(h))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_qwen2_linears_use_native_adam_slots() {
+        let model = HashMap::from([
+            (
+                "model.layers.0.self_attn.k_proj.weight".into(),
+                json!([8, 32]),
+            ),
+            (
+                "model.layers.0.self_attn.q_proj.weight".into(),
+                json!([32, 32]),
+            ),
+            ("model.layers.0.self_attn.k_proj.bias".into(), json!([8])),
+        ]);
+        for optim in ["adam", "adamw"] {
+            let expected = Expected::new(
+                &json!({"optimizer":optim,"lora":{"r":4,"target_modules":["k_proj"]}}),
+                &json!({"model_type":"qwen2"}),
+                model.clone(),
+            )
+            .unwrap();
+            assert_eq!(expected.weights.len(), 2);
+            assert!(expected.valid_optimizer(&json!({
+                "step":{"shape":[]},"learning_rate":{"shape":[]},
+                "model.layers.0.self_attn.k_proj.lora_a.m":{"shape":[32,4]},
+                "model.layers.0.self_attn.k_proj.lora_a.v":{"shape":[32,4]},
+                "model.layers.0.self_attn.k_proj.lora_b.m":{"shape":[4,8]},
+                "model.layers.0.self_attn.k_proj.lora_b.v":{"shape":[4,8]}
+            })));
+        }
+    }
+
+    #[test]
+    fn adafactor_factors_matrices_and_preserves_vectors_after_sanitizing() {
+        let expected = Expected::new(
+            &json!({"optimizer":"adafactor","lora":null}),
+            &json!({"model_type":"llama","tie_word_embeddings":true}),
+            HashMap::from([
+                ("model.embed_tokens.weight".into(), json!([128, 64])),
+                ("lm_head.weight".into(), json!([128, 64])),
+                (
+                    "model.layers.0.self_attn.rotary_emb.inv_freq".into(),
+                    json!([8]),
+                ),
+                ("model.norm.weight".into(), json!([64])),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(expected.weights.len(), 2);
+        assert!(expected.valid_optimizer(&json!({
+            "step":{"shape":[]},"learning_rate":{"shape":[]},
+            "model.embed_tokens.weight.exp_avg_sq_row":{"shape":[128]},
+            "model.embed_tokens.weight.exp_avg_sq_col":{"shape":[64]},
+            "model.norm.weight.exp_avg_sq":{"shape":[64]}
+        })));
+    }
 }

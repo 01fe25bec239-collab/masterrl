@@ -2526,6 +2526,97 @@ async fn p37_disabled_and_third_loss_hold_even_when_storage_cannot_check_a_save(
 }
 
 type MlxFile = (&'static str, &'static str, Vec<u8>);
+type Tensor = (String, Vec<usize>);
+
+// A one-block Llama with grouped-query attention and tied embeddings.
+fn mlx_config() -> Vec<u8> {
+    json!({"model_type":"llama", "hidden_size":64, "num_hidden_layers":1,
+        "intermediate_size":128, "num_attention_heads":4, "num_key_value_heads":2,
+        "rms_norm_eps":1e-5, "vocab_size":128, "tie_word_embeddings":true})
+    .to_string()
+    .into_bytes()
+}
+
+const PROJECTIONS: [(&str, usize, usize); 7] = [
+    ("self_attn.q_proj", 64, 64),
+    ("self_attn.k_proj", 32, 64),
+    ("self_attn.v_proj", 32, 64),
+    ("self_attn.o_proj", 64, 64),
+    ("mlp.up_proj", 128, 64),
+    ("mlp.gate_proj", 128, 64),
+    ("mlp.down_proj", 64, 128),
+];
+
+fn mlx_layout(strategy: &str) -> (Vec<Tensor>, Vec<Tensor>) {
+    if strategy == "full" {
+        let mut model = vec![
+            ("model.embed_tokens.weight".to_owned(), vec![128, 64]),
+            ("model.norm.weight".to_owned(), vec![64]),
+            ("model.layers.0.input_layernorm.weight".to_owned(), vec![64]),
+            (
+                "model.layers.0.post_attention_layernorm.weight".to_owned(),
+                vec![64],
+            ),
+        ];
+        for (path, out, input) in PROJECTIONS {
+            model.push((format!("model.layers.0.{path}.weight"), vec![out, input]));
+        }
+        let optimizer = model
+            .iter()
+            .map(|(k, s)| (format!("{k}.v"), s.clone()))
+            .collect();
+        return (model, optimizer);
+    }
+    let mut adapter = vec![];
+    let mut optimizer = vec![];
+    for (path, out, input) in PROJECTIONS {
+        let module = format!("model.layers.0.{path}");
+        adapter.push((
+            format!("base_model.model.{module}.lora_A.weight"),
+            vec![16, input],
+        ));
+        adapter.push((
+            format!("base_model.model.{module}.lora_B.weight"),
+            vec![out, 16],
+        ));
+        optimizer.push((format!("{module}.lora_a.v"), vec![input, 16]));
+        optimizer.push((format!("{module}.lora_b.v"), vec![16, out]));
+    }
+    (adapter, optimizer)
+}
+
+fn mlx_tensors(tensors: &[Tensor], step: Option<u64>) -> Vec<u8> {
+    let mut payload = vec![];
+    let mut header = if let Some(step) = step {
+        payload.extend(step.to_le_bytes());
+        payload.extend(0.001f32.to_le_bytes());
+        json!({"__metadata__":null,"step":{"dtype":"U64","shape":[],"data_offsets":[0,8]},
+            "learning_rate":{"dtype":"F32","shape":[],"data_offsets":[8,12]}})
+    } else {
+        json!({"__metadata__":{"format":"pt"}})
+    };
+    for (name, shape) in tensors {
+        let start = payload.len();
+        payload.resize(start + 4 * shape.iter().product::<usize>(), 0);
+        header[name] = json!({"dtype":"F32","shape":shape,"data_offsets":[start,payload.len()]});
+    }
+    let mut header = header.to_string().into_bytes();
+    header.resize(header.len().next_multiple_of(8), b' ');
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend(header);
+    bytes.extend(payload);
+    bytes
+}
+
+const MLX_TARGETS: [&str; 7] = [
+    "down_proj",
+    "gate_proj",
+    "k_proj",
+    "o_proj",
+    "q_proj",
+    "up_proj",
+    "v_proj",
+];
 
 pub(super) fn mlx_files(strategy: &str, step: u64) -> Vec<MlxFile> {
     let adapter = strategy != "full";
@@ -2536,49 +2627,61 @@ pub(super) fn mlx_files(strategy: &str, step: u64) -> Vec<MlxFile> {
         "quantization":(strategy=="qlora").then(||json!({"bits":4,"group_size":64})),
         "plan":{"examples":3,"batch_size":4,"accumulation":1,"seed":0,"epoch_bounded":true}
     });
-    let header = json!({"step":{"dtype":"U64","shape":[],"data_offsets":[0,8]},
-        "learning_rate":{"dtype":"F32","shape":[],"data_offsets":[8,12]}})
-    .to_string();
-    let mut optimizer = (header.len() as u64).to_le_bytes().to_vec();
-    optimizer.extend(header.as_bytes());
-    optimizer.extend(step.to_le_bytes());
-    optimizer.extend(0.001f32.to_le_bytes());
+    let (weights, optimizer) = mlx_layout(strategy);
     let mut files = vec![
         (
             "trainer_state.json",
             "trainer_state",
             state.to_string().into_bytes(),
         ),
-        ("optimizer.safetensors", "optimizer", optimizer),
+        (
+            "optimizer.safetensors",
+            "optimizer",
+            mlx_tensors(&optimizer, Some(step)),
+        ),
     ];
     if adapter {
-        let mut header = json!({"__metadata__":{"format":"pt"}});
-        for (i, side) in ["A", "B"].into_iter().enumerate() {
-            header
-                [format!("base_model.model.model.layers.0.self_attn.q_proj.lora_{side}.weight")] =
-                json!({"dtype":"F32","shape":[16,16],"data_offsets":[1024*i,1024*i+1024]});
-        }
-        let header = header.to_string();
-        let mut weights = (header.len() as u64).to_le_bytes().to_vec();
-        weights.extend(header.as_bytes());
-        weights.resize(weights.len() + 2048, 0);
-        files.push(("adapter_model.safetensors", "adapter", weights));
+        files.push((
+            "adapter_model.safetensors",
+            "adapter",
+            mlx_tensors(&weights, None),
+        ));
         files.push((
             "adapter_config.json",
             "adapter",
-            json!({"peft_type":"LORA","task_type":"CAUSAL_LM",
-            "r":16,"lora_alpha":32.0,"lora_dropout":0.05,"target_modules":["q_proj"]})
+            json!({"peft_type":"LORA","task_type":"CAUSAL_LM","base_model_name_or_path":"model",
+                "r":16,"lora_alpha":32.0,"lora_dropout":0.05,"target_modules":MLX_TARGETS,
+                "bias":"none","fan_in_fan_out":false,"use_dora":false,"use_rslora":false,
+                "inference_mode":true,"modules_to_save":null})
             .to_string()
             .into_bytes(),
         ));
     } else {
-        files.push((
-            "model.safetensors",
-            "weights",
-            tensors(&["model.embed_tokens.weight"]),
-        ));
+        files.push(("model.safetensors", "weights", mlx_tensors(&weights, None)));
+        files.push(("config.json", "config", mlx_config()));
     }
     files
+}
+
+pub(super) async fn seed_mlx_model(db: &TestDb, store: &ArtifactStore, mv: Uuid) {
+    let store = store.org_store("local").await.unwrap();
+    for (name, role, fmt, contents) in [
+        ("config.json", "config", "json", mlx_config()),
+        (
+            "model.safetensors",
+            "weights",
+            "safetensors",
+            mlx_tensors(&mlx_layout("full").0, None),
+        ),
+    ] {
+        let hash = sha256_hex(&contents);
+        let key = store.keys().blob(&hash).unwrap();
+        let size = contents.len();
+        store.put(&key, contents.into()).await.unwrap();
+        db.seed(&format!("INSERT INTO model_files (model_version_id,org_id,path,role,object_key,sha256,size_bytes,format)
+            SELECT id,org_id,'{name}','{role}','{key}',decode('{hash}','hex'),{size},'{fmt}'
+            FROM model_versions WHERE id='{mv}'")).await;
+    }
 }
 
 impl Env {
@@ -2598,9 +2701,21 @@ impl Env {
         self.db
             .seed(&format!(
                 "UPDATE runs SET engine_version_id=(SELECT ev.id FROM engine_versions ev
-            JOIN training_engines te ON te.id=ev.engine_id WHERE te.name='mlx') WHERE id='{run}'"
+            JOIN training_engines te ON te.id=ev.engine_id WHERE te.name='mlx') WHERE id='{run}';
+            INSERT INTO models (id,org_id,project_id,name,created_by)
+            SELECT base_model_version_id,org_id,project_id,'tiny','seed' FROM runs WHERE id='{run}';
+            INSERT INTO model_versions (id,org_id,project_id,model_id,seq,kind,source_kind,source_ref,
+                state,model_type,weights_sha256,created_by)
+            SELECT base_model_version_id,org_id,project_id,base_model_version_id,1,'full_weights','upload',
+                '{{}}','READY','llama',decode('{}','hex'),'seed' FROM runs WHERE id='{run}'",sha256_hex(b"model")
             ))
             .await;
+        let mv = sqlx::query_scalar("SELECT base_model_version_id FROM runs WHERE id=$1")
+            .bind(run)
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap();
+        seed_mlx_model(&self.db, &self.store, mv).await;
         run
     }
 
@@ -2614,7 +2729,7 @@ impl Env {
                 engine: "mlx",
                 format: "mlx-sft-v1",
                 adapter: (strategy != "full").then(
-                    || json!({"method":strategy,"rank":16,"alpha":32,"target_modules":["q_proj"]}),
+                    || json!({"method":strategy,"rank":16,"alpha":32,"target_modules":MLX_TARGETS}),
                 ),
                 files,
             },
@@ -2682,15 +2797,20 @@ async fn p37_mlx_preserves_valid_state_on_commit_and_backfill() {
     let b = "model-00002-of-00002.safetensors";
     let shards = |step| {
         let mut files = mlx_files("full", step);
-        files.pop();
+        files.remove(2);
+        let weights = mlx_layout("full").0;
+        let mut map = json!({});
+        for (i, (key, _)) in weights.iter().enumerate() {
+            map[key] = json!(if i == 0 { a } else { b });
+        }
         files.extend([
             (
                 "model.safetensors.index.json",
                 "weights",
-                json!({"weight_map":{"x":a,"y":b}}).to_string().into_bytes(),
+                json!({"weight_map":map}).to_string().into_bytes(),
             ),
-            (a, "weights", tensors(&["x"])),
-            (b, "weights", tensors(&["y"])),
+            (a, "weights", mlx_tensors(&weights[..1], None)),
+            (b, "weights", mlx_tensors(&weights[1..], None)),
         ]);
         files
     };
@@ -2704,13 +2824,16 @@ async fn p37_mlx_preserves_valid_state_on_commit_and_backfill() {
             17 => files.push(("model-extra.safetensors", "weights", tensors(&["x"]))),
             18 => {
                 files.last_mut().unwrap().0 = "shadow.safetensors";
-                files[2].2 = json!({"weight_map":{"x":a,"y":"shadow.safetensors"}})
-                    .to_string()
+                files[3].2 = String::from_utf8(files[3].2.clone())
+                    .unwrap()
+                    .replace(b, "shadow.safetensors")
                     .into_bytes();
             }
             _ => {
                 files.pop();
-                files[2].2 = json!({"weight_map":{"x":a}}).to_string().into_bytes();
+                files[3].2 = json!({"weight_map":{"model.embed_tokens.weight":a}})
+                    .to_string()
+                    .into_bytes();
             }
         }
         let bad = env.mlx_save(step, "full", files).await;
@@ -2754,6 +2877,45 @@ async fn p37_mlx_preserves_valid_adapters_on_commit_and_backfill() {
                 }
             }
             files[0].2 = state.to_string().into_bytes();
+            let bad = env.mlx_save(step, strategy, files).await;
+            env.kept_after_backfill(run, good, bad).await;
+        }
+    }
+    env.stop().await;
+}
+
+// Keep offsets, lengths, PEFT pairs and ranks valid. Only the pinned model
+// and the optimizer's per-parameter layout can disprove these saves.
+fn corrupt_mlx(files: &mut [MlxFile], case: usize) {
+    let state: Value = serde_json::from_slice(&files[0].2).unwrap();
+    let (mut weights, mut optimizer) = mlx_layout(state["strategy"].as_str().unwrap());
+    match case {
+        0 => optimizer.clear(),
+        1 => optimizer[0].0.push_str(".extra"),
+        2 => optimizer[0].1.reverse(),
+        3 => optimizer.push(("other.v".into(), vec![1])),
+        4 => {
+            for (key, _) in &mut weights {
+                *key = key.replace("layers.0.", "layers.9.");
+            }
+        }
+        _ => weights[0].1[1] += 1,
+    }
+    files[1].2 = mlx_tensors(&optimizer, state["step"].as_u64());
+    files[2].2 = mlx_tensors(&weights, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_mlx_wrong_tensor_keys_and_shapes_cannot_displace_a_verified_save() {
+    let env = Env::start().await;
+    for strategy in ["full", "lora", "qlora"] {
+        let run = env.mlx_run(strategy).await;
+        let good = env.mlx_save(1, strategy, mlx_files(strategy, 1)).await;
+        for case in 0..6 {
+            let step = case as u64 + 2;
+            let mut files = mlx_files(strategy, step);
+            corrupt_mlx(&mut files, case);
             let bad = env.mlx_save(step, strategy, files).await;
             env.kept_after_backfill(run, good, bad).await;
         }
