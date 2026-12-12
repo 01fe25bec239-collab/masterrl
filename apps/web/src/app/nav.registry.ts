@@ -149,6 +149,15 @@ export const navRegistry: readonly NavEntry[] = [
   },
   // <mrl:entries P40> P40 entries go right below this line.
   // <mrl:entries P41> P41 entries go right below this line.
+  {
+    id: 'rewards',
+    label: 'Reward Studio',
+    path: '/rewards',
+    icon: 'beaker',
+    section: 'project',
+    keywords: ['scoring', 'verifier', 'GRPO', 'judge'],
+    load: () => import('../routes/rewards'),
+  },
   // <mrl:entries P42> P42 entries go right below this line.
   // <mrl:entries P43> P43 entries go right below this line.
   // <mrl:entries P44> P44 entries go right below this line.
