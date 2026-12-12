@@ -3,6 +3,7 @@
 mod power;
 #[cfg(unix)]
 mod prune;
+pub(crate) mod sizing;
 mod threshold;
 
 use std::collections::HashMap;

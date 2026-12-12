@@ -404,6 +404,40 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
     let spec: serde_json::Value = serde_json::from_str(&plan.launch.job_spec_json).unwrap();
     assert_eq!(spec["mrl_guard"]["emergency_deadline_seconds"], 37);
     assert_eq!(spec["mrl_guard"]["first_checkpoint_bytes"], 1280);
+    for (strategy, optim, per_parameter) in [
+        ("full", "sgd", 6),
+        ("full", "adafactor", 3),
+        ("lora", "adamw_torch", 12),
+        ("qlora", "paged_adamw_8bit", 6),
+    ] {
+        let mut sizing = LaunchPlan::default();
+        sizing.launch.job_spec_json = json!({
+            "common":{"precision":"bf16", "update":{"strategy":strategy}},
+            "engine":{"optim":optim},
+        })
+        .to_string();
+        let mut base = plan.inputs[0].clone();
+        base.size = 8 << 30;
+        let mut adapter = base.clone();
+        adapter.name = "model_adapter".into();
+        adapter.local_path = "model_adapter/adapter_model.safetensors".into();
+        adapter.size = 2 << 20;
+        sizing.inputs.extend([base, adapter]);
+        contributor
+            .contribute(&job, &attempt, &placement, &mut sizing)
+            .await
+            .unwrap();
+        let spec: serde_json::Value = serde_json::from_str(&sizing.launch.job_spec_json).unwrap();
+        let params = if strategy == "full" {
+            4u64 << 30
+        } else {
+            1u64 << 20
+        };
+        assert_eq!(
+            spec["mrl_guard"]["first_checkpoint_bytes"],
+            params * per_parameter
+        );
+    }
     job.retries_used = json!({"NODE_LOST": 2});
     contributor
         .contribute(&job, &attempt, &placement, &mut plan)

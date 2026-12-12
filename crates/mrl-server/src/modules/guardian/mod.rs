@@ -232,14 +232,35 @@ impl LaunchContributor for GuardianLaunch {
             .iter()
             .filter(|file| file.name == crate::modules::checkpoints::resume::RESUME_INPUT)
             .fold(0u64, |size, file| size.saturating_add(file.size));
-        // First full save: staged weights plus two FP32 Adam moments per BF16 weight.
-        // A measured resume or committed save takes precedence over this estimate.
+        // Match the TRL save dtype and the upper optimizer costs from
+        // mrl_runtime.estimate.memory. A fresh adapter has no staged weights.
+        // The agent refines this fallback from the actual tensor headers.
+        let common = spec.get("common").unwrap_or(&Value::Null);
+        let adapter = matches!(
+            common["update"]["strategy"].as_str(),
+            Some("lora" | "qlora")
+        );
+        let weight =
+            if adapter || matches!(common["precision"].as_str(), Some("fp16" | "fp32" | "auto")) {
+                4u64
+            } else {
+                2
+            };
+        let optimizer = match spec.get("engine").and_then(|e| e["optim"].as_str()) {
+            Some("adamw_8bit" | "paged_adamw_8bit") => 2,
+            Some("sgd") => 4,
+            Some("adafactor") => 1,
+            _ => 8,
+        };
+        let per_param = weight + optimizer;
+        let input = if adapter { "model_adapter" } else { "model" };
         let first_bytes = plan
             .inputs
             .iter()
-            .filter(|f| matches!(f.name.as_str(), "model" | "model_adapter"))
+            .filter(|f| f.name == input && !f.local_path.ends_with(".json"))
             .fold(0u64, |size, file| size.saturating_add(file.size))
-            .saturating_mul(5);
+            .div_ceil(2)
+            .saturating_mul(per_param);
         // The attempt record keeps the launch JSON, including on re-adoption.
         // shortcut: use the launch JSON until AttemptSpec persists LaunchAttempt.guard.
         spec.insert(
@@ -251,6 +272,7 @@ impl LaunchContributor for GuardianLaunch {
                 "run_battery_pause_percent": run_settings["battery_pause_percent"],
                 "resume_checkpoint_bytes": resume_bytes,
                 "first_checkpoint_bytes": first_bytes,
+                "bytes_per_trainable_parameter": per_param,
                 "emergency_deadline_seconds": self.2,
             }),
         );
