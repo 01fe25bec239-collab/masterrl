@@ -2066,6 +2066,102 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/playground': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_playground'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/playground/chat': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['chat_playground'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/playground/prompts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['save_playground_prompts'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/playground/sessions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['start_playground_session'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/playground/sessions/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['share_playground_session'];
+    post?: never;
+    delete: operations['stop_playground_session'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/playground/sessions/{id}/token': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['issue_playground_token'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/promotion-policy': {
     parameters: {
       query?: never;
@@ -8129,6 +8225,76 @@ export interface components {
       os: components['schemas']['Os'];
       /** @description True when the machine runs Windows and the agent goes inside WSL2. */
       wsl: boolean;
+    };
+    PlaygroundCatalog: {
+      engines: components['schemas']['PlaygroundEngine'][];
+      machines: components['schemas']['PlaygroundChoice'][];
+      models: components['schemas']['PlaygroundChoice'][];
+      prompt_sets: components['schemas']['PlaygroundPrompts'][];
+      sessions: components['schemas']['PlaygroundSession'][];
+      team: boolean;
+    };
+    PlaygroundChat: {
+      /** Format: int32 */
+      max_tokens?: number | null;
+      messages: components['schemas']['PlaygroundMessage'][];
+      session_id: string;
+      /** Format: double */
+      temperature?: number | null;
+      /** Format: double */
+      top_p?: number | null;
+    };
+    PlaygroundChoice: {
+      id: string;
+      label: string;
+      run_id?: string | null;
+    };
+    PlaygroundEngine: {
+      id: string;
+      label: string;
+      unavailable?: string | null;
+    };
+    PlaygroundMessage: {
+      content: string;
+      role: string;
+    };
+    PlaygroundPrompts: {
+      name: string;
+      prompts: string[];
+    };
+    PlaygroundReply: {
+      text: string;
+      warning: boolean;
+    };
+    PlaygroundSession: {
+      engine: string;
+      id: string;
+      /** Format: int32 */
+      idle_minutes: number;
+      members: string[];
+      node_id: string;
+      owner: boolean;
+      state: string;
+      subject: string;
+      warning: boolean;
+    };
+    PlaygroundShare: {
+      members: string[];
+    };
+    PlaygroundStart: {
+      engine: string;
+      id: string;
+      /** Format: int32 */
+      idle_minutes?: number | null;
+      node_id: string;
+      subject: string;
+    };
+    PlaygroundStarted: {
+      id: string;
+    };
+    PlaygroundToken: {
+      base_url: string;
+      key: string;
     };
     /** @description A pool. */
     PoolView: {
@@ -15283,6 +15449,166 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_playground: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PlaygroundCatalog'];
+        };
+      };
+    };
+  };
+  chat_playground: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PlaygroundChat'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PlaygroundReply'];
+        };
+      };
+    };
+  };
+  save_playground_prompts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PlaygroundPrompts'];
+      };
+    };
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  start_playground_session: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PlaygroundStart'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PlaygroundStarted'];
+        };
+      };
+    };
+  };
+  share_playground_session: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PlaygroundShare'];
+      };
+    };
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  stop_playground_session: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  issue_playground_token: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PlaygroundToken'];
         };
       };
     };

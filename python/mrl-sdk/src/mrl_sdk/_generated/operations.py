@@ -122,6 +122,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         True,
     ),
+    "chat_playground": Operation(
+        "POST",
+        "/api/v1/projects/{prj}/playground/chat",
+        ("prj",),
+        (),
+        (),
+        True,
+    ),
     "checkpoint_run": Operation(
         "POST",
         "/api/v1/runs/{run}:checkpoint",
@@ -796,6 +804,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "get_playground": Operation(
+        "GET",
+        "/api/v1/projects/{prj}/playground",
+        ("prj",),
+        (),
+        (),
+        False,
+    ),
     "get_profile": Operation(
         "GET",
         "/api/v1/sync/profile",
@@ -921,6 +937,17 @@ OPERATIONS: dict[str, Operation] = {
         (),
         (),
         True,
+    ),
+    "issue_playground_token": Operation(
+        "POST",
+        "/api/v1/projects/{prj}/playground/sessions/{id}/token",
+        (
+            "prj",
+            "id",
+        ),
+        (),
+        (),
+        False,
     ),
     "label_feedback_task": Operation(
         "POST",
@@ -1852,6 +1879,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "save_playground_prompts": Operation(
+        "PUT",
+        "/api/v1/projects/{prj}/playground/prompts",
+        ("prj",),
+        (),
+        (),
+        True,
+    ),
     "set_feedback_member": Operation(
         "PUT",
         "/api/v1/feedback/tasks/{ft}/members/{user}",
@@ -1879,6 +1914,17 @@ OPERATIONS: dict[str, Operation] = {
         (),
         True,
     ),
+    "share_playground_session": Operation(
+        "PUT",
+        "/api/v1/projects/{prj}/playground/sessions/{id}",
+        (
+            "prj",
+            "id",
+        ),
+        (),
+        (),
+        True,
+    ),
     "source_docs": Operation(
         "GET",
         "/api/v1/model-versions/{mv}/source-docs",
@@ -1895,6 +1941,14 @@ OPERATIONS: dict[str, Operation] = {
         ("Idempotency-Key",),
         True,
     ),
+    "start_playground_session": Operation(
+        "POST",
+        "/api/v1/projects/{prj}/playground/sessions",
+        ("prj",),
+        (),
+        (),
+        True,
+    ),
     "start_session": Operation(
         "POST",
         "/api/v1/auth/session",
@@ -1907,6 +1961,17 @@ OPERATIONS: dict[str, Operation] = {
         "GET",
         "/api/v1/sync/status",
         (),
+        (),
+        (),
+        False,
+    ),
+    "stop_playground_session": Operation(
+        "DELETE",
+        "/api/v1/projects/{prj}/playground/sessions/{id}",
+        (
+            "prj",
+            "id",
+        ),
         (),
         (),
         False,

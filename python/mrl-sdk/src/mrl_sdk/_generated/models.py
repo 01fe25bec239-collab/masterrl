@@ -4335,6 +4335,112 @@ class Platform(TypedDict):
     """True when the machine runs Windows and the agent goes inside WSL2."""
 
 
+class PlaygroundCatalog(TypedDict):
+    engines: list[PlaygroundEngine]
+
+    machines: list[PlaygroundChoice]
+
+    models: list[PlaygroundChoice]
+
+    prompt_sets: list[PlaygroundPrompts]
+
+    sessions: list[PlaygroundSession]
+
+    team: bool
+
+
+class PlaygroundChat(TypedDict):
+    max_tokens: NotRequired[int | None]
+
+    messages: list[PlaygroundMessage]
+
+    session_id: str
+
+    temperature: NotRequired[float | None]
+
+    top_p: NotRequired[float | None]
+
+
+class PlaygroundChoice(TypedDict):
+    id: str
+
+    label: str
+
+    run_id: NotRequired[str | None]
+
+
+class PlaygroundEngine(TypedDict):
+    id: str
+
+    label: str
+
+    unavailable: NotRequired[str | None]
+
+
+class PlaygroundMessage(TypedDict):
+    content: str
+
+    role: str
+
+
+class PlaygroundPrompts(TypedDict):
+    name: str
+
+    prompts: list[str]
+
+
+class PlaygroundReply(TypedDict):
+    text: str
+
+    warning: bool
+
+
+class PlaygroundSession(TypedDict):
+    engine: str
+
+    id: str
+
+    idle_minutes: int
+
+    members: list[str]
+
+    node_id: str
+
+    owner: bool
+
+    state: str
+
+    subject: str
+
+    warning: bool
+
+
+class PlaygroundShare(TypedDict):
+    members: list[str]
+
+
+class PlaygroundStart(TypedDict):
+    engine: str
+
+    id: str
+
+    idle_minutes: NotRequired[int | None]
+
+    node_id: str
+
+    subject: str
+
+
+class PlaygroundStarted(TypedDict):
+    id: str
+
+
+class PlaygroundToken(TypedDict):
+    base_url: str
+
+    key: str
+
+
 class PoolView(TypedDict):
     """A pool."""
 
@@ -6847,6 +6953,18 @@ __all__ = [
     "PartTicket",
     "PhaseComparison",
     "Platform",
+    "PlaygroundCatalog",
+    "PlaygroundChat",
+    "PlaygroundChoice",
+    "PlaygroundEngine",
+    "PlaygroundMessage",
+    "PlaygroundPrompts",
+    "PlaygroundReply",
+    "PlaygroundSession",
+    "PlaygroundShare",
+    "PlaygroundStart",
+    "PlaygroundStarted",
+    "PlaygroundToken",
     "PoolView",
     "PoolViewPage",
     "PreflightAlternative",
