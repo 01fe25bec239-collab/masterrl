@@ -26,12 +26,15 @@ import dataclasses
 import json
 import queue
 import shutil
+import sqlite3
 import tarfile
 import threading
 import zipfile
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import IO, Any, cast
 
 from mrl_runtime.adapter.events import Progress
@@ -47,6 +50,7 @@ from mrl_runtime.data.adapter import (
     parquet_records,
     write_manifest,
 )
+from mrl_runtime.data.checks.prep import SAMPLE_FILE, Checks, HashIndex
 from mrl_runtime.data.readers import SUFFIXES, Limits, RawRecord, check_value, read_records
 from mrl_runtime.data.tokens import PreviewOptions, preview_tokens
 from mrl_runtime.data.validate import (
@@ -277,24 +281,13 @@ class Normalized:
     outputs: list[TaskOutput]
 
 
-def read_hash_set(path: Path) -> frozenset[str]:
-    """A staged hash list: one lowercase hex sha256 per line."""
-    out: set[str] = set()
-    with path.open(encoding="utf-8") as f:
-        for line in f:
-            h = line.strip()
-            if len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
-                raise MrlError(TASK_INPUT_INVALID, f"{path.name} has a line that is not a hash.")
-            out.add(h)
-    return frozenset(out)
-
-
 @dataclass(frozen=True)
 class Check:
     """How `normalize` checks: leakage sets by label, the share of invalid records allowed,
     cancellation and progress hooks, and extra fields for `dataset.json`."""
 
-    against: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    against: Mapping[str, tuple[Path, str]] = field(default_factory=dict[str, tuple[Path, str]])
+    threshold: float = 0.85
     max_invalid_fraction: float = 0.0
     cancelled: Callable[[], bool] = lambda: False
     progress: Callable[[int], None] = lambda _: None
@@ -326,8 +319,22 @@ def record_line(record: Json, limits: Limits) -> tuple[str, int, str | None]:
     return line, size, "oversized_record" if size > limits.max_record_bytes else None
 
 
-def normalize(  # noqa: PLR0915 (one streaming pass and one publication decision)
+def normalize(
     records: Iterable[tuple[RawRecord, str]], schema_id: str, out: Path, check: Check
+) -> Normalized:
+    with (
+        TemporaryDirectory(dir=out.parent) as scratch,
+        closing(sqlite3.connect(Path(scratch) / "indexes.db")) as db,
+    ):
+        return _normalize(db, records, schema_id, out, check)
+
+
+def _normalize(  # noqa: PLR0915 (one streaming pass and one publication decision)
+    db: sqlite3.Connection,
+    records: Iterable[tuple[RawRecord, str]],
+    schema_id: str,
+    out: Path,
+    check: Check,
 ) -> Normalized:
     """Check `records` (each with its split) and write the version folder into `out`.
 
@@ -337,8 +344,12 @@ def normalize(  # noqa: PLR0915 (one streaming pass and one publication decision
     validator = RecordValidator(schema_id)
     shards = ShardWriter(out)
     browse = _BrowseWriter(out)
-    seen: set[str] = set()
-    prompts: set[str] = set()
+    db.execute("CREATE TABLE prompts (digest TEXT PRIMARY KEY) WITHOUT ROWID")
+    checks = Checks(schema_id, db)
+    protected = {
+        label: HashIndex(db, label, root / CONTENT_HASHES)
+        for label, (root, _) in check.against.items()
+    }
     images = 0
     limits = Limits()
 
@@ -357,17 +368,28 @@ def normalize(  # noqa: PLR0915 (one streaming pass and one publication decision
             if defect:
                 yield RawRecord(raw.number, None, defect, size)
                 continue
-            yield raw
             if validator.defects(rec):
+                yield raw
                 continue
+            if issue := checks.preference(n, rec):
+                yield RawRecord(raw.number, None, issue, size)
+                continue
+            yield raw
             if has_images(rec):
                 images += 1
                 continue
             digest = record_hash(rec)
-            if digest in seen:
+            duplicate = (
+                db.execute("SELECT first FROM seen WHERE digest=?", (digest,)).fetchone()[0]
+                != raw.number
+            )
+            checks.add(raw.number, split, rec, duplicate=duplicate)
+            if duplicate:
                 continue
-            seen.add(digest)
-            prompts.update(content_hashes(schema_id, rec))
+            db.executemany(
+                "INSERT OR IGNORE INTO prompts VALUES (?)",
+                ((h,) for h in content_hashes(schema_id, rec)),
+            )
             shards.add(rec, split)
             browse.add(line, size)
 
@@ -375,7 +397,8 @@ def normalize(  # noqa: PLR0915 (one streaming pass and one publication decision
         tap(),
         schema_id,
         CheckOptions(
-            against=check.against,
+            against=protected,
+            scratch=db,
             max_invalid_fraction=check.max_invalid_fraction,
             unique_stats=True,
         ),
@@ -384,7 +407,8 @@ def normalize(  # noqa: PLR0915 (one streaming pass and one publication decision
     )
     browse.flush()
     listed = shards.close()
-    write_report(report, out)
+    extra = checks.report(report, {k: v for k, v in check.against.items() if v[1]}, check.threshold)
+    write_report(report, out, extra=extra)
     error_code, reason = _verdict(report, images, schema_id)
     passed = error_code is None
     outputs = [
@@ -392,12 +416,14 @@ def normalize(  # noqa: PLR0915 (one streaming pass and one publication decision
         TaskOutput("stats.json", "report", "json"),
     ]
     if passed:
-        (out / RECORD_HASHES).write_text(
-            "".join(f"{h}\n" for h in sorted(seen)), "utf-8", newline="\n"
-        )
-        (out / CONTENT_HASHES).write_text(
-            "".join(f"{h}\n" for h in sorted(prompts)), "utf-8", newline="\n"
-        )
+        for dest, query in (
+            (RECORD_HASHES, "SELECT digest FROM seen ORDER BY digest"),
+            (CONTENT_HASHES, "SELECT digest FROM prompts ORDER BY digest"),
+        ):
+            with (out / dest).open("w", encoding="utf-8", newline="\n") as f:
+                f.writelines(f"{row[0]}\n" for row in db.execute(query))
+        if checks.write_sample(out):
+            outputs.append(TaskOutput(SAMPLE_FILE, "data", "jsonl"))
         outputs += [TaskOutput(s.path, "data", "parquet") for s in listed]
         outputs += [TaskOutput(p["path"], "data", "jsonl") for p in browse.pages]
         outputs += [
@@ -423,6 +449,8 @@ def normalize(  # noqa: PLR0915 (one streaming pass and one publication decision
         },
         "browse": browse.pages if passed else [],
     } | dict(check.extra)
+    if "minhash" in extra:
+        summary["minhash"] = extra["minhash"]
     write_manifest(out, schema_id, listed, **summary)
     outputs.append(TaskOutput(MANIFEST, "manifest", "json"))
     return Normalized(report, passed, error_code, reason, outputs)
@@ -512,6 +540,9 @@ def against_inputs(inputs: Mapping[str, Any]) -> dict[str, str]:
 
 
 def against_issues(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> list[Issue]:
+    threshold = number(inputs.get("minhash_threshold", 0.85))
+    if threshold is None or not 0 < threshold <= 1:
+        return [Issue(TASK_INPUT_INVALID, "minhash_threshold must be above 0 and at most 1.")]
     raw = inputs.get("against")
     if raw is not None and (obj(raw) is None or len(against_inputs(inputs)) != len(obj(raw) or {})):
         return [Issue(TASK_INPUT_INVALID, "`against` must map staged names to labels.")]
@@ -529,10 +560,11 @@ def against_issues(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> lis
 
 def load_against(
     inputs: Mapping[str, Any], staged: Mapping[str, Path]
-) -> dict[str, frozenset[str]]:
-    """Leakage sets keyed by their label (the evaluation version's id)."""
+) -> dict[str, tuple[Path, str]]:
+    """Protected files and optional browse schema, keyed by evaluation version."""
+    schemas = obj(inputs.get("eval_schemas")) or {}
     return {
-        label: read_hash_set(staged[name] / CONTENT_HASHES)
+        label: (staged[name], text(schemas.get(name)) or "")
         for name, label in against_inputs(inputs).items()
     }
 
@@ -615,6 +647,7 @@ def _ingest(ctx: TaskContext) -> Iterator[TaskEvent]:
                     out,
                     Check(
                         against=against,
+                        threshold=float(ctx.inputs.get("minhash_threshold", 0.85)),
                         max_invalid_fraction=fraction(ctx.inputs),
                         cancelled=ctx.cancelled,
                         progress=report,

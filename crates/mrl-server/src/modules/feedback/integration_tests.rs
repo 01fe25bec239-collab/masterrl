@@ -283,26 +283,29 @@ impl Env {
 
     /// Places `labels.jsonl` as the finished outputs of `job`; the completion chain runs.
     async fn finish_job(&self, job: Uuid, labels: &[u8]) {
-        self.finish_output(job, labels, "labels.jsonl", labels.len(), labels)
-            .await;
+        self.finish_files(job, &[("labels.jsonl", labels)]).await;
     }
 
-    async fn finish_output(
-        &self,
-        job: Uuid,
-        labels: &[u8],
-        path: &str,
-        size: usize,
-        original: &[u8],
-    ) {
+    async fn finish_files(&self, job: Uuid, files: &[(&str, &[u8])]) {
+        let entries: Vec<_> = files
+            .iter()
+            .map(|&(path, bytes)| (path, bytes, bytes.len(), bytes))
+            .collect();
+        self.finish_manifest(job, &entries).await;
+    }
+
+    async fn finish_manifest(&self, job: Uuid, files: &[(&str, &[u8], usize, &[u8])]) {
         let st = self.store.org_store(&self.org.to_string()).await.unwrap();
-        let sha = mrl_storage::sha256_hex(original);
-        st.put(&st.keys().blob(&sha).unwrap(), labels.to_vec().into())
-            .await
-            .unwrap();
+        let mut manifest_files = Vec::new();
+        for (path, bytes, size, original) in files {
+            let sha = mrl_storage::sha256_hex(original);
+            st.put(&st.keys().blob(&sha).unwrap(), bytes.to_vec().into())
+                .await
+                .unwrap();
+            manifest_files.push(json!({"path":path,"size":size,"sha256":sha,"role":"data"}));
+        }
         let manifest = json!({"schema_version": "artifact-manifest/v1", "kind": "dataset",
-            "created_at": "2026-12-01T00:00:00Z",
-            "files": [{"path": path, "size": size, "sha256": sha, "role": "data"}]});
+            "created_at": "2026-12-01T00:00:00Z","files":manifest_files});
         let artifact = Uuid::now_v7();
         let attempt = Uuid::now_v7();
         let org = self.org.as_uuid();
@@ -1311,8 +1314,11 @@ async fn p39_settlement_checks_coverage_and_retries_only_failed_calls() {
     ] {
         let (s, run) = start().await;
         assert_eq!(s, 202, "{run}");
-        e.finish_output(job(&run), bytes.as_bytes(), name, size, original.as_bytes())
-            .await;
+        e.finish_manifest(
+            job(&run),
+            &[(name, bytes.as_bytes(), size, original.as_bytes())],
+        )
+        .await;
         let failed = settled().await;
         assert_eq!(failed["state"], "FAILED", "{failed}");
         assert_eq!(failed["reason"]["code"], "MRL-DATA-390", "{failed}");
@@ -1459,3 +1465,5 @@ async fn p39_settlement_command_restarts_with_one_connection() {
     assert_eq!(counts["call_failed"], 1);
     assert_eq!(db.count("feedback_records").await, 3);
 }
+#[path = "generation_tests.rs"]
+mod generation_tests;

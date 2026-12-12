@@ -92,13 +92,17 @@ def _key(x: tuple[int, int], y: tuple[int, int], *, across: bool) -> tuple[int, 
 
 
 def near_duplicates(
-    texts: Iterable[str], *, threshold: float = 0.85, against: Iterable[str] | None = None
+    texts: Iterable[str],
+    *,
+    threshold: float = 0.85,
+    against: Iterable[str] | None = None,
+    limit: int = MAX_PAIRS,
 ) -> list[Pair]:
     """Pairs of near-duplicate texts.
 
     Without ``against``: pairs inside ``texts`` (``first < second``). With ``against``: pairs
     of a text of ``texts`` (``first``) and one of ``against`` (``second``), for example train
-    rows found in an eval set. At most :data:`MAX_PAIRS` pairs, most similar first.
+    rows found in an eval set. At most `limit` pairs, most similar first.
     """
     if not 0 < threshold <= 1:
         msg = "The threshold must be above 0 and at most 1."
@@ -124,4 +128,4 @@ def near_duplicates(
                     found[key] = sim
     pairs = [Pair(a, b, s) for (a, b), s in found.items()]
     pairs.sort(key=lambda p: (-p.similarity, p.first, p.second))
-    return pairs[:MAX_PAIRS]
+    return pairs[:limit]

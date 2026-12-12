@@ -68,7 +68,7 @@ pub fn register_store(db: &Db, store: Arc<ArtifactStore>) {
         .insert(db_key(db), store);
 }
 
-fn store_for(db: &Db) -> Option<Arc<ArtifactStore>> {
+pub(super) fn store_for(db: &Db) -> Option<Arc<ArtifactStore>> {
     STORES
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

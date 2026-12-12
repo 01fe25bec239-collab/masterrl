@@ -24,6 +24,7 @@ from mrl_runtime.adapter.types import Issue
 from mrl_runtime.builtin.tasks import BuiltinTask, TaskContext, TaskEvent, TaskOutput
 from mrl_runtime.errors import TASK_INPUT_INVALID
 from mrl_runtime.providers import ProviderClient, ProviderError
+from mrl_runtime.providers.tasks import local_generate
 from mrl_runtime.providers.tasks.common import (
     client_for,
     input_file,
@@ -48,6 +49,8 @@ def _number(inputs: Mapping[str, Any], name: str, default: float) -> float | Non
 
 
 def _validate(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> list[Issue]:
+    if "model_version_ids" in inputs:
+        return local_generate.validate(inputs, staged)
     issues = provider_issues(inputs)
     samples = _number(inputs, "samples", 1)
     if samples is None or not samples.is_integer() or not 1 <= samples <= MAX_SAMPLES:
@@ -89,6 +92,9 @@ def _one(
 
 
 def _run(ctx: TaskContext) -> Iterator[TaskEvent]:
+    if "model_version_ids" in ctx.inputs:
+        yield from local_generate.run(ctx)
+        return
     path = input_file(ctx.staged_paths, PROMPTS, "prompts.jsonl")
     if path is None:
         raise ProviderError(TASK_INPUT_INVALID, "The job has no prompts.")

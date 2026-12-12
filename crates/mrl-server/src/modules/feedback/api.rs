@@ -114,6 +114,9 @@ pub struct TaskView {
     pub guidelines: String,
     /// Items in the task.
     pub items: i64,
+    /// Returned to the submitter on creation for generated tasks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_job_id: Option<String>,
     /// Items with at least `overlap` people's labels.
     pub complete: i64,
     /// Items you labelled.
@@ -369,7 +372,8 @@ pub struct LabelingList {
     paths(set_member, list_tasks, create_task, get_task, add_items, new_guidelines, next_item, get_item,
           submit_record, list_records, resolve_item, close_task, agreement, export_task,
           list_exports, label_task, list_labelings),
-    components(schemas(MemberInput, TaskView, TaskList, TaskInput, TaskConfig, ItemInput, ItemsInput,
+    components(schemas(MemberInput, TaskView, TaskList, TaskInput, super::generate::GenerationInput,
+                       TaskConfig, ItemInput, ItemsInput,
                        ItemsAdded, GuidelinesInput, ItemView, RecordInput, Receipt, RecordView,
                        RecordList, ResolveInput, ExportInput, ExportView, ExportList, Dropped,
                        LabelInput, LabelingView, LabelingList, Report, quality::Annotator,
@@ -415,7 +419,7 @@ fn invalid(errors: Vec<FieldError>) -> EvalsError {
     EvalsError::fields(errors)
 }
 
-fn field(path: &str, message: &str, hint: &str) -> EvalsError {
+pub(super) fn field(path: &str, message: &str, hint: &str) -> EvalsError {
     invalid(vec![FieldError {
         path: path.into(),
         code: codes::FEEDBACK_INVALID.to_string(),
@@ -440,7 +444,10 @@ fn task_resource(t: &TaskRow) -> Resource {
     )
 }
 
-async fn fetch_task(db: &crate::db::Db, id: Uuid) -> Result<Option<TaskRow>, sqlx::Error> {
+pub(super) async fn fetch_task(
+    db: &crate::db::Db,
+    id: Uuid,
+) -> Result<Option<TaskRow>, sqlx::Error> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TASK_COLS} FROM feedback_tasks WHERE id = $1"
     )))
@@ -664,6 +671,7 @@ async fn task_view(
         guideline_version: t.guideline_version,
         guidelines: guidelines.unwrap_or_default(),
         items,
+        generation_job_id: None,
         complete,
         labelled_by_you: mine,
         created_by: t.created_by.clone(),
@@ -671,7 +679,7 @@ async fn task_view(
     })
 }
 
-async fn insert_items(
+pub(super) async fn insert_items(
     tx: &mut Tx,
     t: &TaskRow,
     items: &[ItemInput],
@@ -780,6 +788,21 @@ async fn create_task(
     .map_err(hidden_as("project"))?;
     let input: TaskInput = read_body(&raw)?;
     let config = spec::check_task(&input).map_err(invalid)?;
+    let generation = if let Some(g) = input.generate {
+        Some(
+            super::generate::prepare(
+                &state,
+                &c.svc,
+                &ctx,
+                (org, project.as_uuid()),
+                &input.kind,
+                g,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let id = state.seams.ids.new_uuid();
     let mut tx = c.svc.db.begin().await?;
     let made = sqlx::query(
@@ -830,18 +853,21 @@ async fn create_task(
         created_at: OffsetDateTime::now_utc(),
         closed_at: None,
     };
-    insert_items(&mut tx, &t, &input.items).await?;
+    let job = if let Some(plan) = generation {
+        Some(plan.queue(&mut tx, &state, &ctx, &t).await?)
+    } else {
+        insert_items(&mut tx, &t, &input.items).await?;
+        None
+    };
     let target = FeedbackTaskId::from_uuid(id).to_string();
     audit(&mut tx, &state, &ctx, &t, "feedback.task.create", target).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
     let t = fetch_task(&c.svc.db, id)
         .await?
         .ok_or_else(|| JobsError::not_found("feedback task"))?;
-    Ok((
-        StatusCode::CREATED,
-        Json(view(&c, &t, &ctx.principal.id).await?),
-    )
-        .into_response())
+    let mut created = view(&c, &t, &ctx.principal.id).await?;
+    created.generation_job_id = job.map(|id| id.to_string());
+    Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
 #[utoipa::path(get, path = "/feedback/tasks/{ft}", tag = "feedback", operation_id = "get_feedback_task",

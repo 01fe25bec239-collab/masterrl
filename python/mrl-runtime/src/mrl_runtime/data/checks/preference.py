@@ -15,7 +15,10 @@ Findings name the row (0-based) where it applies; nothing is changed or dropped 
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -63,17 +66,29 @@ def _norm(v: object) -> str:
         return " ".join(v.split()).casefold()
     if isinstance(v, list):
         # Message lists: compare their contents.
-        return "\n".join(_norm(_content(m)) for m in cast("list[object]", v))
+        return "\n".join(_norm(_content(m)) for m in cast("list[object]", v)).strip()
     return "" if v is None else str(v)
 
 
-def check_pairs(rows: Iterable[Mapping[str, Any]]) -> Report:
-    """Checks preference rows (``prompt``, ``chosen``, ``rejected``, optional ``margin``)."""
-    report = Report()
-    seen: dict[tuple[str, str, str], int] = {}
-    longer = 0
-    compared = 0
-    for n, row in enumerate(rows):
+class PairCheck:
+    """Incremental pair checks. DATA_PREP keeps the exact index in its scratch database."""
+
+    def __init__(self, db: sqlite3.Connection | None = None) -> None:
+        self.db = db
+        if db is not None:
+            db.execute("CREATE TABLE pairs (digest BLOB PRIMARY KEY, row_no INTEGER) WITHOUT ROWID")
+        self.seen: dict[bytes, int] = {}
+        self.report = Report()
+        self.compared = self.longer = 0
+
+    def lookup(self, key: bytes) -> int | None:
+        if self.db is None:
+            return self.seen.get(key)
+        row = self.db.execute("SELECT row_no FROM pairs WHERE digest=?", (key,)).fetchone()
+        return int(row[0]) if row else None
+
+    def add(self, n: int, row: Mapping[str, Any]) -> str | None:
+        report = self.report
         report.rows += 1
         prompt, chosen, rejected = (
             _norm(row.get("prompt")),
@@ -82,18 +97,23 @@ def check_pairs(rows: Iterable[Mapping[str, Any]]) -> Report:
         )
         if not chosen or not rejected:
             report.add(Finding("empty_side", "Chosen or rejected is empty.", n, "error"))
-            continue
+            return "empty_field"
         if chosen == rejected:
             report.add(Finding("identical_pair", "Chosen and rejected are the same text.", n))
-            continue
-        key = (prompt, chosen, rejected)
-        if key in seen:
-            report.add(
-                Finding("duplicate_pair", f"The same pair is in row {seen[key]}.", n, "info")
-            )
+            return "chosen_equals_rejected"
+
+        def digest(a: str, b: str) -> bytes:
+            return hashlib.sha256(json.dumps([prompt, a, b]).encode()).digest()
+
+        key = digest(chosen, rejected)
+        prev = self.lookup(key)
+        if prev is not None:
+            report.add(Finding("duplicate_pair", f"The same pair is in row {prev}.", n, "info"))
+        elif self.db is None:
+            self.seen[key] = n
         else:
-            seen[key] = n
-        flipped = seen.get((prompt, rejected, chosen))
+            self.db.execute("INSERT INTO pairs VALUES (?,?)", (key, n))
+        flipped = self.lookup(digest(rejected, chosen))
         if flipped is not None:
             report.add(
                 Finding(
@@ -106,23 +126,35 @@ def check_pairs(rows: Iterable[Mapping[str, Any]]) -> Report:
         if margin is not None and (
             isinstance(margin, bool)
             or not isinstance(margin, int | float)
-            or not math.isfinite(margin)
+            or (isinstance(margin, float) and not math.isfinite(margin))
             or not 0 <= margin <= 1000
         ):
             report.add(Finding("margin_out_of_range", "margin must be a number from 0 to 1000.", n))
-        compared += 1
+        self.compared += 1
         if len(chosen) > len(rejected):
-            longer += 1
-    if compared:
-        report.chosen_longer = longer / compared
-    if compared >= MIN_ROWS and report.chosen_longer is not None:
-        share = report.chosen_longer
-        if share > LENGTH_BIAS or share < 1 - LENGTH_BIAS:
-            report.add(
-                Finding(
-                    "length_bias",
-                    f"Chosen is the longer answer in {share:.0%} of pairs; a model may learn"
-                    " that length is quality.",
+            self.longer += 1
+        return None
+
+    def finish(self) -> Report:
+        report, compared, longer = self.report, self.compared, self.longer
+        if compared:
+            report.chosen_longer = longer / compared
+        if compared >= MIN_ROWS and report.chosen_longer is not None:
+            share = report.chosen_longer
+            if share > LENGTH_BIAS or share < 1 - LENGTH_BIAS:
+                report.add(
+                    Finding(
+                        "length_bias",
+                        f"Chosen is the longer answer in {share:.0%} of pairs; a model may learn"
+                        " that length is quality.",
+                    )
                 )
-            )
-    return report
+        return report
+
+
+def check_pairs(rows: Iterable[Mapping[str, Any]]) -> Report:
+    """Checks preference rows (prompt, chosen, rejected, optional margin)."""
+    pairs = PairCheck()
+    for n, row in enumerate(rows):
+        pairs.add(n, row)
+    return pairs.finish()

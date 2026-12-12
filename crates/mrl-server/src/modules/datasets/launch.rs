@@ -103,12 +103,13 @@ impl LaunchContributor for DatasetInputs {
         };
         for (n, id) in ids.into_iter().enumerate() {
             let ready: Option<bool> = sqlx::query_scalar(
-                "SELECT v.state = 'READY' FROM dataset_versions v JOIN datasets d ON d.id = v.dataset_id \
+                "SELECT v.state = 'READY' AND (NOT $4 OR NOT dataset_version_is_restricted(v.id)) FROM dataset_versions v JOIN datasets d ON d.id = v.dataset_id \
                   WHERE v.id = $1 AND v.org_id = $2 AND d.project_id = $3 AND d.deleted_at IS NULL",
             )
             .bind(id)
             .bind(job.org_id)
             .bind(job.project_id)
+            .bind(job.kind == "GENERATE")
             .fetch_optional(self.db.pool())
             .await
             .map_err(transient)?;
@@ -120,6 +121,10 @@ impl LaunchContributor for DatasetInputs {
                         DatasetVersionId::from_uuid(id)
                     ),
                 ));
+            }
+            // Feedback generation stages just the checked prompt input in builtin_jobs.
+            if job.kind == "GENERATE" {
+                continue;
             }
             let files: Vec<Staged> = sqlx::query_as(
                 "SELECT path, object_key, sha256, size_bytes FROM dataset_files \

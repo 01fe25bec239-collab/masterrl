@@ -11,7 +11,7 @@ import dataclasses
 import hashlib
 import importlib
 import json
-import statistics
+import sqlite3
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -296,11 +296,16 @@ PROMPT_FIELDS = {
 }
 
 
-def content_hashes(schema_id: str, record: object) -> set[str]:
-    """Leakage keys of a record: hashes of its prompt / user texts."""
+def prompt_texts(schema_id: str, record: object) -> list[str]:
+    """Use the same prompt fields for both exact and MinHash leakage checks."""
     rec = obj(record) or {}
     key = PROMPT_FIELDS.get(schema_id, "prompt")
-    return {text_hash(t) for t in _user_texts(rec.get(key)) if t.strip()}
+    return [t for t in _user_texts(rec.get(key)) if t.strip()]
+
+
+def content_hashes(schema_id: str, record: object) -> set[str]:
+    """Leakage keys of a record: hashes of its prompt / user texts."""
+    return {text_hash(t) for t in prompt_texts(schema_id, record)}
 
 
 @dataclass(frozen=True)
@@ -313,27 +318,33 @@ class LengthStats:
     p95: float
 
     @staticmethod
-    def of(values: list[int]) -> "LengthStats | None":
+    def of(values: list[int] | Counter[int]) -> "LengthStats | None":
         if not values:
             return None
-        ordered = sorted(values)
+        counts = Counter(values) if isinstance(values, list) else values
+        total = counts.total()
+        ordered = sorted(counts)
+
+        def at(index: int) -> int:
+            for size in ordered:
+                index -= counts[size]
+                if index < 0:
+                    return size
+            return ordered[-1]
+
+        def quantile(q: float) -> float:
+            pos = q * (total - 1)
+            low = int(pos)
+            return round(at(low) + (at(low + 1) - at(low)) * (pos - low), 2)
+
         return LengthStats(
-            len(ordered),
+            total,
             ordered[0],
             ordered[-1],
-            round(statistics.fmean(ordered), 2),
-            _quantile(ordered, 0.5),
-            _quantile(ordered, 0.95),
+            round(sum(size * n for size, n in counts.items()) / total, 2),
+            quantile(0.5),
+            quantile(0.95),
         )
-
-
-def _quantile(ordered: list[int], q: float) -> float:
-    if len(ordered) == 1:
-        return float(ordered[0])
-    pos = q * (len(ordered) - 1)
-    low = int(pos)
-    high = min(low + 1, len(ordered) - 1)
-    return round(ordered[low] + (ordered[high] - ordered[low]) * (pos - low), 2)
 
 
 @dataclass(frozen=True)
@@ -347,11 +358,13 @@ class Stats:
     field_length_histograms: dict[str, list[dict[str, int]]]
 
 
-def _field_histogram(values: list[int]) -> list[dict[str, int]]:
+def _field_histogram(values: Counter[int]) -> list[dict[str, int]]:
     # Inclusive character counts in up to ten bins of equal width.
     top = max(values)
     width = top // 10 + 1
-    counts = Counter(value // width for value in values)
+    counts: Counter[int] = Counter()
+    for value, n in values.items():
+        counts[value // width] += n
     return [
         {"low": n * width, "high": min((n + 1) * width - 1, top), "count": counts[n]}
         for n in range(top // width + 1)
@@ -359,18 +372,18 @@ def _field_histogram(values: list[int]) -> list[dict[str, int]]:
 
 
 class _StatsBuilder:
-    # ponytail: keeps one int per field per record; switch to a sketch past ~10M records.
+    # One counter per distinct length, bounded by the record byte limit.
     def __init__(self) -> None:
         self.records = 0
-        self.lengths: dict[str, list[int]] = {}
+        self.lengths: dict[str, Counter[int]] = {}
         self.roles: Counter[str] = Counter()
-        self.turns: list[int] = []
+        self.turns: Counter[int] = Counter()
 
     def add(self, record: Json) -> None:
         self.records += 1
         for key, value in record.items():
             if isinstance(value, str):
-                self.lengths.setdefault(key, []).append(len(value))
+                self.lengths.setdefault(key, Counter())[len(value)] += 1
             items = arr(value)
             if items is None or key not in (
                 "messages",
@@ -383,7 +396,7 @@ class _StatsBuilder:
             ):
                 continue
             if key in ("messages", "turns"):
-                self.turns.append(len(items))
+                self.turns[len(items)] += 1
             for m in items:
                 msg = obj(m) or {}
                 role = text(msg.get("role"))
@@ -397,7 +410,7 @@ class _StatsBuilder:
                         len(text((obj(p) or {}).get("text")) or "") for p in arr(content) or []
                     )
                 )
-                self.lengths.setdefault(f"{key}.content", []).append(size)
+                self.lengths.setdefault(f"{key}.content", Counter())[size] += 1
 
     def build(self) -> Stats:
         fields = {k: s for k, v in sorted(self.lengths.items()) if (s := LengthStats.of(v))}
@@ -474,6 +487,29 @@ class CheckOptions:
     max_invalid_fraction: float = 0.0
     schema_dir: Path | None = None
     unique_stats: bool = False
+    # DATA_PREP streams its exact indexes to disk and publishes the sorted hashes separately.
+    scratch: sqlite3.Connection | None = None
+
+
+class _Duplicates:
+    """Return the first record number on repeats, keeping the full index on disk in DATA_PREP."""
+
+    def __init__(self, db: sqlite3.Connection | None) -> None:
+        self.db = db
+        self.first: dict[str, int] = {}
+        if db is not None:
+            db.execute("CREATE TABLE seen (digest TEXT PRIMARY KEY, first INTEGER) WITHOUT ROWID")
+
+    def previous(self, digest: str, n: int) -> int | None:
+        if self.db is None:
+            previous = self.first.get(digest)
+            self.first.setdefault(digest, n)
+            return previous
+        if self.db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (digest, n)).rowcount:
+            return None
+        return int(
+            self.db.execute("SELECT first FROM seen WHERE digest=?", (digest,)).fetchone()[0]
+        )
 
 
 def validate_records(
@@ -488,10 +524,12 @@ def validate_records(
     opts = options or CheckOptions()
     max_examples = opts.max_examples
     validator = RecordValidator(schema_id, opts.schema_dir)
-    protected = {name: set(hashes) for name, hashes in opts.against.items()}
+    protected = opts.against
+    duplicate_count = 0
+    leak_counts: Counter[str] = Counter()
     counts: Counter[str] = Counter()
     examples: list[InvalidExample] = []
-    first_seen: dict[str, int] = {}
+    seen = _Duplicates(opts.scratch)
     duplicates: list[tuple[int, int]] = []
     leaks: dict[str, list[int]] = {name: [] for name in protected}
     stats = _StatsBuilder()
@@ -519,20 +557,22 @@ def validate_records(
         valid += 1
         rec: Json = raw.value
         digest = record_hash(rec)
-        if digest in first_seen:
-            duplicates.append((raw.number, first_seen[digest]))
+        if (previous := seen.previous(digest, raw.number)) is not None:
+            duplicate_count += 1
+            if len(duplicates) < max_examples:
+                duplicates.append((raw.number, previous))
             if opts.unique_stats:
                 continue
-        else:
-            first_seen[digest] = raw.number
         stats.add(rec)
         if protected:
             mine = content_hashes(schema_id, rec)
             for name, hashes in protected.items():
-                if mine & hashes:
-                    leaks[name].append(raw.number)
+                if any(h in hashes for h in mine):
+                    leak_counts[name] += 1
+                    if leak_counts[name] <= max_examples:
+                        leaks[name].append(raw.number)
     invalid = total - valid
-    measured = len(first_seen) if opts.unique_stats else valid
+    measured = valid - duplicate_count if opts.unique_stats else valid
     passed = valid > 0 and invalid <= opts.max_invalid_fraction * total
     return ValidationReport(
         schema=schema_id,
@@ -543,12 +583,12 @@ def validate_records(
         invalid=invalid,
         defect_counts=dict(counts.most_common()),
         examples=tuple(examples),
-        duplicates=len(duplicates),
+        duplicates=duplicate_count,
         duplicate_examples=tuple(duplicates[:max_examples]),
         leakage={
             name: Leak(
-                len(n),
-                round(100 * len(n) / measured, 2) if measured else 0.0,
+                leak_counts[name],
+                round(100 * leak_counts[name] / measured, 2) if measured else 0.0,
                 tuple(n[:max_examples]),
             )
             for name, n in leaks.items()
@@ -564,12 +604,12 @@ def validate_records(
                 if validator.rules and total > parse_defects + schema_defects
                 else None
             ),
-            "duplicates": not duplicates if valid else None,
+            "duplicates": not duplicate_count if valid else None,
             "stats": True if valid else None,
         },
         passed=passed,
         error_code=None if passed else DATASET_INVALID,
-        record_hashes=frozenset(first_seen),
+        record_hashes=frozenset(seen.first),
     )
 
 
@@ -616,12 +656,15 @@ def dataset_content_hashes(
     return frozenset(out)
 
 
-def write_report(report: ValidationReport, out_dir: Path) -> tuple[Path, Path]:
+def write_report(
+    report: ValidationReport, out_dir: Path, *, extra: Mapping[str, Any] | None = None
+) -> tuple[Path, Path]:
     """Write `validation_report.json` and `stats.json` into `out_dir`."""
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         report_path, stats_path = out_dir / "validation_report.json", out_dir / "stats.json"
         body = report.to_dict()
+        body.update(extra or {})
         report_path.write_text(
             json.dumps(body, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

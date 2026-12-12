@@ -121,6 +121,15 @@ fn seam(detail: impl Into<String>) -> JobsError {
 /// Creates a built-in job, QUEUED, in `tx`. The caller has checked the request (permission,
 /// inputs). The job runs on one machine, with a GPU only for a trusted Link Doctor check.
 pub async fn submit(tx: &mut Tx, job: BuiltinJob) -> Result<JobRow, JobsError> {
+    submit_with_run(tx, job, None).await
+}
+
+/// Feedback generation records its configuration and state on a Run.
+pub(crate) async fn submit_with_run(
+    tx: &mut Tx,
+    job: BuiltinJob,
+    run_id: Option<Uuid>,
+) -> Result<JobRow, JobsError> {
     if sandbox(&job.kind).is_none() {
         return Err(seam(format!(
             "{} is not a job kind in mrl-builtin.yaml",
@@ -152,7 +161,7 @@ pub async fn submit(tx: &mut Tx, job: BuiltinJob) -> Result<JobRow, JobsError> {
             org_id: job.org_id,
             project_id: job.project_id,
             kind: job.kind,
-            run_id: None,
+            run_id,
             subject_ref: Some(job.subject),
             priority: 0,
             resource_request: serde_json::to_value(&request).map_err(|e| seam(e.to_string()))?,

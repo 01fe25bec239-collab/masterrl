@@ -25,6 +25,7 @@
 pub mod api;
 pub mod assign;
 pub mod export;
+pub mod generate;
 pub mod judge;
 pub mod label;
 pub mod quality;

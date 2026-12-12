@@ -1009,6 +1009,7 @@ def _run(ctx: TaskContext) -> Iterator[TaskEvent]:
             out,
             Check(
                 against=against,
+                threshold=float(ctx.inputs.get("minhash_threshold", 0.85)),
                 max_invalid_fraction=fraction(ctx.inputs),
                 cancelled=ctx.cancelled,
                 progress=report,

@@ -344,7 +344,7 @@ def _prompt_text(value: object) -> str:
     return str(value or "")
 
 
-class _Generator:
+class Generator:
     """Fresh completions with Hugging Face `generate` on CPU, loaded only when asked for."""
 
     def __init__(self, model_dir: Path, seed: int) -> None:
@@ -359,12 +359,15 @@ class _Generator:
         )
         self.model.eval()
 
-    def __call__(self, prompt: str, n: int, max_new_tokens: int) -> list[tuple[str, int, str]]:
+    def __call__(
+        self, prompt: str, n: int, max_new_tokens: int, *, temperature: float | None = None
+    ) -> list[tuple[str, int, str]]:
         enc = self.tok(prompt, return_tensors="pt")
         with self.torch.no_grad():
             out = self.model.generate(
                 **enc,
-                do_sample=n > 1,
+                do_sample=n > 1 if temperature is None else temperature > 0,
+                **({"temperature": temperature} if temperature else {}),
                 num_return_sequences=n,
                 max_new_tokens=max_new_tokens,
                 pad_token_id=self.tok.eos_token_id,
@@ -402,9 +405,7 @@ def _preview_samples(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> l
     gens = int(p.get("num_generations", 1))
     generate = p.get("completions", "stored") == "generate"
     gen = (
-        _Generator(staged[str(p.get("model", "model"))], int(p.get("seed", 0)))
-        if generate
-        else None
+        Generator(staged[str(p.get("model", "model"))], int(p.get("seed", 0))) if generate else None
     )
     out: list[Sample] = []
     for i, row in enumerate(picked):

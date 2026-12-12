@@ -383,6 +383,8 @@ struct Summary {
     browse: Vec<BrowseEntry>,
     #[serde(default)]
     leakage: BTreeMap<String, LeakEntry>,
+    #[serde(default)]
+    minhash: BTreeMap<String, LeakEntry>,
 }
 
 /// A file to record for a version.
@@ -424,7 +426,7 @@ pub enum Checked {
         /// See [`content_hash`].
         content: [u8; 32],
         /// Eval version → (records, ratio 0–1).
-        leakage: Vec<(Uuid, u64, f64)>,
+        leakage: Vec<(Uuid, u64, f64, &'static str)>,
         /// The output artifact.
         artifact_id: Uuid,
     },
@@ -570,7 +572,12 @@ async fn check(store: &Store, outputs: &Outputs, schema_id: &str) -> Result<Chec
     ]
     .into_iter()
     .map(str::to_owned)
-    .chain(summary.browse.iter().map(|b| b.path.clone()));
+    .chain(summary.browse.iter().map(|b| b.path.clone()))
+    .chain(
+        outputs
+            .get("minhash.jsonl")
+            .map(|_| "minhash.jsonl".to_owned()),
+    );
     for path in derived {
         if !paths.insert(path.clone()) {
             return Err(OutputsError::Broken(format!("{path} is listed twice")));
@@ -588,14 +595,18 @@ async fn check(store: &Store, outputs: &Outputs, schema_id: &str) -> Result<Chec
             rows: None,
         });
     }
-    let leakage = summary
-        .leakage
-        .iter()
-        .filter_map(|(label, l)| {
-            let id: DatasetVersionId = label.parse().ok()?;
-            Some((id.as_uuid(), l.records, (l.percent / 100.0).clamp(0.0, 1.0)))
-        })
-        .collect();
+    let mut leakage = Vec::new();
+    for (method, entries) in [("exact", summary.leakage), ("minhash", summary.minhash)] {
+        for (label, l) in entries {
+            let Ok(id) = label.parse::<DatasetVersionId>() else {
+                continue;
+            };
+            if l.records > rows || !(0.0..=100.0).contains(&l.percent) {
+                return Err(OutputsError::Broken("Invalid evaluation overlap.".into()));
+            }
+            leakage.push((id.as_uuid(), l.records, l.percent / 100.0, method));
+        }
+    }
     Ok(Checked::Ready {
         content: content_hash(shard_hashes.iter().map(String::as_str)),
         summary: raw,
@@ -726,11 +737,11 @@ pub async fn record_version(
             .bind(artifact_id)
             .execute(&mut **tx)
             .await?;
-            for (eval, records, ratio) in leakage {
+            for (eval, records, ratio, method) in leakage {
                 sqlx::query(
                     "INSERT INTO eval_contamination (dataset_version_id, eval_dataset_version_id, \
                        org_id, overlap_ratio, overlapping_rows, method) \
-                     SELECT $1, e.id, $2, $3::float8::numeric, $4, 'exact' FROM dataset_versions e
+                     SELECT $1, e.id, $2, $3::float8::numeric, $4, $7 FROM dataset_versions e
                       JOIN datasets d ON d.id = e.dataset_id AND d.org_id = e.org_id
                       WHERE e.id = $5 AND e.org_id = $2 AND d.project_id = $6
                         AND d.deleted_at IS NULL AND d.eval_set AND e.state = 'READY' \
@@ -742,6 +753,7 @@ pub async fn record_version(
                 .bind(i64::try_from(*records).unwrap_or(i64::MAX))
                 .bind(eval)
                 .bind(project)
+                .bind(method)
                 .execute(&mut **tx)
                 .await?;
             }

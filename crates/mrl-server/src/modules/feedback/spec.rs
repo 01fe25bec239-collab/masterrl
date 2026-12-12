@@ -104,6 +104,9 @@ pub struct TaskInput {
     /// Items to label (up to 2000; more can be added later).
     #[serde(default)]
     pub items: Vec<ItemInput>,
+    /// Generate answers offline instead of supplying manual items.
+    #[serde(default)]
+    pub generate: Option<super::generate::GenerationInput>,
 }
 
 /// Checks a task name.
@@ -241,6 +244,13 @@ pub fn check_task(input: &TaskInput) -> Result<TaskConfig, Vec<FieldError>> {
             "/guidelines",
             "Guidelines are at most 65536 characters.",
             "Shorten them or link to a longer page.",
+        ));
+    }
+    if input.generate.is_some() && !input.items.is_empty() {
+        out.push(problem(
+            "/generate",
+            "Choose generation or manual items.",
+            "Leave items empty to generate answers.",
         ));
     }
     let config = input.config.clone().unwrap_or_default();

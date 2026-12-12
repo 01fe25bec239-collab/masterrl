@@ -900,7 +900,7 @@ pub struct DatasetContamination {
     pub overlap_ratio: f64,
     /// How many.
     pub overlapping_rows: i64,
-    /// `exact`.
+    /// `exact` across all rows or `minhash` on sampled prompts.
     pub method: String,
 }
 
@@ -930,36 +930,39 @@ pub async fn get_validation(
          JOIN datasets d ON d.id = e.dataset_id AND d.org_id = e.org_id
          WHERE c.dataset_version_id = $1 AND c.org_id = $2 AND d.project_id = $3
            AND d.deleted_at IS NULL AND d.eval_set AND e.state = 'READY'
-         ORDER BY c.eval_dataset_version_id",
+         ORDER BY c.eval_dataset_version_id, c.method",
     )
     .bind(v.id)
     .bind(v.org_id)
     .bind(v.project_id)
     .fetch_all(svc.db.pool())
     .await?;
-    let visible: std::collections::HashSet<_> = rows
-        .iter()
-        .map(|r| DatasetVersionId::from_uuid(r.0).to_string())
-        .collect();
-    for doc in [&mut report, &mut summary].into_iter().flatten() {
-        if let Some(leakage) = doc.get_mut("leakage").and_then(Value::as_object_mut) {
-            leakage.retain(|label, _| visible.contains(label));
+    for (method, key) in [("exact", "leakage"), ("minhash", "minhash")] {
+        let visible: std::collections::HashSet<_> = rows
+            .iter()
+            .filter(|r| r.3 == method)
+            .map(|r| DatasetVersionId::from_uuid(r.0).to_string())
+            .collect();
+        for doc in [&mut report, &mut summary].into_iter().flatten() {
+            if let Some(leakage) = doc.get_mut(key).and_then(Value::as_object_mut) {
+                leakage.retain(|label, _| visible.contains(label));
+            }
         }
-    }
-    // Never derive a visible result from hidden evaluation datasets.
-    if let Some(checks) = report
-        .as_mut()
-        .and_then(|report| report.get_mut("check_passed"))
-        .and_then(Value::as_object_mut)
-    {
-        checks.insert(
-            "leakage".into(),
-            if rows.is_empty() {
-                Value::Null
-            } else {
-                Value::Bool(rows.iter().all(|(_, _, n, _)| *n == 0))
-            },
-        );
+        // Never derive a visible result from hidden evaluation datasets.
+        if let Some(checks) = report
+            .as_mut()
+            .and_then(|report| report.get_mut("check_passed"))
+            .and_then(Value::as_object_mut)
+        {
+            checks.insert(
+                key.into(),
+                if visible.is_empty() {
+                    Value::Null
+                } else {
+                    Value::Bool(rows.iter().all(|(_, _, n, m)| m != method || *n == 0))
+                },
+            );
+        }
     }
     Ok(Json(DatasetValidation {
         dataset_version_id: DatasetVersionId::from_uuid(v.id).to_string(),
