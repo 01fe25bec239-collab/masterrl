@@ -1269,6 +1269,10 @@ async fn p39_feedback_other_orgs_see_nothing_and_annotators_only_their_items() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL (DATABASE_URL)"]
 async fn p39_settlement_checks_coverage_and_retries_only_failed_calls() {
+    use mrl_server::modules::checkpoints::{verifier, CheckpointsModule};
+    use mrl_server::modules::events::{Event, EventConsumer};
+    use mrl_server::modules::jobs::{Chains, CompletionVerifier};
+
     let e = Env::start().await;
     let ft = e
         .task(json!({"name":"retry","kind":"pairwise","items":[
@@ -1291,18 +1295,32 @@ async fn p39_settlement_checks_coverage_and_retries_only_failed_calls() {
     let label_path = format!("/api/v1/feedback/tasks/{ft}:label");
     let start = || e.call(Method::POST, &label_path, &e.owner, Some(input.clone()));
     let runs = format!("/api/v1/feedback/tasks/{ft}/labelings");
-    let settled = || async {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let (_, v) = e.call(Method::GET, &runs, &e.owner, None).await;
-                if matches!(v["items"][0]["state"].as_str(), Some("DONE" | "FAILED")) {
-                    return v["items"][0].clone();
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the labelling run did not settle")
+    let db = e.core.db.db();
+    let chains = Chains::registered(db, &e.core.config);
+    let service = CheckpointsModule::new(db.clone(), &e.core.config).service();
+    let ended = mrl_server::registry::consumers(db)
+        .into_iter()
+        .find(|c| c.name() == label::LabelingEnded.name())
+        .unwrap();
+    let finalize = async |job: Uuid, expected: &str| {
+        verifier::finalize(&service, &chains).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
+            .bind(job)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(state, expected, "job {job}");
+    };
+    let settled = async |run: &Value| {
+        let (status, v) = e.call(Method::GET, &runs, &e.owner, None).await;
+        assert_eq!(status, 200, "{v}");
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == run["id"] && item["job_id"] == run["job_id"])
+            .unwrap_or_else(|| panic!("missing labelling {run} in {v}"))
+            .clone()
     };
     let job = |run: &Value| {
         run["job_id"]
@@ -1337,7 +1355,23 @@ async fn p39_settlement_checks_coverage_and_retries_only_failed_calls() {
             &[(name, bytes.as_bytes(), size, original.as_bytes())],
         )
         .await;
-        let failed = settled().await;
+        finalize(job(&run), "FAILED").await;
+        // An older transaction in another test database can hold back the dispatcher's
+        // snapshot xmin. Deliver this job's committed failure, even if it races a replay.
+        let event: Event = sqlx::query_as(
+            "SELECT id, event_id, org_id, aggregate_kind, aggregate_id, aggregate_seq,
+                    type, schema_version, payload, trace_context, created_at, xid::text::bigint AS xid
+               FROM outbox_events WHERE aggregate_kind = 'job' AND aggregate_id = $1 AND type = 'job.failed'",
+        )
+        .bind(job(&run))
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert!(ended.accepts(&event.event_type));
+        let mut tx = db.begin().await.unwrap();
+        ended.handle(&mut tx, &event).await.unwrap();
+        tx.commit().await.unwrap();
+        let failed = settled(&run).await;
         assert_eq!(failed["state"], "FAILED", "{failed}");
         assert_eq!(failed["reason"]["code"], "MRL-DATA-390", "{failed}");
         assert_eq!(e.core.db.count("feedback_records").await, 0);
@@ -1352,8 +1386,6 @@ async fn p39_settlement_checks_coverage_and_retries_only_failed_calls() {
         let lines = format!("{first}\n{line}\n{line}\n");
         // Hold settlement while preparing a replay of the actual completion write.
         // Race it with the finalizer, then repeat it after the transaction commits.
-        use mrl_server::modules::jobs::CompletionVerifier;
-        let db = e.core.db.db();
         let mut hold = db.begin().await.unwrap();
         sqlx::query("SELECT id FROM feedback_labelings WHERE job_id = $1 FOR UPDATE")
             .bind(job(&run))
@@ -1377,9 +1409,9 @@ async fn p39_settlement_checks_coverage_and_retries_only_failed_calls() {
             write.commit(&mut tx).await.unwrap();
             tx.commit().await.unwrap();
         };
-        tokio::join!(replay(), replay());
+        tokio::join!(finalize(job(&run), "COMPLETED"), replay(), replay());
         replay().await;
-        let done = settled().await;
+        let done = settled(&run).await;
         assert_eq!(done["state"], "DONE", "{done}");
         assert_eq!(done["items"], 2 - n);
         assert_eq!(done["counts"]["call_failed"], 1);
@@ -1391,7 +1423,9 @@ async fn p39_settlement_checks_coverage_and_retries_only_failed_calls() {
     assert_eq!(ok.1["items"], 1);
     e.finish_job(job(&ok.1), vote(ids[1]).to_string().as_bytes())
         .await;
-    let done = settled().await;
+    finalize(job(&ok.1), "COMPLETED").await;
+    let done = settled(&ok.1).await;
+    assert_eq!(done["state"], "DONE", "{done}");
     assert_eq!(done["items"], 1);
     assert_eq!(done["counts"]["labelled"], 1);
     assert_eq!(start().await.0, 422);

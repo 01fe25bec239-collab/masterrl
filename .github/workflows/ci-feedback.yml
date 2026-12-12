@@ -68,9 +68,10 @@ jobs:
           uv venv "$worker"
           uv pip install --python "$worker/bin/python" --only-binary :all: --require-hashes \
             --torch-backend cpu -r python/adapters/mrl-adapter-trl/runtimes/trainer.lock
+          uv pip install --python "$worker/bin/python" --no-deps -e python/mrl-runtime -e python/mrl-rewards
           "$worker/bin/python" tools/fixtures/make_fixtures.py --check
           echo "MRL_TEST_FEEDBACK_PYTHON=$worker/bin/python" >> "$GITHUB_ENV"
-          echo "PYTHONPATH=$PWD/tools/fixtures:$PWD/python/mrl-runtime/src:$PWD/python/mrl-rewards/src" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=$PWD/tools/fixtures" >> "$GITHUB_ENV"
       - name: Run local generation, queue and DATA_PREP against PostgreSQL
         run: cargo test --locked -p mrl-testkit --lib p39_feedback::generation_tests -- --ignored --nocapture
 
