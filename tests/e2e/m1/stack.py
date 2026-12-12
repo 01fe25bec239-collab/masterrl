@@ -63,6 +63,16 @@ def db_id(public_id: str) -> uuid.UUID:
     return uuid.UUID(int=bits)
 
 
+def public_id(prefix: str, value: str | uuid.UUID) -> str:
+    """Encode a database UUID as a MasterRL public ID (the inverse of `db_id`)."""
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    bits, digits = uuid.UUID(str(value)).int, ""
+    for _ in range(26):
+        bits, digit = divmod(bits, 32)
+        digits = alphabet[digit] + digits
+    return f"{prefix}_{digits}"
+
+
 def log(msg: str) -> None:
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
@@ -278,11 +288,58 @@ class Stack:
         self.wait(enabled, seconds, f"engines {', '.join(sorted(engines))} to be enabled", every)
 
     def down(self) -> None:
+        """Stop the processes, then delete what the run left in the shared dev stack."""
         self.stop_agent()
         self.stop_core()
         if self.storage:
             subprocess.run(["docker", "rm", "-f", self.storage], check=False, capture_output=True)
             self.storage = None
+        else:
+            self.drop_org_files()
+        subprocess.run(
+            [
+                "psql",
+                f"{PG}/masterrl",
+                "-qc",
+                f'DROP DATABASE IF EXISTS "{self.db_name}" WITH (FORCE)',
+            ],
+            check=False,
+            capture_output=True,
+        )
+
+    def drop_org_files(self) -> None:
+        """Delete this database's orgs from the dev S3 bucket (models and checkpoints: GBs)."""
+        orgs = subprocess.run(
+            ["psql", self.db_url, "-Atc", "SELECT id FROM organizations"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        seaweed = subprocess.run(
+            [
+                "docker",
+                "ps",
+                "-q",
+                "--filter",
+                "label=com.docker.compose.project=masterrl-dev",
+                "--filter",
+                "label=com.docker.compose.service=seaweedfs",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+        ids = [public_id("org", line) for line in orgs.stdout.split() if line]
+        if orgs.returncode != 0 or not seaweed or not ids:
+            return
+        script = "".join(f"fs.rm -r /buckets/masterrl-dev/orgs/{org}\n" for org in ids)
+        subprocess.run(
+            ["docker", "exec", "-i", seaweed[0], "weed", "shell"],
+            input=script,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
 
     def start_storage(self) -> None:
         """A private SeaweedFS (same image and S3 keys as the dev stack) with the bucket."""
