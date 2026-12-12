@@ -8641,6 +8641,12 @@ components:
         - uploads
         - source
         properties:
+          minhash_threshold:
+            type:
+            - number
+            - 'null'
+            format: double
+            description: MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
           schema_id:
             type: string
             description: Canonical dataset schema.
@@ -8665,6 +8671,12 @@ components:
             - string
             - 'null'
             description: Optional repository config.
+          minhash_threshold:
+            type:
+            - number
+            - 'null'
+            format: double
+            description: MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
           repo:
             type: string
             description: Hub repository, owner/name.
@@ -8697,6 +8709,12 @@ components:
         - url
         - source
         properties:
+          minhash_threshold:
+            type:
+            - number
+            - 'null'
+            format: double
+            description: MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
           schema_id:
             type: string
             description: Canonical dataset schema.
@@ -8714,6 +8732,12 @@ components:
         - transform_spec
         - source
         properties:
+          minhash_threshold:
+            type:
+            - number
+            - 'null'
+            format: double
+            description: MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
           parent_version_id:
             type: string
             description: Parent dataset version ID.
@@ -10467,6 +10491,12 @@ components:
         exclude_failing_gold:
           type: boolean
           description: Leave out people below the task's gold minimum.
+        minhash_threshold:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: DATA_PREP MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
         override_gate:
           type: boolean
           description: |-

@@ -2292,6 +2292,9 @@ class FeedbackExportInput(TypedDict):
     exclude_failing_gold: NotRequired[bool]
     """Leave out people below the task's gold minimum."""
 
+    minhash_threshold: NotRequired[float | None]
+    """DATA_PREP MinHash similarity cutoff in (0, 1]. Defaults to 0.85."""
+
     override_gate: NotRequired[bool]
     """Export below the task's agreement or overlap minimum (maintainers; recorded in the"""
 

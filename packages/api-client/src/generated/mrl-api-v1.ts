@@ -4084,6 +4084,11 @@ export interface components {
     /** @description The source for a new dataset version. */
     DatasetVersionSource:
       | {
+          /**
+           * Format: double
+           * @description MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+           */
+          minhash_threshold?: number | null;
           /** @description Canonical dataset schema. */
           schema_id: string;
           /** @enum {string} */
@@ -4094,6 +4099,11 @@ export interface components {
       | {
           /** @description Optional repository config. */
           config?: string | null;
+          /**
+           * Format: double
+           * @description MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+           */
+          minhash_threshold?: number | null;
           /** @description Hub repository, owner/name. */
           repo: string;
           /** @description Branch, tag or commit. Defaults to main. */
@@ -4108,6 +4118,11 @@ export interface components {
           split?: string | null;
         }
       | {
+          /**
+           * Format: double
+           * @description MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+           */
+          minhash_threshold?: number | null;
           /** @description Canonical dataset schema. */
           schema_id: string;
           /** @enum {string} */
@@ -4116,6 +4131,11 @@ export interface components {
           url: string;
         }
       | {
+          /**
+           * Format: double
+           * @description MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+           */
+          minhash_threshold?: number | null;
           /** @description Parent dataset version ID. */
           parent_version_id: string;
           /** @enum {string} */
@@ -5117,6 +5137,11 @@ export interface components {
       dataset_id: string;
       /** @description Leave out people below the task's gold minimum. */
       exclude_failing_gold?: boolean;
+      /**
+       * Format: double
+       * @description DATA_PREP MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+       */
+      minhash_threshold?: number | null;
       /**
        * @description Export below the task's agreement or overlap minimum (maintainers; recorded in the
        *     audit log).
