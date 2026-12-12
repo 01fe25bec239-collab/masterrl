@@ -1438,6 +1438,14 @@ export const catalog = deepFreeze({
       "plain": "The model that reinforcement learning trains."
     },
     {
+      "term": "Policy lag",
+      "plain": "The gap between the current policy version and the version that generated an answer."
+    },
+    {
+      "term": "Policy version",
+      "plain": "A number identifying the model weights that generated a set of answers during reinforcement learning."
+    },
+    {
       "term": "Port",
       "aliases": [
         "ports"
@@ -2359,6 +2367,37 @@ export const catalog = deepFreeze({
         "steps": [
           "Add a Linux machine with bubblewrap installed to this project's pool.",
           "Or score with built-in metrics or a reward version instead."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-380",
+      "title": "This checkpoint cannot resume with a different RL method or loss.",
+      "why": "The stored optimizer and sampling state belong to the original method and loss.",
+      "what_to_do": {
+        "steps": [
+          "Resume with the original method and loss settings."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-381",
+      "title": "This TRL method needs synchronous rollouts.",
+      "why": "The trainer uses completions from its current weights before applying each update.",
+      "what_to_do": {
+        "steps": [
+          "Set policy lag to zero and synchronize after every optimizer step."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-383",
+      "title": "The reward policy or dataset does not fit this TRL method.",
+      "why": "TRL needs a scalar score from the platform for every completion in a training group.",
+      "what_to_do": {
+        "steps": [
+          "Choose platform reward aggregation and a fallback score for failed completions.",
+          "Supply reference answers when the reward needs them."
         ]
       }
     },
@@ -3393,6 +3432,16 @@ export const catalog = deepFreeze({
           "Check that the disk with the app's data has free space.",
           "Try again.",
           "If a restore failed part way, restore the \"before-restore\" backup the app made just before."
+        ]
+      }
+    },
+    {
+      "code": "MRL-INTERNAL-382",
+      "title": "The rollout could not verify the new policy weights.",
+      "why": "The rollout did not confirm its policy version and match the trainer's token probabilities.",
+      "what_to_do": {
+        "steps": [
+          "Check the rollout's process and connection, then resume from the last committed checkpoint."
         ]
       }
     },

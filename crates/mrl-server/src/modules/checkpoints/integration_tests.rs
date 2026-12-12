@@ -186,10 +186,22 @@ impl FakeEngine {
             .unwrap()
             .attempt_id
             .clone();
+        // The MLX test bundle below is a renamed copy of TRL.
+        let engine = if save.engine == "mlx" {
+            "trl"
+        } else {
+            save.engine
+        };
+        let version = mrl_server::modules::engines::embedded_bundles()
+            .unwrap()
+            .into_iter()
+            .find(|bundle| bundle.name == engine)
+            .unwrap()
+            .version;
         let mut manifest = json!({
             "schema_version": "checkpoint-manifest/v1", "checkpoint_id": id.to_string(),
             "run_id": run, "attempt_id": attempt, "step": step, "kind": if save.adapter.is_some() { "adapter_only" } else { "full_resume" },
-            "format": save.format, "engine": {"name": save.engine, "adapter_version": "0.1.0"},
+            "format": save.format, "engine": {"name": save.engine, "adapter_version": version},
             "base_model_sha256": sha256_hex(b"model"), "created_at": "2026-11-22T00:00:00Z",
             "is_final": is_final,
             "files": files.iter().map(|f| json!({"path": f.path.strip_prefix(&format!("{dir}/")).unwrap(), "size": f.size, "sha256": f.sha256, "role": f.role})).collect::<Vec<_>>(),

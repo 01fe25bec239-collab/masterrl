@@ -261,6 +261,20 @@ impl CapabilityValidator {
                 );
             }
         }
+        let reward_policy = match spec.reward_version_id {
+            Some(id) => {
+                sqlx::query_scalar(
+                    "SELECT policy FROM reward_versions
+                 WHERE id=$1 AND org_id=$2 AND project_id=$3 AND state='PUBLISHED'",
+                )
+                .bind(id)
+                .bind(spec.org_id)
+                .bind(spec.project_id)
+                .fetch_optional(self.db.pool())
+                .await?
+            }
+            None => None,
+        };
         let rollout = spec
             .resolved
             .get("rollout")
@@ -276,6 +290,7 @@ impl CapabilityValidator {
             model,
             datasets,
             reward_attached: spec.reward_version_id.is_some(),
+            reward_policy,
             hardware,
             available,
             model_signals: signals,
@@ -285,19 +300,25 @@ impl CapabilityValidator {
         };
         let mut best: Option<Vec<Problem>> = None;
         for c in &candidates {
-            let mut problems = match matcher::check_with_placement(
+            let matched = matcher::check_with_placement(
                 Engine {
                     manifest: &c.manifest,
                     schemas: &c.schemas,
                     enabled: &c.enabled,
                 },
                 &req,
-            ) {
-                Ok(eligible) => {
+            );
+            let runtime = check_rollout_runtime(&c.name, &c.raw_manifest, req.rollout_mode());
+            let mut problems = match (matched, runtime) {
+                (Ok(eligible), None) => {
                     *placement = eligible;
                     return Ok(Pick::Engine(c.id));
                 }
-                Err(problems) => problems,
+                (Ok(_), Some(problem)) => vec![problem],
+                (Err(mut problems), runtime) => {
+                    problems.extend(runtime);
+                    problems
+                }
             };
             if choice.is_some() {
                 for problem in &mut problems {
@@ -319,6 +340,20 @@ impl CapabilityValidator {
                 .collect(),
         ))
     }
+}
+
+fn check_rollout_runtime(engine: &str, manifest: &Value, mode: Option<&str>) -> Option<Problem> {
+    let mode = mode?;
+    (engine == "trl" && !super::launch::approved_vllm(&manifest["spec"], mode, &[])).then(|| {
+        Problem {
+            code: Cap::NoEngineForHardware.code(),
+            path: Some("/config/rollout/mode".into()),
+            message: format!(
+                "This TRL version has no approved vLLM runtime and topology for {mode} mode."
+            ),
+            hint: Some("Choose HF generation until these runtimes are available.".into()),
+        }
+    })
 }
 
 #[async_trait]
@@ -384,6 +419,20 @@ mod tests {
             cpu_millis: 1000,
             mem_bytes: 1 << 30,
         }
+    }
+
+    #[test]
+    fn bundled_trl_rejects_unavailable_vllm_runtimes_before_launch() {
+        let bundle: Value =
+            serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
+        let manifest = &bundle["manifest"];
+        for mode in ["colocate", "server"] {
+            let problem = check_rollout_runtime("trl", manifest, Some(mode)).unwrap();
+            assert_eq!(problem.path.as_deref(), Some("/config/rollout/mode"));
+            assert_eq!(problem.code, Cap::NoEngineForHardware.code());
+        }
+        assert!(check_rollout_runtime("trl", manifest, Some("hf")).is_none());
+        assert!(check_rollout_runtime("trl", manifest, None).is_none());
     }
 
     #[test]

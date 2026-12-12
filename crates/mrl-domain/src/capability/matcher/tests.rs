@@ -74,6 +74,7 @@ fn request(c: &CaseRequest) -> Request {
         model: lookup(c.model.as_ref()),
         datasets: c.datasets.iter().map(|d| lookup(Some(d))).collect(),
         reward_attached: c.reward_attached,
+        reward_policy: None,
         hardware: HardwareRequest {
             wanted,
             gpus: c.hardware.gpus,
@@ -628,4 +629,117 @@ fn role_pins_are_independent_and_only_compatible_gpus_are_eligible() {
     assert_eq!(placement[&Rollout].nodes, [rollout.node_id].into());
     req.resources.as_mut().unwrap().roles[0].node_ids = vec![NodeId::new()];
     assert_eq!(check(engine, &req)[0].code, Cap::NoEngineForHardware.code());
+}
+
+#[test]
+fn trl_reward_policy_requires_scalar_platform_scores_at_submission() {
+    let bundle = bundle("golden");
+    let mut manifest = bundle.engine.unwrap();
+    manifest.metadata.name = "trl".into();
+    let mut req = accepted_sft();
+    req.algorithm = "grpo".into();
+    req.reward_attached = true;
+    let enabled = [HardwareClass::Nvidia].into();
+    let engine = Engine {
+        manifest: &manifest,
+        schemas: &bundle.schemas,
+        enabled: &enabled,
+    };
+    let rejected = |req: &Request| {
+        check(engine, req).iter().any(|problem| {
+            problem.code.to_string() == "MRL-CAP-383"
+                && problem.path.as_deref() == Some("/reward_version_id")
+        })
+    };
+    let mut policy = serde_json::json!({
+        "spec": {
+            "aggregation": {"where": "engine"},
+            "failure": {"on_timeout": {"action": "fail_batch"}, "on_error": {"action": "fail_batch"}}
+        }
+    });
+    req.reward_policy = Some(policy.clone());
+    assert!(rejected(&req));
+    policy["spec"]["aggregation"]["where"] = serde_json::json!("platform");
+    for trigger in ["on_timeout", "on_error"] {
+        let failure = &mut policy["spec"]["failure"][trigger];
+        *failure = serde_json::json!({"action": "mask"});
+        req.reward_policy = Some(policy.clone());
+        assert!(rejected(&req));
+        policy["spec"]["failure"][trigger] =
+            serde_json::json!({"action": "fallback", "fallback_value": 0});
+    }
+    req.reward_policy = Some(policy);
+    assert!(!rejected(&req));
+}
+
+#[test]
+fn trl_online_launch_refuses_unsupported_pins() {
+    let mut req = accepted_sft();
+    req.algorithm = "grpo".into();
+    let Lookup::Found(model) = &mut req.model else {
+        panic!("fixture needs a base model");
+    };
+    model.is_adapter = true;
+    req.model_signals
+        .insert("reference".into(), Lookup::Missing);
+    let mut problems = Vec::new();
+    crate::capability::rl_rules::check_trl_launch(&req, &mut problems);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}
+
+#[test]
+fn inline_rollout_requires_the_exact_provider_and_keeps_only_the_pinned_trainer() {
+    use HardwareClass::Nvidia;
+    use WorkloadRole::Trainer;
+
+    let b = bundle("golden");
+    let mut manifest = b.engine.unwrap();
+    let enabled = [Nvidia].into();
+    let trainer = linux(vec![device(Nvidia, "7.5"), device(Nvidia, "8.0")]);
+    let other = linux(vec![device(Nvidia, "8.0")]);
+    for (mode, provider, wrong) in [
+        ("hf", "hf-generate", "vllm-colocate"),
+        ("colocate", "vllm-colocate", "hf-generate"),
+    ] {
+        let mut req = accepted_sft();
+        req.algorithm = "grpo".into();
+        req.reward_attached = true;
+        req.datasets = vec![lookup(Some(&json!({"schema":"rl.prompt.v1"})))];
+        req.rollout = true;
+        req.config = Some(json!({"rollout":{"mode":mode}}));
+        req.machines = Some(vec![trainer.clone(), other.clone()]);
+        req.resources = Some(serde_json::from_value(json!({"roles":[
+            {"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":1,"mem_bytes":1,"node_ids":[trainer.node_id]}
+        ]})).unwrap());
+        let check = |manifest: &EngineManifest, req: &Request| {
+            check_with_placement(
+                Engine {
+                    manifest,
+                    schemas: &b.schemas,
+                    enabled: &enabled,
+                },
+                req,
+            )
+        };
+        manifest.spec.capabilities.rollout.providers = vec![wrong.into()];
+        assert!(check(&manifest, &req)
+            .unwrap_err()
+            .iter()
+            .any(|p| p.code == codes::INPUT_MISSING));
+        manifest.spec.capabilities.rollout.providers = vec![provider.into()];
+        let placement = check(&manifest, &req).unwrap();
+        assert_eq!(placement.len(), 1);
+        assert_eq!(placement[&Trainer].nodes, [trainer.node_id].into());
+        assert_eq!(placement[&Trainer].devices, [trainer.devices[1].id].into());
+
+        let roles = &mut req.resources.as_mut().unwrap().roles;
+        let mut peer = roles[0].clone();
+        peer.role = WorkloadRole::Rollout;
+        peer.node_ids = vec![other.node_id];
+        roles.push(peer);
+        assert!(check(&manifest, &req)
+            .unwrap_err()
+            .iter()
+            .any(|p| p.message.contains("In-process rollout")));
+    }
 }

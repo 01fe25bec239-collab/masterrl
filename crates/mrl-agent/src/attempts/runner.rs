@@ -190,6 +190,11 @@ async fn prepare(
             envs.insert(rt.runtime_ref.clone(), m);
         }
     }
+    // <mrl:runner-prepare P38> P38 prepares any host-only reward runtime here.
+    if let Some(runtime) = reward_service::host_runtime(&spec, &sh.ctx.config.state_dir)? {
+        let materialized = sh.envs.materialize(&runtime, &id, &say).await?;
+        envs.insert(runtime.runtime_ref, materialized);
+    }
     let first_save = if spec.trains() && spec.lease_s > 0 {
         tokio::task::spawn_blocking(move || {
             crate::guard::sizing::first_save(&spec, &inputs_dir(&job_dir))
@@ -287,7 +292,11 @@ pub struct Runner {
     receipts_tx: mpsc::Sender<(String, bool)>,
     receipts_rx: mpsc::Receiver<(String, bool)>,
     // <mrl:runner-fields P38> P38 fields go right below this line.
+    reward_service: reward_service::RewardService,
 }
+// <mrl:runner-modules P38> P38 module declarations go right below this line.
+#[path = "reward_service.rs"]
+pub(super) mod reward_service;
 
 /// Folders of an attempt.
 pub fn inputs_dir(job_dir: &Path) -> PathBuf {
@@ -415,6 +424,7 @@ impl Runner {
             receipts_tx,
             receipts_rx,
             // <mrl:runner-init P38> P38 field values go right below this line.
+            reward_service: reward_service::RewardService::default(),
         }
     }
 
@@ -471,6 +481,8 @@ impl Runner {
     /// Re-attaches to live workers after an agent restart.
     pub async fn readopt(mut self, mut control: mpsc::Receiver<Control>) -> Option<ExitDecision> {
         self.gpu_uuids = self.lookup_gpus();
+        // <mrl:runner-recover P38> P38 restores reward exit evidence here.
+        self.reward_service.recover(&self.job_dir, &self.rec);
         if self.rec.workers.len() != self.rec.spec.workers().len() {
             let error =
                 AttemptError::state(self.id(), "the agent stopped before all roles launched");
@@ -844,6 +856,7 @@ impl Runner {
             workers.sort_by_key(|(id, _, _)| id != rollout);
         }
         // <mrl:runner-launch P38> P38 starts the reward service right below this line (before the workers).
+        reward_service::RewardService::launch(self, &envs).await?;
         for (role_id, role, primary) in workers {
             if self.lease_over() {
                 self.self_fenced = true;
@@ -1261,6 +1274,9 @@ impl Runner {
                 },
                 Some(u) = self.uploads_rx.recv() => self.on_upload(u).await,
                 // <mrl:runner-loop P38> P38 select arms go right below this line.
+                () = self.reward_service.monitor(&self.rec.spec) => {
+                    self.stop_all().await;
+                }
                 Some((id, saved)) = self.receipts_rx.recv() => self.on_receipt(&id, saved),
                 _ = stall_tick.tick() => {
                     self.retry_commits().await;
@@ -1295,6 +1311,7 @@ impl Runner {
             let _ = w.stop.send(StopMsg::Stop(Instant::now() + grace)).await;
         }
         // <mrl:runner-stop P38> P38 stops the reward service right below this line.
+        self.reward_service.stop().await;
         self.set_phase(AttemptPhase::Stopping).await;
     }
 
@@ -1379,7 +1396,7 @@ impl Runner {
             dry_run: spec.dry_run,
             smoke_steps: spec.smoke_steps,
             // <mrl:runner-reward-socket P38> P38 may change the next line (the reward socket).
-            reward_socket: String::new(),
+            reward_socket: self.reward_service.socket(),
             staging_dir: self.staging().display().to_string(),
         })
     }
@@ -2428,6 +2445,7 @@ impl Runner {
                 )
             }),
             // <mrl:runner-evidence P38> P38 evidence fields go right below this line.
+            reward_outcome: self.reward_service.stop().await,
             agent_stopped: self.agent_stopped,
         };
         self.finish_with(decide(&ev), control).await
@@ -2506,6 +2524,11 @@ impl Runner {
         if let Some(s) = self.server.take() {
             s.stop().await;
         }
+        // <mrl:runner-final-recovery P38> Resolve recovered reward evidence before saving.
+        let decision = self
+            .reward_service
+            .finalize_recovered(&self.job_dir, &self.rec, decision)
+            .await;
         self.rec.phase = decision.phase;
         self.rec.exit = Some(decision.clone());
         self.save();
@@ -2561,7 +2584,7 @@ const UPLOAD_DRAIN: Duration = Duration::from_secs(60);
 
 /// Runs `spec` under [`KEEPER`] (see there), which writes the exit status to `status`.
 #[cfg(unix)]
-fn keep_alive(spec: ExecSpec, status: &Path) -> ExecSpec {
+pub(crate) fn keep_alive(spec: ExecSpec, status: &Path) -> ExecSpec {
     let mut args = vec![
         "-c".to_owned(),
         KEEPER.to_owned(),

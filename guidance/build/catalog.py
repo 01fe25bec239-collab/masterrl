@@ -687,6 +687,12 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                'plain': 'The place in the app where you chat with a model and compare answers '
                         'before and after training.'},
               {'term': 'Policy', 'plain': 'The model that reinforcement learning trains.'},
+              {'term': 'Policy lag',
+               'plain': 'The gap between the current policy version and the version that generated '
+                        'an answer.'},
+              {'term': 'Policy version',
+               'plain': 'A number identifying the model weights that generated a set of answers '
+                        'during reinforcement learning.'},
               {'term': 'Port',
                'aliases': ['ports'],
                'plain': 'A numbered door a program uses to send and receive network traffic.'},
@@ -1206,6 +1212,24 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                                       "project's pool.",
                                       'Or score with built-in metrics or a reward version '
                                       'instead.']}},
+            {'code': 'MRL-CAP-380',
+             'title': 'This checkpoint cannot resume with a different RL method or loss.',
+             'why': 'The stored optimizer and sampling state belong to the original method and '
+                    'loss.',
+             'what_to_do': {'steps': ['Resume with the original method and loss settings.']}},
+            {'code': 'MRL-CAP-381',
+             'title': 'This TRL method needs synchronous rollouts.',
+             'why': 'The trainer uses completions from its current weights before applying each '
+                    'update.',
+             'what_to_do': {'steps': ['Set policy lag to zero and synchronize after every '
+                                      'optimizer step.']}},
+            {'code': 'MRL-CAP-383',
+             'title': 'The reward policy or dataset does not fit this TRL method.',
+             'why': 'TRL needs a scalar score from the platform for every completion in a training '
+                    'group.',
+             'what_to_do': {'steps': ['Choose platform reward aggregation and a fallback score for '
+                                      'failed completions.',
+                                      'Supply reference answers when the reward needs them.']}},
             {'code': 'MRL-CONFLICT-001',
              'title': 'Someone changed this item after you opened it.',
              'why': 'The version you edited is older than the saved one.',
@@ -1809,6 +1833,12 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                                       'Try again.',
                                       'If a restore failed part way, restore the "before-restore" '
                                       'backup the app made just before.']}},
+            {'code': 'MRL-INTERNAL-382',
+             'title': 'The rollout could not verify the new policy weights.',
+             'why': "The rollout did not confirm its policy version and match the trainer's token "
+                    'probabilities.',
+             'what_to_do': {'steps': ["Check the rollout's process and connection, then resume "
+                                      'from the last committed checkpoint.']}},
             {'code': 'MRL-LINK-001',
              'title': "These machines can't share one training job.",
              'why': 'They use different kinds of chips, like a Mac and an NVIDIA computer. One job '
