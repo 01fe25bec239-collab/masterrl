@@ -88,6 +88,29 @@ export const wizardSteps: readonly WizardStepEntry[] = [
     load: () => import('../safety/SafetyStep'),
   },
   // <mrl:entries P41> P41 entries go right below this line.
+  {
+    id: 'signals',
+    title: 'Signals',
+    order: 55,
+    appliesTo: (draft) =>
+      typeof draft.algorithm_id === 'string' &&
+      ['grpo', 'dapo', 'dr_grpo', 'gspo', 'rloo', 'reinforce_pp'].includes(draft.algorithm_id),
+    validate: (draft) => {
+      const data = draft.dataset_version_ids;
+      const guided = draft.guided;
+      const pair =
+        guided && typeof guided === 'object' && !Array.isArray(guided) ? guided.signals : null;
+      if (!Array.isArray(data) || data.length !== 1 || !data[0])
+        return 'Choose one ready prompt dataset (rl.prompt.v1).';
+      return draft.reward_version_id &&
+        Array.isArray(pair) &&
+        pair[0] === data[0] &&
+        pair[1] === draft.reward_version_id
+        ? null
+        : 'Choose a published reward version for this dataset.';
+    },
+    load: () => import('../rl/Signals'),
+  },
   // <mrl:entries P42> P42 entries go right below this line.
   // <mrl:entries P44> P44 entries go right below this line.
 ];

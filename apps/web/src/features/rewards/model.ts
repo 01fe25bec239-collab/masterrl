@@ -84,8 +84,8 @@ export function editPolicy(name: string, version?: Schemas['RewardVersion']): Dr
         components: [],
         aggregation: { method: 'weighted_sum', where: 'platform' },
         failure: {
-          on_timeout: { action: 'mask' },
-          on_error: { action: 'mask' },
+          on_timeout: { action: 'fail_batch' },
+          on_error: { action: 'fail_batch' },
           max_failure_rate: 0.1,
         },
         tests: 'tests.jsonl',
