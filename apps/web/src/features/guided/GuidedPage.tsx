@@ -43,12 +43,14 @@ function Guide() {
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
   );
   const model = text(draft.base_model_version_id);
-  const waitingForVersion = !!text(draft.model) && !model;
+  const parentModel = text(draft.model);
+  const waitingForVersion = !!parentModel && !model;
   const query = useQuery({
-    queryKey: ['guided plans', project, goal?.id, dataset, model],
+    queryKey: ['guided plans', project, goal?.id, dataset, parentModel, model],
     enabled: step === 3 && !!goal && !!dataset && !waitingForVersion,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       mrl().POST('/api/v1/guided/plan', {
+        signal,
         body: {
           project_id: project,
           goal_id: goal?.id ?? '',
@@ -130,8 +132,8 @@ function Guide() {
         {step === 3 && (
           <>
             {query.isFetching && <p role="status">Finding plans for your machines…</p>}
-            <Failure error={query.error} />
-            {query.isError && (
+            <Failure error={waitingForVersion ? undefined : query.error} />
+            {!waitingForVersion && query.isError && (
               <div>
                 <Button onClick={() => void query.refetch()}>Check again</Button>
               </div>

@@ -32,12 +32,11 @@ vi.mock('../models/UploadPanel', () => ({
   ),
 }));
 
-function open(source: string) {
+function open(source: string, pickedModel = true) {
   writeDraft(localStorage, 'test', {
     guided: { source, goal: 'learn-basics' },
     dataset_version_ids: source === 'existing' ? ['dsv_one'] : [],
-    model: 'mdl_one',
-    base_model_version_id: 'mv_adapter',
+    ...(pickedModel ? { model: 'mdl_one', base_model_version_id: 'mv_adapter' } : {}),
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -163,4 +162,21 @@ it('waits for a version before finding plans for a newly selected model', async 
   await screen.findByText('Recommended plan');
   expect(post).toHaveBeenCalledTimes(2);
   expect(post.mock.calls.at(-1)?.[1]).toMatchObject({ body: { base_model_version_id: 'mv_two' } });
+});
+
+it('hides automatic fallback retries while waiting for a version', async () => {
+  get.mockImplementation((path: string) =>
+    path.endsWith('/models') ? { items: [{ id: 'mdl_one', name: 'First model' }] } : { items: [] },
+  );
+  post.mockReset().mockRejectedValue(new Error('Recommendation failed'));
+  open('existing', false);
+  fireEvent.click(findPlan());
+  await screen.findByText('Recommendation failed');
+  expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy();
+  fireEvent.click(screen.getByText('Choose a starting model'));
+  await screen.findByRole('option', { name: 'First model' });
+  fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'mdl_one' } });
+  expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+  expect(screen.queryByText('Recommendation failed')).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
 });
