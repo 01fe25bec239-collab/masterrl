@@ -92,10 +92,16 @@ impl Core {
         if !(1..=1440).contains(&idle) {
             return Err(invalid("Set an idle time from 1 to 1440 minutes."));
         }
-        // A session ID is itself a replay key. Its settings are immutable.
-        if existing_start(self.db.pool(), &access, &body, id, node, idle).await? {
-            let mut tx = self.db.begin().await?;
-            retry.claim(&mut tx, &access, id).await?;
+        // Claim both replay identities before source preparation issues audited GET tickets.
+        let mut tx = self.starts.begin().await?;
+        if let Some(existing) = retry.claim(&mut tx, &access, id).await? {
+            return Ok(existing);
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,45))")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        if existing_start(&mut *tx, &access, &body, id, node, idle).await? {
             tx.commit().await?;
             return Ok(id);
         }
@@ -106,7 +112,7 @@ impl Core {
         )
         .bind(node)
         .bind(org)
-        .fetch_optional(self.db.pool())
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| JobsError::not_found("machine"))?;
         let source = self.source(state, ctx, scope, &body.subject).await?;
@@ -124,18 +130,6 @@ impl Core {
             .map_err(unavailable)?
             .into_iter()
             .find(|n| n.node_id == node);
-        let mut tx = self.db.begin().await?;
-        if let Some(existing) = retry.claim(&mut tx, &access, id).await? {
-            return Ok(existing);
-        }
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,45))")
-            .bind(id.to_string())
-            .execute(&mut *tx)
-            .await?;
-        if existing_start(&mut *tx, &access, &body, id, node, idle).await? {
-            tx.commit().await?;
-            return Ok(id);
-        }
         source.recheck(&mut tx, scope).await?;
         let mut gpus = vec![];
         let mut indices = vec![];

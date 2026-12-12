@@ -48,6 +48,7 @@ fn unavailable<E>(_: E) -> JobsError {
 #[derive(Clone)]
 pub(crate) struct Core {
     pub db: Db,
+    starts: sqlx::PgPool,
     projects: Projects,
     commands: CommandSender,
     store: Arc<ArtifactStore>,
@@ -247,6 +248,15 @@ impl ServingModule {
         );
         Self(Core {
             projects: Projects::registered(&db),
+            // A start holds the session lock while file verification and ticket audits
+            // need the shared pool. Never let waiting starts exhaust that pool.
+            starts: db
+                .pool()
+                .options()
+                .clone()
+                .min_connections(0)
+                .max_connections(2)
+                .connect_lazy_with((*db.pool().connect_options()).clone()),
             db,
             commands,
             store,
