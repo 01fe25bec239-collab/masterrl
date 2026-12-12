@@ -29,6 +29,8 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   let items = [];
   const versions = [];
   const keys = [];
+  const busy = new Set(['/sessions', '/chat']);
+  const retried = new Map();
   const models = ['Base', 'Candidate', 'Step 100', 'Step 200'].map((label, i) => ({
     label,
     id: 'mv_' + i,
@@ -68,8 +70,23 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
           { id: 'vllm', label: 'NVIDIA', unavailable: 'NVIDIA serving is paused.' },
         ],
       });
-    if (path.endsWith('/sessions') || path.endsWith('/chat'))
-      keys.push(request.headers()['idempotency-key']);
+    if (path.endsWith('/sessions') || path.endsWith('/chat')) {
+      const routeName = path.slice(path.lastIndexOf('/'));
+      const key = request.headers()['idempotency-key'];
+      if (busy.delete(routeName)) {
+        retried.set(routeName, { key, body: body() });
+        return route.fulfill({
+          status: 409,
+          headers: { 'retry-after': '1' },
+          json: { type: 'about:blank', status: 409, code: 'MRL-IDEM-001', title: 'In progress' },
+        });
+      }
+      if (retried.has(routeName)) {
+        expect({ key, body: body() }).toEqual(retried.get(routeName));
+        retried.delete(routeName);
+      }
+      keys.push(key);
+    }
     if (path.endsWith('/sessions')) {
       sessions.push({
         ...body(),
@@ -123,6 +140,7 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   const button = (name) => page.getByRole('button', { name, exact: true });
   await button('Start serving').press('Enter');
   const input = page.getByRole('textbox', { name: 'Prompt', exact: true });
+  await expect(input).toBeVisible();
   await input.fill('Give a short example');
   await page.getByText('Saved prompts', { exact: true }).click();
   await page.getByLabel('Set name').fill('Examples');
@@ -131,6 +149,7 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   const turns = page.getByRole('article').filter({ hasText: 'Give a short example' });
   await button('Send').press('Enter');
   await expect(turns).toHaveCount(1);
+  expect(retried.size).toBe(0);
   await expect(input).toHaveValue('Give a short example');
   await button('Send').click();
   await expect.poll(() => keys.length).toBe(3);

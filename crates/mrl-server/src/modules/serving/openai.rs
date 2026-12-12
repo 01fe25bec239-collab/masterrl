@@ -191,6 +191,11 @@ impl Core {
         request: Generation,
         client: Client,
     ) -> Result<Pending> {
+        // A conflicting start must never make a chat hold its session row while waiting.
+        let _key = match &client {
+            Client::Signed(retry) => retry.prepare(state, &access).await?,
+            Client::Local(_) => None,
+        };
         let mut tx = self.db.begin().await?;
         let s = self.locked(&mut tx, &access, id).await?;
         lifecycle::retire_failed(&mut *tx, Some(id), None).await?;

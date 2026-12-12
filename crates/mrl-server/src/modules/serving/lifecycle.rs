@@ -92,16 +92,28 @@ impl Core {
         if !(1..=1440).contains(&idle) {
             return Err(invalid("Set an idle time from 1 to 1440 minutes."));
         }
-        // Claim both replay identities before source preparation issues audited GET tickets.
-        let mut tx = self.starts.begin().await?;
-        if let Some(existing) = retry.claim(&mut tx, &access, id).await? {
+        // Replays never wait for file preparation. Recheck after winning the UUID
+        // because another core may have committed between the lookup and the claim.
+        let mut exists = existing_start(self.db.pool(), &access, &body, id, node, idle).await?;
+        let _session = if exists {
+            if retry.0.is_none() {
+                return Ok(id);
+            }
+            None
+        } else {
+            let guard =
+                Preparing::begin(state, "playground:session".into(), id.to_string(), [0; 32])
+                    .await?;
+            exists = existing_start(self.db.pool(), &access, &body, id, node, idle).await?;
+            Some(guard)
+        };
+        let _key = retry.prepare(state, &access).await?;
+        if let Some(existing) = retry.receipt(self.db.pool(), &access).await? {
             return Ok(existing);
         }
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,45))")
-            .bind(id.to_string())
-            .execute(&mut *tx)
-            .await?;
-        if existing_start(&mut *tx, &access, &body, id, node, idle).await? {
+        if exists {
+            let mut tx = self.db.begin().await?;
+            retry.claim(&mut tx, &access, id).await?;
             tx.commit().await?;
             return Ok(id);
         }
@@ -112,7 +124,7 @@ impl Core {
         )
         .bind(node)
         .bind(org)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(self.db.pool())
         .await?
         .ok_or_else(|| JobsError::not_found("machine"))?;
         let source = self.source(state, ctx, scope, &body.subject).await?;
@@ -130,6 +142,11 @@ impl Core {
             .map_err(unavailable)?
             .into_iter()
             .find(|n| n.node_id == node);
+        // PostgreSQL now() dates both the command and lease from transaction start.
+        let mut tx = self.db.begin().await?;
+        if let Some(existing) = retry.claim(&mut tx, &access, id).await? {
+            return Ok(existing);
+        }
         source.recheck(&mut tx, scope).await?;
         let mut gpus = vec![];
         let mut indices = vec![];

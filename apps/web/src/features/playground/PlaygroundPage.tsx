@@ -5,9 +5,9 @@ import { Button, PageHeader } from '@mrl/ui';
 import { usePrefs } from '../../app/prefs';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, Project, formValue, panel } from '../models/registry-ui';
-import { submitOnce } from '../models/submission';
 import { control } from '../providers/shared';
 import { Conversation } from './Conversation';
+import { useServingSubmit } from './submission';
 
 type Catalog = Schemas['PlaygroundCatalog'];
 type Session = Schemas['PlaygroundSession'];
@@ -141,6 +141,7 @@ function Start({
   started: (id: string) => void;
 }) {
   const { mode } = usePrefs();
+  const submit = useServingSubmit();
   const suggested = data.models.find((m) => m.run_id === runId && runId);
   const start = useMutation({
     mutationFn: async (fields: FormData) => {
@@ -150,7 +151,7 @@ function Start({
         engine: formValue(fields, 'engine'),
         idle_minutes: Number(fields.get('idle') ?? 30),
       };
-      const receipt = await submitOnce('serve:' + prj, body, (headers) =>
+      const receipt = await submit('serve:' + prj, body, (headers) =>
         mrl().POST('/api/v1/projects/{prj}/playground/sessions', {
           path: { prj },
           headers,

@@ -404,36 +404,62 @@ def restart_core(s, path, session):
     assert answer["warning"]
 
 
-def check_start(s, path, body, session, keyed):
+def check_unrelated(s, path, body, session, released):
+    # Neither replay nor a conflicting chat can wait on the slow start's transaction.
+    assert s.api("POST", f"{path}/sessions", {**body, "id": session})["id"] == session
+    chat = {"session_id": session, "messages": [{"role": "user", "content": "Hello"}]}
+    status, error = s.call("POST", f"{path}/chat", chat, body["id"])
+    assert (status, error.get("code")) == (422, "MRL-IDEM-002"), error
+    s.api("POST", f"{path}/sessions/{session}/token")
+
+    s.sql("UPDATE playground_sessions SET used_at=now()-interval '31 minutes'")
+    released()
+    assert s.sql("SELECT state FROM playground_sessions WHERE id=:'sid'", sid=session) == "STOPPED"
+
+
+def check_start(s, path, body, keyed, during):
+    session = body["id"]
     tickets = "SELECT count(*) FROM audit_events WHERE action='transfer.ticket_issued'"
     before = int(s.sql(tickets))
-    # Hold the UUID lock until both starts overlap. A keyed duplicate can also
-    # be waiting on the other transaction's uncommitted receipt.
+    key = session if keyed else None
+    # Stall file preparation, after the first start has taken ownership of the UUID.
     with ThreadPoolExecutor(2) as pool:
         with subprocess.Popen(
-            ["psql", s.db_url, "-XAtq", "-v", f"sid={session}", "-v", "ON_ERROR_STOP=1"],
+            ["psql", s.db_url, "-XAtq", "-v", "ON_ERROR_STOP=1"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
         ) as lock:
             assert lock.stdin
             assert lock.stdout
-            lock.stdin.write("SELECT pg_advisory_lock(hashtextextended(:'sid',45));\n")
+            lock.stdin.write("BEGIN; LOCK TABLE model_files IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
             lock.stdin.flush()
-            assert lock.stdout.readline() == "\n"
-            starts = [
-                pool.submit(s.api, "POST", f"{path}/sessions", body, session if keyed else None)
-                for _ in range(2)
-            ]
-            waiting = (
+            assert lock.stdout.readline() == "1\n"
+            start = pool.submit(s.api, "POST", f"{path}/sessions", body, key)
+            blocked = (
                 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() "
-                "AND wait_event IN ('advisory','transactionid') "
-                "AND (query LIKE '%pg_advisory%45%' "
-                "OR query LIKE 'INSERT INTO playground_requests%')"
+                "AND wait_event='relation' AND query LIKE '%FROM model_files%'"
             )
-            s.wait(lambda: s.sql(waiting) == "2", 15, "both starts to block", every=0.05)
-        for start in starts:
-            assert start.result()["id"] == session
+            s.wait(lambda: s.sql(blocked) == "1", 15, "file preparation", every=0.05)
+            duplicate = pool.submit(s.call, "POST", f"{path}/sessions", body, key)
+            if during:
+                during(body)
+            status, error = duplicate.result(timeout=5)
+            assert (status, error.get("code")) == (409, "MRL-IDEM-001"), error
+            released = s.sql("SELECT clock_timestamp()")
+        assert start.result()["id"] == session
+    # The command and lease must have their entire lifetimes left at unblock time.
+    assert (
+        s.sql(
+            "SELECT c.deadline_at >= :'at'::timestamptz + interval '30s' AND "
+            "r.lease_expires_at >= :'at'::timestamptz + interval '90s' FROM playground_sessions s "
+            "JOIN agent_commands c ON c.id=s.launch_id "
+            "JOIN resource_reservations r ON r.id=s.reservation_id WHERE s.id=:'sid'",
+            sid=session,
+            at=released,
+        )
+        == "t"
+    )
     issued = s.sql(tickets)
     winner = int(
         s.sql(
@@ -475,7 +501,7 @@ def test_stack(s, mlx, source):
     s.api("PUT", f"{path}/prompts", prompts)
     assert s.api("GET", path)["prompt_sets"] == [prompts]
 
-    def start(template="changed", subject=version, *, keyed=True):
+    def start(template="changed", subject=version, *, keyed=True, during=None):
         session = str(uuid.uuid4())
         body = {
             "id": session,
@@ -484,7 +510,7 @@ def test_stack(s, mlx, source):
             "engine": "mlx" if mlx else "hf-generate",
         }
         begin = time.monotonic()
-        check_start(s, path, body, session, keyed)
+        check_start(s, path, body, keyed, during)
         s.sql(
             "UPDATE playground_sessions SET training_template=:'template' WHERE id=:'sid'",
             sid=session,
@@ -517,16 +543,14 @@ def test_stack(s, mlx, source):
         )
         assert s.sql("SELECT count(*) FROM reservation_devices WHERE active") == "0"
 
-    session = start()
+    session = start(keyed=False)
     key = s.api("POST", f"{path}/sessions/{session}/token")["key"]
     exercise(s, path, session, key)
     feedback(s, prj, path, session)
     restart_core(s, path, session)
     reconnect(s, path, session)
-    s.sql("UPDATE playground_sessions SET used_at=now()-interval '31 minutes'")
-    released()
-    assert s.sql("SELECT state FROM playground_sessions WHERE id=:'sid'", sid=session) == "STOPPED"
-    session = start(keyed=False)
+
+    session = start(during=lambda body: check_unrelated(s, path, body, session, released))
     kill_agent(s)
     s.start_agent()
     released()

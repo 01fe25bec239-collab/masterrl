@@ -7,6 +7,7 @@ import { Failure, formValue, panel } from '../models/registry-ui';
 import { submitOnce } from '../models/submission';
 import { control } from '../providers/shared';
 import { comparison, pairwiseTask } from './feedback';
+import { useServingSubmit } from './submission';
 
 type Model = Schemas['PlaygroundSession'] & { label: string };
 type SetOfPrompts = Schemas['PlaygroundPrompts'];
@@ -189,6 +190,7 @@ export function Conversation({
   refresh: () => void;
 }) {
   const { mode } = usePrefs();
+  const submit = useServingSubmit();
   const [prompt, setPrompt] = useState('');
   const [rounds, setRounds] = useState<Round[]>([]);
   const compare = sessions.length > 1;
@@ -223,7 +225,7 @@ export function Conversation({
           if (accepted && !accepted.error) return accepted;
           try {
             const body = { session_id: model.id, ...settings };
-            const receipt = await submitOnce('playground-chat:' + prj, body, (headers) =>
+            const receipt = await submit('playground-chat:' + prj, body, (headers) =>
               mrl().POST('/api/v1/projects/{prj}/playground/chat', {
                 path: { prj },
                 body,

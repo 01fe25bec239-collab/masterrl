@@ -48,7 +48,6 @@ fn unavailable<E>(_: E) -> JobsError {
 #[derive(Clone)]
 pub(crate) struct Core {
     pub db: Db,
-    starts: sqlx::PgPool,
     projects: Projects,
     commands: CommandSender,
     store: Arc<ArtifactStore>,
@@ -63,7 +62,61 @@ pub(crate) struct Access {
     pub who: String,
 }
 
-pub(crate) struct Retry(Option<(String, Vec<u8>)>);
+// The shared store owns only the in-flight claim. The durable replay record
+// is playground_requests, committed with the command even if this process dies.
+struct Preparing {
+    state: AppState,
+    scope: String,
+    key: String,
+}
+
+impl Preparing {
+    async fn begin(state: &AppState, scope: String, key: String, hash: [u8; 32]) -> Result<Self> {
+        use crate::seams::IdempotencyBegin;
+        let app = state.clone();
+        // Finish acquiring the claim even on disconnect so its guard can release it.
+        state
+            .tasks()
+            .spawn(async move {
+                match app.seams.idempotency.begin(&scope, &key, hash).await? {
+                    IdempotencyBegin::Started => Ok(Self {
+                        state: app,
+                        scope,
+                        key,
+                    }),
+                    IdempotencyBegin::InProgress => Err(ApiError::new(
+                        ErrorCode::IdempotencyInProgress,
+                        "This request is still running. Try again shortly.",
+                    )
+                    .retry_after(1)
+                    .into()),
+                    IdempotencyBegin::Mismatch => Err(ApiError::new(
+                        ErrorCode::IdempotencyMismatch,
+                        "Use a new Idempotency-Key for a different request.",
+                    )
+                    .into()),
+                    IdempotencyBegin::Replay(_) => Err(unavailable(())),
+                }
+            })
+            .await
+            .map_err(unavailable)?
+    }
+}
+
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        let store = self.state.seams.idempotency.clone();
+        let scope = std::mem::take(&mut self.scope);
+        let key = std::mem::take(&mut self.key);
+        self.state.tasks().spawn(async move {
+            if let Err(e) = store.release(&scope, &key).await {
+                tracing::error!(error = %e, "could not release Playground claim");
+            }
+        });
+    }
+}
+
+pub(crate) struct Retry(Option<(String, [u8; 32])>);
 impl Retry {
     pub fn new(headers: &HeaderMap, route: &str, body: &impl serde::Serialize) -> Result<Self> {
         // The shared HTTP layer validates keys before dispatch to handler-owned routes.
@@ -74,7 +127,18 @@ impl Retry {
             return Ok(Self(None));
         };
         let bytes = serde_json::to_vec(&(route, body)).map_err(unavailable)?;
-        Ok(Self(Some((key.to_owned(), Sha256::digest(bytes).to_vec()))))
+        Ok(Self(Some((key.to_owned(), Sha256::digest(bytes).into()))))
+    }
+
+    async fn prepare(&self, state: &AppState, access: &Access) -> Result<Option<Preparing>> {
+        let Some((key, hash)) = &self.0 else {
+            return Ok(None);
+        };
+        let (org, project) = access.scope;
+        let scope = format!("playground:key:{org}:{project}:{}", access.who);
+        Preparing::begin(state, scope, key.clone(), *hash)
+            .await
+            .map(Some)
     }
 
     async fn receipt(
@@ -122,7 +186,7 @@ impl Retry {
                 "INSERT INTO playground_requests(org_id,project_id,owner_id,key,request_sha256,result_id)
                  VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
             )
-            .bind(org).bind(project).bind(&access.who).bind(key).bind(hash).bind(id)
+            .bind(org).bind(project).bind(&access.who).bind(key).bind(hash.as_slice()).bind(id)
             .execute(&mut **tx).await?;
             if inserted.rows_affected() == 1 {
                 return Ok(None);
@@ -248,15 +312,6 @@ impl ServingModule {
         );
         Self(Core {
             projects: Projects::registered(&db),
-            // A start holds the session lock while file verification and ticket audits
-            // need the shared pool. Never let waiting starts exhaust that pool.
-            starts: db
-                .pool()
-                .options()
-                .clone()
-                .min_connections(0)
-                .max_connections(2)
-                .connect_lazy_with((*db.pool().connect_options()).clone()),
             db,
             commands,
             store,
