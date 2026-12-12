@@ -29,7 +29,15 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter desktop exec playwright install --with-deps chromium
+      - run: |
+          # Playwright runs apt-get through sudo, so scope its sources for this step.
+          config=$(sudo mktemp /etc/apt/apt.conf.d/99mrlXXXXXX)
+          trap 'sudo rm -f "$config"' EXIT
+          sudo tee "$config" >/dev/null <<'EOF'
+          Dir::Etc::sourcelist "sources.list.d/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          EOF
+          pnpm --filter desktop exec playwright install --with-deps chromium
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
