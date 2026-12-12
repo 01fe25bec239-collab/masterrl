@@ -59,16 +59,7 @@ async fn p35_control_replay_reordering_and_foreign_node() {
     assert_eq!(audits, 2);
 }
 
-#[tokio::test]
-#[ignore = "needs PostgreSQL"]
-async fn p35_durable_rollout_admission_survives_retry() {
-    use mrl_proto::agent::v1::Lane;
-    use mrl_server::modules::nodes::{lanes::Admission, store};
-
-    let w = World::solo().await;
-    let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
-    ensure_partitions(w.db.db()).await.unwrap();
-    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+async fn reserve_trainer(w: &World, s: &crate::p22_telemetry::Seeded) {
     let pool = Uuid::now_v7();
     sqlx::query("INSERT INTO compute_pools (id, name) VALUES ($1, 'rollout fixture')")
         .bind(pool)
@@ -95,7 +86,137 @@ async fn p35_durable_rollout_admission_survives_retry() {
                  VALUES ($1,$2,'job',$3,$4,$5,$6,'ACTIVE',1,now()+interval '2 minutes')")
         .bind(Uuid::now_v7()).bind(s.org).bind(s.job).bind(s.attempt).bind(pool).bind(s.node)
         .execute(w.db.pool()).await.unwrap();
+}
 
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p38_resumed_batches_wait_for_current_zero_lag_proof() {
+    use mrl_proto::agent::v1::Lane;
+    use mrl_server::modules::nodes::{lanes::Admission, store};
+
+    let w = World::solo().await;
+    let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
+    ensure_partitions(w.db.db()).await.unwrap();
+    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    reserve_trainer(&w, &s).await;
+    let base = 1_u64 << 32;
+    sqlx::query(
+        "INSERT INTO rollout_attempt_policy
+                 (attempt_id,run_id,base,parent,high,reserved_through)
+                 VALUES ($1,$2,4294967296,1,4294967296,8589934591)",
+    )
+    .bind(s.attempt)
+    .bind(s.run)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    let control = w.lanes.control_sink("worker.rollout_batch").unwrap();
+    let batch = |batch_no, min, max, lag, step| {
+        Body::RolloutBatch(RolloutBatchSummary {
+            batch_no,
+            policy_version_min: min,
+            policy_version_max: max,
+            trainer_step: step,
+            n_samples: 2,
+            lag_histogram: [(lag, 2)].into_iter().collect(),
+            ..Default::default()
+        })
+    };
+    let version = |policy_version, state, acked_workers, probe_delta| {
+        Body::PolicyVersion(PolicyVersionEvent {
+            policy_version,
+            parent_policy_version: 1,
+            state,
+            trainer_step: 10,
+            fingerprint: "fp1:current".into(),
+            acked_workers,
+            probe_delta,
+            ..Default::default()
+        })
+    };
+    let mut tx = w.db.db().begin().await.unwrap();
+    // The P35 path can still attribute a batch to the committed parent.
+    let stale = relay(&s, 1, batch(1, 1, 1, 0, 10));
+    assert_eq!(
+        control.admit(&mut tx, s.node, &stale).await.unwrap(),
+        Admission::Fenced
+    );
+    sqlx::query("UPDATE runs SET algorithm_id='grpo' WHERE id=$1")
+        .bind(s.run)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for body in [
+        batch(1, 1, 1, 0, 10),
+        batch(1, 1, base, 0, 10),
+        batch(1, base, base + 1, 0, 10),
+        batch(1, base, base, 1, 10),
+        version(base, 4, 0, 0.0),
+        version(base, 4, 1, 0.06),
+    ] {
+        assert_eq!(
+            control
+                .admit(&mut tx, s.node, &relay(&s, 1, body))
+                .await
+                .unwrap(),
+            Admission::Refused
+        );
+    }
+    tx.commit().await.unwrap();
+    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
+    for (index, body) in [
+        batch(1, base, base, 0, 10),
+        batch(2, base, base, 0, 11),
+        version(base, 3, 1, 0.01),
+        version(base, 5, 1, 0.01),
+        version(base, 4, 1, 0.01),
+        batch(1, base, base, 0, 10),
+        batch(3, base, base, 0, 10),
+        batch(4, base + 1, base + 1, 0, 11),
+        version(base + 1, 6, 0, 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = index as u64 + 1;
+        let mut msg = relay(&s, seq, body);
+        msg.seq = seq;
+        let mut tx = w.db.db().begin().await.unwrap();
+        let admission = control.admit(&mut tx, s.node, &msg).await.unwrap();
+        assert_ne!(admission, Admission::Refused);
+        store::inbox(&mut tx, s.node, 1, Lane::Control, &msg, admission)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        store::dispatch(w.db.db(), dispatch.as_ref(), s.node)
+            .await
+            .unwrap();
+        let batches: Vec<i64> =
+            sqlx::query_scalar("SELECT batch_no FROM rollout_batches ORDER BY batch_no")
+                .fetch_all(w.db.pool())
+                .await
+                .unwrap();
+        let expected: &[i64] = match seq {
+            1..=3 => &[],
+            4..=6 => &[1],
+            _ => &[1, 3],
+        };
+        assert_eq!(batches, expected, "after event {seq}");
+    }
+    assert_eq!(w.db.count("node_control_inbox").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p35_durable_rollout_admission_survives_retry() {
+    use mrl_proto::agent::v1::Lane;
+    use mrl_server::modules::nodes::{lanes::Admission, store};
+
+    let w = World::solo().await;
+    let _module = RolloutModule::with_router(w.db.db().clone(), &w.lanes);
+    ensure_partitions(w.db.db()).await.unwrap();
+    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    reserve_trainer(&w, &s).await;
     let make = |seq| {
         let mut msg = relay(
             &s,

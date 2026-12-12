@@ -17,22 +17,31 @@ PROBE_TOLERANCE_NATS = 0.05
 def reward_policy_requirements(document: object) -> tuple[str, frozenset[str]]:
     """Return the aggregation location and unconditional inputs of a pinned policy."""
     # The standalone SFT worker can load the TRL entry point without reward tooling.
+    from mrl_rewards.code import full_registry  # noqa: PLC0415
     from mrl_rewards.policy.model import load_policy  # noqa: PLC0415
-    from mrl_rewards.registry import builtin_registry  # noqa: PLC0415
     from mrl_rewards.types import JSONValue, RewardError  # noqa: PLC0415
 
-    registry = builtin_registry()
+    registry = full_registry()
     try:
         policy = load_policy(cast("JSONValue", document))
-        needs = frozenset(
-            field
-            for component in policy.components
-            if component.when is None and component.use.startswith("builtin/")
-            for field in registry.resolve(component.use).spec.needs
-        )
+        needs: set[str] = set()
+        for component in policy.components:
+            if component.when is not None or not component.use.startswith("builtin/"):
+                continue
+            spec = registry.resolve(component.use).spec
+            if spec.name == "code.unit_tests":
+                needs.add("verifier.tests")
+            elif spec.name == "lang.match":
+                if not component.params.get("expected"):
+                    needs.update(("reference", "lang"))
+            elif spec.name == "text.contains":
+                if not component.params.get("texts"):
+                    needs.add("reference")
+            else:
+                needs.update(spec.needs)
     except RewardError as error:
         raise MrlError(error.code, error.message) from error
-    return policy.where, needs
+    return policy.where, frozenset(needs)
 
 
 class SyncError(RuntimeError):

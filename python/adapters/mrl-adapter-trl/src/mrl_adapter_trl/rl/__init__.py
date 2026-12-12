@@ -36,7 +36,7 @@ from mrl_adapter_trl.rl.rewards import (
     REWARD_POLICY_ERROR,
     Rewards,
     TrainingRewardClient,
-    reward_needs_reference,
+    reward_inputs,
 )
 from mrl_adapter_trl.sft import (
     TrlSftEngine,
@@ -89,7 +89,7 @@ def installed_manifest() -> EngineManifest:
 
 
 def _rows(
-    path: Path, limit: int | None = None, *, needs_reference: bool = False
+    path: Path, limit: int | None = None, *, needs: frozenset[str]
 ) -> Iterator[dict[str, Any]]:
     validator = RecordValidator(SCHEMA)
     for record in read_records(path, limits=Limits(max_records=limit)):
@@ -102,12 +102,23 @@ def _rows(
         if isinstance(prompt, list) and any(not isinstance(m.get("content"), str) for m in prompt):
             raise DatasetError("MRL-DATA-001", "TRL online training only accepts text messages.")
         reference = row.get("reference")
-        if needs_reference and not reference:
+        if "reference" in needs and not reference:
             raise DatasetError(
                 REWARD_POLICY_ERROR,
                 f"The reward needs a reference answer for record {record.number}.",
             )
-        yield {"prompt": prompt, "reference": reference}
+        verifier = row.get("verifier")
+        tests = verifier.get("tests") if isinstance(verifier, dict) else None
+        if not isinstance(tests, str) or not tests.strip():
+            tests = None
+            if "verifier.tests" in needs:
+                raise DatasetError(
+                    REWARD_POLICY_ERROR,
+                    f"The reward needs verifier.tests for record {record.number}.",
+                )
+        if "lang" in needs:
+            reference = {"answer": reference, "lang": reference}
+        yield {"prompt": prompt, "reference": reference, "verifier_tests": tests}
 
 
 def _resume_state(path: Path, cfg: ResolvedConfig, common: CommonBlock) -> dict[str, Any]:
@@ -221,7 +232,7 @@ class TrlEngine(TrlSftEngine):
             _check_model_pins(req.config, req.staged_paths)
             device = req.hardware.target or detect_device()
             rollout_mode(req.config, device.kind)
-            needs_reference = reward_needs_reference(req.config.raw.get("reward"))
+            needs = reward_inputs(req.config.raw.get("reward"))
             if common.update.strategy == "qlora" and device.kind != "cuda":
                 raise ConfigError("MRL-CAP-250", "QLoRA needs an NVIDIA GPU.")
             if "model" not in req.staged_paths:
@@ -235,7 +246,7 @@ class TrlEngine(TrlSftEngine):
                 paths = dataset_roles(req.staged_paths, Path(tmp), limit=1000)
                 if "train" not in paths:
                     raise ConfigError("MRL-VAL-002", "Stage a prompt dataset before training.")
-                for row in _rows(paths["train"], 1000, needs_reference=needs_reference):
+                for row in _rows(paths["train"], 1000, needs=needs):
                     if (
                         isinstance(row["prompt"], list)
                         and self._inspection.chat_template_sha256 is None
@@ -314,13 +325,35 @@ class TrlEngine(TrlSftEngine):
             _rows(
                 paths["train"],
                 64 if ctx.dry_run else None,
-                needs_reference=reward_needs_reference(cfg.raw.get("reward")),
+                needs=reward_inputs(cfg.raw.get("reward")),
             )
         )
         if len(data) < engine.per_device_train_batch_size // engine.num_generations:
             raise DatasetError(
                 "MRL-DATA-001", "There are not enough prompts for one training batch."
             )
+        tokenizer = AutoTokenizer.from_pretrained(model, trust_remote_code=False)
+        if tokenizer.pad_token is None:
+            tokenizer.pad_token = tokenizer.eos_token
+        context = self._inspection.context_length
+        if context is None:
+            raise ConfigError("MRL-VAL-003", "The model does not specify a context length.")
+        for number, row in enumerate(data, 1):
+            if isinstance(row["prompt"], list):
+                if tokenizer.chat_template is None:
+                    raise ConfigError("MRL-CAP-016", "This model has no chat template.")
+                row["prompt"] = tokenizer.apply_chat_template(
+                    row["prompt"], tokenize=False, add_generation_prompt=True
+                )
+            # Both pinned trainers tokenize rendered strings with the tokenizer's special tokens.
+            size = len(tokenizer(text=row["prompt"], truncation=False)["input_ids"])
+            if size + engine.max_completion_length > context:
+                raise DatasetError(
+                    "MRL-DATA-001",
+                    f"Record {number} needs {size} prompt tokens and "
+                    f"{engine.max_completion_length} completion tokens. "
+                    f"The model's context holds {context}.",
+                )
         if ctx.dry_run and (use_vllm or (target is not None and target.kind != device.kind)):
             client = _reward_client(ctx)
             client.close()
@@ -332,17 +365,6 @@ class TrlEngine(TrlSftEngine):
             else None
         )
         dtype = _weight_dtype(precision, common.update.strategy)
-        tokenizer = AutoTokenizer.from_pretrained(model, trust_remote_code=False)
-        if tokenizer.pad_token is None:
-            tokenizer.pad_token = tokenizer.eos_token
-        if any(isinstance(r["prompt"], list) for r in data):
-            if tokenizer.chat_template is None:
-                raise ConfigError("MRL-CAP-016", "This model has no chat template.")
-            for row in data:
-                if isinstance(row["prompt"], list):
-                    row["prompt"] = tokenizer.apply_chat_template(
-                        row["prompt"], tokenize=False, add_generation_prompt=True
-                    )
         strategy = common.update.strategy
         model_args: dict[str, Any] = {"dtype": dtype, "trust_remote_code": False}
         lora = common.update.lora
@@ -450,6 +472,7 @@ class TrlEngine(TrlSftEngine):
         self._trainer = trainer = (
             start_server_trainer(construct_trainer) if url else construct_trainer()
         )
+        rewards.termination_tokens = {*trainer.eos_token_ids, tokenizer.pad_token_id}
         trainer.remove_callback(PrinterCallback)
         peer = self._peer(trainer, use_vllm, url)
         probe = tokenizer("A short test of the policy.", add_special_tokens=False)["input_ids"][:8]

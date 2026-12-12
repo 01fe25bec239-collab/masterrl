@@ -1,5 +1,9 @@
 use crate::db::Tx;
 use crate::modules::jobs::AttemptRow;
+use crate::modules::nodes::lanes::Admission;
+use mrl_domain::capability::rl_rules::grouped_method;
+use mrl_proto::worker::v1::{worker_message::Body, PolicyVersionState};
+use serde_json::Value;
 use uuid::Uuid;
 
 // Reserve versions before a trainer can transfer weights while disconnected.
@@ -54,35 +58,121 @@ pub async fn assign(tx: &mut Tx, run: Uuid, attempt: &AttemptRow) -> Result<bool
     Ok(true)
 }
 
-/// Records assigned versions before acknowledging the event, even if dispatch runs after retry.
-pub(super) async fn admitted(
+fn verified(workers: u64, delta: f64, fingerprint: &str) -> bool {
+    workers == 1 && (0.0..=0.05).contains(&delta) && !fingerprint.is_empty()
+}
+
+// Recovery can orphan an already verified version before its admitted batch is dispatched.
+fn proof_step(state: i16, summary: &Value) -> Option<i64> {
+    if matches!(state, 4 | 5)
+        && verified(
+            summary["acked_workers"].as_u64()?,
+            summary["probe_delta"].as_f64()?,
+            summary["fingerprint"].as_str()?,
+        )
+    {
+        return summary["trainer_step"].as_i64();
+    }
+    None
+}
+
+async fn synchronous_admission(
     tx: &mut Tx,
     attempt: Uuid,
-    min: i64,
-    max: i64,
-    batch: bool,
-) -> Result<bool, sqlx::Error> {
-    if max < min || max == i64::MAX {
-        return Ok(false);
+    version: i64,
+    body: &Body,
+) -> Result<Admission, sqlx::Error> {
+    let batch = match body {
+        Body::PolicyVersion(v) => {
+            if matches!(
+                v.state(),
+                PolicyVersionState::Active | PolicyVersionState::Superseded
+            ) && !verified(v.acked_workers.into(), v.probe_delta, &v.fingerprint)
+            {
+                return Ok(Admission::Refused);
+            }
+            return Ok(Admission::Fenced);
+        }
+        Body::RolloutBatch(b) => b,
+        _ => return Ok(Admission::Refused),
+    };
+    let Ok(step) = i64::try_from(batch.trainer_step) else {
+        return Ok(Admission::Refused);
+    };
+    if batch.policy_version_min != batch.policy_version_max
+        || batch.n_samples == 0
+        || batch.lag_histogram.len() != 1
+        || batch.lag_histogram.get(&0).copied() != Some(batch.n_samples.into())
+    {
+        return Ok(Admission::Refused);
     }
-    let base: Option<(i64, Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT base, parent, reserved_through FROM rollout_attempt_policy WHERE attempt_id=$1",
+    let policy: Option<(i16, Value)> = sqlx::query_as(
+        "SELECT COALESCE(p.state_before_recovery,p.state), p.summary FROM policy_versions p
+         JOIN rollout_attempt_policy h ON h.run_id=p.run_id AND h.attempt_id=p.attempt_id
+         WHERE h.attempt_id=$1 AND p.version=$2",
+    )
+    .bind(attempt)
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(match policy {
+        Some((state, summary)) if proof_step(state, &summary) == Some(step) => Admission::Fenced,
+        Some((4..=7, _)) => Admission::Refused,
+        _ => Admission::AwaitingPolicy {
+            attempt,
+            version,
+            step,
+        },
+    })
+}
+
+/// The job row serializes admission with publication, so a later proof cannot miss a waiter.
+pub(super) async fn admission(
+    tx: &mut Tx,
+    attempt: Uuid,
+    body: &Body,
+    allocate: bool,
+) -> Result<Admission, sqlx::Error> {
+    let (min, max, batch) = match body {
+        Body::PolicyVersion(v) => (v.policy_version, v.policy_version, false),
+        Body::RolloutBatch(b) => (b.policy_version_min, b.policy_version_max, true),
+        _ => return Ok(Admission::Refused),
+    };
+    let (Ok(min), Ok(max)) = (i64::try_from(min), i64::try_from(max)) else {
+        return Ok(Admission::Refused);
+    };
+    if max < min || max == i64::MAX {
+        return Ok(Admission::Refused);
+    }
+    let range: Option<(i64, Option<i64>, Option<i64>, String)> = sqlx::query_as(
+        "SELECT h.base, h.parent, h.reserved_through, r.algorithm_id
+         FROM rollout_attempt_policy h JOIN runs r ON r.id=h.run_id WHERE h.attempt_id=$1",
     )
     .bind(attempt)
     .fetch_optional(&mut **tx)
     .await?;
-    if let Some((base, parent, last)) = base {
+    let mut admission = Admission::Fenced;
+    if let Some((base, parent, last, algorithm)) = range {
+        // Existing P35 attempts have no reservation. Other trainers can still sample the parent.
+        let synchronous = last.is_some() && grouped_method(&algorithm);
         if last.is_some_and(|last| max > last)
-            || (min < base && (!batch || parent != Some(min) || (max < base && max != min)))
+            || (min < base
+                && (synchronous || !batch || parent != Some(min) || (max < base && max != min)))
         {
-            return Ok(false);
+            return Ok(Admission::Refused);
+        }
+        if synchronous {
+            admission = synchronous_admission(tx, attempt, min, body).await?;
+        }
+        if !allocate || admission == Admission::Refused {
+            return Ok(admission);
         }
         sqlx::query("UPDATE rollout_attempt_policy SET high=GREATEST(high,$2) WHERE attempt_id=$1")
             .bind(attempt)
             .bind(max)
             .execute(&mut **tx)
             .await?;
-    } else {
+    } else if allocate {
         // Attempts already running at upgrade can still report allocations before dispatch.
         sqlx::query(
             "INSERT INTO rollout_attempt_policy (attempt_id, run_id, base, high)
@@ -95,7 +185,42 @@ pub(super) async fn admitted(
         .execute(&mut **tx)
         .await?;
     }
-    Ok(true)
+    Ok(admission)
+}
+
+/// Only a verified activation at the sampled step can release a queued batch.
+pub(super) async fn release(
+    tx: &mut Tx,
+    attempt: Uuid,
+    version: i64,
+    state: i16,
+    summary: &Value,
+) -> Result<(), sqlx::Error> {
+    if state < 4 {
+        return Ok(());
+    }
+    let step = proof_step(state, summary);
+    sqlx::query(
+        "DELETE FROM node_control_inbox WHERE waiting_attempt=$1 AND waiting_version=$2
+                 AND waiting_step IS DISTINCT FROM $3",
+    )
+    .bind(attempt)
+    .bind(version)
+    .bind(step)
+    .execute(&mut **tx)
+    .await?;
+    if let Some(step) = step {
+        sqlx::query(
+            "UPDATE node_control_inbox SET waiting_attempt=NULL, waiting_version=NULL, waiting_step=NULL
+             WHERE waiting_attempt=$1 AND waiting_version=$2 AND waiting_step=$3",
+        )
+        .bind(attempt)
+        .bind(version)
+        .bind(step)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Applies the recovery cutoff to stored history, including events dispatched after recovery.

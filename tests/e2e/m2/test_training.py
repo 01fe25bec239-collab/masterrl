@@ -20,7 +20,7 @@ pytest.importorskip("mrl_adapter_trl")
 import torch
 
 from mrl_adapter_trl.common import Device
-from mrl_adapter_trl.failures import ConfigError
+from mrl_adapter_trl.failures import ConfigError, DatasetError
 from mrl_adapter_trl.rl import TrlEngine, installed_manifest
 from mrl_adapter_trl.rl import config as rl_config
 from mrl_adapter_trl.rl.config import METHODS, parse, schema
@@ -506,3 +506,79 @@ def test_pinned_reward_validation(tmp_path, train, name):
         ValidationRequest(cfg, {"model": MODEL, "train": data}, HardwareProfile())
     )
     assert [issue.code for issue in report.issues] == [case["expected"]]
+
+
+def reward_policy(name, params):
+    policy = copy.deepcopy(POLICY)
+    policy["spec"]["components"][0].update(use=f"builtin/{name}@1", params=params)
+    return {"policy": policy}
+
+
+@pytest.mark.parametrize(
+    ("name", "params", "fields", "valid"),
+    [
+        ("code.compiles", {}, {}, True),
+        ("code.unit_tests", {}, {"verifier": {"tests": "assert True"}}, True),
+        ("code.unit_tests", {}, {"reference": "2"}, False),
+        ("code.unit_tests", {}, {"verifier": {"tests": " "}}, False),
+        ("lang.match", {"expected": "en"}, {}, True),
+        ("lang.match", {}, {}, False),
+        ("text.contains", {"texts": ["yes"]}, {}, True),
+        ("text.contains", {"texts": []}, {}, False),
+        ("text.contains", {}, {}, False),
+        ("text.contains", {}, {"reference": "yes"}, True),
+    ],
+)
+def test_reward_inputs(train, name, params, fields, valid):
+    train.write_text(json.dumps({"prompt": "Question", **fields}) + "\n")
+    cfg = config("grpo", 1, reward=reward_policy(name, params))
+    report = TrlEngine().validate(
+        ValidationRequest(cfg, {"model": MODEL, "train": train}, HardwareProfile())
+    )
+    assert [issue.code for issue in report.issues] == ([] if valid else ["MRL-CAP-383"])
+
+
+@pytest.mark.parametrize(
+    "prompt", ["!" * 1250, "!" * 509, [{"role": "user", "content": "!" * 500}]]
+)
+def test_prepare_rejects_prompt_over_budget(tmp_path, train, reward, prompt):
+    train.write_text(json.dumps({"prompt": prompt, "reference": "2"}) + "\n")
+    with pytest.raises(DatasetError, match="context"):
+        run(tmp_path / "long", config("grpo", 1, reward=reward[1]), reward, train)
+
+
+def test_prepare_exact_context_and_chat(tmp_path, train, reward):
+    prompts = ["!" * 508, [{"role": "user", "content": "short"}]]
+    train.write_text("".join(json.dumps({"prompt": p, "reference": "2"}) + "\n" for p in prompts))
+    assert_train(run(tmp_path / "fits", config("rloo", 1, reward=reward[1]), reward, train), [0, 1])
+
+
+@pytest.mark.parametrize("method", ["grpo", "rloo"])
+def test_reward_verifier_and_finish_at_limit(tmp_path, train, reward, method, monkeypatch):
+    verifier = {"tests": "assert answer() == 2"}
+    row = {"prompt": "Question", "reference": "2", "verifier": verifier}
+    train.write_text(json.dumps(row) + "\n")
+    samples = []
+    score = TrainingRewardClient.score
+
+    def capture(self, batch, **kwargs):
+        samples.extend(batch)
+        return score(self, batch, **kwargs)
+
+    class AtLimit(MockRollout):
+        def __init__(self, trainer):
+            super().__init__(trainer)
+            self.eos = trainer.eos_token_ids[-1]
+            self.source.generate = self.generate
+
+        def generate(self, input_ids, **kwargs):
+            tokens = input_ids.new_tensor([[9, 9, 9, self.eos], [9, 9, 9, 9]])
+            return torch.cat([input_ids, tokens], dim=1)
+
+    monkeypatch.setattr(CpuEngine, "_peer", lambda self, trainer, *_: AtLimit(trainer))
+    monkeypatch.setattr(TrainingRewardClient, "score", capture)
+    events = run(tmp_path / "limit", config(method, 1, reward=reward[1]), reward, train)
+    assert [s.finish_reason for s in samples] == ["stop", "length"]
+    assert all(s.reference == {"answer": "2", "verifier": verifier} for s in samples)
+    (batch,) = [e.summary for e in events if isinstance(e, RolloutBatch)]
+    assert batch.truncated_frac == 0.5

@@ -1124,16 +1124,28 @@ pub async fn inbox(
     }
     let seq = i64::try_from(msg.seq)
         .map_err(|_| NodesError::Protocol("message seq is too large".into()))?;
+    let waiting = match admission {
+        Admission::AwaitingPolicy {
+            attempt,
+            version,
+            step,
+        } => Some((attempt, version, step)),
+        _ => None,
+    };
     sqlx::query(
-        "INSERT INTO node_control_inbox (node_id, stream, seq, session_epoch, message, admission_fenced)
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (node_id, stream, seq) DO NOTHING",
+        "INSERT INTO node_control_inbox (node_id, stream, seq, session_epoch, message,
+                 admission_fenced, waiting_attempt, waiting_version, waiting_step)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (node_id, stream, seq) DO NOTHING",
     )
     .bind(node)
     .bind(stream as i16)
     .bind(seq)
     .bind(epoch)
     .bind(msg.encode_to_vec())
-    .bind(admission == Admission::Fenced)
+    .bind(admission != Admission::Unchecked)
+    .bind(waiting.map(|w| w.0))
+    .bind(waiting.map(|w| w.1))
+    .bind(waiting.map(|w| w.2))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1143,7 +1155,7 @@ pub async fn inbox(
 /// every third of that while the sink runs.
 pub const INBOX_LEASE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Delivers `node`'s kept CONTROL messages to `sink` in arrival order, deleting each one the sink
+/// Delivers `node`'s ready CONTROL messages to `sink` in arrival order, deleting each one the sink
 /// took; stops at the first sink error (that message and later ones stay for the next try).
 /// [`dispatch_with_lease`] with [`INBOX_LEASE`].
 pub async fn dispatch(
@@ -1177,7 +1189,7 @@ pub async fn dispatch_with_lease(
             "UPDATE node_control_inbox
                 SET leased_until = now() + make_interval(secs => $2), lease_token = $3
              WHERE id = (SELECT id FROM node_control_inbox WHERE node_id = $1
-                         ORDER BY id LIMIT 1 FOR UPDATE)
+                         AND waiting_attempt IS NULL ORDER BY id LIMIT 1 FOR UPDATE)
                AND (leased_until IS NULL OR leased_until < now())
              RETURNING id, stream, seq, session_epoch, message, admission_fenced",
         )
@@ -1255,11 +1267,11 @@ pub async fn dispatch_with_lease(
 
 /// Nodes with kept CONTROL messages (for the retry pass).
 pub async fn inbox_nodes(db: &Db) -> Result<Vec<Uuid>, NodesError> {
-    Ok(
-        sqlx::query_scalar("SELECT DISTINCT node_id FROM node_control_inbox")
-            .fetch_all(db.pool())
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT node_id FROM node_control_inbox WHERE waiting_attempt IS NULL",
     )
+    .fetch_all(db.pool())
+    .await?)
 }
 
 // ---------- commands ----------

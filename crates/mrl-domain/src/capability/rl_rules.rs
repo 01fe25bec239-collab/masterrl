@@ -14,7 +14,8 @@ pub fn check(req: &Request, out: &mut Vec<Problem>) {
     out.extend(check_server(req.rollout_mode(), req.resources.as_ref()));
 }
 
-fn grouped_method(algorithm: &str) -> bool {
+/// Online methods that generate a group of completions per prompt.
+pub fn grouped_method(algorithm: &str) -> bool {
     matches!(
         algorithm,
         "grpo" | "dr_grpo" | "dapo" | "gspo" | "rloo" | "reinforce_pp"

@@ -16,10 +16,11 @@ TRANSFERRING = "POLICY_VERSION_STATE_TRANSFERRING"
 
 def collect_pages(get, path, cursor_key):
     """Fetch the full history, including rows beyond the first page."""
+    parameter = cursor_key.removeprefix("next_")
     items = []
     cursor = None
     while True:
-        page = get(path if cursor is None else f"{path}?{urlencode({'after': cursor})}")
+        page = get(path if cursor is None else f"{path}?{urlencode({parameter: cursor})}")
         items.extend(page["items"])
         next_cursor = page[cursor_key]
         if next_cursor is None:

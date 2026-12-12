@@ -125,6 +125,15 @@ pub enum Admission {
     Unchecked,
     /// The fence passed inside the inbox transaction.
     Fenced,
+    /// Fenced rollout waiting for a verified policy from the same attempt and step.
+    AwaitingPolicy {
+        /// Trainer attempt that generated the batch.
+        attempt: Uuid,
+        /// Policy version used for every sample.
+        version: i64,
+        /// Trainer step at generation.
+        step: i64,
+    },
     /// The message must be journaled without delivery.
     Refused,
 }

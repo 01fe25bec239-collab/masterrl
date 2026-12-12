@@ -20,17 +20,17 @@ from mrl_runtime.rl import PolicySync, RewardStats, reward_policy_requirements
 REWARD_POLICY_ERROR = "MRL-CAP-383"
 
 
-def reward_needs_reference(reward: object) -> bool:
+def reward_inputs(reward: object) -> frozenset[str]:
     """Validate the pinned policy and check its unconditional built-in inputs."""
     if not isinstance(reward, Mapping) or "policy" not in reward:
-        return False
+        return frozenset()
     try:
         aggregation, needs = reward_policy_requirements(reward["policy"])
     except MrlError as error:
         raise ConfigError(error.code, error.message) from error
     if aggregation != "platform":
         raise ConfigError(REWARD_POLICY_ERROR, "TRL needs the platform to combine rewards.")
-    return "reference" in needs
+    return needs
 
 
 class TrainingRewardClient(RewardClient):
@@ -73,6 +73,7 @@ class Rewards:
         self.max_tokens = max_tokens
         self.emit = emit
         self.batch = 0
+        self.termination_tokens: set[int] = set()
 
     def score(
         self,
@@ -81,7 +82,7 @@ class Rewards:
         completion_ids: list[list[int]],
         trainer_state: Any,
         reference: list[Any],
-        **_kwargs: Any,
+        **columns: Any,
     ) -> list[float]:
         """Score only completions admitted under the active policy."""
         version = self.sync.active
@@ -89,14 +90,22 @@ class Rewards:
             raise RuntimeError("No verified policy is active for rewards.")
         self.batch += 1
         step = trainer_state.global_step
+        verifier_tests = columns.get("verifier_tests")
         samples = [
             Sample(
                 _text(prompt),
                 _text(completion),
                 group_id=f"{self.batch}:{i // self.group_size}",
-                reference=target,
+                reference={
+                    **(target if isinstance(target, dict) else {"answer": target}),
+                    "verifier": {"tests": verifier_tests[i]},
+                }
+                if verifier_tests and verifier_tests[i]
+                else target,
                 completion_token_count=len(tokens),
-                finish_reason="length" if len(tokens) >= self.max_tokens else "stop",
+                finish_reason="length"
+                if len(tokens) >= self.max_tokens and tokens[-1] not in self.termination_tokens
+                else "stop",
                 policy_version=version,
             )
             for i, (prompt, completion, tokens, target) in enumerate(

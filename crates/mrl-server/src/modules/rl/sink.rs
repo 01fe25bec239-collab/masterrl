@@ -173,9 +173,17 @@ async fn store_version(
     .bind(attempt.as_uuid())
     .bind(version)
     .bind(next as i16)
-    .bind(summary)
+    .bind(&summary)
     .bind(before_recovery)
     .execute(&mut **tx)
+    .await?;
+    super::policy::release(
+        tx,
+        attempt.as_uuid(),
+        version,
+        before_recovery.unwrap_or(next as i16),
+        &summary,
+    )
     .await?;
     Ok(true)
 }
@@ -232,7 +240,10 @@ impl RolloutSink {
         ) else {
             return Ok(());
         };
-        let Some(record) = relay.message.and_then(|m| m.body).as_ref().and_then(record) else {
+        let Some(body) = relay.message.and_then(|m| m.body) else {
+            return Ok(());
+        };
+        let Some(record) = record(&body) else {
             return Ok(());
         };
         let summary = match &record {
@@ -259,6 +270,11 @@ impl RolloutSink {
         .fetch_optional(&mut *tx)
         .await?;
         let Some(row) = owner else { return Ok(()) };
+        if super::policy::admission(&mut tx, attempt.as_uuid(), &body, false).await?
+            != Admission::Fenced
+        {
+            return Ok(());
+        }
         let run: Uuid = row.try_get("id")?;
         let org: Uuid = row.try_get("org_id")?;
         let project = ProjectId::from_uuid(row.try_get("project_id")?);
@@ -393,30 +409,13 @@ impl LaneSink for RolloutSink {
         if live.is_none() {
             return Ok(Admission::Refused);
         }
-        let body = relay.message.as_ref().and_then(|m| m.body.as_ref());
-        if body.and_then(record).is_none() {
+        let Some(body) = relay.message.as_ref().and_then(|m| m.body.as_ref()) else {
+            return Ok(Admission::Refused);
+        };
+        if record(body).is_none() {
             return Ok(Admission::Refused);
         }
-        let bounds = match body {
-            Some(WorkerBody::PolicyVersion(v)) => Some((v.policy_version, v.policy_version, false)),
-            Some(WorkerBody::RolloutBatch(b)) => {
-                Some((b.policy_version_min, b.policy_version_max, true))
-            }
-            _ => None,
-        };
-        let Some((min, max, batch)) = bounds else {
-            return Ok(Admission::Refused);
-        };
-        let (Ok(min), Ok(max)) = (i64::try_from(min), i64::try_from(max)) else {
-            return Ok(Admission::Refused);
-        };
-        Ok(
-            if super::policy::admitted(tx, attempt.as_uuid(), min, max, batch).await? {
-                Admission::Fenced
-            } else {
-                Admission::Refused
-            },
-        )
+        super::policy::admission(tx, attempt.as_uuid(), body, true).await
     }
 
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
