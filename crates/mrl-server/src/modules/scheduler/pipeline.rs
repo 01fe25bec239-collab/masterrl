@@ -331,6 +331,18 @@ pub enum LaunchError {
 pub trait LaunchContributor: Send + Sync {
     /// Name for logs.
     fn name(&self) -> &'static str;
+    /// May require manual review before retrying a lost attempt, under the job lock.
+    async fn before_recovery(
+        &self,
+        _tx: &mut crate::Tx,
+        _job: &JobRow,
+        _attempt: &AttemptRow,
+        _failure: mrl_domain::failure::FailureCode,
+        _checkpoint: Option<Uuid>,
+    ) -> Result<Option<&'static str>, crate::modules::jobs::JobsError> {
+        Ok(None)
+    }
+
     /// Adds to `plan` for `attempt` of `job` placed as `placement`.
     async fn contribute(
         &self,

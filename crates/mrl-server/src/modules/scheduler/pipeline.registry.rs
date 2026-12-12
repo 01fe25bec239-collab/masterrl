@@ -5,20 +5,20 @@ use super::admission::{MaxQueuedPerProject, PoolFlags, PoolMembership};
 use super::launch::RunConfigSpec;
 use super::pipeline::Pipeline;
 use super::placement::SingleNodePacking;
-use super::SchedulerConfig;
 use crate::db::Db;
 use crate::modules::compute::LocalAgentPool;
 use crate::seams::AuditSink;
+use crate::Config;
 use std::sync::Arc;
 
 /// Every registered member.
-pub fn pipeline(db: &Db, cfg: &SchedulerConfig, audit: Arc<dyn AuditSink>) -> Pipeline {
+pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
     Pipeline::new(
         vec![
             Arc::new(PoolMembership),
             Arc::new(PoolFlags),
             Arc::new(MaxQueuedPerProject {
-                max: cfg.max_queued_per_project,
+                max: cfg.scheduler.max_queued_per_project,
             }),
             // <mrl:admission-policies> Admission policies go right below this line.
         ],
@@ -75,7 +75,11 @@ pub fn pipeline(db: &Db, cfg: &SchedulerConfig, audit: Arc<dyn AuditSink>) -> Pi
             // <mrl:launch-contributors P36> P36 launch contributors go right below this line.
             // <mrl:launch-contributors P37> P37 launch contributors go right below this line.
             std::sync::Arc::new(crate::modules::safety::SafeResume(db.clone())),
-            std::sync::Arc::new(crate::modules::guardian::GuardianLaunch(db.clone(), audit)),
+            std::sync::Arc::new(crate::modules::guardian::GuardianLaunch(
+                db.clone(),
+                audit,
+                cfg.checkpoints.emergency_deadline_seconds as u32,
+            )),
             // <mrl:launch-contributors P38> P38 launch contributors go right below this line.
             // <mrl:launch-contributors P39> P39 launch contributors go right below this line.
             // <mrl:launch-contributors P40> P40 launch contributors go right below this line.

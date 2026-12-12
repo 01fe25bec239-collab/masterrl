@@ -440,7 +440,7 @@ async fn controls(core: &Core) -> Result<(), SchedError> {
                     return Ok(());
                 }
                 match job.job_state()? {
-                    JobState::Cancelling => deliver_cancel(core, &attempt, &nodes).await,
+                    JobState::Cancelling => deliver_cancel(core, &job, &attempt, &nodes).await,
                     JobState::Pausing => deliver_pause(core, &job, &attempt, &nodes).await,
                     _ => Ok(()),
                 }
@@ -509,6 +509,7 @@ async fn controls(core: &Core) -> Result<(), SchedError> {
 
 async fn deliver_cancel(
     core: &Core,
+    job: &JobRow,
     attempt: &crate::modules::jobs::AttemptRow,
     nodes: &[Uuid],
 ) -> Result<(), SchedError> {
@@ -525,10 +526,15 @@ async fn deliver_cancel(
             return end_unstarted(core, attempt, FailureClass::CancelledByUser, why).await;
         }
     }
-    let grace = Duration::from_secs(u64::from(core.cfg.cancel_grace_seconds));
+    let source = crate::modules::guardian::stop_source(job);
+    let grace = if source == "USER" {
+        Duration::from_secs(u64::from(core.cfg.cancel_grace_seconds))
+    } else {
+        Duration::ZERO
+    };
     let mut result = Ok(());
     for &node in nodes {
-        let sent = cancel(core, node, attempt_ref(attempt), "USER", grace).await;
+        let sent = cancel(core, node, attempt_ref(attempt), source, grace).await;
         result = result.and(sent);
     }
     result?;
@@ -612,7 +618,11 @@ async fn deliver_pause(
                 attempt: Some(attempt_ref(attempt)),
                 request_id: request_id.clone(),
                 deadline_s: core.cfg.pause_deadline_seconds,
-                reason: mrl_proto::worker::v1::PauseReason::User as i32,
+                reason: match crate::modules::guardian::stop_source(&row) {
+                    "GUARD" => mrl_proto::worker::v1::PauseReason::Guard,
+                    "SAFETY" => mrl_proto::worker::v1::PauseReason::Safety,
+                    _ => mrl_proto::worker::v1::PauseReason::User,
+                } as i32,
             });
             let cmd = NewCommand::new(k)
                 .attempt(AttemptId::from_uuid(attempt.id), epoch)
@@ -1044,25 +1054,8 @@ async fn hold_and_launch(
     // readable at submit; the first attempt starts from it). The share lock holds it COMMITTED until this transaction
     // commits the attempt that references it: corrupting or cleaning it needs the row lock, and
     // cleanup keeps every checkpoint an attempt references.
-    let resume: Option<Uuid> = match placed.run_id {
-        Some(run) => {
-            sqlx::query_scalar(
-                "SELECT c.id FROM checkpoints c
-               JOIN runs r ON c.run_id = r.id OR c.id = r.parent_checkpoint_id
-             WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id AND c.state = 'COMMITTED'
-               AND c.safety_status <> 'SUSPECT'
-               AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
-                     AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
-                     AND s.ended_at > COALESCE(c.verified_at, '-infinity'))
-             ORDER BY (c.run_id = r.id) DESC, (c.id = r.latest_committed_checkpoint_id) DESC,
-                      c.global_step DESC, c.id DESC
-             LIMIT 1 FOR SHARE OF c",
-            )
-            .bind(run)
-            .bind(placed.org_id)
-            .fetch_optional(&mut *tx)
-            .await?
-        }
+    let resume = match placed.run_id {
+        Some(run) => resume_checkpoint(&mut tx, run, placed.org_id).await?,
         None => None,
     };
     let (job, attempt) = JobTransitions::launch(&mut tx, &placed, resume).await?;
@@ -1120,4 +1113,28 @@ async fn hold_and_launch(
     core.audit_job(&mut tx, &job, "scheduler.place").await?;
     tx.commit().await?;
     Ok(Some((job, attempt)))
+}
+
+/// The same locked, verified candidate for both recovery decisions and placement.
+pub(crate) async fn resume_checkpoint(
+    tx: &mut crate::Tx,
+    run: Uuid,
+    org: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT c.id FROM checkpoints c
+               JOIN runs r ON c.run_id = r.id OR c.id = r.parent_checkpoint_id
+             WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id AND c.state = 'COMMITTED'
+               AND c.safety_status <> 'SUSPECT' AND c.kind <> 'weights_only'
+               AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
+                     AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
+                     AND s.ended_at > COALESCE(c.verified_at, '-infinity'))
+             ORDER BY (c.run_id = r.id) DESC, (c.id = r.latest_committed_checkpoint_id) DESC,
+                      c.global_step DESC, c.id DESC
+             LIMIT 1 FOR SHARE OF c",
+    )
+    .bind(run)
+    .bind(org)
+    .fetch_optional(&mut **tx)
+    .await
 }

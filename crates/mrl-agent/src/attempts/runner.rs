@@ -540,6 +540,11 @@ impl Runner {
     /// Sets the absolute stop deadline after a cancel or pause request, saved for restarts.
     fn set_stop_deadline(&mut self, after: Duration) {
         let at = now_ms() + i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
+        // A replay or the core confirming a local guard stop cannot extend its deadline.
+        let at = self
+            .rec
+            .stop_deadline_unix_ms
+            .map_or(at, |existing| existing.min(at));
         self.rec.stop_deadline_unix_ms = Some(at);
         self.stop_at = Some(instant_at(at));
         self.save();

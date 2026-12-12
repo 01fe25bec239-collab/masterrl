@@ -62,6 +62,10 @@ def verify_recovery_notice(services: Stack, run: str) -> dict:
         or event["details"] != alert["details"]
     ):
         raise StackError(f"The recovery decision differs from core: {alert}, {event}")
+    attempts = services.api("GET", f"/runs/{run}/attempts")["items"]
+    failed = next((a for a in attempts if a["attempt_no"] == 3), None)
+    if len(attempts) != 3 or not failed or alert["details"].get("attempt_id") != failed["id"]:
+        raise StackError(f"The review must precede a fourth attempt: {attempts}, {alert}")
     return alert["details"]
 
 
@@ -138,6 +142,8 @@ def main() -> int:
                     )
             else:
                 recovery_notice = verify_recovery_notice(services, run)
+                if recovery_notice.get("resume_checkpoint_id") != first["id"]:
+                    raise StackError(f"Review offered an unsafe checkpoint: {recovery_notice}")
             remaining = {
                 checkpoint["id"]
                 for checkpoint in e2e.checkpoints(run)

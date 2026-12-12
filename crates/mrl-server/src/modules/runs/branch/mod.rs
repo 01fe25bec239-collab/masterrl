@@ -346,6 +346,44 @@ fn incompatible_checkpoint() -> JobsError {
     )
 }
 
+/// P37 uses the normal P31 checks and child ledger with a private, per-run action key.
+pub(crate) async fn safety_branch(
+    state: &AppState,
+    db: &Db,
+    ctx: &RequestContext,
+    run: Uuid,
+    checkpoint: Uuid,
+    learning_rate: f64,
+) -> Result<Uuid, JobsError> {
+    let row = read(state, db, ctx, &RunId::from_uuid(run).to_string()).await?;
+    if row.created_by != ctx.principal.id
+        || row.state != "CANCELLED"
+        || row.failure_class.as_deref() != Some("SAFETY_HALT")
+        || ctx.project.as_deref() != Some(&ProjectId::from_uuid(row.project_id).to_string())
+        || ctx.org != scope::org_text(row.org_id)
+    {
+        return Err(JobsError::changed("rollback parent"));
+    }
+    let body = Bytes::from(
+        json!({"checkpoint_id": CheckpointId::from_uuid(checkpoint).to_string(),
+        "config_patch":{"engine":{"learning_rate":learning_rate}}})
+        .to_string(),
+    );
+    let key = ActionKey {
+        org: row.org_id,
+        principal: row.created_by.clone(),
+        key: format!("p37:rollback:{run}"),
+        fingerprint: Sha256::digest(&body).to_vec(),
+    };
+    if let Some(id) = key.lookup(db.pool()).await? {
+        return Ok(id);
+    }
+    branch(state, db, ctx, &row, &body, Some(&key)).await?;
+    key.lookup(db.pool())
+        .await?
+        .ok_or_else(|| JobsError::changed("rollback result"))
+}
+
 /// The new run's name: `name`, else `<parent> <suffix>`, cut to 200 characters.
 fn child_name(name: Option<&str>, parent: &str, suffix: &str) -> String {
     match name {
@@ -599,12 +637,10 @@ async fn resume_in_place(
         ));
     }
     // This row is locked before the checkpoint, matching the publisher's lock order.
-    let latest: Option<Uuid> = sqlx::query_scalar(
-        "SELECT latest_committed_checkpoint_id FROM runs WHERE id = $1 FOR UPDATE",
-    )
-    .bind(row.id)
-    .fetch_one(&mut *tx)
-    .await?;
+    sqlx::query("SELECT id FROM runs WHERE id = $1 FOR UPDATE")
+        .bind(row.id)
+        .fetch_one(&mut *tx)
+        .await?;
     // A child locks the parent through its foreign key before it can claim the action.
     if let Some(key) = key {
         if let Some(id) = key.claim(&mut tx, row.id).await? {
@@ -612,11 +648,11 @@ async fn resume_in_place(
             return answer(db, id, true).await;
         }
     }
-    if latest != Some(checkpoint) {
+    if CheckpointService::latest_resumable(&mut *tx, row.id).await? != Some(checkpoint) {
         return Err(JobsError::changed("resume checkpoint"));
     }
     let kind: Option<String> = sqlx::query_scalar(
-        "SELECT kind FROM checkpoints WHERE id = $1 AND run_id = $2 AND state = 'COMMITTED' FOR SHARE",
+        "SELECT kind FROM checkpoints WHERE id = $1 AND run_id = $2 AND state = 'COMMITTED' AND safety_status <> 'SUSPECT' FOR SHARE",
     ).bind(checkpoint).bind(row.id).fetch_optional(&mut *tx).await?;
     match kind.as_deref() {
         Some("weights_only") => return Err(incompatible_checkpoint()),
@@ -763,7 +799,7 @@ impl SubmissionResolver for BranchLineage {
         };
         let parent: Option<(Uuid, String)> = sqlx::query_as(
             "SELECT run_id, kind FROM checkpoints WHERE id = $1 AND org_id = $2
-             AND state = 'COMMITTED' FOR SHARE",
+             AND state = 'COMMITTED' AND safety_status <> 'SUSPECT' FOR SHARE",
         )
         .bind(ckpt)
         .bind(scope.org_id)

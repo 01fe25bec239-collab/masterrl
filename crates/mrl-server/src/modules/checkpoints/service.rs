@@ -1191,7 +1191,7 @@ impl CheckpointService {
 
     // ---- resume ----
 
-    async fn latest_resumable<'e>(
+    pub(crate) async fn latest_resumable<'e>(
         executor: impl sqlx::PgExecutor<'e>,
         run: Uuid,
     ) -> Result<Option<Uuid>, JobsError> {

@@ -316,7 +316,7 @@ impl App {
         }
         for m in &self.modules {
             for task in m
-                .background_tasks_with_seams(&state.seams)
+                .background_tasks_with_state(&state)
                 .into_iter()
                 .chain(m.event_consumers())
             {

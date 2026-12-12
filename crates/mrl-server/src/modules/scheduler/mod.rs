@@ -674,7 +674,7 @@ impl SchedulerModule {
             &gw,
             &LaneRouter::global(),
             Chains::registered(&db, config),
-            registry::pipeline(&db, &config.scheduler, audit),
+            registry::pipeline(&db, config, audit),
             launch::Transfer::from_config(&db, config),
         )
     }

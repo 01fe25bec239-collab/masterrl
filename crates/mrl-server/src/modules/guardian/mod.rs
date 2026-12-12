@@ -158,12 +158,50 @@ impl ServerModule for GuardianModule {
 }
 
 /// Carries the selected machine's thresholds on each training launch.
-pub struct GuardianLaunch(pub Db, pub Arc<dyn AuditSink>);
+pub struct GuardianLaunch(pub Db, pub Arc<dyn AuditSink>, pub u32);
 
 #[async_trait::async_trait]
 impl LaunchContributor for GuardianLaunch {
     fn name(&self) -> &'static str {
         "guardian"
+    }
+
+    async fn before_recovery(
+        &self,
+        tx: &mut Tx,
+        job: &JobRow,
+        attempt: &crate::modules::jobs::AttemptRow,
+        failure: mrl_domain::failure::FailureCode,
+        checkpoint: Option<Uuid>,
+    ) -> Result<Option<&'static str>, JobsError> {
+        let Some(run) = job.run_id else {
+            return Ok(None);
+        };
+        let nodes: Vec<(Uuid, Option<bool>)> = sqlx::query_as(
+            "SELECT p.node_id, g.auto_resume FROM attempt_placements p
+             LEFT JOIN guardian_settings g ON g.node_id = p.node_id
+             WHERE p.attempt_id = $1 ORDER BY p.node_rank",
+        )
+        .bind(attempt.id)
+        .fetch_all(&mut **tx)
+        .await?;
+        if nodes.is_empty() {
+            return Ok(None);
+        }
+        let used = job.retries_used["NODE_LOST"].as_u64().unwrap_or(0);
+        let Some(why) = recovery_reason(
+            nodes.iter().any(|(_, enabled)| *enabled == Some(false)),
+            used,
+            checkpoint,
+        ) else {
+            return Ok(None);
+        };
+        let detail = json!({"attempt_id": AttemptId::from_uuid(attempt.id).to_string(),
+            "epoch":attempt.epoch, "failure":failure.to_string(), "retries_used":used,
+            "node_ids":nodes.iter().map(|(id,_)|NodeId::from_uuid(*id).to_string()).collect::<Vec<_>>()});
+        self.record_review(tx, job, run, attempt.id, checkpoint, why, detail)
+            .await?;
+        Ok(Some(why))
     }
 
     async fn contribute(
@@ -194,6 +232,14 @@ impl LaunchContributor for GuardianLaunch {
             .iter()
             .filter(|file| file.name == crate::modules::checkpoints::resume::RESUME_INPUT)
             .fold(0u64, |size, file| size.saturating_add(file.size));
+        // First full save: staged weights plus two FP32 Adam moments per BF16 weight.
+        // A measured resume or committed save takes precedence over this estimate.
+        let first_bytes = plan
+            .inputs
+            .iter()
+            .filter(|f| matches!(f.name.as_str(), "model" | "model_adapter"))
+            .fold(0u64, |size, file| size.saturating_add(file.size))
+            .saturating_mul(5);
         // The attempt record keeps the launch JSON, including on re-adoption.
         // shortcut: use the launch JSON until AttemptSpec persists LaunchAttempt.guard.
         spec.insert(
@@ -204,6 +250,8 @@ impl LaunchContributor for GuardianLaunch {
                 "run_memory_headroom": run_settings["memory_headroom"],
                 "run_battery_pause_percent": run_settings["battery_pause_percent"],
                 "resume_checkpoint_bytes": resume_bytes,
+                "first_checkpoint_bytes": first_bytes,
+                "emergency_deadline_seconds": self.2,
             }),
         );
         plan.launch.job_spec_json = Value::Object(spec).to_string();
@@ -235,7 +283,7 @@ impl GuardianLaunch {
         let transient = |e: sqlx::Error| LaunchError::Transient(e.to_string());
         let previous: Vec<(Uuid, Option<bool>)> = sqlx::query_as(
             "SELECT a.id, g.auto_resume FROM job_attempts a
-             JOIN attempt_placements p ON p.attempt_id = a.id AND p.node_rank = 0
+             JOIN attempt_placements p ON p.attempt_id = a.id
              LEFT JOIN guardian_settings g ON g.node_id = p.node_id
              WHERE a.job_id = $1 AND a.org_id = $2 AND a.attempt_no = $3
                AND split_part(a.failure_class, '/', 1) = 'NODE_LOST'",
@@ -250,62 +298,93 @@ impl GuardianLaunch {
             return Ok(());
         };
         let used = job.retries_used["NODE_LOST"].as_u64().unwrap_or(0);
-        let why = if previous.iter().any(|(_, enabled)| *enabled == Some(false)) {
-            "Automatic recovery is off for the machine that stopped."
-        } else if used > 2 {
-            "Training has already tried to recover twice."
-        } else if attempt.resume_from_checkpoint_id.is_none() {
-            "Training has no committed checkpoint to recover from."
-        } else {
+        let Some(why) = recovery_reason(
+            previous.iter().any(|(_, enabled)| *enabled == Some(false)),
+            used.saturating_sub(1),
+            attempt.resume_from_checkpoint_id,
+        ) else {
             return Ok(());
         };
-        self.recovery_notice(job, run, *interrupted, attempt, why)
+        // Recheck at launch if settings or checkpoint eligibility changed during backoff.
+        let mut tx = self
+            .0
+            .begin()
             .await
-            .map_err(|err| LaunchError::Transient(err.to_string()))?;
-        Err(LaunchError::Fail(FailureClass::SafetyHalt, why.into()))
-    }
-
-    async fn recovery_notice(
-        &self,
-        job: &JobRow,
-        run: Uuid,
-        interrupted: Uuid,
-        attempt: &crate::modules::jobs::AttemptRow,
-        why: &str,
-    ) -> Result<(), JobsError> {
-        let mut tx = self.0.begin().await?;
-        let Some(job) = JobTransitions::lock(&mut tx, job.org_id, job.id).await? else {
+            .map_err(|e| LaunchError::Transient(e.to_string()))?;
+        let Some(job) = JobTransitions::lock(&mut tx, job.org_id, job.id)
+            .await
+            .map_err(|e| LaunchError::Transient(e.to_string()))?
+        else {
             return Ok(());
         };
         if job.current_attempt_id != Some(attempt.id) || job.epoch != attempt.epoch {
             return Ok(());
         }
+        self.record_review(
+            &mut tx,
+            &job,
+            run,
+            *interrupted,
+            attempt.resume_from_checkpoint_id,
+            why,
+            json!({}),
+        )
+        .await
+        .map_err(|e| LaunchError::Transient(e.to_string()))?;
+        tx.commit().await.map_err(transient)?;
+        Err(LaunchError::Fail(FailureClass::SafetyHalt, why.into()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_review(
+        &self,
+        tx: &mut Tx,
+        job: &JobRow,
+        run: Uuid,
+        interrupted: Uuid,
+        checkpoint: Option<Uuid>,
+        why: &str,
+        mut detail: Value,
+    ) -> Result<(), JobsError> {
+        detail["action"] = json!("review_resume");
+        detail["message"] = json!(why);
+        detail["resume_checkpoint_id"] =
+            json!(checkpoint.map(|id| mrl_domain::ids::CheckpointId::from_uuid(id).to_string()));
         if sqlx::query("INSERT INTO guardian_recovery_holds VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(interrupted)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?
             .rows_affected()
             == 1
         {
             notify(
-                &mut tx,
-                &job,
+                tx,
+                job,
                 run,
                 Notice {
                     source: "node",
                     code: "MRL-NODE-371",
                     title: "Training needs your help to recover.",
                     severity: Severity::Warning,
-                    detail: json!({"action": "review_resume", "message": why,
-                    "resume_checkpoint_id": attempt.resume_from_checkpoint_id
-                        .map(|id| mrl_domain::ids::CheckpointId::from_uuid(id).to_string())}),
+                    detail,
                 },
             )
             .await?;
-            audit(self.1.as_ref(), &mut tx, &job, "guardian.recovery_held").await?;
+            audit(self.1.as_ref(), tx, job, "guardian.recovery_held").await?;
         }
-        tx.commit().await?;
         Ok(())
+    }
+}
+
+fn recovery_reason(disabled: bool, used: u64, checkpoint: Option<Uuid>) -> Option<&'static str> {
+    if disabled {
+        Some("Automatic recovery is off for the machine that stopped.")
+    } else if used >= 2 {
+        Some("Training has already tried to recover twice.")
+    } else if checkpoint.is_none() {
+        Some("Training has no committed checkpoint to recover from.")
+    } else {
+        None
     }
 }
 
@@ -403,7 +482,8 @@ impl Reports {
         let hard = level == GuardLevel::Hard;
         let state = job.job_state()?;
         let should_stop = hard
-            && current_reading(report.time.as_ref(), time::OffsetDateTime::now_utc())
+            && (current_reading(report.time.as_ref(), time::OffsetDateTime::now_utc())
+                || report.message == "guard_stop_accepted")
             && (state == JobState::Running
                 || (state == JobState::Pausing && signal == GuardSignal::DiskFree));
         let smaller_batch: Option<(Uuid, i64)> = if should_stop && signal == GuardSignal::GpuMemory
@@ -433,15 +513,22 @@ impl Reports {
         } else {
             None
         };
-        let paused = if !should_stop {
-            None
-        } else if signal == GuardSignal::DiskFree {
-            // A regular pause asks the worker to save. A full disk requires stopping
-            // without a new write and keeping the checkpoint already in storage.
-            JobTransitions::request_cancel(&mut tx, &job, "system:guardian").await?;
-            None
+        // Disk exhaustion must keep the last committed save without another write.
+        let paused = if should_stop {
+            Some(
+                stop(
+                    &mut tx,
+                    &job,
+                    (attempt.as_uuid(), epoch),
+                    "GUARD",
+                    code,
+                    title,
+                    signal != GuardSignal::DiskFree,
+                )
+                .await?,
+            )
         } else {
-            Some(pause(&mut tx, &job, "GUARD", title).await?)
+            None
         };
         let detail = json!({
             "node_id": NodeId::from_uuid(item.node_id).to_string(),
@@ -456,6 +543,7 @@ impl Reports {
             "resume_batch_size": smaller_batch.map(|(_, batch)| batch),
             "eta_seconds": eta,
             "signal": signal.as_str_name(),
+            "local_stop_accepted": hard && report.message == "guard_stop_accepted",
             "reading": report.value,
             "threshold": report.threshold,
         });
@@ -667,23 +755,51 @@ pub(crate) async fn alert_event(
     Ok(())
 }
 
-pub(crate) async fn pause(
+/// The caller holds the job lock. Refuse stale or unplaced attempts even on replay.
+pub(crate) async fn stop(
     tx: &mut Tx,
     job: &JobRow,
+    (attempt, epoch): (Uuid, i64),
+    source: &str,
     code: &str,
     title: &str,
+    save: bool,
 ) -> Result<JobRow, JobsError> {
+    if job.current_attempt_id != Some(attempt) || job.epoch != epoch || !sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM job_attempts a JOIN attempt_placements p ON p.attempt_id = a.id
+          WHERE a.id=$1 AND a.org_id=$2 AND a.job_id=$3 AND a.epoch=$4 AND a.state='RUNNING')"
+    ).bind(attempt).bind(job.org_id).bind(job.id).bind(epoch).fetch_one(&mut **tx).await? {
+        return Err(JobsError::changed("training attempt"));
+    }
+    let reason = json!({"code": code, "source":source, "message": title,
+        "attempt_id":AttemptId::from_uuid(attempt).to_string(), "epoch":epoch,
+        "checkpoint":if save {"save"} else {"keep"}});
+    if !save {
+        return JobTransitions::safety_stop(tx, job, reason).await;
+    }
     JobTransitions::apply(
         tx,
         job,
         JobEvent::RequestPause,
         Owner::Jobs,
         JobChange {
-            reason: Some(json!({"code": code, "message": title})),
-            ..JobChange::default()
+            reason: Some(reason),
+            failure: None,
         },
     )
     .await
+}
+
+pub(crate) fn stop_source(job: &JobRow) -> &'static str {
+    match job
+        .state_reason
+        .as_ref()
+        .and_then(|r| r["source"].as_str().or_else(|| r["code"].as_str()))
+    {
+        Some("GUARD") => "GUARD",
+        Some("SAFETY") => "SAFETY",
+        _ => "USER",
+    }
 }
 
 pub(crate) fn pause_message(job: &JobRow) -> Option<&str> {

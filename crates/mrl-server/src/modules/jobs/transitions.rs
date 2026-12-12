@@ -399,6 +399,28 @@ impl JobTransitions {
         Self::confirm_cancel_if_idle(tx, &row).await
     }
 
+    /// Stop the locked training attempt without requesting another checkpoint.
+    pub(crate) async fn safety_stop(
+        tx: &mut Tx,
+        row: &JobRow,
+        reason: serde_json::Value,
+    ) -> Result<JobRow, JobsError> {
+        let change = JobChange {
+            reason: Some(reason),
+            failure: Some(FailureCode::class_only(FailureClass::SafetyHalt)),
+        };
+        let row = Self::step(
+            tx,
+            row,
+            JobEvent::RequestCancel,
+            Owner::Jobs,
+            change,
+            Extra::keep(row),
+        )
+        .await?;
+        Self::confirm_cancel_if_idle(tx, &row).await
+    }
+
     async fn confirm_cancel_if_idle(tx: &mut Tx, row: &JobRow) -> Result<JobRow, JobsError> {
         if row.job_state()? != JobState::Cancelling {
             return Ok(row.clone());
@@ -415,7 +437,13 @@ impl JobTransitions {
         }
         let done = JobChange {
             reason: row.state_reason.clone(),
-            failure: Some(FailureCode::class_only(FailureClass::CancelledByUser)),
+            failure: Some(FailureCode::class_only(
+                if row.failure_class.as_deref() == Some(FailureClass::SafetyHalt.as_str()) {
+                    FailureClass::SafetyHalt
+                } else {
+                    FailureClass::CancelledByUser
+                },
+            )),
         };
         let extra = Extra::keep(row);
         Self::step(tx, row, JobEvent::ConfirmCancel, Owner::Jobs, done, extra).await

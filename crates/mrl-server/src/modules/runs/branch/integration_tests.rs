@@ -565,7 +565,10 @@ async fn paused_run_with_no_checkpoint_cannot_restart_from_scratch() {
     w.set_state("PAUSED").await;
     w.core
         .db
-        .seed("UPDATE runs SET latest_committed_checkpoint_id = NULL")
+        .seed(
+            "UPDATE runs SET latest_committed_checkpoint_id = NULL;
+               UPDATE checkpoints SET state = 'CORRUPT' WHERE state = 'COMMITTED'",
+        )
         .await;
     let response = w
         .post(&w.owner, &format!("{}:resume", w.run), None, Some("pause"))
@@ -755,5 +758,46 @@ async fn the_invariant_checker_names_each_broken_rule() {
         )),
         "{broken:?}"
     );
+    w.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn p37_rollback_uses_the_parent_permissions_and_p31_ledger_once() {
+    let w = world().await;
+    w.core
+        .db
+        .seed(&format!(
+            "UPDATE jobs SET state='CANCELLED', failure_class='SAFETY_HALT',
+         state_reason=jsonb_build_object('code','MRL-MODEL-370'),
+         current_attempt_id=(SELECT id FROM job_attempts WHERE job_id='{job}')
+         WHERE id='{job}';
+         INSERT INTO safety_rollbacks (run_id,attempt_id,checkpoint_id,learning_rate)
+         SELECT run_id, attempt_id, id, 0.0005 FROM checkpoints WHERE id='{early}';",
+            job = w.job,
+            early = w.early.as_uuid()
+        ))
+        .await;
+    for delivery in 0..2 {
+        let child = tokio::time::timeout(std::time::Duration::from_secs(18),async {
+            loop {
+                if let Some(id)=sqlx::query_scalar::<_,Uuid>(
+                    "SELECT child_id FROM safety_rollbacks WHERE finished_at IS NOT NULL AND child_id IS NOT NULL"
+                ).fetch_optional(w.core.db.pool()).await.unwrap(){break id;}
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }).await.unwrap();
+        let sub = w.submitted(&RunId::from_uuid(child).to_string()).await;
+        assert_eq!(sub["config"]["engine"]["learning_rate"], 0.0005);
+        assert_eq!(sub["parent_checkpoint_id"], w.early.to_string());
+        assert_eq!(w.core.db.count("runs").await, 2);
+        // Crash after P31 committed the child but before the safety receipt.
+        if delivery == 0 {
+            w.core
+                .db
+                .seed("UPDATE safety_rollbacks SET child_id=NULL,finished_at=NULL")
+                .await;
+        }
+    }
     w.core.stop().await;
 }

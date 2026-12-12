@@ -16,7 +16,8 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
     consumers_with_audit(db, Arc::new(PgAuditSink::new(db.clone())))
 }
 
-fn consumers_with_audit(db: &Db, audit: Arc<dyn AuditSink>) -> Vec<Arc<dyn EventConsumer>> {
+/// Registers event consumers with the application's audit sink.
+pub fn consumers_with_audit(db: &Db, audit: Arc<dyn AuditSink>) -> Vec<Arc<dyn EventConsumer>> {
     vec![
         // <mrl:consumers>
         // <mrl:consumers P16> P16 consumers go right below this line.

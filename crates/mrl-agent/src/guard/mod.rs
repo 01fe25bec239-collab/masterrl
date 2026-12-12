@@ -1,6 +1,8 @@
 //! Machine-side training guard. Uses the existing attempt command and durable control paths.
 
 mod power;
+#[cfg(unix)]
+mod prune;
 mod threshold;
 
 use std::collections::HashMap;
@@ -112,6 +114,8 @@ struct AttemptGuard {
     inhibitor: Option<tokio::process::Child>,
     tried_inhibitor: bool,
     sleep_reported: bool,
+    local_pause: bool,
+    local_stop: bool,
 }
 
 struct Pending {
@@ -177,7 +181,10 @@ impl AttemptGuard {
             event,
             reported: false,
             warning_reported: false,
-            issued: action != GuardAction::EmergencyCheckpoint,
+            issued: !matches!(
+                action,
+                GuardAction::EmergencyCheckpoint | GuardAction::Pause
+            ),
         });
     }
 
@@ -218,22 +225,45 @@ impl AttemptGuard {
         }
     }
 
-    async fn dispatch(&mut self, attempts: &Arc<Attempts>, link: &Link) {
+    async fn dispatch(&mut self, attempts: &Arc<Attempts>, link: &Link, deadline: u32) {
+        // Disk exhaustion takes priority over any request that writes another save.
+        let no_save = self
+            .pending
+            .contains_key(&(GuardSignal::DiskFree, GuardLevel::Hard));
+        if no_save {
+            self.pending
+                .retain(|(signal, _), _| *signal == GuardSignal::DiskFree);
+        }
         for pending in self.pending.values_mut() {
+            let hard = pending.event.action == GuardAction::Pause as i32;
+            if hard && (self.local_stop || (!no_save && self.local_pause)) {
+                pending.issued = true;
+            }
             if !pending.issued {
-                if let Some(command) = command_for(&pending.event) {
+                if let Some(command) = command_for(&pending.event, deadline) {
                     // A runner with a backed-up command queue cannot delay the sampler.
                     if let Ok(Some(result)) =
                         tokio::time::timeout(Duration::from_millis(200), attempts.handle(&command))
                             .await
                     {
                         pending.issued = result.accepted;
+                        if hard && result.accepted {
+                            if no_save {
+                                self.local_stop = true;
+                            } else {
+                                self.local_pause = true;
+                            }
+                        }
                     }
                 }
             }
             if !pending.reported && (pending.issued || !pending.warning_reported) {
                 let mut report = pending.event.clone();
-                if !pending.issued {
+                if report.action == GuardAction::Pause as i32 {
+                    if pending.issued {
+                        report.message = "guard_stop_accepted".into();
+                    }
+                } else if !pending.issued {
                     report.action = GuardAction::Warn as i32;
                 }
                 match link.send_control(agent_message::Body::Guard(report)) {
@@ -250,7 +280,7 @@ impl AttemptGuard {
     }
 }
 
-fn command_for(event: &GuardEvent) -> Option<Command> {
+fn command_for(event: &GuardEvent, deadline: u32) -> Option<Command> {
     let attempt = event.attempt.clone()?;
     let time = event.time.as_ref()?;
     let id = format!(
@@ -261,8 +291,22 @@ fn command_for(event: &GuardEvent) -> Option<Command> {
         GuardAction::EmergencyCheckpoint => command::Kind::CheckpointAttempt(CheckpointAttempt {
             attempt: Some(attempt),
             request_id: id.clone(),
-            deadline_s: 120,
+            deadline_s: deadline,
             reason: "guard_soft_threshold".into(),
+        }),
+        GuardAction::Pause if event.signal == GuardSignal::DiskFree as i32 => {
+            command::Kind::CancelAttempt(mrl_proto::agent::v1::CancelAttempt {
+                attempt: Some(attempt),
+                request_id: id.clone(),
+                grace_s: 0,
+                reason: "GUARD".into(),
+            })
+        }
+        GuardAction::Pause => command::Kind::PauseAttempt(mrl_proto::agent::v1::PauseAttempt {
+            attempt: Some(attempt),
+            request_id: id.clone(),
+            deadline_s: deadline,
+            reason: mrl_proto::worker::v1::PauseReason::Guard as i32,
         }),
         _ => return None,
     };
@@ -324,20 +368,39 @@ impl AgentService for GuardService {
             }
             let hardware = ctx.clone();
             let indices = Arc::clone(&gpu_indices);
-            let Ok(sample) = tokio::task::spawn_blocking(move || sample(&hardware, &indices)).await
+            #[allow(unused_mut)]
+            let Ok(mut sample) =
+                tokio::task::spawn_blocking(move || sample(&hardware, &indices)).await
             else {
                 continue;
             };
             let now = Instant::now();
             for (a, r) in records {
                 let guard = guards.entry(a.attempt_id.clone()).or_default();
+                let deadline = r.spec.job_spec["mrl_guard"]["emergency_deadline_seconds"]
+                    .as_u64()
+                    .filter(|n| r.spec.lease_s > 0 && (1..=3600).contains(n))
+                    .unwrap_or(120) as u32;
                 guard.update_sleep(&a, cfg.block_sleep && matches!(sample.power, Power::Ac));
+                #[cfg(unix)]
+                if r.spec.lease_s > 0
+                    && r.adhoc_uploads.is_empty()
+                    && sample.readings(&r, cfg).iter().any(|reading| {
+                        reading.signal == GuardSignal::DiskFree && reading.value >= reading.soft
+                    })
+                {
+                    let staging =
+                        crate::attempts::runner::staging_dir(&ctx.state.job_dir(&a.attempt_id));
+                    prune::committed_copies(&staging, &r.checkpoints);
+                    sample.free_disk =
+                        crate::hw::cpu::volume_of(ctx.state.root()).map(|(_, free)| free);
+                }
                 for reading in sample.readings(&r, cfg) {
                     guard.measure(&a, reading, now);
                 }
                 tokio::select! {
                     () = shutdown.cancelled() => return Ok(()),
-                    () = guard.dispatch(&attempts, &link) => {}
+                    () = guard.dispatch(&attempts, &link, deadline) => {}
                 }
             }
         }
@@ -487,7 +550,12 @@ impl Sample {
         if let Some((free, bytes)) = self.free_disk.zip(
             last_size
                 .filter(|s| *s > 0)
-                .or(resume_bytes.filter(|s| *s > 0)),
+                .or(resume_bytes.filter(|s| *s > 0))
+                .or_else(|| {
+                    r.spec.job_spec["mrl_guard"]["first_checkpoint_bytes"]
+                        .as_u64()
+                        .filter(|n| r.spec.lease_s > 0 && *n > 0)
+                }),
         ) {
             out.push(Reading {
                 signal: GuardSignal::DiskFree,
@@ -535,6 +603,49 @@ mod tests {
     }
 
     #[test]
+    fn p37_commands_preserve_deadline_fence_and_disk_stop() {
+        let a = AttemptRef {
+            job_id: "job".into(),
+            attempt_id: "att".into(),
+            fencing_epoch: 7,
+        };
+        for (signal, level, action) in [
+            (
+                GuardSignal::GpuMemory,
+                GuardLevel::Soft,
+                GuardAction::EmergencyCheckpoint,
+            ),
+            (GuardSignal::GpuMemory, GuardLevel::Hard, GuardAction::Pause),
+            (GuardSignal::DiskFree, GuardLevel::Hard, GuardAction::Pause),
+        ] {
+            let mut g = AttemptGuard::default();
+            g.event(&a, signal, level, action, 1.0, 1.0);
+            let p = &g.pending[&(signal, level)];
+            assert!(!p.issued);
+            match command_for(&p.event, 37).unwrap().kind.unwrap() {
+                command::Kind::CheckpointAttempt(c) => {
+                    assert_eq!(level, GuardLevel::Soft);
+                    assert_eq!(c.deadline_s, 37);
+                    assert_eq!(c.attempt.as_ref(), Some(&a));
+                }
+                command::Kind::PauseAttempt(c) => {
+                    assert_eq!(signal, GuardSignal::GpuMemory);
+                    assert_eq!(c.reason, mrl_proto::worker::v1::PauseReason::Guard as i32);
+                    assert_eq!(c.deadline_s, 37);
+                    assert_eq!(c.attempt.as_ref(), Some(&a));
+                }
+                command::Kind::CancelAttempt(c) => {
+                    assert_eq!(signal, GuardSignal::DiskFree);
+                    assert_eq!(c.grace_s, 0);
+                    assert_eq!(c.reason, "GUARD");
+                    assert_eq!(c.attempt.as_ref(), Some(&a));
+                }
+                _ => panic!("unexpected guard command"),
+            }
+        }
+    }
+
+    #[test]
     fn p37_fake_gpu_ramps_request_checkpoint_before_pause() {
         let fake = FakeHw::with_gpus(1, "fake laptop", 4 * 1024 * 1024 * 1024);
         let a = AttemptRef {
@@ -572,7 +683,7 @@ mod tests {
                         .get(&(GuardSignal::GpuMemory, GuardLevel::Soft))
                         .is_some_and(|p| {
                             matches!(
-                                command_for(&p.event).and_then(|c| c.kind),
+                                command_for(&p.event, 37).and_then(|c| c.kind),
                                 Some(command::Kind::CheckpointAttempt(_))
                             )
                         })

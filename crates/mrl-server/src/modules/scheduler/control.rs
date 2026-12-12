@@ -90,7 +90,12 @@ impl LaneSink for ControlSink {
                     return Ok(());
                 }
                 Err(e) if e.is_race() => continue,
-                Err(e @ (SchedError::Db(_) | SchedError::Seam(_) | SchedError::Nodes(_))) => {
+                Err(
+                    e @ (SchedError::Db(_)
+                    | SchedError::Seam(_)
+                    | SchedError::Nodes(_)
+                    | SchedError::Jobs(crate::modules::jobs::JobsError::Seam(_))),
+                ) => {
                     return Err(SinkError {
                         sink: "scheduler",
                         detail: e.to_string(),
@@ -456,7 +461,10 @@ async fn apply_live_status(
                         &job,
                         JobEvent::ConfirmPause,
                         Owner::Jobs,
-                        JobChange::default(),
+                        JobChange {
+                            reason: job.state_reason.clone(),
+                            failure: None,
+                        },
                     )
                     .await?;
                 }
@@ -464,7 +472,8 @@ async fn apply_live_status(
                     let change = AttemptChange {
                         exit_report: report,
                         last_step: step,
-                        failure: None,
+                        failure: (crate::modules::guardian::stop_source(&job) != "USER")
+                            .then_some(FailureCode::class_only(FailureClass::SafetyHalt)),
                     };
                     JobTransitions::apply_attempt(tx, &a, JobAttemptEvent::Kill, change).await?;
                 }
@@ -483,7 +492,7 @@ async fn apply_live_status(
                     };
                     JobTransitions::apply_attempt(tx, &a, JobAttemptEvent::ExitError, change)
                         .await?;
-                    fate(tx, org, job_id, failure, &message).await?;
+                    fate(core, tx, &a, failure, &message).await?;
                 }
             }
             settle_holds(
@@ -543,13 +552,13 @@ pub(crate) async fn refuse_pause(
 /// After an attempt ended badly: the job retries or fails, as its rules say. A pausing job
 /// stops pausing first; a cancelling job was already settled by the attempt ending.
 pub(crate) async fn fate(
+    core: &Core,
     tx: &mut Tx,
-    org: Uuid,
-    job: Uuid,
+    attempt: &AttemptRow,
     failure: FailureCode,
     message: &str,
 ) -> Result<(), SchedError> {
-    let mut row = lock_job(tx, org, job).await?;
+    let mut row = lock_job(tx, attempt.org_id, attempt.job_id).await?;
     if row.job_state()? == JobState::Pausing {
         row = refuse_pause(tx, &row, message).await?;
     }
@@ -557,6 +566,32 @@ pub(crate) async fn fate(
         row.job_state()?,
         JobState::Preparing | JobState::Running | JobState::Finalizing
     ) {
+        if let Some(run) = row.run_id.filter(|_| {
+            row.kind == "TRAIN"
+                && failure.class() == FailureClass::NodeLost
+                && row.current_attempt_id == Some(attempt.id)
+        }) {
+            let checkpoint = super::tick::resume_checkpoint(tx, run, row.org_id).await?;
+            for member in &core.pipeline.launch {
+                if let Some(why) = member
+                    .before_recovery(tx, &row, attempt, failure, checkpoint)
+                    .await?
+                {
+                    JobTransitions::apply(
+                        tx,
+                        &row,
+                        JobEvent::Fail,
+                        Owner::Jobs,
+                        JobChange {
+                            reason: Some(json!({"code":"MRL-NODE-371", "message":why})),
+                            failure: Some(FailureCode::class_only(FailureClass::SafetyHalt)),
+                        },
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+        }
         JobTransitions::fail_or_retry(tx, &row, failure, message).await?;
     }
     Ok(())
@@ -704,7 +739,7 @@ async fn lose_with(
         why,
     )
     .await?;
-    fate(tx, attempt.org_id, attempt.job_id, failure, why).await
+    fate(core, tx, attempt, failure, why).await
 }
 
 /// Ends a still-PENDING attempt. A possibly delivered launch is fenced and keeps its hold.
@@ -803,7 +838,7 @@ pub(super) async fn end_before_launch(
     };
     JobTransitions::apply_attempt(tx, attempt, JobAttemptEvent::Kill, change).await?;
     settle_holds(core, tx, attempt.id, HoldEnd::AllStopped, why).await?;
-    fate(tx, attempt.org_id, attempt.job_id, failure, why).await?;
+    fate(core, tx, attempt, failure, why).await?;
     let job = lock_job(tx, attempt.org_id, attempt.job_id).await?;
     core.audit_job(tx, &job, action).await?;
     Ok(())

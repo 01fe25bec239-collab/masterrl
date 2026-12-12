@@ -22,7 +22,7 @@ pub(crate) async fn running(db: &TestDb) -> p22_telemetry::Seeded {
     let s = p22_telemetry::seed_run(
         db,
         Uuid::nil(),
-        json!({"engine": {"per_device_train_batch_size": 4}}),
+        json!({"engine": {"per_device_train_batch_size": 4, "learning_rate": 0.001}}),
     )
     .await;
     let pool = Uuid::now_v7();
@@ -115,6 +115,22 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
         mrl_domain::ids::CheckpointId::from_uuid(checkpoint).to_string()
     );
     assert_eq!(db.count("guardian_reports").await, 2);
+    let mut disk = item(s.node, 1, 60, 43);
+    if let Some(Body::Guard(report)) = &mut disk.message.body {
+        report.signal = GuardSignal::DiskFree as i32;
+        report.message = "guard_stop_accepted".into();
+    }
+    sink.deliver(disk).await.unwrap();
+    let (state, reason): (String, serde_json::Value) =
+        sqlx::query_as("SELECT state,state_reason FROM jobs WHERE id=$1")
+            .bind(s.job)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, "CANCELLING");
+    assert_eq!(reason["code"], "MRL-ENV-372");
+    assert_eq!(reason["checkpoint"], "keep");
+    assert_eq!(reason["source"], "GUARD");
     assert!(invariants::check(db.db()).await.unwrap().is_empty());
 }
 
@@ -358,13 +374,28 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
         cpu_millis: 0,
         mem_bytes: 0,
     };
-    let contributor = GuardianLaunch(db.db().clone(), Arc::new(PgAuditSink::new(db.db().clone())));
+    let contributor = GuardianLaunch(
+        db.db().clone(),
+        Arc::new(PgAuditSink::new(db.db().clone())),
+        37,
+    );
     let mut plan = LaunchPlan::default();
     plan.launch.job_spec_json = "{}".into();
+    plan.inputs
+        .push(mrl_server::modules::scheduler::pipeline::InputFile {
+            name: "model".into(),
+            size: 256,
+            key: "test".into(),
+            local_path: "model/weights".into(),
+            sha256: "00".repeat(32),
+        });
     contributor
         .contribute(&job, &attempt, &placement, &mut plan)
         .await
         .unwrap();
+    let spec: serde_json::Value = serde_json::from_str(&plan.launch.job_spec_json).unwrap();
+    assert_eq!(spec["mrl_guard"]["emergency_deadline_seconds"], 37);
+    assert_eq!(spec["mrl_guard"]["first_checkpoint_bytes"], 1280);
     job.retries_used = json!({"NODE_LOST": 2});
     contributor
         .contribute(&job, &attempt, &placement, &mut plan)
@@ -396,4 +427,117 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
         .contribute(&job, &attempt, &placement, &mut plan)
         .await;
     assert!(matches!(denied, Err(LaunchError::Fail(_, why)) if why.contains("recovery is off")));
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_nonfinite_trainer_evidence_stops_once_and_keeps_clean_save() {
+    use mrl_domain::state::JobAttemptEvent;
+    use mrl_server::modules::jobs::{AttemptChange, JobTransitions};
+    let w = p22_telemetry::World::solo().await;
+    let db = &w.db;
+    let s = running(db).await;
+    let clean = checkpoint(db, &s, 10).await;
+    let held = checkpoint(db, &s, 20).await;
+    let _module = SafetyModule::with_observers(
+        db.db().clone(),
+        &w.observers,
+        Arc::new(PgAuditSink::new(db.db().clone())),
+    );
+    use mrl_proto::worker::v1::{worker_message::Body as WorkerBody, MetricsBatch};
+    for seq in 3..=5 {
+        let mut msg = p22_telemetry::relay(
+            &s,
+            seq,
+            WorkerBody::Metrics(MetricsBatch {
+                points: p22_telemetry::points("train/loss", 11..12, |_| f64::NAN),
+            }),
+        );
+        if let Some(Body::Worker(relay)) = &mut msg.body {
+            match seq {
+                3 => relay.role_id = "rollout".into(),
+                4 => relay.attempt.as_mut().unwrap().fencing_epoch += 1,
+                _ => relay.attempt.as_mut().unwrap().job_id = JobId::new().to_string(),
+            }
+        }
+        w.deliver(s.node, LaneKind::Metrics, seq, 0, msg).await;
+    }
+    let mut bad = p22_telemetry::points("train/loss", 12..13, |_| f64::NAN);
+    bad[0].undeclared = true;
+    p22_telemetry::send_metrics(&w, &s, 1, bad).await;
+    assert_eq!(db.count("safety_nonfinite").await, 0);
+    for _ in 0..2 {
+        p22_telemetry::send_metrics(
+            &w,
+            &s,
+            2,
+            p22_telemetry::points("train/grad_norm", 15..16, |_| f64::INFINITY),
+        )
+        .await;
+    }
+    assert_eq!(db.count("safety_nonfinite").await, 1);
+    assert_eq!(db.count("metric_points").await, 0);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while db.count("safety_metric_receipts").await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(check_checkpoint(db.db(), held).await.is_err());
+    let (id, rate): (Uuid, f64) =
+        sqlx::query_as("SELECT checkpoint_id,learning_rate FROM safety_rollbacks")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(id, clean);
+    assert_eq!(rate, 0.0005);
+    let mut tx = db.db().begin().await.unwrap();
+    let a = JobTransitions::lock_attempt(&mut tx, s.org, s.attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    JobTransitions::apply_attempt(&mut tx, &a, JobAttemptEvent::Kill, AttemptChange::default())
+        .await
+        .unwrap();
+    let j = JobTransitions::lock(&mut tx, s.org, s.job)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(j.state, "CANCELLED");
+    assert_eq!(j.failure_class.as_deref(), Some("SAFETY_HALT"));
+    let reason = j.state_reason.unwrap();
+    assert_eq!(reason["code"], "MRL-MODEL-370");
+    assert_eq!(reason["source"], "SAFETY");
+    assert_eq!(reason["checkpoint"], "keep");
+    assert_eq!(reason["attempt_id"], s.attempt_id());
+    tx.commit().await.unwrap();
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_companion_cannot_assert_trainer_health_but_keeps_resource_metrics() {
+    use mrl_proto::worker::v1::{worker_message::Body as WorkerBody, MetricsBatch};
+    let w = p22_telemetry::World::solo().await;
+    let s = running(&w.db).await;
+    let mut points = p22_telemetry::points("train/loss", 11..12, |_| f64::NAN);
+    points.extend(p22_telemetry::points("rl/entropy", 11..12, |_| 0.01));
+    points.extend(p22_telemetry::points(
+        "resource/host_rss_peak",
+        11..12,
+        |_| 42.0,
+    ));
+    let mut msg = p22_telemetry::relay(&s, 1, WorkerBody::Metrics(MetricsBatch { points }));
+    if let Some(Body::Worker(relay)) = &mut msg.body {
+        relay.role_id = "rollout".into();
+    }
+    w.deliver(s.node, LaneKind::Metrics, 1, 0, msg).await;
+    assert_eq!(w.db.count("safety_nonfinite").await, 0);
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM metric_series")
+        .fetch_all(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(names, ["resource/host_rss_peak"]);
+    w.srv.shutdown().await.unwrap();
 }

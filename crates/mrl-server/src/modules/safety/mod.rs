@@ -4,6 +4,7 @@ mod api;
 mod detectors;
 #[path = "detectors.registry.rs"]
 mod registry;
+mod rollback;
 
 use crate::app::{AppState, ServerModule, Task};
 use crate::config::Role;
@@ -18,7 +19,7 @@ use crate::modules::jobs::{
 };
 use crate::modules::scheduler::pipeline::{LaunchContributor, LaunchError, LaunchPlan, Placement};
 use crate::modules::telemetry::{IngestedBatch, MetricObserver, MetricObservers};
-use crate::seams::{AuditSink, Seams};
+use crate::seams::AuditSink;
 use detectors::{Finding, History, Level};
 use mrl_domain::errors::{ErrorCode, ErrorFamily};
 use mrl_domain::failure::FailureClass;
@@ -227,8 +228,9 @@ impl ServerModule for SafetyModule {
         api::doc()
     }
 
-    fn background_tasks_with_seams(&self, seams: &Seams) -> Vec<Task> {
-        let watch = Arc::new(Watch(self.0.clone(), seams.audit.clone()));
+    fn background_tasks_with_state(&self, state: &AppState) -> Vec<Task> {
+        let state = state.clone();
+        let watch = Arc::new(Watch(self.0.clone(), state.seams.audit.clone()));
         MetricObservers::global().register(watch.clone());
         vec![Task::new(
             "safety",
@@ -242,6 +244,9 @@ impl ServerModule for SafetyModule {
                         _ = tick.tick() => {
                             if let Err(err) = watch.reconcile().await {
                                 tracing::warn!(%err, "could not reconcile training safety checks");
+                            }
+                            if let Err(err) = rollback::reconcile(&watch.0, &state).await {
+                                tracing::warn!(%err, "could not reconcile safety rollbacks");
                             }
                         }
                     }
@@ -271,6 +276,7 @@ struct Batch {
     run_id: Uuid,
     org_id: Uuid,
     attempt_id: Uuid,
+    epoch: i64,
     job_id: Uuid,
     action: String,
     options: Value,
@@ -298,7 +304,7 @@ impl Watch {
     async fn evaluate(&self, id: i64) -> Result<(), JobsError> {
         let mut tx = self.0.begin().await?;
         let Some(batch) = sqlx::query_as::<_, Batch>(
-            "SELECT b.run_id, j.org_id, b.attempt_id, j.id AS job_id,
+            "SELECT b.run_id, j.org_id, b.attempt_id, a.epoch, j.id AS job_id,
                     COALESCE(s.action, 'default') AS action, COALESCE(s.options, '{}') AS options, c.resolved
              FROM metric_batches b
              JOIN job_attempts a ON a.id = b.attempt_id AND a.org_id = b.org_id
@@ -330,7 +336,7 @@ impl Watch {
             .iter()
             .flat_map(|d| d.inputs.iter().copied())
             .collect();
-        let steps: Vec<i64> = sqlx::query_scalar(
+        let mut steps: Vec<i64> = sqlx::query_scalar(
             "SELECT DISTINCT p.step FROM metric_points p JOIN metric_series s ON s.id = p.series_id
              WHERE p.batch_id = $1 AND s.run_id = $2 AND s.declared AND s.rank IS NULL
                AND s.split IN ('', 'train') AND s.name = ANY($3) ORDER BY p.step",
@@ -340,6 +346,16 @@ impl Watch {
         .bind(&names)
         .fetch_all(&mut *tx)
         .await?;
+        let nonfinite: Vec<(String, i64)> =
+            sqlx::query_as("SELECT metric, step FROM safety_nonfinite WHERE batch_id=$1")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        if !nonfinite.is_empty() {
+            steps.extend(nonfinite.iter().map(|(_, step)| *step));
+            steps.sort_unstable();
+            steps.dedup();
+        }
         if steps.is_empty() {
             tx.commit().await?;
             return Ok(());
@@ -386,6 +402,13 @@ impl Watch {
             };
             series.entry(name).or_default().insert(step, value);
         }
+        for (name, step) in nonfinite {
+            history
+                .series
+                .entry(name)
+                .or_default()
+                .insert(step, f64::NAN);
+        }
         let evaluation_steps: std::collections::BTreeSet<_> = history
             .series
             .values()
@@ -395,7 +418,8 @@ impl Watch {
                 before > 0 && (baseline_changed || step - steps[before - 1] <= 300)
             })
             .collect();
-        let was_current = job.current_attempt_id == Some(batch.attempt_id);
+        let was_current =
+            job.current_attempt_id == Some(batch.attempt_id) && job.epoch == batch.epoch;
         let mut monitors = if was_current {
             sqlx::query_as::<_, (String, i64, i16, i32, i32)>(
                 "SELECT detector, step, severity, clear_count, clear_after FROM safety_monitors
@@ -457,7 +481,7 @@ impl Watch {
         finding: Finding,
         monitors: &mut HashMap<String, Monitor>,
     ) -> Result<JobRow, JobsError> {
-        let current = job.current_attempt_id == Some(batch.attempt_id);
+        let current = job.current_attempt_id == Some(batch.attempt_id) && job.epoch == batch.epoch;
         let state = job.job_state()?;
         let live = current && matches!(state, JobState::Running | JobState::Pausing);
         let action = batch.options["detectors"][detector.id]
@@ -508,10 +532,33 @@ impl Watch {
             return Ok(job);
         }
         let (action, message) = if live && hold && !watch_only {
-            job = JobTransitions::request_cancel(tx, &job, "system:safety").await?;
-            ("hold", None)
+            job = guardian::stop(
+                tx,
+                &job,
+                (batch.attempt_id, batch.epoch),
+                "SAFETY",
+                detector.code,
+                detector.title,
+                false,
+            )
+            .await?;
+            if action == "default" && detector.id == "D-DV-01" {
+                if let Some(id) = resume {
+                    rollback::queue(tx, batch, id).await?;
+                }
+            }
+            ("hold", guardian::pause_message(&job))
         } else if current && state == JobState::Running && stop {
-            job = guardian::pause(tx, &job, "SAFETY", detector.title).await?;
+            job = guardian::stop(
+                tx,
+                &job,
+                (batch.attempt_id, batch.epoch),
+                "SAFETY",
+                detector.code,
+                detector.title,
+                true,
+            )
+            .await?;
             ("pause", guardian::pause_message(&job))
         } else if classified {
             ("checkpoint_suspect", None)
@@ -536,7 +583,7 @@ impl Watch {
                     "step": finding.step,
                     "action": action,
                     "message": message,
-                    "resume_checkpoint_id": resume,
+                    "resume_checkpoint_id": resume.map(|id| CheckpointId::from_uuid(id).to_string()),
                 }),
             },
         )
@@ -549,7 +596,7 @@ impl Watch {
         tx: &mut Tx,
         batch: &Batch,
         onset: i64,
-    ) -> Result<Option<Option<String>>, JobsError> {
+    ) -> Result<Option<Option<Uuid>>, JobsError> {
         let first: Option<i64> = sqlx::query_scalar(
             "INSERT INTO safety_holds (run_id, attempt_id, first_suspect_step)
              VALUES ($1, $2, $3) ON CONFLICT (run_id, attempt_id) DO UPDATE SET
@@ -576,9 +623,7 @@ impl Watch {
         .bind(first)
         .fetch_optional(&mut **tx)
         .await?;
-        Ok(Some(
-            resume.map(|id| CheckpointId::from_uuid(id).to_string()),
-        ))
+        Ok(Some(resume))
     }
 }
 

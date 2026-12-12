@@ -110,7 +110,9 @@ pub(crate) async fn in_use(
     if fin == Some(row.id) || row.is_final {
         return Ok(Some("it is the run's final checkpoint"));
     }
-    if latest == Some(row.id) {
+    if latest == Some(row.id)
+        || CheckpointService::latest_resumable(&mut **tx, row.run_id).await? == Some(row.id)
+    {
         return Ok(Some("the run resumes from it"));
     }
     Ok(linked(tx, row.id)
@@ -122,6 +124,7 @@ async fn linked(tx: &mut Tx, id: Uuid) -> Result<bool, JobsError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM runs WHERE parent_checkpoint_id = $1)
              OR EXISTS (SELECT 1 FROM job_attempts WHERE resume_from_checkpoint_id = $1)
+             OR EXISTS (SELECT 1 FROM safety_rollbacks WHERE checkpoint_id = $1 AND finished_at IS NULL)
              OR EXISTS (
                  SELECT 1 FROM model_versions v JOIN jobs j ON j.id = v.job_id
                  WHERE v.source_kind = 'checkpoint'
