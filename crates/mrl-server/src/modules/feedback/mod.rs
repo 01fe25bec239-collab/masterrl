@@ -116,6 +116,7 @@ impl ServerModule for FeedbackModule {
 
     fn handler_idempotency_paths(&self) -> &'static [&'static str] {
         &[
+            "/projects/{prj}/feedback/tasks",
             "/feedback/tasks/{ft}/items",
             "/feedback/tasks/{ft}/guidelines",
             "/feedback/tasks/{ft}/next-item",

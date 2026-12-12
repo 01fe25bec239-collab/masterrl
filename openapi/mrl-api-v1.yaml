@@ -1776,6 +1776,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key to retry a submission.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -2222,6 +2230,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key to retry a labelling run.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -2235,6 +2251,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FeedbackLabeling'
+        '403':
+          description: This queue needs clearance for restricted prompts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           description: No such task or provider.
           content:
@@ -4094,6 +4116,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key to retry creation, including generation.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -4997,6 +5027,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key when retrying the request.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -5031,6 +5069,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key when retrying the request.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -7975,7 +8021,7 @@ components:
           description: '`dsv_…` of the evaluation set.'
         method:
           type: string
-          description: '`exact`.'
+          description: '`exact` across all rows or `minhash` on sampled prompts.'
         overlap_ratio:
           type: number
           format: double
@@ -10444,6 +10490,48 @@ components:
             propertyNames:
               type: string
           description: 'Newest first: `{dataset_version_id, filters, provenance, created_by, created_at}`.'
+    FeedbackGenerationInput:
+      type: object
+      description: Generate feedback items from a registered prompt dataset using local HF models.
+      required:
+      - dataset_version_id
+      - model_version_ids
+      properties:
+        dataset_version_id:
+          type: string
+          description: READY rl.prompt.v1 version in this project.
+        max_tokens:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Maximum new tokens, 1–2048 (default 128).
+          minimum: 0
+        model_version_ids:
+          type: array
+          items:
+            type: string
+          description: One or two distinct READY, full-weight causal language models.
+        samples:
+          type:
+          - integer
+          - 'null'
+          description: Samples per model and prompt, 1–8. Defaults to two for a single-model pair, else one.
+          minimum: 0
+        seed:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Reproducible CPU sampling seed (default 0).
+          minimum: 0
+        temperature:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Sampling temperature, 0–2 (default 0.7). Zero selects greedy decoding.
+      additionalProperties: false
     FeedbackGuidelinesInput:
       type: object
       description: '`POST /feedback/tasks/{ft}/guidelines`.'
@@ -10850,6 +10938,11 @@ components:
         created_by:
           type: string
           description: Who made it.
+        generation_job_id:
+          type:
+          - string
+          - 'null'
+          description: Returned to the submitter on creation for generated tasks.
         guideline_version:
           type: integer
           format: int32
@@ -10941,6 +11034,11 @@ components:
           oneOf:
           - $ref: '#/components/schemas/FeedbackTaskConfig'
             description: Settings; defaults fill missing fields.
+          - type: 'null'
+        generate:
+          oneOf:
+          - $ref: '#/components/schemas/FeedbackGenerationInput'
+            description: Generate answers offline instead of supplying manual items.
           - type: 'null'
         guidelines:
           type: string

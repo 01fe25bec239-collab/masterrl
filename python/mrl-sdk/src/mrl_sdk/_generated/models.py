@@ -757,7 +757,7 @@ class DatasetContamination(TypedDict):
     """`dsv_…` of the evaluation set."""
 
     method: str
-    """`exact`."""
+    """`exact` across all rows or `minhash` on sampled prompts."""
 
     overlap_ratio: float
     """Share of this version's records that share a prompt with it (0-1)."""
@@ -2306,6 +2306,28 @@ class FeedbackExportList(TypedDict):
     """Newest first: `{dataset_version_id, filters, provenance, created_by, created_at}`."""
 
 
+class FeedbackGenerationInput(TypedDict):
+    """Generate feedback items from a registered prompt dataset using local HF models."""
+
+    dataset_version_id: str
+    """READY rl.prompt.v1 version in this project."""
+
+    max_tokens: NotRequired[int | None]
+    """Maximum new tokens, 1-2048 (default 128)."""
+
+    model_version_ids: list[str]
+    """One or two distinct READY, full-weight causal language models."""
+
+    samples: NotRequired[int | None]
+    """Samples per model and prompt, 1-8. Defaults to two for a single-model pair, else one."""
+
+    seed: NotRequired[int | None]
+    """Reproducible CPU sampling seed (default 0)."""
+
+    temperature: NotRequired[float | None]
+    """Sampling temperature, 0-2 (default 0.7). Zero selects greedy decoding."""
+
+
 class FeedbackGuidelinesInput(TypedDict):
     """`POST /feedback/tasks/{ft}/guidelines`."""
 
@@ -2551,6 +2573,9 @@ class FeedbackTask(TypedDict):
     created_by: str
     """Who made it."""
 
+    generation_job_id: NotRequired[str | None]
+    """Returned to the submitter on creation for generated tasks."""
+
     guideline_version: int
     """The guidelines' current version."""
 
@@ -2611,6 +2636,8 @@ class FeedbackTaskInput(TypedDict):
     """`POST /projects/{prj}/feedback/tasks`."""
 
     config: NotRequired[dict[str, Any]]
+
+    generate: NotRequired[dict[str, Any]]
 
     guidelines: NotRequired[str]
     """What labellers read first (Markdown, up to 64 KiB)."""
@@ -6522,6 +6549,7 @@ __all__ = [
     "FeedbackExportDropped",
     "FeedbackExportInput",
     "FeedbackExportList",
+    "FeedbackGenerationInput",
     "FeedbackGuidelinesInput",
     "FeedbackItem",
     "FeedbackItemInput",

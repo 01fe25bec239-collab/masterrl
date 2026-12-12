@@ -10,3 +10,7 @@ ALTER TABLE jobs ADD CONSTRAINT jobs_check CHECK (
 
 -- Publish a result once, in the job's guarded completion transaction.
 ALTER TABLE feedback_tasks ADD COLUMN generated_artifact_id uuid;
+
+-- Creation targets the project, before there is a task id to retry against.
+CREATE UNIQUE INDEX feedback_create_once ON feedback_receipts (target, actor, request_key)
+    WHERE action = 'create';

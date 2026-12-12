@@ -3745,7 +3745,7 @@ export interface components {
     DatasetContamination: {
       /** @description `dsv_…` of the evaluation set. */
       eval_dataset_version_id: string;
-      /** @description `exact`. */
+      /** @description `exact` across all rows or `minhash` on sampled prompts. */
       method: string;
       /**
        * Format: double
@@ -5132,6 +5132,30 @@ export interface components {
         [key: string]: unknown;
       }[];
     };
+    /** @description Generate feedback items from a registered prompt dataset using local HF models. */
+    FeedbackGenerationInput: {
+      /** @description READY rl.prompt.v1 version in this project. */
+      dataset_version_id: string;
+      /**
+       * Format: int32
+       * @description Maximum new tokens, 1–2048 (default 128).
+       */
+      max_tokens?: number | null;
+      /** @description One or two distinct READY, full-weight causal language models. */
+      model_version_ids: string[];
+      /** @description Samples per model and prompt, 1–8. Defaults to two for a single-model pair, else one. */
+      samples?: number | null;
+      /**
+       * Format: int32
+       * @description Reproducible CPU sampling seed (default 0).
+       */
+      seed?: number | null;
+      /**
+       * Format: double
+       * @description Sampling temperature, 0–2 (default 0.7). Zero selects greedy decoding.
+       */
+      temperature?: number | null;
+    };
     /** @description `POST /feedback/tasks/{ft}/guidelines`. */
     FeedbackGuidelinesInput: {
       /** @description The new text (Markdown, up to 64 KiB). Records keep the version their person saw. */
@@ -5368,6 +5392,8 @@ export interface components {
       created_at: string;
       /** @description Who made it. */
       created_by: string;
+      /** @description Returned to the submitter on creation for generated tasks. */
+      generation_job_id?: string | null;
       /**
        * Format: int32
        * @description The guidelines' current version.
@@ -5451,6 +5477,7 @@ export interface components {
     /** @description `POST /projects/{prj}/feedback/tasks`. */
     FeedbackTaskInput: {
       config?: components['schemas']['FeedbackTaskConfig'] | null;
+      generate?: components['schemas']['FeedbackGenerationInput'] | null;
       /** @description What labellers read first (Markdown, up to 64 KiB). */
       guidelines?: string;
       /** @description Items to label (up to 2000; more can be added later). */
@@ -11851,7 +11878,10 @@ export interface operations {
   create_feedback_record: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Reuse this key to retry a submission. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Item id, `fbi_…`. */
         fi: string;
@@ -12044,7 +12074,10 @@ export interface operations {
   label_feedback_task: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Reuse this key to retry a labelling run. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Task id, `fbt_…`. */
         ft: string;
@@ -12064,6 +12097,15 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['FeedbackLabeling'];
+        };
+      };
+      /** @description This queue needs clearance for restricted prompts. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
         };
       };
       /** @description No such task or provider. */
@@ -14518,7 +14560,10 @@ export interface operations {
   create_feedback_task: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Reuse this key to retry creation, including generation. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Project id, `prj_…`. */
         prj: string;
@@ -15419,7 +15464,10 @@ export interface operations {
   generate_with_ai_provider: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Reuse this key when retrying the request. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Provider id */
         p: string;
@@ -15461,7 +15509,10 @@ export interface operations {
   test_ai_provider: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Reuse this key when retrying the request. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Provider id, `prv_…`. */
         p: string;

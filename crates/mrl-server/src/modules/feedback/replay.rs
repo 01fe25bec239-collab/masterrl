@@ -41,9 +41,20 @@ impl<'a> Request<'a> {
         let Some(key) = &self.key else {
             return Ok(None);
         };
+        if self.action == "create" {
+            // No task row exists to lock yet. Serialize this actor's key in the project.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!(
+                    "feedback.create:{}:{}:{}",
+                    self.target, self.actor, key.key
+                ))
+                .execute(&mut **tx)
+                .await?;
+        }
         let prior: Option<(String, Json<T>)> = sqlx::query_as(
             "SELECT request_hash, result FROM feedback_receipts
-             WHERE task_id=$1 AND actor=$2 AND action=$3 AND target=$4 AND request_key=$5",
+             WHERE (task_id=$1 OR action='create') AND actor=$2 AND action=$3
+               AND target=$4 AND request_key=$5",
         )
         .bind(self.task)
         .bind(self.actor)

@@ -763,7 +763,8 @@ async fn list_tasks(
 }
 
 #[utoipa::path(post, path = "/projects/{prj}/feedback/tasks", tag = "feedback", operation_id = "create_feedback_task",
-    params(("prj" = String, Path, description = "Project id, `prj_…`.")),
+    params(("prj" = String, Path, description = "Project id, `prj_…`."),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key to retry creation, including generation.")),
     request_body = TaskInput,
     responses((status = 201, description = "The new task.", body = TaskView),
               (status = 404, description = "No such project.", body = crate::error::Problem),
@@ -774,6 +775,7 @@ async fn create_task(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(prj): Path<String>,
+    headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, EvalsError> {
     let project: ProjectId = scope::parse_id(&prj, "project")?;
@@ -788,6 +790,15 @@ async fn create_task(
     .map_err(hidden_as("project"))?;
     let input: TaskInput = read_body(&raw)?;
     let config = spec::check_task(&input).map_err(invalid)?;
+    let id = state.seams.ids.new_uuid();
+    let request = Request::new(
+        id,
+        &ctx.principal.id,
+        "create",
+        project.as_uuid(),
+        &headers,
+        &input,
+    );
     let generation = if let Some(g) = input.generate {
         Some(
             super::generate::prepare(
@@ -803,11 +814,13 @@ async fn create_task(
     } else {
         None
     };
-    let id = state.seams.ids.new_uuid();
     let mut tx = c.svc.db.begin().await?;
-    let made = sqlx::query(
+    if let Some(created) = request.earlier::<TaskView>(&mut tx).await? {
+        return Ok((StatusCode::CREATED, [(REPLAYED, "true")], Json(created)).into_response());
+    }
+    let made = sqlx::query_scalar(
         "INSERT INTO feedback_tasks (id, org_id, project_id, name, kind, config, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at",
     )
     .bind(id)
     .bind(org)
@@ -816,9 +829,9 @@ async fn create_task(
     .bind(&input.kind)
     .bind(sqlx::types::Json(&config))
     .bind(&ctx.principal.id)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await;
-    match made {
+    let created_at = match made {
         Err(sqlx::Error::Database(d)) if d.constraint() == Some("feedback_tasks_name") => {
             return Err(EvalsError::problem(
                 codes::TASK_NAME_TAKEN,
@@ -826,10 +839,8 @@ async fn create_task(
                 "This project already has a feedback task with this name. Pick another name.",
             ));
         }
-        other => {
-            other?;
-        }
-    }
+        other => other?,
+    };
     sqlx::query(
         "INSERT INTO annotation_guidelines (task_id, version, org_id, body, created_by)
          VALUES ($1, 1, $2, $3, $4)",
@@ -850,7 +861,7 @@ async fn create_task(
         state: "OPEN".into(),
         guideline_version: 1,
         created_by: ctx.principal.id.clone(),
-        created_at: OffsetDateTime::now_utc(),
+        created_at,
         closed_at: None,
     };
     let job = if let Some(plan) = generation {
@@ -861,12 +872,10 @@ async fn create_task(
     };
     let target = FeedbackTaskId::from_uuid(id).to_string();
     audit(&mut tx, &state, &ctx, &t, "feedback.task.create", target).await?;
-    tx.commit().await.map_err(crate::db::DbError::from)?;
-    let t = fetch_task(&c.svc.db, id)
-        .await?
-        .ok_or_else(|| JobsError::not_found("feedback task"))?;
-    let mut created = view(&c, &t, &ctx.principal.id).await?;
+    let mut created = task_view(&mut tx, &t, &ctx.principal.id).await?;
     created.generation_job_id = job.map(|id| id.to_string());
+    request.save(&mut tx, &created).await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 

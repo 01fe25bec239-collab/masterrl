@@ -21,6 +21,7 @@ test('adds a local provider, checks its selected machine, labels pairs and expor
   let provider;
   let labelPolls = 0;
   let labelStarted = false;
+  let labelKey;
   let checked = false;
   let exported = false;
   const task = {
@@ -69,6 +70,7 @@ test('adds a local provider, checks its selected machine, labels pairs and expor
         return reply({ items: [{ id: 'node_a', status: 'ONLINE', hostname: 'Lab machine' }] });
       case '/providers/prv_local:test':
         expect(request.postDataJSON()).toEqual({ node_id: 'node_a' });
+        expect(request.headers()['idempotency-key']).toBeTruthy();
         checked = true;
         return reply({ job_id: 'job_probe' }, 202);
       case '/jobs/job_probe':
@@ -83,6 +85,13 @@ test('adds a local provider, checks its selected machine, labels pairs and expor
         return reply({ blocked: false, notices: [], alternatives: [] });
       case '/feedback/tasks/fbt_pair:label':
         expect(request.postDataJSON()).toEqual({ provider_id: 'prv_local', node_id: 'node_a' });
+        const key = request.headers()['idempotency-key'];
+        expect(key).toBeTruthy();
+        if (!labelKey) {
+          labelKey = key;
+          return route.abort();
+        }
+        expect(key).toBe(labelKey);
         labelStarted = true;
         return reply({ id: 'judge', state: 'RUNNING' }, 202);
       case '/feedback/tasks/fbt_pair/labelings':
@@ -128,7 +137,10 @@ test('adds a local provider, checks its selected machine, labels pairs and expor
   await page.getByRole('link', { name: 'Pairs', exact: true }).click();
   await page.getByRole('combobox', { name: 'Provider', exact: true }).selectOption('prv_local');
   await page.getByRole('combobox', { name: 'Machine', exact: true }).selectOption('node_a');
-  await page.getByRole('button', { name: 'Start AI labelling' }).click();
+  const start = page.getByRole('button', { name: 'Start AI labelling' });
+  await start.click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await start.click();
   await expect(
     page.getByText('1 labelled · 1 inconsistent · 0 unreadable or failed'),
   ).toBeVisible();

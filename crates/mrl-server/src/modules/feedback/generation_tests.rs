@@ -140,6 +140,11 @@ async fn stage(e: &Env, job: Uuid, dir: &Path) -> Value {
     let spec: Value = serde_json::from_str(&plan.launch.job_spec_json).unwrap();
     assert_eq!(plan.launch.engine_name, "builtin");
     assert_eq!(spec["sandbox"], "data_prep");
+    assert!(plan
+        .credentials
+        .iter()
+        .all(|c| !c.name.starts_with("PROVIDER_")));
+    assert_eq!(e.core.db.count("provider_call_grants").await, 0);
     let inputs = spec["inputs"].clone();
     let st = e.store.org_store(&e.org.to_string()).await.unwrap();
     for f in plan.inputs {
@@ -218,19 +223,26 @@ async fn p39_generation_checks_scope_and_rejects_repeated_slots() {
         assert_eq!(s, status, "{v}");
     }
     for (name, ids) in [("bad", vec![a]), ("one", vec![a]), ("two", vec![a, b])] {
-        let (s, v) = e
-            .call(
-                Method::POST,
-                &path,
-                &e.owner,
-                Some(request(
-                    name,
-                    if ids.len() == 2 { batch } else { data },
-                    ids.clone(),
-                )),
-            )
+        let body = request(name, if ids.len() == 2 { batch } else { data }, ids.clone());
+        let headers = &[("Idempotency-Key", name)];
+        let submit = || {
+            e.core
+                .call_with(Method::POST, &path, &e.owner, Some(body.clone()), headers)
+        };
+        let (first, second) = tokio::join!(submit(), submit());
+        assert_eq!(first.status, 201, "{}", first.text());
+        assert_eq!(second.status, 201, "{}", second.text());
+        let v = first.json();
+        assert_eq!(v, second.json());
+        e.core.db.seed("DELETE FROM idempotency_keys").await;
+        assert_eq!(v, submit().await.json());
+        let mut changed = body.clone();
+        changed["name"] = json!("different");
+        let mismatch = e
+            .core
+            .call_with(Method::POST, &path, &e.owner, Some(changed), headers)
             .await;
-        assert_eq!(s, 201, "{v}");
+        assert_eq!(mismatch.status, 422);
         let job: JobId = v["generation_job_id"].as_str().unwrap().parse().unwrap();
         let (run,kind,grants):(Uuid,String,Value)=sqlx::query_as("SELECT j.run_id,r.kind,b.grants FROM jobs j
             JOIN runs r ON j.run_id=r.id JOIN builtin_jobs b ON b.job_id=j.id WHERE j.id=$1 AND j.kind='GENERATE'")
@@ -343,6 +355,7 @@ async fn p39_feedback_export_exact_and_near_leakage() {
         )
         .await;
     let ann = e.person("ann", e.org, Role::Annotator).await;
+    e.enroll(&task, &ann, false).await;
     assert_eq!(e.label_all(&task, &ann, prefer_x).await.len(), 2);
     let ds = e.dataset("answers").await;
     let (status, export) = e

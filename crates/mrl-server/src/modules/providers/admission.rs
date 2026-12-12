@@ -46,6 +46,19 @@ impl LaunchContributor for ProviderLaunch {
         if !matches!(spec["task"].as_str(), Some("generate" | "judge_label")) {
             return Ok(());
         }
+        // Run-backed generation uses only staged registry weights. Never issue a
+        // provider credential or accept a mixed local/HTTP launch.
+        if job.run_id.is_some() {
+            return if spec["task"] == "generate"
+                && spec["sandbox"] == "data_prep"
+                && spec["inputs"]["model_version_ids"].is_array()
+                && spec["inputs"].get("provider").is_none()
+            {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        }
         let p = &mut spec["inputs"]["provider"];
         let provider = p["id"]
             .as_str()

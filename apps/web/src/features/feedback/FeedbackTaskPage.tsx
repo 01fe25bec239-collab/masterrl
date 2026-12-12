@@ -38,14 +38,16 @@ function LabelWithAI({ task }: { task: Task }) {
     refetchInterval: (q) =>
       q.state.data?.items.some((run) => run.state === 'RUNNING') ? 1500 : false,
   });
-  const label = useMutation({
-    mutationFn: () =>
-      mrl().POST('/api/v1/feedback/tasks/{ft}:label', {
-        path,
-        body: { provider_id: provider, node_id: isCommand ? undefined : node },
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey }),
-  });
+  const label = useRegistrySubmission(
+    (body: Schemas['FeedbackLabelInput']) =>
+      submitOnce(`feedback-label:${task.id}`, body, (headers) =>
+        mrl().POST('/api/v1/feedback/tasks/{ft}:label', { path, body, headers }),
+      ),
+    () => {
+      void qc.invalidateQueries({ queryKey });
+      return undefined;
+    },
+  );
   return (
     <section className={panel}>
       <h2 className="font-semibold">Label with AI</h2>
@@ -82,7 +84,7 @@ function LabelWithAI({ task }: { task: Task }) {
                 label.isPending || !notice.isSuccess || notice.data.blocked || (!node && !isCommand)
               }
               onClick={() => {
-                label.mutate();
+                label.mutate({ provider_id: provider, node_id: isCommand ? undefined : node });
               }}
             >
               Start AI labelling

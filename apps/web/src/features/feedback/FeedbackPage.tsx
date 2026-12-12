@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button, PageHeader } from '@mrl/ui';
 import { mrl } from '../../app/session';
@@ -11,6 +11,7 @@ import {
   panel,
   recordHref,
 } from '../models/registry-ui';
+import { submitOnce, useRegistrySubmission } from '../models/submission';
 import { control } from '../providers/shared';
 
 const kinds = {
@@ -28,40 +29,43 @@ function FeedbackQueue({ prj }: { prj: string }) {
     queryKey,
     queryFn: () => mrl().GET('/api/v1/projects/{prj}/feedback/tasks', { path: { prj } }),
   });
-  const create = useMutation({
-    mutationFn: (fields: FormData) => {
+  const create = useRegistrySubmission(
+    (fields: FormData) => {
       const prompt = formValue(fields, 'prompt');
-      return mrl().POST('/api/v1/projects/{prj}/feedback/tasks', {
-        path: { prj },
-        body: {
-          name: formValue(fields, 'name'),
-          kind,
-          guidelines: formValue(fields, 'guidelines'),
-          config: {
-            assignment_ttl_seconds: 1800,
-            gold_ratio: Number(formValue(fields, 'goldRatio')),
-            min_gold_accuracy: 0.7,
-            no_self_review: true,
-            scale_min: 1,
-            scale_max: 5,
-            overlap: Number(formValue(fields, 'overlap')),
-            min_agreement: Number(formValue(fields, 'agreement')),
-          },
-          items: prompt
-            ? [
-                {
-                  prompt,
-                  response_a: formValue(fields, 'a'),
-                  ...(fields.has('pii') ? { origin: { sensitivity: 'restricted-pii' } } : {}),
-                  ...(kind === 'pairwise' ? { response_b: formValue(fields, 'b') } : {}),
-                },
-              ]
-            : [],
+      const body = {
+        name: formValue(fields, 'name'),
+        kind,
+        guidelines: formValue(fields, 'guidelines'),
+        config: {
+          assignment_ttl_seconds: 1800,
+          gold_ratio: Number(formValue(fields, 'goldRatio')),
+          min_gold_accuracy: 0.7,
+          no_self_review: true,
+          scale_min: 1,
+          scale_max: 5,
+          overlap: Number(formValue(fields, 'overlap')),
+          min_agreement: Number(formValue(fields, 'agreement')),
         },
-      });
+        items: prompt
+          ? [
+              {
+                prompt,
+                response_a: formValue(fields, 'a'),
+                ...(fields.has('pii') ? { origin: { sensitivity: 'restricted-pii' } } : {}),
+                ...(kind === 'pairwise' ? { response_b: formValue(fields, 'b') } : {}),
+              },
+            ]
+          : [],
+      };
+      return submitOnce(`feedback-create:${prj}`, body, (headers) =>
+        mrl().POST('/api/v1/projects/{prj}/feedback/tasks', { path: { prj }, body, headers }),
+      );
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey }),
-  });
+    () => {
+      void qc.invalidateQueries({ queryKey });
+      return undefined;
+    },
+  );
   return (
     <div className="grid gap-4">
       <details className={panel}>

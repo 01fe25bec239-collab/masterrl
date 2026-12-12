@@ -247,7 +247,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/feedback/items/{fi}/records",
         ("fi",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "create_feedback_task": Operation(
@@ -255,7 +255,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/projects/{prj}/feedback/tasks",
         ("prj",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "create_model": Operation(
@@ -542,7 +542,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/providers/{p}:generate",
         ("p",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "get_ai_provider": Operation(
@@ -895,7 +895,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/feedback/tasks/{ft}:label",
         ("ft",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "list": Operation(
@@ -1838,7 +1838,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/providers/{p}:test",
         ("p",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "test_reward_version": Operation(

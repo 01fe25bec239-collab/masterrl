@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Button } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, Field, Project, formValue, panel } from '../models/registry-ui';
+import { submitOnce, useRegistrySubmission } from '../models/submission';
 import { MachineSelect, Notice, control, useProviders } from './shared';
 
 const choices = [
@@ -282,13 +283,11 @@ function ProviderForm({
 function Check({ item }: { item: Schemas['Provider'] }) {
   const [node, setNode] = useState('');
   const isCommand = item.kind === 'custom_command';
-  const test = useMutation({
-    mutationFn: () =>
-      mrl().POST('/api/v1/providers/{p}:test', {
-        path: { p: item.id },
-        body: { node_id: isCommand ? undefined : node },
-      }),
-  });
+  const test = useRegistrySubmission((body: { node_id?: string }) =>
+    submitOnce(`provider-test:${item.id}`, body, (headers) =>
+      mrl().POST('/api/v1/providers/{p}:test', { path: { p: item.id }, body, headers }),
+    ),
+  );
   const result = test.data;
   const id = result && 'job_id' in result ? result.job_id : '';
   const job = useQuery({
@@ -308,7 +307,7 @@ function Check({ item }: { item: Schemas['Provider'] }) {
             (!isCommand && !node)
           }
           onClick={() => {
-            test.mutate();
+            test.mutate(isCommand ? {} : { node_id: node });
           }}
         >
           Test connection
