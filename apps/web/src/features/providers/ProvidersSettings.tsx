@@ -315,7 +315,7 @@ function Check({ item }: { item: Schemas['Provider'] }) {
       </div>
       {id && (
         <p role="status">
-          {job.data?.state === 'SUCCEEDED'
+          {job.data?.state === 'COMPLETED'
             ? 'The provider answered on the selected machine.'
             : job.data?.finished_at
               ? 'The connection check failed on the selected machine.'

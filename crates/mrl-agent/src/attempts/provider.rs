@@ -101,13 +101,17 @@ async fn handle(
     let Ok(call) = std::str::from_utf8(&frame[1..33]) else {
         return Ok(());
     };
-    if !matches!(frame[0], 0 | 1) || !frame[1..].iter().all(u8::is_ascii_hexdigit) {
+    if frame[0] > 2 || !frame[1..].iter().all(u8::is_ascii_hexdigit) {
         return Ok(());
     }
-    let request = serde_json::json!({
+    let mut request = serde_json::json!({
         "attempt": attempt.attempt_id, "epoch": attempt.fencing_epoch,
-        "call": call, "release": frame[0] == 1,
+        "call": call, "release": frame[0] != 0,
     });
+    // A metered release adds only two big-endian token counts.
+    if frame[0] == 2 {
+        request["usage"] = serde_json::json!([conn.read_u64().await?, conn.read_u64().await?]);
+    }
     let status = client.provider_permit(origin, key, request).await;
     conn.write_u16(status).await
 }
@@ -159,7 +163,7 @@ mod tests {
         )
         .unwrap();
         let challenge = [1; 32];
-        for authorized in [false, true] {
+        for (authorized, op) in [(false, 0), (true, 0), (true, 1), (true, 2)] {
             let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             socket.write_all(&challenge).await.unwrap();
             let token = if authorized { token.as_str() } else { "" };
@@ -176,17 +180,21 @@ mod tests {
             }
             read.unwrap();
             assert!(reply == proof(b"agent", &challenge, token));
-            socket.write_u8(0).await.unwrap();
+            socket.write_u8(op).await.unwrap();
             socket.write_all(&[b'a'; 32]).await.unwrap();
             socket
                 .write_all(super::super::runner::new_nonce().unwrap().as_bytes())
                 .await
                 .unwrap();
+            let mut expected =
+                json!({"attempt":"att_example","epoch":7,"call":"a".repeat(32),"release":op != 0});
+            if op == 2 {
+                socket.write_u64(1234).await.unwrap();
+                socket.write_u64(17).await.unwrap();
+                expected["usage"] = json!([1234, 17]);
+            }
             assert_eq!(socket.read_u16().await.unwrap(), 204);
-            assert_eq!(
-                rx.recv().await.unwrap(),
-                json!({"attempt":"att_example","epoch":7,"call":"a".repeat(32),"release":false})
-            );
+            assert_eq!(rx.recv().await.unwrap(), expected);
         }
         tasks.shutdown().await;
         assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());

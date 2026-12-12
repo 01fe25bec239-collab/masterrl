@@ -9,6 +9,7 @@ import socket
 import time
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 
 from mrl_runtime import providers
 
@@ -23,7 +24,16 @@ def _exact(conn: socket.socket, size: int) -> bytes:
     return bytes(data)
 
 
-def _exchange(port: int, call: bytes, *, release: bool) -> int:
+@dataclass
+class Receipt:
+    """Only provider-reported counts leave the worker, never the request or answer."""
+
+    usage: tuple[int, int] | None = None
+
+
+def _exchange(
+    port: int, call: bytes, *, release: bool, usage: tuple[int, int] | None = None
+) -> int:
     local = os.environ.get("MRL_ATTEMPT_TOKEN", "")
     key = os.environ.get("MRL_CREDENTIAL_PROVIDER_ADMISSION", "")
     if not local or len(key) != 64:
@@ -42,7 +52,11 @@ def _exchange(port: int, call: bytes, *, release: bool) -> int:
                 raise providers.ProviderError(
                     providers.UNREACHABLE, "The provider admission channel changed."
                 )
-            conn.sendall(bytes([release]) + call + key.encode())
+            if usage is None:
+                conn.sendall(bytes([release]) + call + key.encode())
+            else:
+                counts = b"".join(n.to_bytes(8, "big") for n in usage)
+                conn.sendall(b"\x02" + call + key.encode() + counts)
             status = int.from_bytes(_exact(conn, 2), "big")
             return status if time.monotonic() - started < 5 else 503
     except OSError:
@@ -50,10 +64,11 @@ def _exchange(port: int, call: bytes, *, release: bool) -> int:
 
 
 @contextmanager
-def permit(port: int | None, wait: float) -> Generator[None]:
+def permit(port: int | None, wait: float) -> Generator[Receipt]:
     """Admit one transport attempt. A disconnected worker's slot expires on the core."""
+    receipt = Receipt()
     if port is None:
-        yield
+        yield receipt
         return
     deadline = time.monotonic() + wait
     while True:
@@ -61,6 +76,10 @@ def permit(port: int | None, wait: float) -> Generator[None]:
         status = _exchange(port, call, release=False)
         if status == 204:
             break
+        if status == 402:
+            raise providers.ProviderError(
+                providers.LIMIT, "This job reached its spending cap or has an unconfirmed charge."
+            )
         if status == 429:
             if time.monotonic() >= deadline:
                 raise providers.ProviderError(
@@ -72,7 +91,7 @@ def permit(port: int | None, wait: float) -> Generator[None]:
             )
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     try:
-        yield
+        yield receipt
     finally:
         with suppress(providers.ProviderError):
-            _exchange(port, call, release=True)
+            _exchange(port, call, release=True, usage=receipt.usage)

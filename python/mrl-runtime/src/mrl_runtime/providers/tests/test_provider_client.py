@@ -453,7 +453,10 @@ def test_shared_admission_covers_retries_but_not_cache_hits(
 ) -> None:
     issued: list[tuple[bytes, bool]] = []
 
-    def exchange(port: int, call: bytes, *, release: bool) -> int:
+    def exchange(
+        port: int, call: bytes, *, release: bool, usage: tuple[int, int] | None = None
+    ) -> int:
+        assert usage is None
         assert port == 4321
         issued.append((call, release))
         return 204
@@ -490,7 +493,10 @@ def test_shared_admission_covers_retries_but_not_cache_hits(
     assert client.calls == 2
 
 
-def test_agent_channel_uses_only_attempt_scoped_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("capped", [False, True])
+def test_agent_channel_uses_only_attempt_scoped_admission(
+    monkeypatch: pytest.MonkeyPatch, *, capped: bool
+) -> None:
     local = secrets.token_hex(16)
     grant = secrets.token_hex(32)
     monkeypatch.setenv("MRL_ATTEMPT_TOKEN", local)
@@ -498,15 +504,24 @@ def test_agent_channel_uses_only_attempt_scoped_admission(monkeypatch: pytest.Mo
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(5)
         port = listener.getsockname()[1]
+        limits = Limits(
+            max_spend_usd_per_job=1.0 if capped else None,
+            price_in_per_mtok=1.0,
+            price_out_per_mtok=2.0,
+        )
         client = ProviderClient(
-            ProviderSpec("p", "local", "https://example.test", "m", relay_port=port),
-            transport=lambda *args, **kwargs: {"choices": [{"message": {"content": "OK"}}]},
+            ProviderSpec("p", "local", "https://example.test", "m", limits, relay_port=port),
+            key=KEY,
+            transport=lambda *args, **kwargs: {
+                "choices": [{"message": {"content": "OK"}}],
+                "usage": {"prompt_tokens": 1234, "completion_tokens": 17},
+            },
             wait_seconds=0,
         )
         with ThreadPoolExecutor(max_workers=1) as jobs:
             result = jobs.submit(client.complete, "hello")
             calls: list[bytes] = []
-            for op in [0, 1]:
+            for op in [0, 2 if capped else 1]:
                 with listener.accept()[0] as conn, conn.makefile("rb") as data:
                     conn.settimeout(5)
                     challenge = data.read(32)
@@ -516,6 +531,44 @@ def test_agent_channel_uses_only_attempt_scoped_admission(monkeypatch: pytest.Mo
                     assert data.read(1) == bytes([op])
                     calls.append(data.read(32))
                     assert hmac.compare_digest(data.read(64), grant.encode())
+                    if op == 2:
+                        assert int.from_bytes(data.read(8), "big") == 1234
+                        assert int.from_bytes(data.read(8), "big") == 17
                     conn.sendall((204).to_bytes(2, "big"))
             assert calls[0] == calls[1]
             assert result.result().text == "OK"
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_capped_restart_cannot_repeat_a_paid_or_uncertain_request(
+    monkeypatch: pytest.MonkeyPatch, *, lost: bool
+) -> None:
+    permits: list[tuple[int, int] | None] = []
+    sent = 0
+
+    def exchange(
+        port: int, call: bytes, *, release: bool, usage: tuple[int, int] | None = None
+    ) -> int:
+        if release:
+            permits.append(usage)
+            return 204
+        return 402 if permits else 204
+
+    def send(*args: object, **kwargs: object) -> object:
+        nonlocal sent
+        sent += 1
+        if lost:
+            raise ProviderError(UNREACHABLE, "The provider could not be reached.")
+        # A billed but malformed response must settle before parsing fails.
+        return {"usage": {"prompt_tokens": 500_000, "completion_tokens": 250_000}}
+
+    monkeypatch.setattr(admission, "_exchange", exchange)
+    limits = Limits(max_spend_usd_per_job=1, price_in_per_mtok=1, price_out_per_mtok=2)
+    settings = ProviderSpec("p", "local", "https://example.test", "m", limits, relay_port=1234)
+    for retry in [False, True]:
+        client = ProviderClient(settings, transport=send, sleep=lambda _: None)
+        with pytest.raises(ProviderError) as err:
+            client.complete("one")
+        assert err.value.code == (LIMIT if lost or retry else UNREACHABLE)
+    assert sent == 1
+    assert permits == [None if lost else (500_000, 250_000)]

@@ -23,6 +23,7 @@ test('adds a local provider, checks its selected machine, labels pairs and expor
   let labelStarted = false;
   let labelKey;
   let checked = false;
+  let probePolls = 0;
   let exported = false;
   const task = {
     id: 'fbt_pair',
@@ -74,7 +75,9 @@ test('adds a local provider, checks its selected machine, labels pairs and expor
         checked = true;
         return reply({ job_id: 'job_probe' }, 202);
       case '/jobs/job_probe':
-        return reply({ id: 'job_probe', state: 'SUCCEEDED', finished_at: '2026-12-10T00:00:00Z' });
+        if (++probePolls === 1)
+          return reply({ id: 'job_probe', state: 'FINALIZING', finished_at: null });
+        return reply({ id: 'job_probe', state: 'COMPLETED', finished_at: '2026-12-10T00:00:00Z' });
       case '/projects/prj_lab/feedback/tasks':
         return reply({ items: [task] });
       case '/feedback/tasks/fbt_pair':

@@ -791,6 +791,7 @@ async fn p39_generation_replay_and_deleted_history() {
 struct Worker {
     attempt: mrl_domain::ids::AttemptId,
     grant: String,
+    epoch: i64,
 }
 
 async fn launch(e: &Env, job: mrl_domain::ids::JobId, node: mrl_domain::ids::NodeId) -> Worker {
@@ -802,9 +803,10 @@ async fn launch(e: &Env, job: mrl_domain::ids::JobId, node: mrl_domain::ids::Nod
     let id = job.as_uuid();
     let att = Uuid::now_v7();
     e.core.db.seed(&format!(
-        "INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, lease_expires_at)
-         SELECT '{att}', org_id, id, 1, 1, 'RUNNING', now() + interval '10 minutes' FROM jobs WHERE id = '{id}';
-         UPDATE jobs SET state = 'RUNNING', current_attempt_id = '{att}', epoch = 1 WHERE id = '{id}';
+        "UPDATE job_attempts SET state='LOST' WHERE job_id='{id}' AND state='RUNNING';
+         INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, lease_expires_at)
+         SELECT '{att}', org_id, id, epoch + 1, epoch + 1, 'RUNNING', now() + interval '10 minutes' FROM jobs WHERE id = '{id}';
+         UPDATE jobs SET state = 'RUNNING', current_attempt_id = '{att}', epoch = epoch + 1 WHERE id = '{id}';
          INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
          VALUES ('{att}', '{}', '{}', 0, 0, 0, 'service');", node.as_uuid(), e.org.as_uuid())).await;
     let job: JobRow = sqlx::query_as("SELECT * FROM jobs WHERE id = $1")
@@ -855,13 +857,220 @@ async fn launch(e: &Env, job: mrl_domain::ids::JobId, node: mrl_domain::ids::Nod
     Worker {
         attempt: mrl_domain::ids::AttemptId::from_uuid(att),
         grant,
+        epoch: attempt.epoch,
     }
 }
 
 async fn permit(e: &Env, w: &Worker, call: Uuid, release: bool) -> u16 {
     e.core.call_with(Method::POST, "/api/v1/transfer/provider-permit", &Auth::None,
-        Some(json!({"attempt":w.attempt,"epoch":1,"call":call.simple().to_string(),"release":release})),
+        Some(json!({"attempt":w.attempt,"epoch":w.epoch,"call":call.simple().to_string(),"release":release})),
         &[("x-mrl-provider-admission", &w.grant)]).await.status
+}
+
+async fn submit(
+    e: &Env,
+    p: &str,
+    action: &str,
+    node: mrl_domain::ids::NodeId,
+) -> mrl_domain::ids::JobId {
+    let (path, body) = match action {
+        "test" => (
+            format!("/api/v1/providers/{p}:test"),
+            json!({"node_id":node}),
+        ),
+        "generate" => (
+            format!("/api/v1/providers/{p}:generate"),
+            json!({"node_id":node,"use":"synthetic_data","prompts":["hello"]}),
+        ),
+        _ => {
+            let (status, t) = e.call(Method::POST, &format!("/api/v1/projects/{}/feedback/tasks",e.prj), &e.owner,
+                    Some(json!({"name":"judge","kind":"pairwise","items":[{"prompt":"q","response_a":"a","response_b":"b"}]}))).await;
+            assert_eq!(status, 201, "{t}");
+            (
+                format!("/api/v1/feedback/tasks/{}:label", t["id"].as_str().unwrap()),
+                json!({"node_id":node,"provider_id":p}),
+            )
+        }
+    };
+    let (status, job) = e.call(Method::POST, &path, &e.owner, Some(body)).await;
+    assert_eq!(status, 202, "{job}");
+    job["job_id"].as_str().unwrap().parse().unwrap()
+}
+
+async fn settle(e: &Env, w: &Worker, call: Uuid, usage: [u64; 2]) -> u16 {
+    e.core.call_with(Method::POST, "/api/v1/transfer/provider-permit", &Auth::None,
+        Some(json!({"attempt":w.attempt,"epoch":w.epoch,"call":call.simple().to_string(),"release":true,"usage":usage})),
+        &[("x-mrl-provider-admission", &w.grant)]).await.status
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p39_spend_is_reserved_and_settled_once_per_job_across_attempts() {
+    let (mut e, _files) = queue_env().await;
+    let p = e
+        .provider(
+            json!({"name":"metered","kind":"local","server":"ollama","model":"m",
+        "limits":{"max_spend_usd_per_job":1.0,"price_in_per_mtok":1.0,"price_out_per_mtok":2.0}}),
+        )
+        .await;
+    for action in ["test", "generate", "label"] {
+        let node = machine(&e).await;
+        let job = submit(&e, &p, action, node).await;
+        let first = launch(&e, job, node).await;
+        let call = Uuid::now_v7();
+        assert_eq!(permit(&e, &first, call, false).await, 204);
+        assert_eq!(permit(&e, &first, Uuid::now_v7(), false).await, 402);
+        // Reordered releases must neither refund nor double-charge the initial $0.60.
+        for input in [600_000, 600_000, 0] {
+            assert_eq!(settle(&e, &first, call, [input, 0]).await, 204);
+        }
+        let cfg = e.core.config.clone();
+        e.core = e.core.restart(cfg).await;
+        e.core.db.seed("DELETE FROM provider_calls").await;
+        let next = launch(&e, job, node).await;
+        assert_eq!(settle(&e, &first, call, [0, 0]).await, 403);
+        assert_eq!(permit(&e, &next, call, false).await, 402);
+        let second = Uuid::now_v7();
+        assert_eq!(permit(&e, &next, second, false).await, 204);
+        assert_eq!(settle(&e, &next, second, [0, 200_000]).await, 204);
+        let last = launch(&e, job, node).await;
+        assert_eq!(permit(&e, &last, Uuid::now_v7(), false).await, 402);
+    }
+    // Crash after admission: neither slot expiry nor a release without usage
+    // can establish whether the provider charged for the lost answer.
+    let node = machine(&e).await;
+    let job = submit(&e, &p, "test", node).await;
+    let first = launch(&e, job, node).await;
+    let call = Uuid::now_v7();
+    assert_eq!(permit(&e, &first, call, false).await, 204);
+    assert_eq!(permit(&e, &first, call, true).await, 204);
+    e.core.db.seed("DELETE FROM provider_calls").await;
+    let cfg = e.core.config.clone();
+    e.core = e.core.restart(cfg).await;
+    let next = launch(&e, job, node).await;
+    assert_eq!(settle(&e, &next, call, [0, 0]).await, 204);
+    assert_eq!(permit(&e, &next, Uuid::now_v7(), false).await, 402);
+    // A provider with no billable tokens needs no cost evidence, even if
+    // the connection dropped. Nor does a provider with no configured cap.
+    for (name, limits) in [
+        (
+            "free",
+            json!({"max_spend_usd_per_job":1,"price_in_per_mtok":0,"price_out_per_mtok":0}),
+        ),
+        (
+            "uncapped",
+            json!({"price_in_per_mtok":1,"price_out_per_mtok":2}),
+        ),
+    ] {
+        let p = e
+            .provider(
+                json!({"name":name,"kind":"local","server":"ollama","model":"m","limits":limits}),
+            )
+            .await;
+        let job = submit(&e, &p, "test", node).await;
+        let first = launch(&e, job, node).await;
+        assert_eq!(permit(&e, &first, Uuid::now_v7(), false).await, 204);
+        let next = launch(&e, job, node).await;
+        assert_eq!(permit(&e, &next, Uuid::now_v7(), false).await, 204);
+    }
+    e.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p39_provider_jobs_finalize_only_their_current_verified_output() {
+    use mrl_server::modules::artifacts::ArtifactsModule;
+    use mrl_server::modules::checkpoints::{verifier, CheckpointsModule};
+    use mrl_server::modules::jobs::Chains;
+    let (e, _files) = queue_env().await;
+    let db = e.core.db.db();
+    let chains = Chains::registered(db, &e.core.config);
+    let service = CheckpointsModule::new(db.clone(), &e.core.config).service();
+    let store = ArtifactsModule::new(db.clone(), &e.core.config).store();
+    let st = store.org_store(&e.org.to_string()).await.unwrap();
+    let p = e
+        .provider(json!({"name":"local","kind":"local","server":"ollama","model":"m"}))
+        .await;
+    let node = machine(&e).await;
+    let connected = r#"{"connected":true}"#;
+    let answer = r#"{"id":"0","sample":0,"completion":"hello","tokens_in":3,"tokens_out":2}"#;
+    for (action, output, fault) in [
+        ("test", connected, ""),
+        ("generate", answer, ""),
+        ("generate", connected, "shape"),
+        ("test", answer, "shape"),
+        ("test", connected, "stale"),
+        ("test", connected, "path"),
+        ("generate", answer, "project"),
+        ("generate", answer, "subject"),
+        ("test", r#"{"connected":false}"#, "negative"),
+    ] {
+        let job = submit(&e, &p, action, node).await;
+        let worker = launch(&e, job, node).await;
+        let id = job.as_uuid();
+        let attempt = worker.attempt.as_uuid();
+        let sha = mrl_storage::sha256_hex(output.as_bytes());
+        st.put(
+            &st.keys().blob(&sha).unwrap(),
+            output.as_bytes().to_vec().into(),
+        )
+        .await
+        .unwrap();
+        let path = if fault == "path" {
+            "other.jsonl"
+        } else {
+            "generations.jsonl"
+        };
+        let project = if fault == "project" {
+            ProjectId::new()
+        } else {
+            e.prj
+        };
+        let upload = if fault == "stale" {
+            Uuid::now_v7()
+        } else {
+            attempt
+        };
+        let manifest = json!({"schema_version":"artifact-manifest/v1","kind":"dataset",
+            "created_at":"2026-12-01T00:00:00Z","files":[{"path":path,"size":output.len(),
+            "sha256":sha,"role":"data","format":"jsonl"}]});
+        let artifact = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO artifacts (id,org_id,project_id,name,kind,prefix,manifest,size_bytes,state,created_by,committed_at,files_checked)
+             VALUES ($1,$2,$3,$4,'dataset',$5,$6,0,'COMMITTED','system',now(),true)",
+        ).bind(artifact).bind(e.org.to_string()).bind(project.to_string()).bind(artifact.to_string())
+         .bind(format!("orgs/{}/fixture/{artifact}", e.org)).bind(manifest).execute(db.pool()).await.unwrap();
+        if fault == "subject" {
+            e.core
+                .db
+                .seed(&format!(
+                    "UPDATE jobs SET subject_ref='{{\"kind\":\"unrelated\"}}' WHERE id='{id}'"
+                ))
+                .await;
+        }
+        e.core.db.seed(&format!(
+            "UPDATE job_attempts SET state='EXITED_OK' WHERE id='{attempt}';
+             UPDATE builtin_jobs SET upload_attempt_id='{upload}',artifact_id='{artifact}' WHERE job_id='{id}';
+             UPDATE jobs SET state='FINALIZING' WHERE id='{id}'")).await;
+        verifier::finalize(&service, &chains).await.unwrap();
+        verifier::finalize(&service, &chains).await.unwrap();
+        let (s, result) = e
+            .call(Method::GET, &format!("/api/v1/jobs/{job}"), &e.owner, None)
+            .await;
+        assert_eq!(s, 200, "{result}");
+        assert_eq!(
+            result["state"],
+            if fault.is_empty() {
+                "COMPLETED"
+            } else {
+                "FAILED"
+            },
+            "{action}/{fault}: {result}"
+        );
+        assert!(result["finished_at"].is_string());
+    }
+    assert_eq!(e.core.db.count("feedback_records").await, 0);
+    e.core.stop().await;
 }
 
 #[tokio::test]
@@ -877,28 +1086,7 @@ async fn p39_attempts_share_concurrency_and_minute_across_nodes_and_restart() {
     let mut workers = Vec::new();
     for action in ["test", "generate", "label"] {
         let node = machine(&e).await;
-        let (path, body) = match action {
-            "test" => (
-                format!("/api/v1/providers/{p}:test"),
-                json!({"node_id":node}),
-            ),
-            "generate" => (
-                format!("/api/v1/providers/{p}:generate"),
-                json!({"node_id":node,"use":"synthetic_data","prompts":["hello"]}),
-            ),
-            _ => {
-                let (status, t) = e.call(Method::POST, &format!("/api/v1/projects/{}/feedback/tasks",e.prj), &e.owner,
-                    Some(json!({"name":"judge","kind":"pairwise","items":[{"prompt":"q","response_a":"a","response_b":"b"}]}))).await;
-                assert_eq!(status, 201, "{t}");
-                (
-                    format!("/api/v1/feedback/tasks/{}:label", t["id"].as_str().unwrap()),
-                    json!({"node_id":node,"provider_id":p}),
-                )
-            }
-        };
-        let (status, job) = e.call(Method::POST, &path, &e.owner, Some(body)).await;
-        assert_eq!(status, 202, "{job}");
-        workers.push(launch(&e, job["job_id"].as_str().unwrap().parse().unwrap(), node).await);
+        workers.push(launch(&e, submit(&e, &p, action, node).await, node).await);
     }
     let x = Uuid::now_v7();
     let y = Uuid::now_v7();
@@ -915,6 +1103,7 @@ async fn p39_attempts_share_concurrency_and_minute_across_nodes_and_restart() {
     let wrong = Worker {
         attempt: workers[2].attempt,
         grant: owner.grant.clone(),
+        epoch: owner.epoch,
     };
     assert_eq!(permit(&e, &wrong, id, true).await, 403);
     assert_eq!(permit(&e, &workers[2], Uuid::now_v7(), false).await, 429);

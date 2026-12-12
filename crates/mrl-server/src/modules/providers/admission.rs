@@ -124,6 +124,8 @@ struct Request {
     epoch: i64,
     call: String,
     release: bool,
+    // Only a release with reported usage can settle a capped reservation.
+    usage: Option<[u64; 2]>,
 }
 
 async fn permit(
@@ -149,8 +151,8 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
     let mut tx = db.pool().begin().await?;
     // A single row lock serializes all nodes, job kinds, replicas and settings edits.
     // A separate statement after taking the lock sees the previous holder's commit.
-    let auth: Option<(Uuid, sqlx::types::Json<Limits>, bool)> = sqlx::query_as(
-        "SELECT p.id, p.limits, a.state = 'PENDING' FROM provider_call_grants g
+    let auth: Option<(Uuid, Uuid, sqlx::types::Json<Limits>, bool)> = sqlx::query_as(
+        "SELECT p.id, j.id, p.limits, a.state = 'PENDING' FROM provider_call_grants g
          JOIN job_attempts a ON a.id = g.attempt_id
          JOIN jobs j ON j.current_attempt_id = a.id AND j.id = a.job_id AND j.org_id = a.org_id
          JOIN ai_providers p ON p.id = g.provider_id AND p.org_id = j.org_id AND p.project_id = j.project_id
@@ -164,12 +166,57 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
          FOR UPDATE OF p FOR SHARE OF j, a")
         .bind(digest).bind(req.attempt.as_uuid()).bind(req.epoch)
         .fetch_optional(&mut *tx).await?;
-    let Some((provider, limits, pending)) = auth else {
+    let Some((provider, job, limits, pending)) = auth else {
         return Ok(StatusCode::FORBIDDEN);
     };
     if pending {
         // The agent's launching status can race the first permit request.
         return Ok(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    // With two zero prices even a lost response cannot incur a charge.
+    let free = limits.price_in_per_mtok == Some(0.0) && limits.price_out_per_mtok == Some(0.0);
+    if let Some(cap) = limits
+        .max_spend_usd_per_job
+        .filter(|cap| !free || *cap == 0.0)
+    {
+        // The provider lock above also serializes reservations and settlements.
+        // Keep these receipts beyond the one-minute rate window. Never refund on
+        // timeout, bare release, repeated settlement or replacement of an attempt.
+        if !req.release {
+            let reserved = sqlx::query(
+                "INSERT INTO provider_job_spend (job_id, call_id, attempt_id)
+                 SELECT $1, $2, $3 FROM provider_job_spend WHERE job_id = $1
+                 HAVING count(*) = count(cost_microusd)
+                    AND coalesce(sum(cost_microusd), 0) < $4::text::numeric * 1000000
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(job)
+            .bind(call)
+            .bind(req.attempt.as_uuid())
+            .bind(cap.to_string())
+            .execute(&mut *tx)
+            .await?;
+            if reserved.rows_affected() == 0 {
+                return Ok(StatusCode::PAYMENT_REQUIRED);
+            }
+        } else if let Some([input, output]) = req.usage {
+            sqlx::query(
+                "UPDATE provider_job_spend s SET cost_microusd =
+                     $4::text::numeric * (p.limits->>'price_in_per_mtok')::numeric
+                   + $5::text::numeric * (p.limits->>'price_out_per_mtok')::numeric
+                 FROM ai_providers p
+                 WHERE s.job_id = $1 AND s.call_id = $2 AND s.attempt_id = $3
+                   AND s.cost_microusd IS NULL AND p.id = $6",
+            )
+            .bind(job)
+            .bind(call)
+            .bind(req.attempt.as_uuid())
+            .bind(input.to_string())
+            .bind(output.to_string())
+            .bind(provider)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     if req.release {
         sqlx::query(

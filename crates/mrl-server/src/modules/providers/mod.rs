@@ -29,6 +29,7 @@ mod document;
 pub mod limits;
 pub mod notices;
 pub mod spec;
+pub(crate) mod verifier;
 pub(crate) mod work;
 
 /// Provider lookups use the same scope and permission as the provider detail route.

@@ -623,7 +623,8 @@ class ProviderClient:
                     LIMIT, f"This job reached the provider's spending cap of {cap:.2f} US dollars."
                 )
 
-    def _add_spend(self, counts: tuple[int | None, int | None]) -> None:
+    def _add_spend(self, counts: tuple[int | None, int | None]) -> tuple[int, int] | None:
+        """Return the billable counts for the core, or leave uncertain charges reserved."""
         lim = self.spec.limits
         try:
             cost = sum(
@@ -637,6 +638,13 @@ class ProviderClient:
             cost = float("inf")
         with self._lock:
             self._spent += cost
+        if lim.max_spend_usd_per_job is None:
+            return None
+        tokens_in = 0 if lim.price_in_per_mtok == 0 else counts[0]
+        tokens_out = 0 if lim.price_out_per_mtok == 0 else counts[1]
+        if tokens_in is None or tokens_out is None or max(tokens_in, tokens_out) >= 2**64:
+            return None
+        return tokens_in, tokens_out
 
     def _call(self, prompt: str, system: str | None, max_tokens: int, temperature: float) -> Answer:
         url, headers, body = request(
@@ -647,7 +655,7 @@ class ProviderClient:
             self._gate.enter(self._wait, shared=self.spec.relay_port is not None)
             try:
                 self._check_spend()
-                with admission.permit(self.spec.relay_port, self._wait):
+                with admission.permit(self.spec.relay_port, self._wait) as receipt:
                     with self._lock:
                         self.calls += 1
                     raw = self._transport(
@@ -657,9 +665,9 @@ class ProviderClient:
                         timeout=self.spec.limits.timeout_seconds,
                         allow_private=self.spec.allow_private,
                     )
-                # Billing is independent of whether the model returned usable text.
-                if counts := _usage(self.spec.kind, raw):
-                    self._add_spend(counts)
+                    # Settle before releasing the permit, even for unusable text.
+                    if counts := _usage(self.spec.kind, raw):
+                        receipt.usage = self._add_spend(counts)
                 answer = parse_answer(self.spec.kind, raw)
                 if answer is None:
                     raise ProviderError(
