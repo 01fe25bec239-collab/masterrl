@@ -59,25 +59,20 @@ function Run({ runId }: { runId: string }) {
           {guided && run.data.state === 'COMPLETED' && (
             <section className="grid gap-2 rounded border border-border p-4">
               <h2 className="font-semibold">Try your model</h2>
-              {trySlots.length ? (
-                trySlots.map(({ id, Page }) => (
+              <p>See the examples and evaluation results recorded for this run.</p>
+              <div className="flex flex-wrap gap-4">
+                {trySlots.map(({ id, Page }) => (
                   <Suspense key={id}>
                     <Page runId={runId} />
                   </Suspense>
-                ))
-              ) : (
-                <>
-                  <p>See the examples and evaluation results recorded for this run.</p>
-                  <div className="flex flex-wrap gap-4">
-                    <a className={linkClass} href={href('samples')}>
-                      Open training samples
-                    </a>
-                    <a className={linkClass} href={href('evaluations')}>
-                      Open evaluation results
-                    </a>
-                  </div>
-                </>
-              )}
+                ))}
+                <a className={linkClass} href={href('samples')}>
+                  Open training samples
+                </a>
+                <a className={linkClass} href={href('evaluations')}>
+                  Open evaluation results
+                </a>
+              </div>
             </section>
           )}
           <nav aria-label="Run sections" className="flex flex-wrap gap-3">

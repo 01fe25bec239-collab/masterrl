@@ -131,6 +131,8 @@ pub struct Config {
     // <mrl:config P43> P43 settings fields go right below this line.
     // <mrl:config P44> P44 settings fields go right below this line.
     // <mrl:config P45> P45 settings fields go right below this line.
+    /// Loopback port for the OpenAI API. Zero chooses a free port.
+    pub playground_port: u16,
 }
 
 /// `[server]`.
