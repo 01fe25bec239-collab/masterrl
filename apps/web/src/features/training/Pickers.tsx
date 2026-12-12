@@ -3,7 +3,7 @@ import { mrl } from '../../app/session';
 import { Failure, usePages } from '../models/registry-ui';
 
 type Option = { id: string; name: string };
-type Source = { id: string; state: string; seq: number };
+type Source = { kind?: string | null; id: string; state: string; seq: number };
 
 function Select({
   label,
@@ -41,11 +41,13 @@ function Select({
 }
 
 function Versions({
+  fullWeightsOnly,
   kind,
   parent,
   value,
   onChange,
 }: {
+  fullWeightsOnly?: boolean;
   kind: 'model' | 'dataset';
   parent: string;
   value: string;
@@ -61,13 +63,13 @@ function Versions({
   const options =
     versions.data?.pages
       .flatMap((p) => p.items)
-      .filter((v) => v.state === 'READY')
+      .filter((v) => v.state === 'READY' && (!fullWeightsOnly || v.kind === 'full_weights'))
       .map((v) => ({ id: v.id, name: 'Version ' + String(v.seq) })) ?? [];
   return (
     <>
       <Select
         label={kind === 'model' ? 'Model version' : 'Dataset version'}
-        value={value}
+        value={fullWeightsOnly && !options.some((v) => v.id === value) ? '' : value}
         options={options}
         onChange={onChange}
       />
@@ -84,6 +86,7 @@ function Versions({
 }
 
 export function ProjectPicker({
+  fullWeightsOnly,
   kind,
   project,
   parent,
@@ -91,6 +94,7 @@ export function ProjectPicker({
   onChange,
 }: {
   kind: 'model' | 'dataset';
+  fullWeightsOnly?: boolean;
   project: string;
   parent: string;
   value: string;
@@ -122,6 +126,7 @@ export function ProjectPicker({
       )}
       {parent && (
         <Versions
+          fullWeightsOnly={fullWeightsOnly}
           kind={kind}
           parent={parent}
           value={value}

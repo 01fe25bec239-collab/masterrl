@@ -860,6 +860,7 @@ pub(crate) async fn submit_claimed(
         max_runtime_seconds: sub.max_runtime_seconds,
     };
     let verdict = chains.validate(&spec).await?;
+    let resource_request = json!(resources);
     let seeds = sub.seeds.clone().unwrap_or_else(|| {
         let n = u32::from_be_bytes(
             state.seams.ids.new_uuid().as_bytes()[12..16]
@@ -965,7 +966,7 @@ pub(crate) async fn submit_claimed(
             run_id: Some(run_id),
             subject_ref: None,
             priority: sub.priority,
-            resource_request: serde_json::to_value(&resources).unwrap_or_else(|_| json!({})),
+            resource_request,
             retry_policy: serde_json::to_value(sub.retry.clone().unwrap_or_default())
                 .unwrap_or_else(|_| json!({})),
             max_runtime_seconds: sub.max_runtime_seconds,
@@ -1090,11 +1091,30 @@ pub async fn get(
     Ok(Json(read_run(&state, &db, &ctx, &run).await?.view()))
 }
 
+/// An optional fence for the save-and-stop flow.
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CancelRunRequest {
+    /// The committed checkpoint from the attempt to stop.
+    #[schema(value_type = String, required = false)]
+    #[serde(default, deserialize_with = "checkpoint_fence")]
+    pub checkpoint_id: Option<CheckpointId>,
+}
+
+// Only omission means an unconditional stop. An explicit null is not a fence.
+fn checkpoint_fence<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<CheckpointId>, D::Error> {
+    CheckpointId::deserialize(de).map(Some)
+}
+
 /// `POST /runs/{run}:cancel` (axum sees `/runs/{run}` with the action in the segment).
 #[utoipa::path(post, path = "/runs/{run}:cancel", operation_id = "cancel_run", tag = "runs",
     params(("run" = String, Path, description = "Run id, `run_…`.")),
+    request_body = Option<CancelRunRequest>,
     responses((status = 200, description = "The run, now CANCELLING or CANCELLED.", body = Run),
-              (status = 409, description = "The run already finished (MRL-STATE-170).", body = crate::error::Problem)))]
+              (status = 400, description = "The stop settings are invalid.", body = crate::error::Problem),
+              (status = 409, description = "The run finished, the attempt changed, or its checkpoint is unavailable.", body = crate::error::Problem)))]
 pub async fn action(
     State(state): State<AppState>,
     Extension(db): Extension<Db>,
@@ -1102,7 +1122,7 @@ pub async fn action(
     Path(segment): Path<String>,
     // `Idempotency-Key` for P31's actions, which keep their own durable records.
     headers: HeaderMap,
-    // The raw request body (may be empty): `:cancel` takes none, P31's actions parse theirs.
+    // The raw request body may be empty. Each action reads its own settings.
     body: axum::body::Bytes,
 ) -> Result<Response, JobsError> {
     // <mrl:run-actions P31> P31 actions (`:branch`, `:resume`) go right below this line.
@@ -1120,7 +1140,24 @@ pub async fn action(
     };
     let row = read_run(&state, &db, &ctx, run).await?;
     let job = JobId::from_uuid(row.job_id).to_string();
-    crate::modules::jobs::api::cancel(&state, &db, &ctx, &job).await?;
+    let checkpoint = if body.is_empty() {
+        None
+    } else {
+        let invalid = || {
+            ApiError::new(
+                ErrorCode::BadBody,
+                "Send a valid checkpoint_id or leave the stop settings empty.",
+            )
+        };
+        // Serde also accepts positional arrays for structs, including [].
+        if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(invalid().into());
+        }
+        serde_json::from_slice::<CancelRunRequest>(&body)
+            .map_err(|_| invalid())?
+            .checkpoint_id
+    };
+    crate::modules::jobs::api::cancel_with_checkpoint(&state, &db, &ctx, &job, checkpoint).await?;
     let row = find_run(&db, row.id)
         .await?
         .ok_or_else(|| JobsError::not_found("run"))?;

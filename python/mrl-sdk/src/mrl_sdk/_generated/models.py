@@ -487,6 +487,13 @@ class CallbackRequest(TypedDict):
     """Name for that token."""
 
 
+class CancelRunRequest(TypedDict):
+    """An optional fence for the save-and-stop flow."""
+
+    checkpoint_id: NotRequired[str]
+    """The committed checkpoint from the attempt to stop."""
+
+
 class CapabilityItem(TypedDict):
     """One method of one engine version."""
 
@@ -1460,6 +1467,25 @@ class Edge(TypedDict):
 
     to: str
     """Target node id."""
+
+
+class EffectiveRetention(TypedDict):
+    """Server retention defaults with this run's checkpoint overrides applied."""
+
+    best_metric: str
+    """Metric for ranking the best checkpoints."""
+
+    best_mode: str
+    """Which direction is better, "min" or "max"."""
+
+    keep_best_n: int
+    """Keep this many of the best measured checkpoints."""
+
+    keep_every_k: int
+    """Also keep checkpoint steps that are a multiple of this number. Zero disables it."""
+
+    keep_last_n: int
+    """Keep this many of the latest verified checkpoints."""
 
 
 Endpoint = dict[str, Any]
@@ -4797,6 +4823,10 @@ class RunBranchRequest(TypedDict):
     """The new run's name; default `<parent name> (branch)`."""
 
 
+RunCheckpointResponse = dict[str, Any]
+"""A checkpoint requested by the caller was committed."""
+
+
 class RunCompareDiff(TypedDict):
     """One config setting whose value differs between the runs."""
 
@@ -4887,10 +4917,6 @@ class RunConfig(TypedDict):
     """What was submitted (the whole request body)."""
 
 
-RunControlAnswer = dict[str, Any]
-"""The accepted pause state or the outcome of a save request."""
-
-
 class RunEstimate(TypedDict):
     """An estimate as the API shows it (Doc 09 §6.5 `Estimate`)."""
 
@@ -4945,6 +4971,10 @@ class RunPage(TypedDict):
 
     next_cursor: NotRequired[str | None]
     """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+RunPauseResponse = dict[str, Any]
+"""A pause request was recorded for the scheduler."""
 
 
 class RunPreflight(TypedDict):
@@ -5632,6 +5662,7 @@ __all__ = [
     "BenchmarkVersion",
     "CalibrationView",
     "CallbackRequest",
+    "CancelRunRequest",
     "CapabilityItem",
     "CapabilityProblem",
     "CapabilityReport",
@@ -5688,6 +5719,7 @@ __all__ = [
     "DesktopUpdateReadiness",
     "DownloadRequest",
     "Edge",
+    "EffectiveRetention",
     "Endpoint",
     "EngineAlgorithm",
     "EngineList",
@@ -5872,17 +5904,18 @@ __all__ = [
     "Run",
     "RunArtifactInput",
     "RunBranchRequest",
+    "RunCheckpointResponse",
     "RunCompareDiff",
     "RunCompareRequest",
     "RunCompareResult",
     "RunCompareRun",
     "RunCompareSeries",
     "RunConfig",
-    "RunControlAnswer",
     "RunEstimate",
     "RunKind",
     "RunMetrics",
     "RunPage",
+    "RunPauseResponse",
     "RunPreflight",
     "RunProgressView",
     "RunResources",

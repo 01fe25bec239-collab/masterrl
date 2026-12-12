@@ -25,36 +25,49 @@ use uuid::Uuid;
 
 use super::api::{find_run, RunRow};
 
-/// The accepted pause state or the outcome of a save request.
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+/// A pause request was recorded for the scheduler.
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum RunControlAnswer {
-    /// The scheduler will ask the worker to save and stop.
+enum RunPauseResponse {
     Pausing,
-    /// The worker saved a checkpoint and can keep training.
+}
+
+/// A checkpoint requested by the caller was committed.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum RunCheckpointResponse {
     Committed {
         /// The verified checkpoint's ID.
         checkpoint_id: String,
     },
-    /// The request did not succeed.
-    Refused {
-        /// How to resolve the problem in plain words.
-        message: String,
-    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum RunControlAnswer {
+    Pausing,
+    Committed { checkpoint_id: String },
+    Refused { message: String },
 }
 
 impl IntoResponse for RunControlAnswer {
     fn into_response(self) -> Response {
         match self {
+            Self::Pausing => Json(RunPauseResponse::Pausing).into_response(),
+            Self::Committed { checkpoint_id } => {
+                Json(RunCheckpointResponse::Committed { checkpoint_id }).into_response()
+            }
             Self::Refused { message } => JobsError::illegal(message).into_response(),
-            answer => Json(answer).into_response(),
         }
     }
 }
 
 #[utoipa::path(post, path = "/runs/{run}:pause", operation_id = "pause_run", tag = "runs",
     params(("run" = String, Path), ("Idempotency-Key" = String, Header)),
-    responses((status = 200, description = "Pause requested.", body = RunControlAnswer),
+    responses((status = 200, description = "Pause requested.", body = RunPauseResponse),
+              (status = 400, description = "The key or request body is invalid.", body = crate::error::Problem),
+              (status = 403, description = "You cannot control this run.", body = crate::error::Problem),
+              (status = 404, description = "No such run, or hidden from you.", body = crate::error::Problem),
               (status = 409, description = "This run cannot pause.", body = crate::error::Problem)))]
 async fn pause(
     state: &AppState,
@@ -69,7 +82,10 @@ async fn pause(
 
 #[utoipa::path(post, path = "/runs/{run}:checkpoint", operation_id = "checkpoint_run", tag = "runs",
     params(("run" = String, Path), ("Idempotency-Key" = String, Header)),
-    responses((status = 200, description = "Checkpoint saved.", body = RunControlAnswer),
+    responses((status = 200, description = "Checkpoint saved.", body = RunCheckpointResponse),
+              (status = 400, description = "The key or request body is invalid.", body = crate::error::Problem),
+              (status = 403, description = "You cannot control this run.", body = crate::error::Problem),
+              (status = 404, description = "No such run, or hidden from you.", body = crate::error::Problem),
               (status = 409, description = "The run could not save a checkpoint.", body = crate::error::Problem)))]
 async fn checkpoint(
     state: &AppState,
@@ -86,7 +102,10 @@ async fn checkpoint(
 pub struct ControlModule;
 
 #[derive(OpenApi)]
-#[openapi(paths(pause, checkpoint), components(schemas(RunControlAnswer)))]
+#[openapi(
+    paths(pause, checkpoint),
+    components(schemas(RunPauseResponse, RunCheckpointResponse))
+)]
 struct Doc;
 
 impl ServerModule for ControlModule {
@@ -261,7 +280,7 @@ async fn act(
     };
     tx.commit().await.map_err(DbError::from)?;
     if let Some(answer) = receipt.answer {
-        return Ok(answer.0);
+        return checked_answer(db, &row, answer.0).await;
     }
     let answer = wait(db, &commands, &row, &receipt).await?;
     // Concurrent waiters all return the same final answer, even across the deadline.
@@ -276,7 +295,31 @@ async fn act(
     .bind(DbJson(answer))
     .fetch_one(db.pool())
     .await?;
-    Ok(answer.0)
+    checked_answer(db, &row, answer.0).await
+}
+
+async fn checked_answer(
+    db: &Db,
+    run: &RunRow,
+    answer: RunControlAnswer,
+) -> Result<RunControlAnswer, JobsError> {
+    if let RunControlAnswer::Committed { checkpoint_id } = &answer {
+        let checkpoint: CheckpointId = scope::parse_id(checkpoint_id, "checkpoint")?;
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM checkpoints
+              WHERE id = $1 AND run_id = $2 AND state = 'COMMITTED')",
+        )
+        .bind(checkpoint.as_uuid())
+        .bind(run.id)
+        .fetch_one(db.pool())
+        .await?;
+        if !present {
+            return Ok(refused(
+                "The saved checkpoint was removed. Save the current progress again.",
+            ));
+        }
+    }
+    Ok(answer)
 }
 
 fn refused(message: impl Into<String>) -> RunControlAnswer {
@@ -346,7 +389,7 @@ async fn wait(
     })?;
     loop {
         let done: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM checkpoints WHERE job_id = $1 AND committed_at IS NOT NULL
+            "SELECT id FROM checkpoints WHERE job_id = $1 AND state = 'COMMITTED' AND committed_at IS NOT NULL
                AND attempt_id = $2 AND attempt_epoch = $3 AND committed_at <= $6
                AND ($4 = ANY(request_ids) OR (request_ids = '{}' AND created_at >= $5))
              ORDER BY ($4 = ANY(request_ids)) DESC, global_step DESC, id LIMIT 1",

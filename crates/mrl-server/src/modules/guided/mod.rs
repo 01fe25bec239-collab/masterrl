@@ -8,7 +8,7 @@ use crate::modules::estimates::Verdict;
 use crate::modules::jobs::{scope, Chains, JobsError, Projects};
 use crate::modules::preflight::{self, MachineFacts};
 use crate::modules::runs::{api::default_resources, experiments::project_scope};
-use crate::modules::submission::{api::check, resolve::methods, Ctx};
+use crate::modules::submission::{api::check_for_ranking, resolve::methods, Ctx};
 use crate::seams::RequestContext;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -200,7 +200,7 @@ async fn plan(
     })?;
     let dataset = dataset(&ctx.db, (org, project), body.data).await?;
     let model = model(&ctx.db, (org, project), body.base_model_version_id).await?;
-    let machines = preflight::machines(&ctx.db, org, None).await?;
+    let machines = preflight::inventory(&ctx.db, org, None).await?;
     let mut plans = Vec::new();
 
     for recipe_id in goal
@@ -230,7 +230,18 @@ async fn plan(
             plans.push(item);
             continue;
         }
-        for machine in &machines {
+        for (machine, runtime) in &machines {
+            let capability = ctx.capability.on_machine(runtime);
+            let candidate = Ctx {
+                chains: ctx.chains.for_candidate(
+                    &ctx.db,
+                    &state.config,
+                    capability.clone(),
+                    machine,
+                ),
+                capability: Arc::new(capability),
+                ..ctx.clone()
+            };
             let hardware = hardware_options(machine);
             let mut found = false;
             for (family, gib, vendor) in hardware {
@@ -297,7 +308,15 @@ async fn plan(
                                 format!("could not read recipe settings: {e}"),
                             )
                         })?;
-                        let checked = check(&state, &ctx, &req, org, project, &submission).await?;
+                        let checked = check_for_ranking(
+                            &state,
+                            &candidate,
+                            &req,
+                            (org, project),
+                            &submission,
+                            std::slice::from_ref(machine),
+                        )
+                        .await?;
                         if let Some(wall) = checked.estimate.wall_seconds {
                             item.minutes = Some(GuidedRange {
                                 min: wall.lo / 60.0,

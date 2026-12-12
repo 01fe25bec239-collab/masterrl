@@ -1,37 +1,57 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useMutation, useQuery } from '@tanstack/react-query';
 import { Button, type JsonObject } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, recordHref } from '../models/registry-ui';
 import { submitOnce, useRegistrySubmission } from '../models/submission';
-import { readDraft, submission, writeDraft } from './draft';
+import { object, readDraft, submission, text, updateStrategy, writeDraft } from './draft';
 
-const DraftContext = createContext<{
-  project: string;
-  draft: JsonObject;
-  onChange: (next: JsonObject) => void;
-} | null>(null);
+function useDraftState(project: string) {
+  const [draft, setDraft] = useState(() => readDraft(localStorage, project));
+  const config = object(draft.config);
+  const engine = text(object(config.common).engine);
+  const algo = text(draft.algorithm_id);
+  const schema = useQuery({
+    queryKey: ['training schema', algo, engine],
+    enabled: !!algo,
+    queryFn: () =>
+      mrl().GET('/api/v1/algorithms/{algo}/schema', {
+        path: { algo },
+        query: { engine_version: engine || undefined },
+      }),
+  });
+  const strategy = updateStrategy(config, schema.data);
+  const body = !strategy && !schema.isSuccess ? null : submission(draft, strategy);
+  // Keep one observer across steps. Starting another check drops the previous result.
+  const validation = useMutation({
+    mutationFn: (settings: Schemas['RunSubmission']) =>
+      mrl().POST('/api/v1/projects/{prj}/runs:validate', {
+        path: { prj: project },
+        body: settings,
+      }),
+    retry: false,
+  });
+  const key = (settings: Schemas['RunSubmission'] | null | undefined) =>
+    hashKey([settings && { ...settings, name: undefined }]);
+  const checked =
+    validation.isSuccess && key(validation.variables) === key(body) ? validation.data : undefined;
+  function onChange(next: JsonObject) {
+    if (key(submission(next)) !== key(submission(draft))) validation.reset();
+    setDraft(next);
+    try {
+      writeDraft(localStorage, project, next);
+    } catch {
+      // Keep editing in this tab if the browser has no storage available.
+    }
+  }
+  return { project, draft, onChange, schema, strategy, body, validation, checked };
+}
+
+const DraftContext = createContext<ReturnType<typeof useDraftState> | null>(null);
 
 export function TrainingDraft({ project, children }: { project: string; children: ReactNode }) {
-  const [draft, setDraft] = useState(() => readDraft(localStorage, project));
-  return (
-    <DraftContext.Provider
-      value={{
-        project,
-        draft,
-        onChange: (next) => {
-          setDraft(next);
-          try {
-            writeDraft(localStorage, project, next);
-          } catch {
-            // Keep editing in this tab if the browser has no storage available.
-          }
-        },
-      }}
-    >
-      {children}
-    </DraftContext.Provider>
-  );
+  const state = useDraftState(project);
+  return <DraftContext.Provider value={state}>{children}</DraftContext.Provider>;
 }
 
 export function useTrainingDraft() {
@@ -40,30 +60,8 @@ export function useTrainingDraft() {
   return context;
 }
 
-const checkKey = (project: string, body: Schemas['RunSubmission'] | null) => [
-  'training settings check',
-  project,
-  body ? { ...body, name: undefined } : null,
-];
-
 export function RunCheck() {
-  const { project, draft } = useTrainingDraft();
-  const body = submission(draft);
-  const query = useQueryClient();
-  const validation = useMutation({
-    mutationFn: async (settings: Schemas['RunSubmission']) =>
-      query.query({
-        queryKey: checkKey(project, settings),
-        queryFn: () =>
-          mrl().POST('/api/v1/projects/{prj}/runs:validate', {
-            path: { prj: project },
-            body: settings,
-          }),
-        staleTime: 0,
-        retry: false,
-      }),
-  });
-  const result = query.getQueryData<Schemas['ValidateResponse']>(checkKey(project, body));
+  const { body, schema, validation, checked: result } = useTrainingDraft();
   const estimate = result?.estimate;
   return (
     <div className="grid gap-3">
@@ -78,6 +76,18 @@ export function RunCheck() {
         </Button>
       </div>
       {validation.isPending && <p role="status">Checking training on your machine…</p>}
+      {!body && schema.isError && (
+        <div>
+          <Failure error={schema.error} />
+          <Button
+            onClick={() => {
+              void schema.refetch();
+            }}
+          >
+            Retry loading settings
+          </Button>
+        </div>
+      )}
       <Failure error={validation.error} />
       {result && (
         <>
@@ -112,16 +122,13 @@ export function RunCheck() {
 }
 
 export function StartRun({ guided = false }: { guided?: boolean }) {
-  const { project, draft } = useTrainingDraft();
-  const body = submission(draft);
-  const query = useQueryClient();
-  const checked = query.getQueryData<Schemas['ValidateResponse']>(checkKey(project, body));
+  const { project, body, checked } = useTrainingDraft();
   const start = useRegistrySubmission(
     (run: Schemas['RunSubmission']) =>
       submitOnce('training:' + project, run, (headers) =>
         mrl().POST('/api/v1/projects/{prj}/runs', { path: { prj: project }, body: run, headers }),
       ),
-    (run) => recordHref('runs', run.id) + '/dashboard' + (guided ? '?guided=1' : ''),
+    (run) => recordHref('runs', run.id) + (guided ? '?guided=1' : ''),
   );
   return (
     <div className="grid gap-3">
