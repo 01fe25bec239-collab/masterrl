@@ -2260,6 +2260,12 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         row(
+            Method::PUT,
+            format!("/api/v1/feedback/tasks/{p39_more}/members/{p22_annotator}"),
+            Action::TenancyManageProjects,
+            Some(json!({"member":true})),
+        ),
+        row(
             Method::POST,
             format!("/api/v1/feedback/tasks/{p39_more}/items"),
             Action::FeedbackManage,
@@ -2504,6 +2510,7 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("POST", p) if p.starts_with("/api/v1/projects/") && p.ends_with("/feedback/tasks") => {
                 &[201, 409]
             }
+            ("PUT", p) if p.starts_with("/api/v1/feedback/tasks/") => &[204],
             ("POST", p) if p.starts_with("/api/v1/feedback/") && p.ends_with("/items") => &[201],
             ("POST", p) if p.starts_with("/api/v1/feedback/") && p.ends_with("/records") => &[201],
             ("POST", p) if p.starts_with("/api/v1/feedback/") && p.ends_with(":export") => &[202],
@@ -2568,6 +2575,20 @@ async fn every_route_answers_by_role_in_team_mode() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        if role == Role::Annotator {
+            let grant = core
+                .call(
+                    Method::PUT,
+                    &format!(
+                        "/api/v1/feedback/tasks/{p39_ft}/members/{}",
+                        UserId::from_uuid(user)
+                    ),
+                    &Auth::Bearer(seed_jwt.clone()),
+                    Some(json!({"member": true})),
+                )
+                .await;
+            assert_eq!(grant.status, 204, "{}", grant.text());
+        }
         for (method, path, action, body) in &routes {
             if *method == Method::POST && path == "/api/v1/auth/logout" {
                 continue; // checked last: it would end nothing here, but keep the table honest

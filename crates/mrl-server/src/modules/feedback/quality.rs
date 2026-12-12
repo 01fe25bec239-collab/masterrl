@@ -90,7 +90,7 @@ pub fn cohen_kappa(pairs: &[(String, String)]) -> Option<f64> {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[schema(as = FeedbackAnnotatorQuality)]
 pub struct Annotator {
-    /// The person's id when you manage feedback; otherwise "Labeller N".
+    /// The person's id for project maintainers; otherwise "Labeller N".
     pub annotator: String,
     /// Labels given (skips not counted).
     pub labels: u64,
@@ -145,6 +145,8 @@ pub struct AiCounts {
 /// A record as quality and export read it: the latest of each person per item.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Label {
+    /// Guidelines used for this record, even if the task has since changed.
+    pub guideline_version: i32,
     /// Item.
     pub item_id: Uuid,
     /// Person or AI judge.
@@ -165,24 +167,15 @@ pub struct Label {
     pub created_at: OffsetDateTime,
 }
 
-/// The current labels of `task` (records later superseded are left out), up to `until`.
-pub async fn labels(
-    conn: &mut sqlx::PgConnection,
-    task: Uuid,
-    until: Option<OffsetDateTime>,
-) -> Result<Vec<Label>, sqlx::Error> {
+/// Current labels in the caller's snapshot. Skips are retained for the quality report.
+pub async fn labels(conn: &mut sqlx::PgConnection, task: Uuid) -> Result<Vec<Label>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT DISTINCT ON (r.item_id, r.annotator) r.item_id, r.annotator, r.annotator_kind,
+        "SELECT r.item_id, r.annotator, r.annotator_kind, r.guideline_version,
                 r.provider_id, r.value, r.skip_reason, r.time_ms, i.gold, r.created_at
-           FROM feedback_records r JOIN feedback_items i ON i.id = r.item_id
-          WHERE r.task_id = $1 AND ($2::timestamptz IS NULL OR r.created_at <= $2)
-            AND NOT EXISTS (SELECT 1 FROM feedback_records s
-                             WHERE s.supersedes_id = r.id
-                               AND ($2::timestamptz IS NULL OR s.created_at <= $2))
-          ORDER BY r.item_id, r.annotator, r.created_at DESC, r.id DESC",
+           FROM feedback_current_records r JOIN feedback_items i ON i.id = r.item_id
+          WHERE r.task_id = $1",
     )
     .bind(task)
-    .bind(until)
     .fetch_all(conn)
     .await
 }
@@ -471,6 +464,7 @@ mod tests {
 
     fn label(item: u128, who: &str, v: Value, gold: Option<Value>, ms: i32, at: i64) -> Label {
         Label {
+            guideline_version: 1,
             item_id: Uuid::from_u128(item),
             annotator: who.into(),
             annotator_kind: "human".into(),
@@ -534,7 +528,7 @@ mod tests {
             failing_gold(&labels, &config),
             BTreeSet::from(["usr_fast".to_owned()])
         );
-        // Names only for people who manage feedback; a decision clears the dispute.
+        // Names only for project maintainers; a decision clears the dispute.
         let hidden = report(
             "pairwise",
             &config,

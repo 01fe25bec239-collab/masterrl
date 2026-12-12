@@ -235,10 +235,10 @@ function Export({ task }: { task: Task }) {
           gold accuracy minimum
         </label>
         <details>
-          <summary className="cursor-pointer font-medium">Agreement override</summary>
+          <summary className="cursor-pointer font-medium">Export override</summary>
           <label>
-            <input name="override" type="checkbox" /> Allow export below minimum agreement (project
-            maintainers)
+            <input name="override" type="checkbox" /> Allow export below minimum agreement or
+            overlap (project maintainers)
           </label>
         </details>
         <div>
@@ -289,8 +289,13 @@ function Dispute({ id, task }: { id: string; task: Task }) {
   });
   const resolve = useMutation({
     mutationFn: (body: Schemas['FeedbackResolveInput']) =>
-      mrl().POST('/api/v1/feedback/items/{fi}:resolve', { path, body }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['feedback-agreement', task.id] }),
+      submitOnce(`feedback-resolve:${id}`, body, (headers) =>
+        mrl().POST('/api/v1/feedback/items/{fi}:resolve', { path, body, headers }),
+      ),
+    onSuccess: async (result) => {
+      await result.acknowledge?.();
+      await qc.invalidateQueries({ queryKey: ['feedback-agreement', task.id] });
+    },
   });
   return (
     <div className="grid gap-3 rounded-md border border-border p-3">
@@ -326,26 +331,57 @@ function Manage({ task }: { task: Task }) {
   const path = { ft: task.id };
   const qc = useQueryClient();
   const refresh = () => qc.invalidateQueries({ queryKey: ['feedback-task', task.id] });
-  const add = useMutation({
+  const member = useMutation({
     mutationFn: (fields: FormData) =>
-      mrl().POST('/api/v1/feedback/tasks/{ft}/items', {
-        path,
+      mrl().PUT('/api/v1/feedback/tasks/{ft}/members/{user}', {
+        path: { ...path, user: formValue(fields, 'user') },
         body: {
-          items: [
-            {
-              prompt: formValue(fields, 'prompt'),
-              response_a: formValue(fields, 'a'),
-              ...(task.kind === 'pairwise' ? { response_b: formValue(fields, 'b') } : {}),
-            },
-          ],
+          member: fields.get('access') !== 'remove',
+          pii_allowed: fields.get('access') === 'pii',
         },
       }),
-    onSuccess: refresh,
+  });
+  const add = useMutation({
+    mutationFn: (fields: FormData) => {
+      const gold = formValue(fields, 'gold');
+      const body = {
+        items: [
+          {
+            prompt: formValue(fields, 'prompt'),
+            response_a: formValue(fields, 'a'),
+            ...(task.kind === 'pairwise' ? { response_b: formValue(fields, 'b') } : {}),
+            ...(fields.has('pii') ? { origin: { sensitivity: 'restricted-pii' } } : {}),
+            ...(gold
+              ? {
+                  gold:
+                    task.kind === 'rating'
+                      ? { rating: Number(gold) }
+                      : task.kind === 'pairwise'
+                        ? { choice: gold }
+                        : { thumb: gold },
+                }
+              : {}),
+          },
+        ],
+      };
+      return submitOnce(`feedback-items:${task.id}`, body, (headers) =>
+        mrl().POST('/api/v1/feedback/tasks/{ft}/items', { path, body, headers }),
+      );
+    },
+    onSuccess: async (result) => {
+      await result.acknowledge?.();
+      await refresh();
+    },
   });
   const guidelines = useMutation({
     mutationFn: (body: string) =>
-      mrl().POST('/api/v1/feedback/tasks/{ft}/guidelines', { path, body: { body } }),
-    onSuccess: refresh,
+      submitOnce(`feedback-guidelines:${task.id}`, body, (headers) =>
+        mrl().POST('/api/v1/feedback/tasks/{ft}/guidelines', { path, body: { body }, headers }),
+      ),
+    onSuccess: async (result) => {
+      await result.acknowledge?.();
+      await refresh();
+    },
   });
   const close = useMutation({
     mutationFn: () => mrl().POST('/api/v1/feedback/tasks/{ft}:close', { path }),
@@ -355,6 +391,30 @@ function Manage({ task }: { task: Task }) {
     <details className={panel}>
       <summary className="cursor-pointer font-medium">Manage task</summary>
       <div className="mt-3 grid gap-5">
+        <form
+          className="grid gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            member.mutate(new FormData(e.currentTarget));
+          }}
+        >
+          <Field label="Queue member user ID" name="user" />
+          <label className="grid gap-1">
+            Queue access (maintainers only)
+            <select name="access" className={control}>
+              <option value="member">Assign ordinary items</option>
+              <option value="pii">Include restricted personal data</option>
+              <option value="remove">Remove access</option>
+            </select>
+          </label>
+          <div>
+            <Button type="submit" disabled={member.isPending}>
+              Update queue access
+            </Button>
+          </div>
+          {member.isSuccess && <p role="status">Queue access updated.</p>}
+          <Failure error={member.error} />
+        </form>
         <form
           className="grid gap-3"
           onSubmit={(e) => {
@@ -374,6 +434,38 @@ function Manage({ task }: { task: Task }) {
             <label className="grid gap-1">
               Second answer
               <textarea className={control} name="b" required />
+            </label>
+          )}
+          <label>
+            <input type="checkbox" name="pii" /> Contains restricted personal data
+          </label>
+          {task.kind !== 'correction' && (
+            <label className="grid gap-1">
+              Gold answer
+              <select className={control} name="gold">
+                <option value="">Ordinary item</option>
+                {task.kind === 'pairwise' ? (
+                  <>
+                    <option value="a">First answer</option>
+                    <option value="b">Second answer</option>
+                    <option value="tie">Tie</option>
+                  </>
+                ) : task.kind === 'thumbs' ? (
+                  <>
+                    <option value="up">Thumbs up</option>
+                    <option value="down">Thumbs down</option>
+                  </>
+                ) : (
+                  Array.from(
+                    { length: task.config.scale_max - task.config.scale_min + 1 },
+                    (_, i) => task.config.scale_min + i,
+                  ).map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))
+                )}
+              </select>
             </label>
           )}
           <div>

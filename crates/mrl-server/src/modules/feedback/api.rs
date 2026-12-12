@@ -6,6 +6,7 @@
 //! |---|---|
 //! | `GET /projects/{prj}/feedback/tasks`, `GET /feedback/tasks/{ft}` | `feedback.read_assigned` |
 //! | `POST /projects/{prj}/feedback/tasks` | `feedback.manage` |
+//! | `PUT /feedback/tasks/{ft}/members/{user}` | `tenancy.manage_projects` |
 //! | `POST /feedback/tasks/{ft}/items`, `…/guidelines`, `:close` | `feedback.manage` |
 //! | `POST /feedback/tasks/{ft}/next-item`, `POST /feedback/items/{fi}/records` | `feedback.annotate` |
 //! | `GET /feedback/items/{fi}` | `feedback.read_assigned` (own assignment) or `feedback.read` |
@@ -17,6 +18,7 @@
 use super::assign::{self, Assigned, NewRecord};
 use super::export::{self, Dropped, ExportInput};
 use super::quality::{self, Report};
+use super::replay::Request;
 use super::spec::{self, ItemInput, TaskConfig, TaskInput};
 use super::{item_id_text, label, parse_item_id, Feedback};
 use crate::app::AppState;
@@ -36,9 +38,9 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use mrl_domain::ids::{DatasetVersionId, FeedbackRecordId, FeedbackTaskId, ProjectId};
+use mrl_domain::ids::{DatasetVersionId, FeedbackRecordId, FeedbackTaskId, ProjectId, UserId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -51,7 +53,7 @@ const READ_ASSIGNED: &str = "feedback.read_assigned";
 const READ: &str = "feedback.read";
 const MANAGE: &str = "feedback.manage";
 const ANNOTATE: &str = "feedback.annotate";
-const OVERRIDE: &str = "tenancy.manage_projects";
+const MAINTAINER: &str = "tenancy.manage_projects";
 
 #[derive(Clone)]
 struct Ctx {
@@ -90,7 +92,7 @@ const TASK_COLS: &str = "id, org_id, project_id, name, kind, config, state, guid
                          created_by, created_at, closed_at";
 
 /// A task as the API shows it.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[schema(as = FeedbackTask)]
 pub struct TaskView {
     /// `fbt_…`.
@@ -132,7 +134,7 @@ pub struct TaskList {
 }
 
 /// `POST /feedback/tasks/{ft}/items`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(as = FeedbackItemsInput)]
 pub struct ItemsInput {
@@ -141,7 +143,7 @@ pub struct ItemsInput {
 }
 
 /// `POST /feedback/tasks/{ft}/items` answer.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[schema(as = FeedbackItemsAdded)]
 pub struct ItemsAdded {
     /// The new items' ids, in order.
@@ -149,7 +151,7 @@ pub struct ItemsAdded {
 }
 
 /// `POST /feedback/tasks/{ft}/guidelines`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(as = FeedbackGuidelinesInput)]
 pub struct GuidelinesInput {
@@ -235,12 +237,12 @@ pub struct Receipt {
 }
 
 /// One record as people who read feedback see it.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[schema(as = FeedbackRecord)]
 pub struct RecordView {
     /// `fbr_…`.
     pub id: String,
-    /// The person's id when you manage feedback; otherwise a pseudonym (`ann_…`). AI labels
+    /// The person's id for project maintainers; otherwise a pseudonym (`ann_…`). AI labels
     /// show `ai:prv_…`.
     pub annotator: String,
     /// `human` or `ai_judge`.
@@ -265,7 +267,7 @@ pub struct RecordView {
 }
 
 /// `GET /feedback/items/{fi}/records`.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[schema(as = FeedbackRecordList)]
 pub struct RecordList {
     /// Oldest first.
@@ -276,7 +278,7 @@ pub struct RecordList {
 }
 
 /// `POST /feedback/items/{fi}:resolve`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(as = FeedbackResolveInput)]
 pub struct ResolveInput {
@@ -363,10 +365,10 @@ pub struct LabelingList {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(list_tasks, create_task, get_task, add_items, new_guidelines, next_item, get_item,
+    paths(set_member, list_tasks, create_task, get_task, add_items, new_guidelines, next_item, get_item,
           submit_record, list_records, resolve_item, close_task, agreement, export_task,
           list_exports, label_task, list_labelings),
-    components(schemas(TaskView, TaskList, TaskInput, TaskConfig, ItemInput, ItemsInput,
+    components(schemas(MemberInput, TaskView, TaskList, TaskInput, TaskConfig, ItemInput, ItemsInput,
                        ItemsAdded, GuidelinesInput, ItemView, RecordInput, Receipt, RecordView,
                        RecordList, ResolveInput, ExportInput, ExportView, ExportList, Dropped,
                        LabelInput, LabelingView, LabelingList, Report, quality::Annotator,
@@ -389,6 +391,7 @@ pub fn routes(svc: Feedback) -> Router<AppState> {
             get(list_tasks).post(create_task),
         )
         .route("/feedback/tasks/{ft}", get(get_task).post(task_action))
+        .route("/feedback/tasks/{ft}/members/{user}", put(set_member))
         .route("/feedback/tasks/{ft}/items", post(add_items))
         .route("/feedback/tasks/{ft}/guidelines", post(new_guidelines))
         .route("/feedback/tasks/{ft}/next-item", post(next_item))
@@ -445,7 +448,7 @@ async fn fetch_task(db: &crate::db::Db, id: Uuid) -> Result<Option<TaskRow>, sql
     .await
 }
 
-/// Feedback lineage is visible wherever the task detail itself is visible.
+/// Lineage requires full feedback access, never assignment-only access.
 pub struct LineageLookup(pub crate::db::Db);
 
 #[async_trait::async_trait]
@@ -458,8 +461,99 @@ impl artifacts::NodeLookup for LineageLookup {
         Ok(fetch_task(&self.0, id)
             .await?
             .filter(|t| crate::modules::checkpoints::service::storage_org(t.org_id) == org)
-            .map(|t| (READ_ASSIGNED, task_resource(&t))))
+            .map(|t| (READ, task_resource(&t))))
     }
+}
+
+/// Project permission is necessary even for an explicitly enrolled person.
+async fn queue_access(
+    state: &AppState,
+    ctx: &RequestContext,
+    c: &Ctx,
+    t: &TaskRow,
+    kind: &'static str,
+) -> Result<bool, EvalsError> {
+    let grant: Option<bool> = sqlx::query_scalar(
+        "SELECT pii_allowed FROM feedback_members WHERE task_id = $1 AND principal = $2",
+    )
+    .bind(t.id)
+    .bind(&ctx.principal.id)
+    .fetch_optional(c.svc.db.pool())
+    .await?;
+    if grant.is_none() && !scope::allowed(state, ctx, READ, &task_resource(t)).await? {
+        return Err(JobsError::not_found(kind).into());
+    }
+    Ok(grant.unwrap_or(false))
+}
+
+/// A maintainer grants queue access and, separately, clearance for restricted prompts.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = FeedbackMemberInput)]
+pub struct MemberInput {
+    /// False removes this grant and cancels any open assignment.
+    member: bool,
+    /// May see prompts marked `restricted-pii`. Defaults to false.
+    #[serde(default)]
+    pii_allowed: bool,
+}
+
+#[utoipa::path(put, path = "/feedback/tasks/{ft}/members/{user}", tag = "feedback", operation_id = "set_feedback_member",
+    params(("ft" = String, Path, description = "Task id."), ("user" = String, Path, description = "User id, or local-owner in Solo.")),
+    request_body = MemberInput,
+    responses((status = 204, description = "Queue grant updated."),
+              (status = 404, description = "No such task.", body = crate::error::Problem)))]
+async fn set_member(
+    State(state): State<AppState>,
+    Extension(c): Extension<Ctx>,
+    ctx: RequestContext,
+    Path((ft, user)): Path<(String, String)>,
+    raw: Bytes,
+) -> Result<StatusCode, EvalsError> {
+    let t = load_task(&state, &ctx, &c, &ft, MAINTAINER).await?;
+    let input: MemberInput = read_body(&raw)?;
+    let who = if user == "local-owner" && c.svc.mode == Mode::Solo {
+        user
+    } else {
+        user.parse::<UserId>()
+            .map_err(|_| field("/user", "Give a user id.", "Use a usr_… id."))?
+            .to_string()
+    };
+    let mut tx = c.svc.db.begin().await?;
+    sqlx::query("SELECT id FROM feedback_tasks WHERE id = $1 FOR UPDATE")
+        .bind(t.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if input.member {
+        sqlx::query("INSERT INTO feedback_members (task_id, principal, pii_allowed) VALUES ($1,$2,$3)
+                     ON CONFLICT (task_id, principal) DO UPDATE SET pii_allowed = EXCLUDED.pii_allowed")
+            .bind(t.id).bind(&who).bind(input.pii_allowed).execute(&mut *tx).await?;
+    } else {
+        sqlx::query("DELETE FROM feedback_members WHERE task_id=$1 AND principal=$2")
+            .bind(t.id)
+            .bind(&who)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(
+        "UPDATE feedback_assignments a SET expires_at = clock_timestamp()
+                 FROM feedback_items i WHERE i.id=a.item_id AND a.task_id=$1 AND a.annotator=$2
+                   AND a.done_at IS NULL AND (NOT $3 OR (i.restricted_pii AND NOT $4))",
+    )
+    .bind(t.id)
+    .bind(&who)
+    .bind(input.member)
+    .bind(input.pii_allowed)
+    .execute(&mut *tx)
+    .await?;
+    let action = match (input.member, input.pii_allowed) {
+        (false, _) => "feedback.member.remove",
+        (true, false) => "feedback.member.assign",
+        (true, true) => "feedback.member.clear_pii",
+    };
+    audit(&mut tx, &state, &ctx, &t, action, format!("{ft}/{who}")).await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn load_task(
@@ -476,6 +570,9 @@ async fn load_task(
     scope::authorize(state, ctx, action, &task_resource(&t))
         .await
         .map_err(hidden_as("feedback task"))?;
+    if action == READ_ASSIGNED {
+        queue_access(state, ctx, c, &t, "feedback task").await?;
+    }
     Ok(t)
 }
 
@@ -488,17 +585,21 @@ async fn load_item(
     action: &str,
 ) -> Result<(Uuid, TaskRow), EvalsError> {
     let id = parse_item_id(fi).ok_or_else(|| JobsError::not_found("feedback item"))?;
-    let task: Option<Uuid> = sqlx::query_scalar("SELECT task_id FROM feedback_items WHERE id = $1")
-        .bind(id)
-        .fetch_optional(c.svc.db.pool())
-        .await?;
-    let task = task.ok_or_else(|| JobsError::not_found("feedback item"))?;
+    let task: Option<(Uuid, bool)> =
+        sqlx::query_as("SELECT task_id, restricted_pii FROM feedback_items WHERE id = $1")
+            .bind(id)
+            .fetch_optional(c.svc.db.pool())
+            .await?;
+    let (task, restricted) = task.ok_or_else(|| JobsError::not_found("feedback item"))?;
     let t = fetch_task(&c.svc.db, task)
         .await?
         .ok_or_else(|| JobsError::not_found("feedback item"))?;
     scope::authorize(state, ctx, action, &task_resource(&t))
         .await
         .map_err(hidden_as("feedback item"))?;
+    if !queue_access(state, ctx, c, &t, "feedback item").await? && restricted {
+        return Err(JobsError::not_found("feedback item").into());
+    }
     Ok((id, t))
 }
 
@@ -523,25 +624,34 @@ async fn audit(
 }
 
 async fn view(c: &Ctx, t: &TaskRow, who: &str) -> Result<TaskView, EvalsError> {
+    let mut conn = c.svc.db.pool().acquire().await?;
+    task_view(&mut conn, t, who).await
+}
+
+async fn task_view(
+    conn: &mut sqlx::PgConnection,
+    t: &TaskRow,
+    who: &str,
+) -> Result<TaskView, EvalsError> {
     let (items, complete, mine): (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM feedback_items WHERE task_id = $1),
-                (SELECT count(*) FROM (SELECT r.item_id FROM feedback_records r
-                   WHERE r.task_id = $1 AND r.annotator_kind = 'human' AND r.value IS NOT NULL
+                (SELECT count(*) FROM (SELECT r.item_id FROM feedback_human_votes r
+                   WHERE r.task_id = $1
                    GROUP BY r.item_id HAVING count(DISTINCT r.annotator) >= $3) x),
-                (SELECT count(DISTINCT item_id) FROM feedback_records
+                (SELECT count(*) FROM feedback_human_votes
                   WHERE task_id = $1 AND annotator = $2)",
     )
     .bind(t.id)
     .bind(who)
     .bind(i64::from(t.config.0.overlap))
-    .fetch_one(c.svc.db.pool())
+    .fetch_one(&mut *conn)
     .await?;
     let guidelines: Option<String> = sqlx::query_scalar(
         "SELECT body FROM annotation_guidelines WHERE task_id = $1 AND version = $2",
     )
     .bind(t.id)
     .bind(t.guideline_version)
-    .fetch_optional(c.svc.db.pool())
+    .fetch_optional(conn)
     .await?;
     Ok(TaskView {
         id: FeedbackTaskId::from_uuid(t.id).to_string(),
@@ -620,12 +730,20 @@ async fn list_tasks(
     )
     .await
     .map_err(hidden_as("project"))?;
+    let all = scope::allowed(
+        &state,
+        &ctx,
+        READ,
+        &scope::resource("feedback_task", None, org, project.as_uuid()),
+    )
+    .await?;
     let rows: Vec<TaskRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TASK_COLS} FROM feedback_tasks WHERE org_id = $1 AND project_id = $2
+            AND ($3 OR EXISTS (SELECT FROM feedback_members m WHERE m.task_id=feedback_tasks.id AND m.principal=$4))
           ORDER BY created_at DESC, id DESC LIMIT 200"
     )))
     .bind(org)
-    .bind(project.as_uuid())
+    .bind(project.as_uuid()).bind(all).bind(&ctx.principal.id)
     .fetch_all(c.svc.db.pool())
     .await?;
     let mut items = Vec::with_capacity(rows.len());
@@ -740,7 +858,8 @@ async fn get_task(
 }
 
 #[utoipa::path(post, path = "/feedback/tasks/{ft}/items", tag = "feedback", operation_id = "add_feedback_items",
-    params(("ft" = String, Path, description = "Task id, `fbt_…`.")),
+    params(("ft" = String, Path, description = "Task id, `fbt_…`."),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key to retry the same request.")),
     request_body = ItemsInput,
     responses((status = 201, description = "The new items.", body = ItemsAdded),
               (status = 404, description = "No such task.", body = crate::error::Problem),
@@ -751,6 +870,7 @@ async fn add_items(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(ft): Path<String>,
+    headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, EvalsError> {
     let t = load_task(&state, &ctx, &c, &ft, MANAGE).await?;
@@ -773,18 +893,26 @@ async fn add_items(
             .bind(t.id)
             .fetch_optional(&mut *tx)
             .await?;
+    let request = Request::new(t.id, &ctx.principal.id, "add", t.id, &headers, &input);
+    if let Some(result) = request.earlier::<ItemsAdded>(&mut tx).await? {
+        return Ok((StatusCode::CREATED, Json(result)).into_response());
+    }
     if open.as_deref() != Some("OPEN") {
         return Err(not_open());
     }
-    let ids = insert_items(&mut tx, &t, &input.items).await?;
+    let result = ItemsAdded {
+        ids: insert_items(&mut tx, &t, &input.items).await?,
+    };
+    request.save(&mut tx, &result).await?;
     let target = FeedbackTaskId::from_uuid(t.id).to_string();
     audit(&mut tx, &state, &ctx, &t, "feedback.items.add", target).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
-    Ok((StatusCode::CREATED, Json(ItemsAdded { ids })).into_response())
+    Ok((StatusCode::CREATED, Json(result)).into_response())
 }
 
 #[utoipa::path(post, path = "/feedback/tasks/{ft}/guidelines", tag = "feedback", operation_id = "update_feedback_guidelines",
-    params(("ft" = String, Path, description = "Task id, `fbt_…`.")),
+    params(("ft" = String, Path, description = "Task id, `fbt_…`."),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key to retry the same request.")),
     request_body = GuidelinesInput,
     responses((status = 200, description = "The task with its new guideline version.", body = TaskView),
               (status = 404, description = "No such task.", body = crate::error::Problem),
@@ -794,6 +922,7 @@ async fn new_guidelines(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(ft): Path<String>,
+    headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Json<TaskView>, EvalsError> {
     let t = load_task(&state, &ctx, &c, &ft, MANAGE).await?;
@@ -806,6 +935,23 @@ async fn new_guidelines(
         ));
     }
     let mut tx = c.svc.db.begin().await?;
+    let request = Request::new(
+        t.id,
+        &ctx.principal.id,
+        "guidelines",
+        t.id,
+        &headers,
+        &input,
+    );
+    let mut t: TaskRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {TASK_COLS} FROM feedback_tasks WHERE id=$1 FOR UPDATE"
+    )))
+    .bind(t.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(result) = request.earlier::<TaskView>(&mut tx).await? {
+        return Ok(Json(result));
+    }
     let (version,): (i32,) = sqlx::query_as(
         "UPDATE feedback_tasks SET guideline_version = guideline_version + 1 WHERE id = $1
          RETURNING guideline_version",
@@ -834,11 +980,11 @@ async fn new_guidelines(
         target,
     )
     .await?;
+    t.guideline_version = version;
+    let result = task_view(&mut tx, &t, &ctx.principal.id).await?;
+    request.save(&mut tx, &result).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
-    let t = fetch_task(&c.svc.db, t.id)
-        .await?
-        .ok_or_else(|| JobsError::not_found("feedback task"))?;
-    Ok(Json(view(&c, &t, &ctx.principal.id).await?))
+    Ok(Json(result))
 }
 
 fn item_view(t: &TaskRow, a: &Assigned) -> ItemView {
@@ -866,7 +1012,8 @@ fn item_view(t: &TaskRow, a: &Assigned) -> ItemView {
 }
 
 #[utoipa::path(post, path = "/feedback/tasks/{ft}/next-item", tag = "feedback", operation_id = "next_feedback_item",
-    params(("ft" = String, Path, description = "Task id, `fbt_…`.")),
+    params(("ft" = String, Path, description = "Task id, `fbt_…`."),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key to retry the same request.")),
     responses((status = 200, description = "Your next item (the same one until you answer it or it runs out).", body = ItemView),
               (status = 204, description = "Nothing is left for you in this task."),
               (status = 404, description = "No such task.", body = crate::error::Problem),
@@ -876,28 +1023,45 @@ async fn next_item(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(ft): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, EvalsError> {
     let t = load_task(&state, &ctx, &c, &ft, ANNOTATE).await?;
-    if t.state != "OPEN" {
-        return Err(not_open());
-    }
-    let cfg = &t.config.0;
+    let reader = scope::allowed(&state, &ctx, READ, &task_resource(&t)).await?;
     let mut tx = c.svc.db.begin().await?;
     let current: String =
         sqlx::query_scalar("SELECT state FROM feedback_tasks WHERE id = $1 FOR NO KEY UPDATE")
             .bind(t.id)
             .fetch_one(&mut *tx)
             .await?;
+    let who = &ctx.principal.id;
+    let grant: Option<bool> = sqlx::query_scalar(
+        "SELECT pii_allowed FROM feedback_members WHERE task_id=$1 AND principal=$2",
+    )
+    .bind(t.id)
+    .bind(who)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if grant.is_none() && !reader {
+        return Err(JobsError::not_found("feedback task").into());
+    }
     if current != "OPEN" {
         return Err(not_open());
     }
-    let got = assign::next(
-        &mut tx,
-        t.id,
-        &ctx.principal.id,
-        (cfg.overlap, cfg.assignment_ttl_seconds, cfg.no_self_review),
-    )
-    .await?;
+    let pii = grant.unwrap_or(false);
+    let request = Request::new(t.id, who, "next", t.id, &headers, &());
+    let got = match request.earlier::<Option<[u8; 16]>>(&mut tx).await? {
+        Some(Some(lease)) => {
+            assign::open(&mut tx, t.id, who, pii, Some(Uuid::from_bytes(lease))).await?
+        }
+        Some(None) => None,
+        None => {
+            let got = assign::next(&mut tx, t.id, who, &t.config.0, pii).await?;
+            request
+                .save(&mut tx, &got.as_ref().map(|a| a.lease.into_bytes()))
+                .await?;
+            got
+        }
+    };
     tx.commit().await.map_err(crate::db::DbError::from)?;
     Ok(match got {
         Some(a) => Json(item_view(&t, &a)).into_response(),
@@ -918,14 +1082,14 @@ async fn get_item(
     let (id, t) = load_item(&state, &ctx, &c, &fi, READ_ASSIGNED).await?;
     let readers = scope::allowed(&state, &ctx, READ, &task_resource(&t)).await?;
     let row: Option<Assigned> = sqlx::query_as(
-        "SELECT i.id AS item_id, i.seq, i.prompt, i.response_a, i.response_b, i.swapped,
+        "SELECT coalesce(a.id, i.id) AS lease, i.id AS item_id, i.seq, i.prompt, i.response_a, i.response_b, i.swapped,
                 coalesce(a.expires_at, now()) AS expires_at, g.version AS guideline_version, g.body AS guidelines
            FROM feedback_items i
            JOIN feedback_tasks t ON t.id = i.task_id
            LEFT JOIN feedback_assignments a ON a.item_id = i.id AND a.annotator = $2
            JOIN annotation_guidelines g ON g.task_id = t.id
              AND g.version = coalesce(a.guideline_version, t.guideline_version)
-          WHERE i.id = $1 AND ($3 OR a.id IS NOT NULL)",
+          WHERE i.id = $1 AND ($3 OR (t.state='OPEN' AND a.done_at IS NULL AND a.expires_at > clock_timestamp()))",
     )
     .bind(id)
     .bind(&ctx.principal.id)
@@ -1019,7 +1183,7 @@ async fn submit_record(
     if task_state != "OPEN" {
         return Err(not_open());
     }
-    if done_at.is_none() && expires_at <= OffsetDateTime::now_utc() {
+    if expires_at <= OffsetDateTime::now_utc() {
         return Err(EvalsError::problem(
             codes::TASK_NOT_OPEN,
             StatusCode::CONFLICT,
@@ -1103,6 +1267,25 @@ async fn submit_record(
             })?)
         }
     };
+    // A skip released this seat. An edit cannot take it back from another labeller.
+    if supersedes.is_some() && value.is_some() {
+        let taken: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM feedback_human_votes WHERE item_id=$1 AND annotator<>$2)
+                  + (SELECT count(*) FROM feedback_assignments WHERE item_id=$1 AND annotator<>$2
+                       AND done_at IS NULL AND expires_at > clock_timestamp())",
+        )
+        .bind(item)
+        .bind(&who)
+        .fetch_one(&mut *tx)
+        .await?;
+        if taken >= i64::from(t.config.0.overlap) {
+            return Err(EvalsError::problem(
+                codes::TASK_NOT_OPEN,
+                StatusCode::CONFLICT,
+                "Another person has taken this spot. Ask for the next item.",
+            ));
+        }
+    }
     let rec = NewRecord {
         org_id: t.org_id,
         task_id: t.id,
@@ -1153,7 +1336,24 @@ async fn list_records(
     Path(fi): Path<String>,
 ) -> Result<Json<RecordList>, EvalsError> {
     let (item, t) = load_item(&state, &ctx, &c, &fi, READ).await?;
-    let names = scope::allowed(&state, &ctx, MANAGE, &task_resource(&t)).await?;
+    let names = scope::allowed(&state, &ctx, MAINTAINER, &task_resource(&t)).await?;
+    let mut conn = c.svc.db.pool().acquire().await?;
+    Ok(records_view(records(&mut conn, item).await?, t.id, names))
+}
+
+// Redact on every response, including retries after a role change.
+fn records_view(mut records: RecordList, task: Uuid, names: bool) -> Json<RecordList> {
+    if !names {
+        for row in &mut records.items {
+            if row.annotator_kind == "human" {
+                row.annotator = export::pseudonym(task, &row.annotator);
+            }
+        }
+    }
+    Json(records)
+}
+
+async fn records(conn: &mut sqlx::PgConnection, item: Uuid) -> Result<RecordList, EvalsError> {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
         Uuid,
@@ -1172,26 +1372,22 @@ async fn list_records(
                FROM feedback_records WHERE item_id = $1 ORDER BY created_at, id LIMIT 500",
     )
     .bind(item)
-    .fetch_all(c.svc.db.pool())
+    .fetch_all(&mut *conn)
     .await?;
     let resolution: Option<(Option<Value>, bool)> = sqlx::query_as(
         "SELECT value, discard FROM feedback_resolutions WHERE item_id = $1
           ORDER BY created_at DESC, id DESC LIMIT 1",
     )
     .bind(item)
-    .fetch_optional(c.svc.db.pool())
+    .fetch_optional(conn)
     .await?;
-    Ok(Json(RecordList {
+    Ok(RecordList {
         items: rows
             .into_iter()
             .map(
                 |(id, who, kind, source, value, skip, sup, gv, ms, at)| RecordView {
                     id: FeedbackRecordId::from_uuid(id).to_string(),
-                    annotator: if names || kind == "ai_judge" {
-                        who
-                    } else {
-                        export::pseudonym(t.id, &who)
-                    },
+                    annotator: who,
                     annotator_kind: kind,
                     source,
                     value,
@@ -1204,7 +1400,7 @@ async fn list_records(
             )
             .collect(),
         resolution: resolution.map(|(v, discard)| json!({"value": v, "discard": discard})),
-    }))
+    })
 }
 
 async fn item_action(
@@ -1212,16 +1408,18 @@ async fn item_action(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(segment): Path<String>,
+    headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, EvalsError> {
     match segment.split_once(':') {
-        Some((fi, "resolve")) => resolve_item(&state, &c, &ctx, fi, &raw).await,
+        Some((fi, "resolve")) => resolve_item(&state, &c, &ctx, fi, &headers, &raw).await,
         _ => Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into()),
     }
 }
 
 #[utoipa::path(post, path = "/feedback/items/{fi}:resolve", tag = "feedback", operation_id = "resolve_feedback_item",
-    params(("fi" = String, Path, description = "Item id, `fbi_…`.")),
+    params(("fi" = String, Path, description = "Item id, `fbi_…`."),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key to retry the same request.")),
     request_body = ResolveInput,
     responses((status = 200, description = "The item's records and the new decision.", body = RecordList),
               (status = 404, description = "No such item.", body = crate::error::Problem),
@@ -1231,6 +1429,7 @@ async fn resolve_item(
     c: &Ctx,
     ctx: &RequestContext,
     fi: &str,
+    headers: &HeaderMap,
     raw: &Bytes,
 ) -> Result<Response, EvalsError> {
     let (item, t) = load_item(state, ctx, c, fi, MANAGE).await?;
@@ -1263,10 +1462,20 @@ async fn resolve_item(
             ));
         }
     };
+    scope::authorize(state, ctx, READ, &task_resource(&t)).await?;
+    let names = scope::allowed(state, ctx, MAINTAINER, &task_resource(&t)).await?;
+    let request = Request::new(t.id, &ctx.principal.id, "resolve", item, headers, &input);
     let mut tx = c.svc.db.begin().await?;
+    sqlx::query("SELECT id FROM feedback_tasks WHERE id = $1 FOR UPDATE")
+        .bind(t.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if let Some(result) = request.earlier::<RecordList>(&mut tx).await? {
+        return Ok(records_view(result, t.id, names).into_response());
+    }
     sqlx::query(
-        "INSERT INTO feedback_resolutions (id, org_id, task_id, item_id, value, discard, resolved_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO feedback_resolutions (id, org_id, task_id, item_id, value, discard, resolved_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())",
     )
     .bind(Uuid::now_v7())
     .bind(t.org_id)
@@ -1286,15 +1495,10 @@ async fn resolve_item(
         item_id_text(item),
     )
     .await?;
+    let result = records(&mut tx, item).await?;
+    request.save(&mut tx, &result).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
-    list_records(
-        State(state.clone()),
-        Extension(c.clone()),
-        ctx.clone(),
-        Path(fi.to_owned()),
-    )
-    .await
-    .map(IntoResponse::into_response)
+    Ok(records_view(result, t.id, names).into_response())
 }
 
 async fn task_action(
@@ -1363,7 +1567,7 @@ async fn quality_of(
     show_names: bool,
 ) -> Result<(Report, Vec<quality::Label>), EvalsError> {
     let mut conn = c.svc.db.pool().acquire().await?;
-    let labels = quality::labels(&mut conn, t.id, None).await?;
+    let labels = quality::labels(&mut conn, t.id).await?;
     let items: i64 = sqlx::query_scalar("SELECT count(*) FROM feedback_items WHERE task_id = $1")
         .bind(t.id)
         .fetch_one(&mut *conn)
@@ -1391,7 +1595,7 @@ async fn agreement(
     Path(ft): Path<String>,
 ) -> Result<Json<Report>, EvalsError> {
     let t = load_task(&state, &ctx, &c, &ft, READ).await?;
-    let names = scope::allowed(&state, &ctx, MANAGE, &task_resource(&t)).await?;
+    let names = scope::allowed(&state, &ctx, MAINTAINER, &task_resource(&t)).await?;
     Ok(Json(quality_of(&c, &t, names).await?.0))
 }
 
@@ -1457,6 +1661,9 @@ async fn export_task(
     if dataset.project_id != t.project_id || dataset.org_id != t.org_id {
         return Err(JobsError::not_found("dataset").into());
     }
+    if input.override_gate {
+        scope::authorize(state, ctx, MAINTAINER, &task_resource(&t)).await?;
+    }
     let idem = Idempotency::of(headers, &input);
     if let Some(key) = &idem {
         let mut conn = c.svc.db.pool().acquire().await?;
@@ -1474,7 +1681,25 @@ async fn export_task(
             .bind(t.id)
             .fetch_one(&mut *snapshot)
             .await?;
-    let labels = quality::labels(&mut snapshot, t.id, None).await?;
+    let restricted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM feedback_items WHERE task_id=$1 AND restricted_pii)",
+    )
+    .bind(t.id)
+    .fetch_one(&mut *snapshot)
+    .await?;
+    if restricted {
+        let cleared: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM feedback_members WHERE task_id=$1 AND principal=$2 AND pii_allowed)",
+        ).bind(t.id).bind(&ctx.principal.id).fetch_one(&mut *snapshot).await?;
+        if !cleared {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "This queue includes restricted prompts. Ask a maintainer for clearance.",
+            )
+            .into());
+        }
+    }
+    let labels = quality::labels(&mut snapshot, t.id).await?;
     let items: Vec<export::Item> = sqlx::query_as(
         "SELECT id, prompt, response_a, response_b, gold FROM feedback_items
           WHERE task_id = $1 ORDER BY seq",
@@ -1505,9 +1730,6 @@ async fn export_task(
             ),
         ));
     }
-    if below {
-        scope::authorize(state, ctx, OVERRIDE, &task_resource(&t)).await?;
-    }
     let failing = if input.exclude_failing_gold {
         quality::failing_gold(&labels, cfg)
     } else {
@@ -1521,14 +1743,28 @@ async fn export_task(
         &decided,
         &input.source,
         &failing,
+        if input.override_gate { 1 } else { cfg.overlap },
     );
     if rows.is_empty() {
         return Err(field(
             "/source",
-            "No item has a usable label from this source yet.",
+            "No item has enough usable labels from this source yet.",
             "Label more items, resolve disputed ones, or pick another source.",
         ));
     }
+    let overridden = below
+        || rows.iter().any(|row| {
+            row["meta"]["source"] != "resolution"
+                && row["meta"]["votes"]
+                    .as_u64()
+                    .is_some_and(|n| n < u64::from(cfg.overlap))
+        });
+    let versions: BTreeSet<i64> = rows
+        .iter()
+        .filter_map(|row| row["meta"]["guideline_versions"].as_array())
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect();
     let schema = export::schema_of(&t.kind);
     let file = label::stage(
         &c.svc.store,
@@ -1542,9 +1778,9 @@ async fn export_task(
     let until = labels.iter().map(|l| l.created_at).max();
     let task_text = FeedbackTaskId::from_uuid(t.id).to_string();
     let filters = json!({"source": input.source, "exclude_failing_gold": input.exclude_failing_gold,
-        "min_agreement": cfg.min_agreement, "override": below});
+        "min_agreement": cfg.min_agreement, "overlap": cfg.overlap, "override": overridden});
     let provenance = json!({"feedback_task": task_text, "rows": rows.len(), "dropped": dropped,
-        "agreement": report.alpha, "guideline_version": guideline_version,
+        "agreement": report.alpha, "guideline_version": guideline_version, "guideline_versions": versions,
         "records_up_to": until.and_then(|u| u.format(&time::format_description::well_known::Rfc3339).ok()),
         "filters": filters});
     let mut tx = c.svc.db.begin().await?;
@@ -1568,13 +1804,19 @@ async fn export_task(
         vec![file],
     )
     .await?;
+    if restricted {
+        sqlx::query("UPDATE dataset_versions SET inherited_restricted_pii=true WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
     let result = ExportView {
         dataset_version_id: DatasetVersionId::from_uuid(id).to_string(),
         schema_id: schema.into(),
         rows: rows.len() as u64,
         dropped,
         agreement: report.alpha,
-        overridden: below,
+        overridden,
     };
     sqlx::query(
         "INSERT INTO feedback_exports (id, org_id, task_id, dataset_version_id, filters,
@@ -1616,7 +1858,7 @@ async fn export_task(
         )
         .await?;
     }
-    let action = if below {
+    let action = if overridden {
         "feedback.export.override"
     } else {
         "feedback.export"

@@ -177,11 +177,33 @@ export default function Annotate({ task }: { task: Schemas['FeedbackTask'] }) {
   const [item, setItem] = useState<Item>();
   const [empty, setEmpty] = useState(false);
   const [receipt, setReceipt] = useState<Schemas['FeedbackRecordReceipt']>();
+  const [reason, setReason] = useState('');
+  const [elapsed, setElapsed] = useState(0);
+  const started = useRef(0);
+  useEffect(() => {
+    if (!item || receipt) return;
+    const timer = window.setInterval(() => {
+      setElapsed(Math.floor((performance.now() - started.current) / 1000));
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [item, receipt]);
   const heading = useRef<HTMLHeadingElement>(null);
   const next = useMutation({
-    mutationFn: () =>
-      mrl().POST('/api/v1/feedback/tasks/{ft}/next-item', { path: { ft: task.id } }),
-    onSuccess: (current) => {
+    mutationFn: async () => {
+      const current = await mrl().POST('/api/v1/feedback/tasks/{ft}/next-item', {
+        path: { ft: task.id },
+      });
+      return { current, receivedAt: performance.now() };
+    },
+    onSuccess: ({ current, receivedAt }) => {
+      if (current?.id !== item?.id || current?.expires_at !== item?.expires_at) {
+        started.current = receivedAt;
+        setElapsed(0);
+        setReason('');
+        save.reset();
+      }
       setReceipt(undefined);
       setItem(current ?? undefined);
       setEmpty(!current);
@@ -204,7 +226,8 @@ export default function Annotate({ task }: { task: Schemas['FeedbackTask'] }) {
     },
   });
   const submit = (answer: Schemas['FeedbackRecordInput']) => {
-    save.mutate({ ...answer, ...(receipt ? { supersedes_id: receipt.id } : {}) });
+    const time_ms = Math.min(2147483647, Math.round(performance.now() - started.current));
+    save.mutate({ ...answer, time_ms, ...(receipt ? { supersedes_id: receipt.id } : {}) });
   };
   const guidelines = item?.guidelines ?? task.guidelines;
   return (
@@ -215,6 +238,9 @@ export default function Annotate({ task }: { task: Schemas['FeedbackTask'] }) {
       {guidelines && <p className="whitespace-pre-wrap break-words">{guidelines}</p>}
       {item && (
         <>
+          <p className="text-sm text-muted" role="timer">
+            Elapsed time · {elapsed} s
+          </p>
           <Answers item={item} />
           {item.kind === 'pairwise' && (
             <p className="text-sm text-muted">Keyboard shortcuts · Alt + Left, Right or Down</p>
@@ -227,11 +253,22 @@ export default function Annotate({ task }: { task: Schemas['FeedbackTask'] }) {
               submit({ value });
             }}
           />
+          <label className="grid gap-1">
+            Reason for skipping
+            <input
+              className={control}
+              maxLength={200}
+              value={reason}
+              onChange={(e) => {
+                setReason(e.target.value);
+              }}
+            />
+          </label>
           <div>
             <Button
-              disabled={save.isPending || next.isPending}
+              disabled={save.isPending || next.isPending || !reason.trim()}
               onClick={() => {
-                submit({ skip_reason: 'Skipped by reviewer' });
+                submit({ skip_reason: reason.trim() });
               }}
             >
               Skip item
@@ -239,7 +276,18 @@ export default function Annotate({ task }: { task: Schemas['FeedbackTask'] }) {
           </div>
         </>
       )}
-      {receipt && <p role="status">Label saved.</p>}
+      {receipt && <p role="status">{receipt.skipped ? 'Item skipped.' : 'Label saved.'}</p>}
+      {save.isError && (
+        <div>
+          <Button
+            onClick={() => {
+              save.mutate(save.variables);
+            }}
+          >
+            Retry submission
+          </Button>
+        </div>
+      )}
       {empty && <p role="status">There are no more items assigned to you.</p>}
       <div>
         <Button

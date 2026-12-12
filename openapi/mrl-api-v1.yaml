@@ -1825,6 +1825,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key to retry the same request.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -1937,6 +1945,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key to retry the same request.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -1974,6 +1990,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key to retry the same request.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -2030,6 +2054,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/feedback/tasks/{ft}/members/{user}:
+    put:
+      tags:
+      - feedback
+      operationId: set_feedback_member
+      parameters:
+      - name: ft
+        in: path
+        description: Task id.
+        required: true
+        schema:
+          type: string
+      - name: user
+        in: path
+        description: User id, or local-owner in Solo.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackMemberInput'
+        required: true
+      responses:
+        '204':
+          description: Queue grant updated.
+        '404':
+          description: No such task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/feedback/tasks/{ft}/next-item:
     post:
       tags:
@@ -2042,6 +2099,14 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        description: Reuse this key to retry the same request.
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       responses:
         '200':
           description: Your next item (the same one until you answer it or it runs out).
@@ -10237,7 +10302,7 @@ components:
       properties:
         annotator:
           type: string
-          description: The person's id when you manage feedback; otherwise "Labeller N".
+          description: The person's id for project maintainers; otherwise "Labeller N".
         fails_gold:
           type: boolean
           description: Below the task's minimum with at least 3 gold labels.
@@ -10329,6 +10394,11 @@ components:
           format: int64
           description: Gold items.
           minimum: 0
+        insufficient_overlap:
+          type: integer
+          format: int64
+          description: Fewer usable votes than the task requires.
+          minimum: 0
         no_majority:
           type: integer
           format: int64
@@ -10354,7 +10424,7 @@ components:
         override_gate:
           type: boolean
           description: |-
-            Export below the task's agreement minimum anyway (maintainers; recorded in the
+            Export below the task's agreement or overlap minimum (maintainers; recorded in the
             audit log).
         source:
           type: string
@@ -10462,8 +10532,15 @@ components:
         gold:
           description: A gold item's expected label, in the task's label shape.
         origin:
-          type: object
-          description: 'Where the answers came from, like `{"model_a": "mv_…", "made_by": "usr_…"}`.'
+          type:
+          - object
+          - 'null'
+          description: |-
+            Set `sensitivity` to `restricted-pii` for prompts that require queue clearance.
+            Where the answers came from, like `{"model_a": "mv_…", "made_by": "usr_…"}`.
+          additionalProperties: {}
+          propertyNames:
+            type: string
         prompt:
           type: string
           description: The request the answers respond to.
@@ -10573,6 +10650,19 @@ components:
           items:
             $ref: '#/components/schemas/FeedbackLabeling'
           description: Newest first (at most 50).
+    FeedbackMemberInput:
+      type: object
+      description: A maintainer grants queue access and, separately, clearance for restricted prompts.
+      required:
+      - member
+      properties:
+        member:
+          type: boolean
+          description: False removes this grant and cancels any open assignment.
+        pii_allowed:
+          type: boolean
+          description: May see prompts marked `restricted-pii`. Defaults to false.
+      additionalProperties: false
     FeedbackRecord:
       type: object
       description: One record as people who read feedback see it.
@@ -10587,7 +10677,7 @@ components:
         annotator:
           type: string
           description: |-
-            The person's id when you manage feedback; otherwise a pseudonym (`ann_…`). AI labels
+            The person's id for project maintainers; otherwise a pseudonym (`ann_…`). AI labels
             show `ai:prv_…`.
         annotator_kind:
           type: string
@@ -10803,9 +10893,7 @@ components:
         gold_ratio:
           type: number
           format: double
-          description: |-
-            The share of items that are gold (known answers), 0–0.5. Informational: gold items
-            are the ones added with a `gold` value.
+          description: Target share of gold assignments per person (0–0.5) while both pools have items.
           default: 0.0
         min_agreement:
           type: number

@@ -35,8 +35,7 @@ pub struct TaskConfig {
     pub scale_max: i64,
     /// How many people label each item (1–10).
     pub overlap: u32,
-    /// The share of items that are gold (known answers), 0–0.5. Informational: gold items
-    /// are the ones added with a `gold` value.
+    /// Target share of gold assignments per person (0–0.5) while both pools have items.
     pub gold_ratio: f64,
     /// Seconds a person has for an assigned item before it goes back to the queue (60–86400).
     pub assignment_ttl_seconds: u32,
@@ -80,9 +79,10 @@ pub struct ItemInput {
     /// A gold item's expected label, in the task's label shape.
     #[serde(default)]
     pub gold: Option<Value>,
+    /// Set `sensitivity` to `restricted-pii` for prompts that require queue clearance.
     /// Where the answers came from, like `{"model_a": "mv_…", "made_by": "usr_…"}`.
     #[serde(default)]
-    #[schema(value_type = Object)]
+    #[schema(value_type = Option<std::collections::BTreeMap<String, Value>>)]
     pub origin: Option<Value>,
 }
 

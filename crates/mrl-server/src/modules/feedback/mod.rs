@@ -11,8 +11,7 @@
 //! - **Records** are append-only (a database trigger refuses changes); an edit is a new
 //!   record naming the one it replaces. Submissions are idempotent per person and key.
 //! - **Quality** ([`quality`]): gold accuracy per person, Cohen's κ and Krippendorff's α,
-//!   disputed items and unusually fast labellers. Annotator names are shown only to people
-//!   who manage feedback.
+//!   disputed items and unusually fast labellers. Annotator names are shown only to project maintainers.
 //! - **Export** ([`export`]): the only path from feedback to training. It writes a new
 //!   dataset version (P27 checks it like an upload) with pseudonymous annotators, and records
 //!   its filters and provenance. Records added later never change an exported version.
@@ -29,6 +28,7 @@ pub mod export;
 pub mod judge;
 pub mod label;
 pub mod quality;
+mod replay;
 pub mod spec;
 
 use crate::app::{AppState, ServerModule, Task};
@@ -111,6 +111,16 @@ impl ServerModule for FeedbackModule {
 
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         api::openapi()
+    }
+
+    fn handler_idempotency_paths(&self) -> &'static [&'static str] {
+        &[
+            "/feedback/tasks/{ft}/items",
+            "/feedback/tasks/{ft}/guidelines",
+            "/feedback/tasks/{ft}/next-item",
+            "/feedback/items/{fi}:resolve",
+            "/feedback/tasks/{ft}:export",
+        ]
     }
 
     fn background_tasks_with_seams(&self, seams: &crate::seams::Seams) -> Vec<Task> {

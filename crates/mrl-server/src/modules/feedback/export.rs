@@ -34,7 +34,7 @@ pub struct ExportInput {
     /// Leave out people below the task's gold minimum.
     #[serde(default = "yes")]
     pub exclude_failing_gold: bool,
-    /// Export below the task's agreement minimum anyway (maintainers; recorded in the
+    /// Export below the task's agreement or overlap minimum (maintainers; recorded in the
     /// audit log).
     #[serde(default)]
     pub override_gate: bool,
@@ -81,6 +81,9 @@ pub struct Dropped {
     pub gold: u64,
     /// No labels from the chosen source.
     pub unlabelled: u64,
+    /// Fewer usable votes than the task requires.
+    #[serde(default)]
+    pub insufficient_overlap: u64,
     /// No majority, or a pairwise tie.
     pub no_majority: u64,
     /// Dropped by a maintainer's decision.
@@ -108,6 +111,7 @@ pub fn rows(
     resolutions: &BTreeMap<Uuid, Option<Value>>,
     source: &str,
     failing: &BTreeSet<String>,
+    required_votes: u32,
 ) -> (Vec<Value>, Dropped, BTreeSet<Uuid>) {
     let mut dropped = Dropped::default();
     let mut by_item: BTreeMap<Uuid, (Vec<&Label>, Vec<&Label>)> = BTreeMap::new();
@@ -146,6 +150,15 @@ pub fn rows(
             dropped.unlabelled += 1;
             continue;
         }
+        if decided.is_none() && votes.len() < required_votes as usize {
+            dropped.insufficient_overlap += 1;
+            continue;
+        }
+        let versions: BTreeSet<i32> = votes
+            .iter()
+            .filter(|_| decided.is_none())
+            .map(|l| l.guideline_version)
+            .collect();
         let annotators: Vec<String> = votes
             .iter()
             .filter(|_| decided.is_none())
@@ -156,6 +169,7 @@ pub fn rows(
             "feedback_task": task_text,
             "item": super::item_id_text(item.id),
             "votes": annotators.len(),
+            "guideline_versions": versions,
             "annotators": annotators,
         });
         let decided = decided.and_then(Option::as_ref);
@@ -262,6 +276,7 @@ mod tests {
     fn vote(n: u128, who: &str, kind: &str, choice: &str) -> Label {
         Label {
             item_id: Uuid::from_u128(n),
+            guideline_version: 1,
             annotator: who.into(),
             annotator_kind: kind.into(),
             provider_id: (kind == "ai_judge").then(Uuid::nil),
@@ -305,7 +320,7 @@ mod tests {
         let failing = BTreeSet::from(["usr_bad".to_owned()]);
         let decisions = BTreeMap::from([(Uuid::from_u128(2), Some(json!({"choice": "a"})))]);
         let (rows, dropped, providers) = rows(
-            task, "pairwise", &items, &labels, &decisions, "human", &failing,
+            task, "pairwise", &items, &labels, &decisions, "human", &failing, 1,
         );
         assert_eq!(rows.len(), 2);
         assert_eq!(
@@ -324,6 +339,7 @@ mod tests {
                 gold: 1,
                 unlabelled: 2,
                 no_majority: 0,
+                insufficient_overlap: 0,
                 discarded: 0,
                 failing_gold_labels: 1
             }
@@ -337,6 +353,7 @@ mod tests {
             &BTreeMap::new(),
             "both",
             &failing,
+            1,
         );
         let ai: Vec<&Value> = rows
             .iter()
@@ -350,8 +367,35 @@ mod tests {
         assert_eq!(ai[0]["prompt"], "p3");
         // A discarded item is gone even with labels.
         let gone = BTreeMap::from([(Uuid::from_u128(1), None)]);
-        let (rows, d, _) = super::rows(task, "pairwise", &items, &labels, &gone, "human", &failing);
+        let (rows, d, _) = super::rows(
+            task, "pairwise", &items, &labels, &gone, "human", &failing, 1,
+        );
         assert_eq!((rows.len(), d.discarded, d.no_majority), (0, 1, 1));
+    }
+
+    #[test]
+    fn overlap_is_checked_after_excluding_failed_gold_unless_resolved() {
+        let items = [item(1, false), item(2, false)];
+        let labels = [
+            vote(1, "usr_1", "human", "a"),
+            vote(1, "usr_bad", "human", "a"),
+            vote(2, "usr_1", "human", "b"),
+        ];
+        let decisions = BTreeMap::from([(items[1].id, Some(json!({"choice":"a"})))]);
+        let (out, dropped, _) = rows(
+            Uuid::nil(),
+            "pairwise",
+            &items,
+            &labels,
+            &decisions,
+            "human",
+            &BTreeSet::from(["usr_bad".into()]),
+            2,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["meta"]["source"], "resolution");
+        assert_eq!(dropped.insufficient_overlap, 1);
+        assert_eq!(dropped.failing_gold_labels, 1);
     }
 
     #[test]
@@ -374,6 +418,7 @@ mod tests {
                 &BTreeMap::new(),
                 "human",
                 &BTreeSet::new(),
+                1,
             );
             assert!(rows[0].get(field).is_some(), "{kind}: {}", rows[0]);
         }

@@ -24,6 +24,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+#[path = "queue_tests.rs"]
+mod queue_tests;
+
 struct Env {
     sb: MockSupabase,
     core: CoreServer,
@@ -363,6 +366,9 @@ async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
     for n in 0..4 {
         ann.push(e.person(&format!("ann{n}"), e.org, Role::Annotator).await);
     }
+    for a in &ann {
+        e.enroll(&ft, a, false).await;
+    }
     for a in &ann[..3] {
         let done = e.label_all(&ft, a, prefer_x).await;
         assert_eq!(done.len(), 5);
@@ -604,6 +610,9 @@ async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
                       {"prompt": "c", "response_a": "x", "response_b": "y"}]}),
         )
         .await;
+    for a in &ann[..2] {
+        e.enroll(&strict, a, false).await;
+    }
     e.label_all(&strict, &ann[0], prefer_x).await;
     // Disagree on one item regardless of which side displays x. Two rows remain exportable.
     e.label_all(&strict, &ann[1], |item| {
@@ -1041,6 +1050,8 @@ async fn p39_feedback_other_orgs_see_nothing_and_annotators_only_their_items() {
         .await;
     let ann = e.person("ann", e.org, Role::Annotator).await;
     let other = e.person("other", e.org, Role::Annotator).await;
+    e.enroll(&ft, &ann, false).await;
+    e.enroll(&ft, &other, false).await;
     let (s, item) = e
         .call(
             Method::POST,

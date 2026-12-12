@@ -2215,7 +2215,7 @@ class FeedbackAnnotatorQuality(TypedDict):
     """One person's numbers."""
 
     annotator: str
-    """The person's id when you manage feedback; otherwise "Labeller N"."""
+    """The person's id for project maintainers; otherwise "Labeller N"."""
 
     fails_gold: bool
     """Below the task's minimum with at least 3 gold labels."""
@@ -2273,6 +2273,9 @@ class FeedbackExportDropped(TypedDict):
     gold: int
     """Gold items."""
 
+    insufficient_overlap: NotRequired[int]
+    """Fewer usable votes than the task requires."""
+
     no_majority: int
     """No majority, or a pairwise tie."""
 
@@ -2290,7 +2293,7 @@ class FeedbackExportInput(TypedDict):
     """Leave out people below the task's gold minimum."""
 
     override_gate: NotRequired[bool]
-    """Export below the task's agreement minimum anyway (maintainers; recorded in the"""
+    """Export below the task's agreement or overlap minimum (maintainers; recorded in the"""
 
     source: NotRequired[str]
     """`human`, `ai` or `both`."""
@@ -2359,8 +2362,8 @@ class FeedbackItemInput(TypedDict):
     gold: NotRequired[dict[str, Any]]
     """A gold item's expected label, in the task's label shape."""
 
-    origin: NotRequired[dict[str, Any]]
-    """Where the answers came from, like `{"model_a": "mv_…", "made_by": "usr_…"}`."""
+    origin: NotRequired[dict[str, Any] | None]
+    """Set `sensitivity` to `restricted-pii` for prompts that require queue clearance."""
 
     prompt: str
     """The request the answers respond to."""
@@ -2431,11 +2434,21 @@ class FeedbackLabelingList(TypedDict):
     """Newest first (at most 50)."""
 
 
+class FeedbackMemberInput(TypedDict):
+    """A maintainer grants queue access and, separately, clearance for restricted prompts."""
+
+    member: bool
+    """False removes this grant and cancels any open assignment."""
+
+    pii_allowed: NotRequired[bool]
+    """May see prompts marked `restricted-pii`. Defaults to false."""
+
+
 class FeedbackRecord(TypedDict):
     """One record as people who read feedback see it."""
 
     annotator: str
-    """The person's id when you manage feedback; otherwise a pseudonym (`ann_…`). AI labels"""
+    """The person's id for project maintainers; otherwise a pseudonym (`ann_…`). AI labels"""
 
     annotator_kind: str
     """`human` or `ai_judge`."""
@@ -2573,7 +2586,7 @@ class FeedbackTaskConfig(TypedDict):
     """Seconds a person has for an assigned item before it goes back to the queue (60-86400)."""
 
     gold_ratio: NotRequired[float]
-    """The share of items that are gold (known answers), 0-0.5. Informational: gold items"""
+    """Target share of gold assignments per person (0-0.5) while both pools have items."""
 
     min_agreement: NotRequired[float]
     """The export gate: Krippendorff's alpha must reach this (when at least 2 people labelled"""
@@ -6517,6 +6530,7 @@ __all__ = [
     "FeedbackLabelInput",
     "FeedbackLabeling",
     "FeedbackLabelingList",
+    "FeedbackMemberInput",
     "FeedbackRecord",
     "FeedbackRecordInput",
     "FeedbackRecordList",

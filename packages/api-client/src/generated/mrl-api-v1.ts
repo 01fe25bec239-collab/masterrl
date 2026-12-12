@@ -1085,6 +1085,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/feedback/tasks/{ft}/members/{user}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['set_feedback_member'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/feedback/tasks/{ft}/next-item': {
     parameters: {
       query?: never;
@@ -5009,7 +5025,7 @@ export interface components {
     };
     /** @description One person's numbers. */
     FeedbackAnnotatorQuality: {
-      /** @description The person's id when you manage feedback; otherwise "Labeller N". */
+      /** @description The person's id for project maintainers; otherwise "Labeller N". */
       annotator: string;
       /** @description Below the task's minimum with at least 3 gold labels. */
       fails_gold: boolean;
@@ -5081,6 +5097,11 @@ export interface components {
       gold: number;
       /**
        * Format: int64
+       * @description Fewer usable votes than the task requires.
+       */
+      insufficient_overlap?: number;
+      /**
+       * Format: int64
        * @description No majority, or a pairwise tie.
        */
       no_majority: number;
@@ -5097,7 +5118,7 @@ export interface components {
       /** @description Leave out people below the task's gold minimum. */
       exclude_failing_gold?: boolean;
       /**
-       * @description Export below the task's agreement minimum anyway (maintainers; recorded in the
+       * @description Export below the task's agreement or overlap minimum (maintainers; recorded in the
        *     audit log).
        */
       override_gate?: boolean;
@@ -5167,8 +5188,13 @@ export interface components {
     FeedbackItemInput: {
       /** @description A gold item's expected label, in the task's label shape. */
       gold?: unknown;
-      /** @description Where the answers came from, like `{"model_a": "mv_…", "made_by": "usr_…"}`. */
-      origin?: Record<string, never>;
+      /**
+       * @description Set `sensitivity` to `restricted-pii` for prompts that require queue clearance.
+       *     Where the answers came from, like `{"model_a": "mv_…", "made_by": "usr_…"}`.
+       */
+      origin?: {
+        [key: string]: unknown;
+      } | null;
       /** @description The request the answers respond to. */
       prompt: string;
       /** @description The answer (thumbs, rating, correction) or the first of two (pairwise). */
@@ -5227,10 +5253,17 @@ export interface components {
       /** @description The provider, `prv_…` (same project). */
       provider_id: string;
     };
+    /** @description A maintainer grants queue access and, separately, clearance for restricted prompts. */
+    FeedbackMemberInput: {
+      /** @description False removes this grant and cancels any open assignment. */
+      member: boolean;
+      /** @description May see prompts marked `restricted-pii`. Defaults to false. */
+      pii_allowed?: boolean;
+    };
     /** @description One record as people who read feedback see it. */
     FeedbackRecord: {
       /**
-       * @description The person's id when you manage feedback; otherwise a pseudonym (`ann_…`). AI labels
+       * @description The person's id for project maintainers; otherwise a pseudonym (`ann_…`). AI labels
        *     show `ai:prv_…`.
        */
       annotator: string;
@@ -5373,8 +5406,7 @@ export interface components {
       assignment_ttl_seconds: number;
       /**
        * Format: double
-       * @description The share of items that are gold (known answers), 0–0.5. Informational: gold items
-       *     are the ones added with a `gold` value.
+       * @description Target share of gold assignments per person (0–0.5) while both pools have items.
        * @default 0
        */
       gold_ratio: number;
@@ -11739,7 +11771,10 @@ export interface operations {
   resolve_feedback_item: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Reuse this key to retry the same request. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Item id, `fbi_…`. */
         fi: string;
@@ -12127,7 +12162,10 @@ export interface operations {
   update_feedback_guidelines: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Reuse this key to retry the same request. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Task id, `fbt_…`. */
         ft: string;
@@ -12172,7 +12210,10 @@ export interface operations {
   add_feedback_items: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Reuse this key to retry the same request. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Task id, `fbt_…`. */
         ft: string;
@@ -12255,10 +12296,49 @@ export interface operations {
       };
     };
   };
-  next_feedback_item: {
+  set_feedback_member: {
     parameters: {
       query?: never;
       header?: never;
+      path: {
+        /** @description Task id. */
+        ft: string;
+        /** @description User id, or local-owner in Solo. */
+        user: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackMemberInput'];
+      };
+    };
+    responses: {
+      /** @description Queue grant updated. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  next_feedback_item: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry the same request. */
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         /** @description Task id, `fbt_…`. */
         ft: string;

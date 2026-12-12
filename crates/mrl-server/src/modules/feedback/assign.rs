@@ -6,6 +6,7 @@
 //! people asking at once never push an item past its overlap. Asking again before answering
 //! gives the same item back; an assignment that runs out returns the item to the queue.
 
+use super::spec::TaskConfig;
 use crate::db::Tx;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -14,6 +15,8 @@ use uuid::Uuid;
 /// An item as the person labelling it sees it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Assigned {
+    /// Changes each time an expired assignment is renewed.
+    pub lease: Uuid,
     /// Item.
     pub item_id: Uuid,
     /// Its number in the task.
@@ -34,85 +37,82 @@ pub struct Assigned {
     pub guidelines: String,
 }
 
-/// The person's open assignment in `task`, or a new one; `None` when nothing is left for
-/// them.
-pub async fn next(
+/// A live assignment, optionally limited to the lease a keyed request received.
+pub async fn open(
     tx: &mut Tx,
     task: Uuid,
     who: &str,
-    (overlap, ttl_seconds, no_self_review): (u32, u32, bool),
+    pii_allowed: bool,
+    lease: Option<Uuid>,
 ) -> Result<Option<Assigned>, sqlx::Error> {
-    let open: Option<Assigned> = sqlx::query_as(
-        "SELECT i.id AS item_id, i.seq, i.prompt, i.response_a, i.response_b, i.swapped,
+    sqlx::query_as(
+        "SELECT a.id AS lease, i.id AS item_id, i.seq, i.prompt, i.response_a, i.response_b, i.swapped,
                 a.expires_at, g.version AS guideline_version, g.body AS guidelines
            FROM feedback_assignments a JOIN feedback_items i ON i.id = a.item_id
            JOIN annotation_guidelines g ON g.task_id = a.task_id AND g.version = a.guideline_version
           WHERE a.task_id = $1 AND a.annotator = $2 AND a.done_at IS NULL
-            AND a.expires_at > now()
-            AND NOT EXISTS (SELECT 1 FROM feedback_records r
-                             WHERE r.item_id = a.item_id AND r.annotator = $2)
+            AND a.expires_at > clock_timestamp() AND ($3 OR NOT i.restricted_pii)
+            AND ($4::uuid IS NULL OR a.id = $4)
           ORDER BY a.assigned_at LIMIT 1",
     )
-    .bind(task)
-    .bind(who)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if open.is_some() {
-        return Ok(open);
+    .bind(task).bind(who).bind(pii_allowed).bind(lease)
+    .fetch_optional(&mut **tx).await
+}
+
+/// The task lock serializes assignment, edits and submissions. Aim for the requested
+/// cumulative gold share per person, falling back to the other pool when necessary.
+pub async fn next(
+    tx: &mut Tx,
+    task: Uuid,
+    who: &str,
+    cfg: &TaskConfig,
+    pii_allowed: bool,
+) -> Result<Option<Assigned>, sqlx::Error> {
+    if let Some(a) = open(tx, task, who, pii_allowed, None).await? {
+        return Ok(Some(a));
     }
     let pick: Option<Uuid> = sqlx::query_scalar(
-        "SELECT i.id FROM feedback_items i
-          WHERE i.task_id = $1
-            AND NOT EXISTS (SELECT 1 FROM feedback_records r
-                             WHERE r.item_id = i.id AND r.annotator = $2)
+        "WITH mix AS (
+            SELECT round((count(*) + 1) * $6::float8) > count(i.gold) AS want_gold
+              FROM feedback_assignments a JOIN feedback_items i ON i.id = a.item_id
+             WHERE a.task_id = $1 AND a.annotator = $2 AND a.done_at IS NOT NULL
+         )
+         SELECT i.id FROM feedback_items i CROSS JOIN mix
+          WHERE i.task_id = $1 AND ($5 OR NOT i.restricted_pii)
             AND NOT EXISTS (SELECT 1 FROM feedback_assignments a
                              WHERE a.item_id = i.id AND a.annotator = $2
-                               AND (a.done_at IS NOT NULL OR a.expires_at > now()))
+                               AND (a.done_at IS NOT NULL OR a.expires_at > clock_timestamp()))
             AND (NOT $3 OR coalesce(i.origin ->> 'made_by', '') <> $2)
-            AND (SELECT count(DISTINCT r.annotator) FROM feedback_records r
-                  WHERE r.item_id = i.id AND r.annotator_kind = 'human')
+            AND (SELECT count(*) FROM feedback_human_votes r WHERE r.item_id = i.id)
               + (SELECT count(*) FROM feedback_assignments a
-                  WHERE a.item_id = i.id AND a.done_at IS NULL AND a.expires_at > now()
+                  WHERE a.item_id = i.id AND a.done_at IS NULL AND a.expires_at > clock_timestamp()
                     AND a.annotator <> $2) < $4
-          ORDER BY i.seq
-          LIMIT 1
-          FOR UPDATE OF i SKIP LOCKED",
+          ORDER BY ((i.gold IS NOT NULL) = mix.want_gold) DESC, i.seq
+          LIMIT 1 FOR UPDATE OF i SKIP LOCKED",
     )
     .bind(task)
     .bind(who)
-    .bind(no_self_review)
-    .bind(i64::from(overlap))
+    .bind(cfg.no_self_review)
+    .bind(i64::from(cfg.overlap))
+    .bind(pii_allowed)
+    .bind(cfg.gold_ratio)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(item) = pick else {
         return Ok(None);
     };
+    let lease = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO feedback_assignments (id, org_id, task_id, item_id, annotator, expires_at, guideline_version)
-         SELECT $1, i.org_id, i.task_id, i.id, $3, now() + make_interval(secs => $4), t.guideline_version
+        "INSERT INTO feedback_assignments (id, org_id, task_id, item_id, annotator, assigned_at, expires_at, guideline_version)
+         SELECT $1, i.org_id, i.task_id, i.id, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4), t.guideline_version
            FROM feedback_items i JOIN feedback_tasks t ON t.id = i.task_id WHERE i.id = $2
          ON CONFLICT (item_id, annotator) DO UPDATE
-            SET assigned_at = now(), expires_at = EXCLUDED.expires_at, done_at = NULL,
+            SET id = EXCLUDED.id, assigned_at = EXCLUDED.assigned_at, expires_at = EXCLUDED.expires_at, done_at = NULL,
                 guideline_version = EXCLUDED.guideline_version",
     )
-    .bind(Uuid::now_v7())
-    .bind(item)
-    .bind(who)
-    .bind(f64::from(ttl_seconds))
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query_as(
-        "SELECT i.id AS item_id, i.seq, i.prompt, i.response_a, i.response_b, i.swapped,
-                a.expires_at, g.version AS guideline_version, g.body AS guidelines
-           FROM feedback_items i JOIN feedback_assignments a
-             ON a.item_id = i.id AND a.annotator = $2
-           JOIN annotation_guidelines g ON g.task_id = a.task_id AND g.version = a.guideline_version
-          WHERE i.id = $1",
-    )
-    .bind(item)
-    .bind(who)
-    .fetch_optional(&mut **tx)
-    .await
+    .bind(lease).bind(item).bind(who).bind(f64::from(cfg.assignment_ttl_seconds))
+    .execute(&mut **tx).await?;
+    open(tx, task, who, pii_allowed, Some(lease)).await
 }
 
 /// A new record.

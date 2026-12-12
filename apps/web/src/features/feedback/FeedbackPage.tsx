@@ -39,7 +39,7 @@ function FeedbackQueue({ prj }: { prj: string }) {
           guidelines: formValue(fields, 'guidelines'),
           config: {
             assignment_ttl_seconds: 1800,
-            gold_ratio: 0,
+            gold_ratio: Number(formValue(fields, 'goldRatio')),
             min_gold_accuracy: 0.7,
             no_self_review: true,
             scale_min: 1,
@@ -52,6 +52,7 @@ function FeedbackQueue({ prj }: { prj: string }) {
                 {
                   prompt,
                   response_a: formValue(fields, 'a'),
+                  ...(fields.has('pii') ? { origin: { sensitivity: 'restricted-pii' } } : {}),
                   ...(kind === 'pairwise' ? { response_b: formValue(fields, 'b') } : {}),
                 },
               ]
@@ -107,6 +108,19 @@ function FeedbackQueue({ prj }: { prj: string }) {
               />
             </label>
             <label className="grid gap-1">
+              Target share of gold items
+              <input
+                className={control}
+                name="goldRatio"
+                type="number"
+                defaultValue={0}
+                min={0}
+                max={0.5}
+                step="0.01"
+                required
+              />
+            </label>
+            <label className="grid gap-1">
               Minimum agreement
               <input
                 className={control}
@@ -123,6 +137,9 @@ function FeedbackQueue({ prj }: { prj: string }) {
           <details>
             <summary className="cursor-pointer font-medium">Add a first item</summary>
             <div className="mt-3 grid gap-3">
+              <label>
+                <input type="checkbox" name="pii" /> Contains restricted personal data
+              </label>
               <label className="grid gap-1">
                 Prompt
                 <textarea className={control} name="prompt" />

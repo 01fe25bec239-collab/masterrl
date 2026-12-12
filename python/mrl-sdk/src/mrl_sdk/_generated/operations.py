@@ -63,7 +63,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/feedback/tasks/{ft}/items",
         ("ft",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "approve_model_remote_code": Operation(
@@ -1545,7 +1545,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/feedback/tasks/{ft}/next-item",
         ("ft",),
         (),
-        (),
+        ("Idempotency-Key",),
         False,
     ),
     "open_stream": Operation(
@@ -1727,7 +1727,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/feedback/items/{fi}:resolve",
         ("fi",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "resolve_hub": Operation(
@@ -1765,6 +1765,17 @@ OPERATIONS: dict[str, Operation] = {
         (),
         (),
         False,
+    ),
+    "set_feedback_member": Operation(
+        "PUT",
+        "/api/v1/feedback/tasks/{ft}/members/{user}",
+        (
+            "ft",
+            "user",
+        ),
+        (),
+        (),
+        True,
     ),
     "set_value": Operation(
         "PUT",
@@ -1875,7 +1886,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/feedback/tasks/{ft}/guidelines",
         ("ft",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "update_job": Operation(
