@@ -95,7 +95,7 @@ pub(super) const DETECTORS: &[Detector] = &[
         id: "D-RH-03",
         code: "MRL-RWD-373",
         title: "A minor part of the reward accounts for most of its rise.",
-        inputs: &["rl/reward/component/<id>/mean"],
+        inputs: super::components::INPUTS,
         condition: "A component weighted below 20% explains over 80% of reward growth over 200 steps while the primary component stays flat.",
         test: components,
     },

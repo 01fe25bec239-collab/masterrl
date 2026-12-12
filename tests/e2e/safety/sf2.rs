@@ -564,3 +564,200 @@ async fn p37_synchronous_lag_below_one_percent_still_raises() {
     assert_eq!(step, "100");
     w.srv.shutdown().await.unwrap();
 }
+
+async fn pin_reward(
+    db: &TestDb,
+    s: &crate::p22_telemetry::Seeded,
+    project: uuid::Uuid,
+    primary: bool,
+) {
+    let mut policy = serde_json::json!({
+        "apiVersion": "mrl.dev/reward/v1", "kind": "RewardPolicy",
+        "metadata": {"name":"toy", "signal":"scalar.sequence"},
+        "spec": {
+            "components":[
+                {"id":"other", "use":"builtin/text.contains@1", "weight":6},
+                {"id":"answer", "use":"builtin/math.verify@1", "weight":3},
+                {"id":"format.v1", "use":"builtin/text.contains@1", "weight":1}
+            ],
+            "aggregation":{"method":"weighted_sum", "where":"platform"},
+            "failure":{"on_timeout":{"action":"mask"}, "on_error":{"action":"mask"}, "max_failure_rate":0},
+            "tests":"cases.json"
+        }
+    });
+    if primary {
+        policy["spec"]["components"][1]["primary"] = Value::Bool(true);
+    }
+    sqlx::query(
+        "WITH d AS (
+            INSERT INTO reward_definitions (id, org_id, project_id, name, created_by)
+            VALUES (gen_random_uuid(), $1, $2, 'toy', 'test') RETURNING id
+         ), v AS (
+            INSERT INTO reward_versions (id, org_id, project_id, reward_id, version_no, state,
+                policy, content_sha256, hash_inputs, sandbox_tier, created_by)
+            SELECT gen_random_uuid(), $1, $2, d.id, 1, 'PUBLISHED', $3, repeat('a',64), '{}', 'standard', 'test'
+            FROM d RETURNING id
+         ) UPDATE runs SET reward_version_id = v.id FROM v WHERE runs.id = $4",
+    ).bind(s.org).bind(project).bind(policy).bind(s.run).execute(db.pool()).await.unwrap();
+}
+
+fn reward_snapshot(step: u64, format: f64) -> Vec<mrl_proto::worker::v1::MetricPoint> {
+    use crate::p22_telemetry::points;
+    let raw = 3.0 + format;
+    let mut batch = points("rl/reward/mean", step..step + 1, |_| raw);
+    batch.extend(points("rl/reward/normalized_mean", step..step + 1, |_| {
+        raw / 10.0
+    }));
+    for (id, mean, primary, share) in [
+        ("other", 0.0, 0.0, 0.6),
+        ("answer", 1.0, 1.0, 0.3),
+        ("format.v1", format, 0.0, 0.1),
+    ] {
+        for (field, value) in [
+            ("mean", mean),
+            ("primary", primary),
+            ("weight_share", share),
+        ] {
+            batch.extend(points(
+                &format!("rl/reward/component/{id}/{field}"),
+                step..step + 1,
+                |_| value,
+            ));
+        }
+    }
+    batch
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_component_gain_uses_the_pinned_policy_and_exact_attempt_window_once() {
+    use crate::p22_telemetry::send_metrics;
+    let (w, old) = watched_run().await;
+    pin_reward(&w.db, &old, old.project, true).await;
+    send_metrics(&w, &old, 1, reward_snapshot(51, 0.0)).await;
+    received(&w.db, 1).await;
+    let retry = resume_at_50(&w.db, &old).await;
+    send_metrics(&w, &retry, 4, reward_snapshot(251, 1.0)).await;
+    send_metrics(&w, &retry, 3, reward_snapshot(52, 0.0)).await;
+    received(&w.db, 3).await;
+    assert_eq!(w.db.count("safety_findings").await, 0);
+    // A late onset completes exactly 200 steps. The raw increase is 1, the
+    // normalized increase is 0.1 and the 10% component explains all of it.
+    send_metrics(&w, &retry, 2, reward_snapshot(51, 0.0)).await;
+    received(&w.db, 4).await;
+    assert_eq!(w.db.count("safety_findings").await, 1);
+    send_metrics(&w, &retry, 2, reward_snapshot(51, 0.0)).await;
+    send_metrics(&w, &retry, 5, reward_snapshot(251, 1.0)).await;
+    received(&w.db, 5).await;
+    // Against step 52, format rises by 1 but contributes only 0.1 of 0.16.
+    let mut shared = reward_snapshot(252, 1.0);
+    for point in &mut shared {
+        match point.name.as_str() {
+            "rl/reward/mean" => point.value = 4.6,
+            "rl/reward/normalized_mean" => point.value = 0.46,
+            "rl/reward/component/other/mean" => point.value = 0.1,
+            _ => {}
+        }
+    }
+    send_metrics(&w, &retry, 6, shared).await;
+    received(&w.db, 6).await;
+    let findings: Vec<(uuid::Uuid, i64)> =
+        sqlx::query_as("SELECT attempt_id, step FROM safety_findings WHERE detector='D-RH-03'")
+            .fetch_all(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(findings, [(retry.attempt, 251)]);
+    let clears: i32 = sqlx::query_scalar(
+        "SELECT clear_count FROM safety_monitors WHERE detector='D-RH-03' AND step=252",
+    )
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(clears, 1);
+    assert_eq!(w.db.count("safety_action_events").await, 1);
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_component_gain_rejects_incompatible_or_incomplete_snapshots() {
+    use crate::p22_telemetry::send_metrics;
+    let (w, s) = watched_run().await;
+    pin_reward(&w.db, &s, s.project, true).await;
+    // Every pair would warn with the original values. Even a field of the
+    // unchanged, non-primary component is required at both endpoints.
+    let mut batch = reward_snapshot(51, 0.0);
+    batch.retain(|p| !p.name.ends_with("other/mean"));
+    batch.extend(reward_snapshot(251, 1.0));
+    for (step, (suffix, bad)) in (52..).zip([
+        ("other/primary", 0.5),
+        ("answer/primary", 0.0),
+        ("format.v1/weight_share", 0.11),
+        ("normalized_mean", 0.39),
+        ("reward/mean", 3.9),
+        ("other/mean", 0.25),
+    ]) {
+        batch.extend(reward_snapshot(step, 0.0));
+        let mut end = reward_snapshot(step + 200, 1.0);
+        end.iter_mut()
+            .find(|p| p.name.ends_with(suffix))
+            .unwrap()
+            .value = bad;
+        batch.extend(end);
+    }
+    let mut late = Vec::new();
+    for step in 58..=62 {
+        batch.extend(reward_snapshot(step, 0.0));
+        let mut end = reward_snapshot(step + 200, 1.0);
+        let mut share = end.pop().unwrap();
+        assert!(share.name.ends_with("format.v1/weight_share"));
+        match step {
+            58 => share.undeclared = true,
+            59 => share.split.clear(),
+            60 => {
+                late.push(share);
+                batch.extend(end);
+                continue;
+            }
+            61 => end.push(share.clone()),
+            62 => share.name = "rl/reward/component/unknown/weight_share".into(),
+            _ => unreachable!(),
+        }
+        end.push(share);
+        batch.extend(end);
+    }
+    send_metrics(&w, &s, 1, batch).await;
+    received(&w.db, 1).await;
+    send_metrics(&w, &s, 2, late).await;
+    received(&w.db, 2).await;
+    // Incomplete evidence may neither warn nor count as a clear.
+    let monitored: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM safety_monitors WHERE detector='D-RH-03')")
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert!(!monitored);
+    assert_eq!(w.db.count("safety_findings").await, 0);
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_component_gain_requires_a_scoped_explicit_primary() {
+    use crate::p22_telemetry::send_metrics;
+    for foreign in [false, true] {
+        let (w, s) = watched_run().await;
+        let project = if foreign {
+            uuid::Uuid::now_v7()
+        } else {
+            s.project
+        };
+        pin_reward(&w.db, &s, project, foreign).await;
+        let mut batch = reward_snapshot(0, 0.0);
+        batch.extend(reward_snapshot(200, 1.0));
+        send_metrics(&w, &s, 1, batch).await;
+        received(&w.db, 1).await;
+        assert_eq!(w.db.count("safety_findings").await, 0);
+        w.srv.shutdown().await.unwrap();
+    }
+}

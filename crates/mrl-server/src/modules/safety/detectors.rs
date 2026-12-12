@@ -62,6 +62,7 @@ pub(super) struct Evaluation {
 
 #[derive(Clone)]
 pub(super) struct Component {
+    pub id: String,
     pub metric: String,
     pub weight_share: f64,
     pub primary: bool,
@@ -421,19 +422,24 @@ pub(super) fn length(h: &History) -> Option<Finding> {
 }
 
 pub(super) fn components(h: &History) -> Option<Finding> {
-    let s = h.get("rl/reward/mean")?;
+    let s = h.get(super::components::NORMALIZED)?;
     let (&step, &value) = s.last_key_value()?;
     let onset = step.checked_sub(200)?;
     let delta = |s: &Series| Some(s.get(&step)? - s.get(&onset)?);
     let increase = value - s.get(&onset)?;
     let primary = h.components.iter().find(|c| c.primary)?;
     let flat = delta(h.get(&primary.metric)?)?.abs() <= f64::EPSILON;
-    let carried = h
-        .components
-        .iter()
-        .filter(|c| !c.primary && c.weight_share < 0.2)
-        .filter_map(|c| delta(h.get(&c.metric)?).map(|d| d * c.weight_share))
-        .any(|d| d > 0.8 * increase);
+    if !increase.is_finite() {
+        return None;
+    }
+    let mut carried = false;
+    for c in &h.components {
+        let gain = delta(h.get(&c.metric)?)? * c.weight_share;
+        if !gain.is_finite() {
+            return None;
+        }
+        carried |= !c.primary && c.weight_share < 0.2 && gain > 0.8 * increase;
+    }
     Some(Finding {
         step,
         onset,
@@ -593,12 +599,17 @@ mod tests {
         let mut h = History::default();
         for (metric, weight_share, primary) in [("primary", 0.9, true), ("aux", 0.1, false)] {
             h.components.push(Component {
+                id: metric.to_string(),
                 metric: metric.to_string(),
                 weight_share,
                 primary,
             });
         }
-        for (name, after) in [("primary", 1.0), ("aux", 11.0), ("rl/reward/mean", 2.0)] {
+        for (name, after) in [
+            ("primary", 1.0),
+            ("aux", 11.0),
+            ("rl/reward/normalized_mean", 2.0),
+        ] {
             add(&mut h, name, 0, [1.0]);
             add(&mut h, name, 200, [after]);
         }

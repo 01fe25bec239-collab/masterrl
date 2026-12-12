@@ -1,6 +1,7 @@
 //! Training-quality monitors over stored, attempt-fenced metrics.
 
 mod api;
+mod components;
 mod detectors;
 #[path = "detectors.registry.rs"]
 mod registry;
@@ -327,6 +328,7 @@ struct Batch {
     options: Value,
     resolved: Value,
     synchronous_trl: bool,
+    reward_policy: Option<Value>,
 }
 
 impl Batch {
@@ -340,6 +342,20 @@ impl Batch {
             .and_then(Value::as_u64)
             .map(|n| n as f64)
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct Reading {
+    name: String,
+    step: i64,
+    value: f64,
+    baseline: Option<i64>,
+    snapshot: Option<i64>,
+}
+
+struct Inputs {
+    names: Vec<String>,
+    policy: components::Policy,
 }
 
 enum Evidence {
@@ -376,15 +392,19 @@ impl Watch {
         let Some(batch) = sqlx::query_as::<_, Batch>(
             "SELECT b.run_id, j.org_id, b.attempt_id, a.attempt_no, a.epoch, j.id AS job_id,
                     COALESCE(s.action, 'default') AS action, COALESCE(s.options, '{}') AS options, c.resolved,
-                    EXISTS (SELECT FROM runs r JOIN engine_versions e ON e.id = r.engine_version_id
+                    v.policy AS reward_policy,
+                    EXISTS (SELECT FROM engine_versions e
                             JOIN training_engines t ON t.id = e.engine_id
-                            WHERE r.id = j.run_id AND t.name = 'trl' AND t.origin = 'first_party'
+                            WHERE e.id = r.engine_version_id AND t.name = 'trl' AND t.origin = 'first_party'
                               AND r.algorithm_id IN ('grpo','dr_grpo','dapo','gspo','rloo','reinforce_pp'))
                         AS synchronous_trl
              FROM metric_batches b
              JOIN job_attempts a ON a.id = b.attempt_id AND a.org_id = b.org_id
              JOIN jobs j ON j.id = a.job_id AND j.run_id = b.run_id AND j.org_id = b.org_id
              JOIN run_configs c ON c.run_id = j.run_id
+             JOIN runs r ON r.id = j.run_id AND r.org_id = j.org_id AND r.project_id = j.project_id
+             LEFT JOIN reward_versions v ON v.id = r.reward_version_id
+                 AND v.org_id = r.org_id AND v.project_id = r.project_id
              LEFT JOIN safety_run_settings s ON s.run_id = j.run_id
              WHERE b.id = $1 AND b.max_step IS NOT NULL AND j.kind = 'TRAIN'
                AND NOT EXISTS(SELECT FROM safety_metric_receipts WHERE batch_id = b.id)",
@@ -415,10 +435,15 @@ impl Watch {
         {
             return Ok(());
         }
-        let names: Vec<&str> = registry::DETECTORS
-            .iter()
-            .flat_map(|d| d.inputs.iter().copied())
-            .collect();
+        let policy = batch
+            .reward_policy
+            .as_ref()
+            .and_then(components::Policy::pinned)
+            .unwrap_or_default();
+        let inputs = Inputs {
+            names: policy.names(),
+            policy,
+        };
         let mut steps: Vec<i64> = sqlx::query_scalar(
             "SELECT DISTINCT p.step FROM metric_points p JOIN metric_series s ON s.id = p.series_id
              WHERE p.batch_id = $1 AND s.run_id = $2 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL
@@ -426,7 +451,7 @@ impl Watch {
         )
         .bind(id)
         .bind(batch.run_id)
-        .bind(&names)
+        .bind(&inputs.names)
         .fetch_all(&mut *tx)
         .await?;
         let baseline_changed = steps.iter().any(baseline_step);
@@ -449,7 +474,7 @@ impl Watch {
                 &mut tx,
                 &batch,
                 job,
-                &names,
+                &inputs,
                 &steps,
                 Evidence::Delivery(nonfinite),
             )
@@ -479,7 +504,7 @@ impl Watch {
                     &mut tx,
                     &winner,
                     job,
-                    &names,
+                    &inputs,
                     &steps,
                     Evidence::LateBaseline(id),
                 )
@@ -495,7 +520,7 @@ impl Watch {
         tx: &mut Tx,
         batch: &Batch,
         mut job: JobRow,
-        names: &[&str],
+        inputs: &Inputs,
         steps: &[i64],
         evidence: Evidence,
     ) -> Result<JobRow, JobsError> {
@@ -503,9 +528,12 @@ impl Watch {
             job.current_attempt_id == Some(batch.attempt_id) && job.epoch == batch.epoch;
         // A late input can change later evaluations that already used its window.
         let baseline_changed = steps.iter().any(baseline_step);
-        let rows: Vec<(String, i64, f64, Option<i64>)> = sqlx::query_as(
+        let rows = sqlx::query_as::<_, Reading>(
             "WITH current_points AS (
-               SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
+               SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value,
+                      CASE WHEN $6 AND p.declared AND s.split = 'train' AND
+                           count(*) OVER (PARTITION BY s.id, p.step, p.batch_id) = 1
+                           THEN p.batch_id END AS snapshot
                FROM metric_series s JOIN metric_points p ON p.series_id = s.id
                WHERE s.run_id = $1 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL AND s.split IN ('', 'train')
                  AND s.name = ANY($2) AND p.attempt_id = $3 AND ($5 OR EXISTS (
@@ -526,9 +554,9 @@ impl Watch {
                                   WHERE r.attempt_id = p.attempt_id AND r.run_id = $1 AND r.base = 0)))
                ORDER BY s.name, p.step, p.attempt_no DESC, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
              )
-             SELECT name, step, value, NULL FROM current_points
-             UNION ALL SELECT name, step, value, batch_id FROM baseline_points",
-        ).bind(batch.run_id).bind(names).bind(batch.attempt_id).bind(steps).bind(baseline_changed)
+             SELECT name, step, value, NULL AS baseline, snapshot FROM current_points
+             UNION ALL SELECT name, step, value, batch_id, NULL FROM baseline_points",
+        ).bind(batch.run_id).bind(&inputs.names).bind(batch.attempt_id).bind(steps).bind(baseline_changed).bind(inputs.policy.enabled())
             .fetch_all(&mut **tx).await?;
         let mut history = History {
             max_grad_norm: batch
@@ -539,7 +567,18 @@ impl Watch {
             ..History::default()
         };
         let mut affected = std::collections::HashSet::new();
-        for (name, step, value, baseline) in rows {
+        let mut batches: HashMap<i64, HashMap<String, i64>> = HashMap::new();
+        for Reading {
+            name,
+            step,
+            value,
+            baseline,
+            snapshot,
+        } in rows
+        {
+            if let Some(id) = snapshot.filter(|_| name.starts_with("rl/reward/")) {
+                batches.entry(step).or_default().insert(name.clone(), id);
+            }
             let series = if let Some(source) = baseline {
                 // Only the winning reading can change this attempt's baseline.
                 if matches!(evidence, Evidence::LateBaseline(id) if id == source) {
@@ -551,6 +590,7 @@ impl Watch {
             };
             series.entry(name).or_default().insert(step, value);
         }
+        inputs.policy.populate(&mut history, &batches);
         let nonfinite = match evidence {
             Evidence::Delivery(points) => points,
             Evidence::LateBaseline(_) if affected.is_empty() => return Ok(job),
