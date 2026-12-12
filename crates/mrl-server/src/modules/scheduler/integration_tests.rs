@@ -3450,11 +3450,12 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
         "valid",
         "suspect",
         "disabled",
+        "disabled_claimed",
         "missing",
         "lost_fallback",
     ] {
         let mut w = World::start(false).await;
-        let m = w.agent(1).await;
+        let mut m = w.agent(1).await;
         let run = w.run().await;
         let job = w
             .queue_with(
@@ -3537,9 +3538,29 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
         }
         assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
         assert_eq!(w.attempt_state(pending).await, "PENDING");
-        if result == "disabled" {
+        let peer = if result == "disabled_claimed" {
+            let peer = w.agent(1).await;
+            add_peer_hold(&w, pending, peer.node).await;
+            m.disconnect().await;
+            // Stop the core between committing SENT and sending to the trainer.
             w.db.seed(&format!(
-                "INSERT INTO guardian_settings VALUES ('{}',0.1,false,20)",
+                "UPDATE compute_nodes SET command_seq=101 WHERE id='{node}';
+                 INSERT INTO agent_commands
+                   (id,node_id,seq,kind,payload,attempt_id,epoch,state,sent_at,deadline_at)
+                 SELECT gen_random_uuid(),'{node}',101,'LaunchAttempt','',id,epoch,
+                        'SENT',now(),now()+interval '1 hour'
+                 FROM job_attempts WHERE id='{pending}'",
+                node = m.node
+            ))
+            .await;
+            Some(peer)
+        } else {
+            None
+        };
+        if matches!(result, "disabled" | "disabled_claimed") {
+            w.db.seed(&format!(
+                "UPDATE jobs SET retry_policy='{{\"budgets\":{{\"SAFETY_HALT\":1}}}}' WHERE id='{job}';
+                 INSERT INTO guardian_settings VALUES ('{}',0.1,false,20)",
                 m.node
             ))
             .await;
@@ -3551,7 +3572,7 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
             .await;
         }
         let proof = match result {
-            "disabled" => "hf_resume_files=NULL",
+            "disabled" | "disabled_claimed" => "hf_resume_files=NULL",
             "invalid" | "missing" | "lost_fallback" => "hf_resume_files='{}'",
             "valid" => "hf_resume_files=ARRAY['model.safetensors']",
             _ => "safety_status='SUSPECT'",
@@ -3582,7 +3603,47 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
                     w.wait_state(job, "FAILED").await.failure_class.as_deref(),
                     Some("SAFETY_HALT")
                 );
-                assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
+                if let Some(peer) = peer {
+                    let holds = w.reservations(job).await;
+                    assert!(holds.contains(&("RELEASED".into(), peer.node)));
+                    assert!(holds.contains(&("QUARANTINED".into(), m.node)));
+                    w.until("a fence follows the possibly sent launch", || async {
+                        !w.commands(pending, "CancelAttempt").await.is_empty()
+                    })
+                    .await;
+                    m.reconnect();
+                    w.until(
+                        "the agent handles the fence without replaying the launch",
+                        || async { m.script.link.commands_through() > 101 },
+                    )
+                    .await;
+                    let commands = w.commands(pending, "LaunchAttempt").await;
+                    assert_eq!(commands.len(), 1);
+                    assert_eq!(commands[0].0, "SUPERSEDED");
+                    assert!(w
+                        .reservations(job)
+                        .await
+                        .contains(&("QUARANTINED".into(), m.node)));
+                    m.script
+                        .link
+                        .send_control(Msg::Reconcile(ReconcileReport {
+                            commands_through: m.script.link.commands_through(),
+                            ..Default::default()
+                        }))
+                        .unwrap();
+                    w.until(
+                        "covering reconcile frees the withdrawn trainer hold",
+                        || async {
+                            w.reservations(job)
+                                .await
+                                .iter()
+                                .all(|(s, _)| s == "RELEASED")
+                        },
+                    )
+                    .await;
+                } else {
+                    assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
+                }
                 assert_eq!(m.script.launches().len(), 1);
                 assert!(w
                     .reservations(job)

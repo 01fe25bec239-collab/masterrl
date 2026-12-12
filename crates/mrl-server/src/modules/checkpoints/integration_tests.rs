@@ -2756,6 +2756,38 @@ impl Env {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL"]
+async fn p37_mlx_upgrade_rechecks_both_old_verdicts() {
+    let env = Env::start().await;
+    let run = env.mlx_run("full").await;
+    let good = env.mlx_save(1, "full", mlx_files("full", 1)).await;
+    let mut partial = mlx_files("full", 2);
+    partial[1].2 = mlx_tensors(
+        &[("step".into(), vec![]), ("learning_rate".into(), vec![])],
+        Some(2),
+    );
+    let bad = env.mlx_save(2, "full", partial).await;
+    // The old verifier rejected native optimizer metadata and accepted an incomplete optimizer.
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET hf_resume_files='{{}}', hf_last_check=now() WHERE id='{good}';
+         UPDATE checkpoints SET hf_resume_files=ARRAY['model.safetensors','optimizer.safetensors'],
+           hf_last_check=now() WHERE id='{bad}'"
+        ))
+        .await;
+    env.db
+        .seed(include_str!(
+            "../../../migrations/37010_mlx_tensor_recheck.sql"
+        ))
+        .await;
+    assert_eq!(env.service.resume_point(run).await.unwrap(), None);
+    cleanup::retention(&env.service).await.unwrap();
+    assert_eq!(env.state(good).await, "COMMITTED");
+    env.service.tick(&env.chains).await;
+    env.kept(run, good).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
 async fn p37_mlx_preserves_valid_state_on_commit_and_backfill() {
     let env = Env::start().await;
     let run = env.mlx_run("full").await;

@@ -314,7 +314,12 @@ impl JobTransitions {
         let rules = RetryRules::from_json(&row.retry_policy);
         let class = failure.class();
         let mut policy = class.retry_policy_default();
-        if let Some(n) = rules.budgets.get(class.as_str()) {
+        // A safety hold requires review even if a submitted retry budget names it.
+        if let Some(n) = rules
+            .budgets
+            .get(class.as_str())
+            .filter(|_| class != FailureClass::SafetyHalt)
+        {
             policy.budget = RetryBudget::Limited(*n);
         }
         let mut used: BTreeMap<String, u32> =

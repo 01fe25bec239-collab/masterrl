@@ -408,7 +408,7 @@ async fn apply_live_status(
                     &a,
                     FailureCode::from_sub(SubCode::RequiredRoleExited),
                     "A required rollout role exited before the trainer finished.",
-                    Some(node),
+                    HoldEnd::AttemptEnded(Some(node)),
                 )
                 .await?;
                 return Ok(());
@@ -667,10 +667,11 @@ pub(crate) async fn fate(
 }
 
 /// Gives back every live reservation `attempt` uses.
-enum HoldEnd {
+enum HoldEnd<'a> {
     AllStopped,
     NodeStopped(Uuid),
     AttemptEnded(Option<Uuid>),
+    LaunchLost(&'a [Uuid]),
 }
 
 /// Each machine's hold survives until that machine is known to be stopped.
@@ -678,7 +679,7 @@ async fn settle_holds(
     core: &Core,
     tx: &mut Tx,
     attempt: Uuid,
-    end: HoldEnd,
+    end: HoldEnd<'_>,
     why: &str,
 ) -> Result<(), SchedError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -695,6 +696,7 @@ async fn settle_holds(
                 HoldEnd::NodeStopped(node) if r.node_id == node => true,
                 HoldEnd::NodeStopped(_) => continue,
                 HoldEnd::AttemptEnded(node) => node == Some(r.node_id),
+                HoldEnd::LaunchLost(nodes) => !nodes.contains(&r.node_id),
             };
             let (ended, action) = if release {
                 (
@@ -736,7 +738,7 @@ async fn lose(
         attempt,
         failure,
         why,
-        Some(stopped_node),
+        HoldEnd::AttemptEnded(Some(stopped_node)),
         Some(report),
     )
     .await
@@ -767,7 +769,7 @@ pub(crate) async fn lease_ran_out(
         attempt,
         FailureCode::from_sub(sub),
         why,
-        None,
+        HoldEnd::AttemptEnded(None),
         Some(report),
     )
     .await
@@ -779,10 +781,10 @@ async fn lose_with_failure(
     attempt: &AttemptRow,
     failure: FailureCode,
     why: &str,
-    stopped_node: Option<Uuid>,
+    holds: HoldEnd<'_>,
 ) -> Result<(), SchedError> {
     let report = scheduler_report(failure, why);
-    lose_with(core, tx, attempt, failure, why, stopped_node, Some(report)).await
+    lose_with(core, tx, attempt, failure, why, holds, Some(report)).await
 }
 
 async fn lose_with(
@@ -791,7 +793,7 @@ async fn lose_with(
     attempt: &AttemptRow,
     failure: FailureCode,
     why: &str,
-    stopped_node: Option<Uuid>,
+    holds: HoldEnd<'_>,
     exit_report: Option<serde_json::Value>,
 ) -> Result<(), SchedError> {
     let change = AttemptChange {
@@ -800,14 +802,7 @@ async fn lose_with(
         ..AttemptChange::default()
     };
     JobTransitions::apply_attempt(tx, attempt, JobAttemptEvent::LoseLease, change).await?;
-    settle_holds(
-        core,
-        tx,
-        attempt.id,
-        HoldEnd::AttemptEnded(stopped_node),
-        why,
-    )
-    .await?;
+    settle_holds(core, tx, attempt.id, holds, why).await?;
     fate(core, tx, attempt, failure, why).await
 }
 
@@ -864,20 +859,20 @@ pub(super) async fn end_pending_locked(
         ],
     )
     .await?;
-    let may_have_started: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM agent_commands
+    let may_have_started: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT node_id FROM agent_commands
          WHERE attempt_id = $1 AND epoch = $2 AND kind = 'LaunchAttempt'
            AND ($3::uuid IS NULL OR node_id <> $3) AND sent_at IS NOT NULL AND (
              state <> 'FAILED' OR COALESCE(result->'failure'->>'sub_code', '') NOT IN
                ('node_draining', 'unsupported_command', 'MRL-VAL-200', 'MRL-VAL-205', 'MRL-NODE-206', 'MRL-NODE-207', 'MRL-STATE-210')
-           ))",
+           )",
     )
     .bind(a.id)
     .bind(a.epoch)
     .bind(stopped_node)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    if may_have_started {
+    if !may_have_started.is_empty() {
         let a = acknowledge(&mut tx, a).await?;
         lose_with_failure(
             core,
@@ -885,7 +880,7 @@ pub(super) async fn end_pending_locked(
             &a,
             FailureCode::class_only(class),
             &why,
-            stopped_node,
+            HoldEnd::LaunchLost(&may_have_started),
         )
         .await?;
         let job = lock_job(&mut tx, a.org_id, a.job_id).await?;
@@ -1019,17 +1014,19 @@ pub(crate) async fn on_reconcile(
             .await?;
         }
     }
-    // For a possibly delivered launch with no status, an empty startup report can predate
-    // the launch. Keep its hold until a terminal report, a report covering its launch, or
-    // decommission proves it stopped.
+    // An empty startup report can predate a claimed launch. Keep the hold until
+    // a status or a report covering the launch confirms the attempt is gone.
+    // A covering report also settles a withdrawn launch skipped by replay.
     let quarantined: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
         "SELECT r.id, r.attempt_id FROM resource_reservations r
          LEFT JOIN job_attempts a ON a.id = r.attempt_id
          LEFT JOIN scheduler_attempt_reports s ON s.attempt_id = r.attempt_id AND s.node_id = r.node_id
          WHERE r.node_id = $1
            AND (s.seq <= $2 OR EXISTS (SELECT 1 FROM agent_commands c
-                 WHERE c.attempt_id = r.attempt_id AND c.node_id = $1 AND c.kind = 'LaunchAttempt'
-                   AND c.state IN ('RECEIVED','COMPLETED') AND c.seq <= $3))
+                 WHERE c.attempt_id = r.attempt_id AND c.epoch = a.epoch
+                   AND c.node_id = $1 AND c.kind = 'LaunchAttempt' AND c.seq <= $3
+                   AND (c.state IN ('RECEIVED','COMPLETED')
+                     OR (c.state = 'SUPERSEDED' AND c.sent_at IS NOT NULL))))
            AND (r.state = 'QUARANTINED' OR (r.state = 'RELEASING' AND a.state IN ('LOST','KILLED','EXITED_OK','EXITED_ERROR')))",
     )
     .bind(node)
