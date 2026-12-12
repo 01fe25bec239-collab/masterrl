@@ -407,11 +407,11 @@ async fn apply_live_status(
                 .await?;
                 return Ok(());
             }
-            let report = Some(exit_report(s));
+            let mut report = exit_report(s);
             match kind {
                 ExitKind::Completed | ExitKind::DryRunOk => {
                     let change = AttemptChange {
-                        exit_report: report,
+                        exit_report: Some(report),
                         last_step: step,
                         failure: None,
                     };
@@ -445,7 +445,7 @@ async fn apply_live_status(
                 }
                 ExitKind::Paused if job.job_state()? == JobState::Pausing => {
                     let change = AttemptChange {
-                        exit_report: report,
+                        exit_report: Some(report),
                         last_step: step,
                         failure: None,
                     };
@@ -462,7 +462,7 @@ async fn apply_live_status(
                 }
                 ExitKind::Cancelled if job.job_state()? == JobState::Cancelling => {
                     let change = AttemptChange {
-                        exit_report: report,
+                        exit_report: Some(report),
                         last_step: step,
                         failure: None,
                     };
@@ -476,8 +476,14 @@ async fn apply_live_status(
                         FailureClass::HarnessError
                     };
                     let (failure, message) = failure_of(s, fallback);
+                    // The worker reports a normal pause or cancellation without a failure.
+                    // When unsolicited, keep its exit details and explain the preemption.
+                    if fallback == FailureClass::Preempted && s.failure.is_none() {
+                        report["failure"] = scheduler_report(failure, &message)["failure"].take();
+                        report["failure"]["sub_code"] = json!(other.as_str_name());
+                    }
                     let change = AttemptChange {
-                        exit_report: report,
+                        exit_report: Some(report),
                         last_step: step,
                         failure: Some(failure),
                     };
