@@ -19,6 +19,7 @@ use crate::error::FieldError;
 use crate::modules::runs::api::RunSubmission;
 use crate::seams::{RequestContext, SeamError};
 use async_trait::async_trait;
+use mrl_domain::capability::matcher::Placement;
 use mrl_domain::failure::{FailureClass, FailureCode};
 use mrl_domain::resources::ResourceRequest;
 use std::sync::Arc;
@@ -69,6 +70,15 @@ pub trait JobValidator: Send + Sync {
     fn name(&self) -> &'static str;
     /// Checks `spec`. `Err` fails the submit request (503) and changes nothing.
     async fn validate(&self, spec: &JobSpec) -> Result<Verdict, SeamError>;
+
+    /// The engine validator also records the machines and GPUs it checked.
+    async fn validate_for_placement(
+        &self,
+        spec: &JobSpec,
+        _placement: &mut Placement,
+    ) -> Result<Verdict, SeamError> {
+        self.validate(spec).await
+    }
 }
 
 /// A verifier's answer.
@@ -394,11 +404,20 @@ impl Chains {
 
     /// Runs every validator. Rejections from all members are collected.
     pub async fn validate(&self, spec: &JobSpec) -> Result<Validation, SeamError> {
+        Ok(self.validate_for_placement(spec).await?.0)
+    }
+
+    /// Return eligibility from the same inventory and engine choice as validation.
+    pub async fn validate_for_placement(
+        &self,
+        spec: &JobSpec,
+    ) -> Result<(Validation, Placement), SeamError> {
+        let mut placement = Placement::new();
         let mut problems = Vec::new();
         let mut vouched = false;
         let mut engine = None;
         for v in self.validators.iter() {
-            match v.validate(spec).await? {
+            match v.validate_for_placement(spec, &mut placement).await? {
                 Verdict::Abstain => {}
                 Verdict::Accept => vouched = true,
                 Verdict::AcceptEngine(id) => {
@@ -425,9 +444,9 @@ impl Chains {
             ));
         }
         Ok(if problems.is_empty() {
-            Validation::Accepted(engine)
+            (Validation::Accepted(engine), placement)
         } else {
-            Validation::Rejected(problems)
+            (Validation::Rejected(problems), Placement::new())
         })
     }
 

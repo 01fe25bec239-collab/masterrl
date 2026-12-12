@@ -1798,3 +1798,191 @@ async fn validate_and_submit_agree_on_body_rules_and_hidden_inputs() {
     }
     assert_eq!(w.count("SELECT count(*) FROM runs").await, 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn resolved_qlora_preserves_legacy_intent_and_refuses_conflicts() {
+    let w = World::start(60).await;
+    let gpu = w.machine(24, Answer::Silent).await;
+    let mut body = sft(&w.fixture, &[gpu.node]);
+    body["config"] = json!({"common": {"engine":"trl", "update_strategy":"qlora",
+        "update": {"lora": {"r": 4}}}});
+    let mut cpu = body.clone();
+    cpu["resources"]["roles"][0]["gpu_count"] = json!(0);
+    let (run, config, _) = submit(&w, cpu, "cpu").await;
+    assert_eq!(config["common"]["update"]["strategy"], "qlora", "{config}");
+    assert_eq!(run["state"], "REJECTED", "{run}");
+    assert_eq!(run["state_reason"]["code"], "MRL-CAP-018", "{run}");
+
+    body["config"]["preset"] = json!("sft-lora-beginner");
+    let (run, config, _) = submit(&w, body.clone(), "gpu").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    assert_eq!(config["common"]["update"]["strategy"], "qlora");
+    assert_eq!(config["common"]["update"]["lora"]["r"], 4);
+    let submitted: Value =
+        sqlx::query_scalar("SELECT submitted FROM run_configs WHERE run_id = $1")
+            .bind(
+                RunId::from_str(run["id"].as_str().unwrap())
+                    .unwrap()
+                    .as_uuid(),
+            )
+            .fetch_one(w.pool())
+            .await
+            .unwrap();
+    assert_eq!(submitted, body);
+
+    body["config"]["common"]["update"]["strategy"] = json!("qlora");
+    let (run, matching, _) = submit(&w, body.clone(), "matching").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    assert_eq!(matching, config);
+
+    body["config"]["common"]["update"]["strategy"] = json!("lora");
+    let v = w.validate(body.clone()).await;
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["issues"][0]["path"], "/config/common/update_strategy");
+    let r = w
+        .call_with(
+            Method::POST,
+            &format!("/api/v1/projects/{}/runs", w.project),
+            body,
+            &[("idempotency-key", "conflict")],
+        )
+        .await;
+    assert_eq!(r.status, 422, "{}", r.text());
+}
+
+// Reuse the SFT schema to test Mac presets independently of the adapter bundle.
+async fn register_mlx(w: &World, version: &str) {
+    let mut bundle: Value = serde_json::from_str(TRL).unwrap();
+    bundle["manifest"]["metadata"]["name"] = json!("mlx");
+    bundle["manifest"]["metadata"]["version"] = json!(version);
+    let spec = &mut bundle["manifest"]["spec"];
+    spec["runtime"]["environments"][2]["accelerator"]["runtime"] = json!("mlx");
+    spec["capabilities"]["quantizedTraining"] = json!(["mlx-4bit"]);
+    spec["constraints"] = json!([]);
+    spec["algorithms"][0]["config"]["presets"] = json!([
+        {"id":"mlx-16gb", "title":"16 GB", "tier":"beginner",
+         "patch":{"common":{"update":{"strategy":"qlora"}}}},
+        {"id":"mlx-24gb", "title":"24 GB", "tier":"beginner",
+         "patch":{"common":{"update":{"strategy":"lora"}}}}
+    ]);
+    if version == "0.1.2" {
+        spec["algorithms"][0]["config"]["presets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"mlx-legacy","title":"Legacy","tier":"beginner",
+                "patch":{"common":{"update":{"strategy":"lora"}}}}));
+    }
+    let bundle = Bundle::parse(&bundle.to_string()).unwrap();
+    mrl_server::modules::engines::store::register(w.db.db(), &[&bundle], false)
+        .await
+        .unwrap();
+    w.db.seed(
+        r#"UPDATE engine_versions SET status = 'ENABLED',
+        probe_results = '{"nvidia":{"status":"ENABLED"},"apple":{"status":"ENABLED"}}'
+        WHERE engine_id = (SELECT id FROM training_engines WHERE name = 'mlx')"#,
+    )
+    .await;
+}
+
+async fn mac_machine(w: &World) -> Machine {
+    let mac = w.machine(24, Answer::Estimate(1.0, 2.0)).await;
+    w.db.seed(&format!(r#"
+        UPDATE compute_nodes SET inventory = inventory ||
+            '{{"platform":"PLATFORM_MACOS","apple_silicon":true,"arch":"aarch64","ram_bytes":34359738368}}' WHERE id = '{0}';
+        UPDATE gpu_devices SET vendor = 'apple' WHERE node_id = '{0}';
+    "#, mac.node)).await;
+    mac
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn resolved_qlora_checks_pins_and_places_only_on_the_matching_machine() {
+    let w = World::start(60).await;
+    let cuda = w.machine(24, Answer::Reject).await;
+    let mac = mac_machine(&w).await;
+    register_mlx(&w, "0.1.2").await;
+    // A smaller RAM remainder makes packing prefer the incompatible NVIDIA machine.
+    w.db.seed(&format!(
+        r#"UPDATE compute_nodes SET inventory = inventory ||
+        '{{"ram_bytes":4294967296}}' WHERE id = '{}'"#,
+        cuda.node
+    ))
+    .await;
+    let mut body = sft(&w.fixture, &[]);
+    body["config"] = json!({"preset":"mlx-16gb","common":{"engine":"mlx"}});
+    body["resources"]["roles"][0]["gpu"] = json!({});
+    let check = w.validate(body.clone()).await;
+    assert_eq!(check["checked"], "l1", "{check}");
+    assert_eq!(mac.script.probes.lock().unwrap().len(), 1);
+    assert!(cuda.script.probes.lock().unwrap().is_empty());
+    let (run, _, _) = submit(&w, body.clone(), "mixed").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    let run_id = RunId::from_str(run["id"].as_str().unwrap())
+        .unwrap()
+        .as_uuid();
+    let placed = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT p.node_id FROM jobs j JOIN job_attempts a ON a.job_id = j.id
+          JOIN attempt_placements p ON p.attempt_id = a.id WHERE j.run_id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(w.pool())
+        .await
+        .unwrap()
+    };
+    until("the trainer is placed", || async {
+        placed().await.is_some()
+    })
+    .await;
+    assert_eq!(placed().await, Some(mac.node));
+
+    body["resources"]["roles"][0]["node_ids"] = json!([NodeId::from_uuid(cuda.node)]);
+    let check = w.validate(body.clone()).await;
+    assert_eq!(check["ok"], false, "{check}");
+    assert_eq!(check["checked"], "l0");
+    let (run, _, _) = submit(&w, body, "wrong-pin").await;
+    assert_eq!(run["state"], "REJECTED", "{run}");
+    assert_eq!(run["state_reason"]["code"], "MRL-CAP-018", "{run}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn upgraded_engine_prefers_newest_compatible_registration_and_respects_pins() {
+    let w = World::start(60).await;
+    let mac = mac_machine(&w).await;
+    register_mlx(&w, "0.1.2").await;
+    register_mlx(&w, "0.1.3").await;
+    let mut body = sft(&w.fixture, &[mac.node]);
+    body["resources"]["roles"][0]["gpu"] = json!({"vendor":"apple"});
+    for (key, config, expected) in [
+        ("plain", json!({"common":{"engine":"mlx"}}), "mlx@0.1.3"),
+        ("small", json!({"preset":"mlx-16gb"}), "mlx@0.1.3"),
+        ("legacy", json!({"preset":"mlx-legacy"}), "mlx@0.1.2"),
+        (
+            "large",
+            json!({"preset":"mlx-24gb","common":{"engine":"mlx"}}),
+            "mlx@0.1.3",
+        ),
+        (
+            "pinned",
+            json!({"preset":"mlx-16gb","common":{"engine":"mlx@0.1.2"}}),
+            "mlx@0.1.2",
+        ),
+    ] {
+        body["config"] = config;
+        let (run, resolved, _) = submit(&w, body.clone(), key).await;
+        assert_ne!(run["state"], "REJECTED", "{run}");
+        assert_eq!(resolved["common"]["engine"], expected, "{key}");
+    }
+    // The newer version is enabled elsewhere but cannot run on this Mac.
+    w.db.seed(
+        r#"UPDATE engine_versions SET probe_results = '{"nvidia":{"status":"ENABLED"}}'
+        WHERE version = '0.1.3'"#,
+    )
+    .await;
+    body["config"] = json!({"preset":"mlx-16gb","common":{"engine":"mlx"}});
+    let (run, resolved, _) = submit(&w, body, "fallback").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    assert_eq!(resolved["common"]["engine"], "mlx@0.1.2");
+}

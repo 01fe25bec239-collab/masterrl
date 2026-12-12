@@ -859,7 +859,12 @@ pub(crate) async fn submit_claimed(
         resources: resources.clone(),
         max_runtime_seconds: sub.max_runtime_seconds,
     };
-    let verdict = chains.validate(&spec).await?;
+    let (verdict, placement) = chains.validate_for_placement(&spec).await?;
+    let mut resource_request = json!(resources);
+    if !placement.is_empty() {
+        // Explicit pins describe topology. Keep the engine's narrower limits separate.
+        resource_request["engine_placement"] = json!(placement);
+    }
     let seeds = sub.seeds.clone().unwrap_or_else(|| {
         let n = u32::from_be_bytes(
             state.seams.ids.new_uuid().as_bytes()[12..16]
@@ -965,7 +970,7 @@ pub(crate) async fn submit_claimed(
             run_id: Some(run_id),
             subject_ref: None,
             priority: sub.priority,
-            resource_request: serde_json::to_value(&resources).unwrap_or_else(|_| json!({})),
+            resource_request,
             retry_policy: serde_json::to_value(sub.retry.clone().unwrap_or_default())
                 .unwrap_or_else(|_| json!({})),
             max_runtime_seconds: sub.max_runtime_seconds,

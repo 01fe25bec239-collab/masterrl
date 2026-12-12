@@ -6,6 +6,7 @@ use crate::db::{Db, Tx};
 use crate::modules::events::{NewEvent, OutboxWriter};
 use mrl_domain::capability::manifest::{Bundle, BundleKind, EngineManifest, HardwareClass};
 use mrl_domain::capability::matcher::{Device, Machine};
+use mrl_domain::ids::{GpuId, NodeId};
 use mrl_domain::resources::Platform;
 use mrl_domain::state::{EngineVersion, EngineVersionEvent, EngineVersionState, StateMachine};
 use serde_json::{json, Value};
@@ -287,10 +288,10 @@ pub async fn machines(
     pool: Option<Uuid>,
 ) -> Result<Vec<Machine>, EnginesError> {
     let rows = sqlx::query(
-        "SELECT n.inventory, COALESCE((
-          SELECT jsonb_agg(jsonb_build_object('vendor', g.vendor, 'memory', g.vram_total_bytes,
+        "SELECT n.id, n.inventory, COALESCE((
+          SELECT jsonb_agg(jsonb_build_object('id', g.id, 'vendor', g.vendor, 'memory', g.vram_total_bytes,
                     'index', g.index_on_node))
-          FROM gpu_devices g WHERE g.node_id = n.id AND g.present AND g.health = 'OK'
+          FROM gpu_devices g WHERE g.node_id = n.id AND g.present AND g.health = 'OK' AND g.parent_device_id IS NULL
         ), '[]') AS devices
         FROM compute_nodes n JOIN compute_pools p ON p.id = n.pool_id
         WHERE n.status IN ('ONLINE', 'DEGRADED') AND (p.org_id IS NULL OR p.org_id = $1)
@@ -321,6 +322,7 @@ pub(super) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, E
         _ => None,
     };
     Ok(Machine {
+        node_id: NodeId::from_uuid(row.try_get("id")?),
         platform,
         arch: text("arch").to_owned(),
         devices: devices
@@ -341,6 +343,7 @@ pub(super) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, E
                         .map(str::to_owned)
                 };
                 Some(Device {
+                    id: GpuId::from_uuid(gpu["id"].as_str()?.parse().ok()?),
                     class,
                     memory: gpu["memory"].as_u64()?,
                     compute_capability: fact("compute_capability"),

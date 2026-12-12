@@ -160,9 +160,9 @@ impl Prober {
         }
         let rows = sqlx::query(
             "SELECT n.id, n.inventory, COALESCE((
-                SELECT jsonb_agg(jsonb_build_object('vendor', g.vendor, 'memory', g.vram_total_bytes,
+                SELECT jsonb_agg(jsonb_build_object('id', g.id, 'vendor', g.vendor, 'memory', g.vram_total_bytes,
                                                 'index', g.index_on_node))
-                FROM gpu_devices g WHERE g.node_id = n.id AND g.present AND g.health = 'OK'
+                FROM gpu_devices g WHERE g.node_id = n.id AND g.present AND g.health = 'OK' AND g.parent_device_id IS NULL
              ), '[]') AS devices
              FROM compute_nodes n LEFT JOIN LATERAL (
                 SELECT max(at) AS last_tried, max(decided_at) FILTER (
