@@ -120,7 +120,7 @@ def main() -> None:
         stack.extra_env["MRL_ENGINES__DEV_ENGINES"] = "false"
         print(f"CPU browser run {attempt + 1}. Logs: {stack.work}", flush=True)
         try:
-            stack.up()
+            stack.up({"trl"})
             project, model, dataset = Run(stack).seed()
             scopes = stack.api("GET", "/me/scopes")["orgs"]
             org, workspace = next(

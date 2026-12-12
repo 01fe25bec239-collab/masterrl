@@ -116,7 +116,7 @@ def main() -> int:
     )
     facts: dict = {"interruptions": []}
     try:
-        services.up()
+        services.up({"trl"})
         e2e = Run(services)
         pins = e2e.seed()
         facts["length_reward"] = length_pause(services, *pins)
