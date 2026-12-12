@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use mrl_domain::ids::{CheckpointId, DatasetVersionId, EvaluationId, ProjectId, RunId};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 /// The method every evaluation engine offers.
@@ -31,6 +32,16 @@ pub const METHOD: &str = "eval";
 const NOTE: &str = "evals";
 /// Staged folder of a checkpoint subject (the model version is `model`).
 pub const SUBJECT_INPUT: &str = "subject";
+
+// Registry upgrades retain older versions for pinned runs. Default new evaluations
+// to the bundle shipped with this core before the preset resolver picks by registration order.
+static LMEVAL: LazyLock<Result<String, SeamError>> = LazyLock::new(|| {
+    crate::modules::engines::embedded_bundles()?
+        .into_iter()
+        .find(|bundle| bundle.name == "lmeval")
+        .map(|bundle| format!("lmeval@{}", bundle.version))
+        .ok_or_else(|| SeamError::new("evals", "The embedded lmeval bundle is missing."))
+});
 
 /// What an EVAL run names in `config.eval`.
 #[derive(Debug, Clone, Deserialize)]
@@ -627,6 +638,9 @@ impl SubmissionResolver for EvalSuites {
         let common = out.entry("common").or_insert_with(|| json!({}));
         if let Some(c) = common.as_object_mut() {
             c.entry("seed").or_insert(json!(spec.generation.seed));
+            if c.get("engine").is_none_or(|engine| engine == "lmeval") {
+                c.insert("engine".into(), Value::String(LMEVAL.clone()?));
+            }
         }
         Ok(Value::Object(out))
     }
