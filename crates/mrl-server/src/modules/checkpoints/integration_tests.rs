@@ -95,7 +95,7 @@ struct FakeEngine {
 struct Save<'a> {
     engine: &'a str,
     format: &'a str,
-    adapter: bool,
+    adapter: Option<Value>,
     files: Vec<(&'a str, &'a str, Vec<u8>)>,
 }
 
@@ -138,7 +138,7 @@ impl FakeEngine {
             Save {
                 engine: "fake",
                 format: "fake-v1",
-                adapter: false,
+                adapter: None,
                 files: vec![
                     (
                         "weights.bin",
@@ -188,15 +188,14 @@ impl FakeEngine {
             .clone();
         let mut manifest = json!({
             "schema_version": "checkpoint-manifest/v1", "checkpoint_id": id.to_string(),
-            "run_id": run, "attempt_id": attempt, "step": step, "kind": if save.adapter { "adapter_only" } else { "full_resume" },
+            "run_id": run, "attempt_id": attempt, "step": step, "kind": if save.adapter.is_some() { "adapter_only" } else { "full_resume" },
             "format": save.format, "engine": {"name": save.engine, "adapter_version": "0.1.0"},
             "base_model_sha256": sha256_hex(b"model"), "created_at": "2026-11-22T00:00:00Z",
             "is_final": is_final,
             "files": files.iter().map(|f| json!({"path": f.path.strip_prefix(&format!("{dir}/")).unwrap(), "size": f.size, "sha256": f.sha256, "role": f.role})).collect::<Vec<_>>(),
         });
-        if save.adapter {
-            manifest["adapter"] =
-                json!({"method":"lora","rank":1,"alpha":2,"target_modules":["q_proj"]});
+        if let Some(adapter) = &save.adapter {
+            manifest["adapter"] = adapter.clone();
         }
         let manifest = manifest.to_string().into_bytes();
         let mpath = format!("{dir}/checkpoint-manifest.json");
@@ -215,7 +214,7 @@ impl FakeEngine {
             checkpoint_id: id.to_string(),
             step,
             format: save.format.into(),
-            kind: if save.adapter {
+            kind: if save.adapter.is_some() {
                 CheckpointKind::AdapterOnly
             } else {
                 CheckpointKind::FullResume
@@ -534,8 +533,27 @@ impl Env {
         let job = JobId::from_str(r.json()["job_id"].as_str().unwrap())
             .unwrap()
             .as_uuid();
+        self.start_attempt(job, None).await;
+        *self.engine.run.lock().unwrap() = Some(run);
+        (run, job)
+    }
+
+    async fn start_attempt(&self, job: Uuid, resume: Option<Uuid>) {
         let mut tx = self.db.db().begin().await.unwrap();
         let row = self.lock(&mut tx, job).await;
+        let row = if row.state == "RETRY_WAIT" {
+            JobTransitions::apply(
+                &mut tx,
+                &row,
+                JobEvent::Retry,
+                Owner::Scheduler,
+                JobChange::default(),
+            )
+            .await
+            .unwrap()
+        } else {
+            row
+        };
         let row = JobTransitions::apply(
             &mut tx,
             &row,
@@ -545,7 +563,7 @@ impl Env {
         )
         .await
         .unwrap();
-        let (row, attempt) = JobTransitions::launch(&mut tx, &row, None).await.unwrap();
+        let (row, attempt) = JobTransitions::launch(&mut tx, &row, resume).await.unwrap();
         let attempt = JobTransitions::apply_attempt(
             &mut tx,
             &attempt,
@@ -574,8 +592,6 @@ impl Env {
         .unwrap();
         tx.commit().await.unwrap();
         self.give_attempt(job, attempt.id, attempt.epoch).await;
-        *self.engine.run.lock().unwrap() = Some(run);
-        (run, job)
     }
 
     /// Sends the LaunchAttempt for `attempt` to the agent (the node now runs it) and points
@@ -1998,7 +2014,7 @@ async fn p37_retention_preserves_the_latest_usable_training_state() {
     env.stop().await;
 }
 
-pub(super) fn tensors(names: &[&str]) -> Vec<u8> {
+fn tensors(names: &[&str]) -> Vec<u8> {
     let mut header = json!({"__metadata__":{"format":"pt"}});
     for (i, name) in names.iter().enumerate() {
         header[name] = json!({"dtype":"F32","shape":[1,1],"data_offsets":[4*i,4*i+4]});
@@ -2060,7 +2076,9 @@ impl Env {
             Save {
                 engine: "trl",
                 format: "hf-trainer-v1",
-                adapter,
+                adapter: adapter.then(
+                    || json!({"method":"lora","rank":1,"alpha":2,"target_modules":["q_proj"]}),
+                ),
                 files,
             },
         );
@@ -2189,7 +2207,7 @@ async fn p37_incomplete_trainer_saves_cannot_displace_the_resume_point() {
             Save {
                 engine,
                 format,
-                adapter: false,
+                adapter: None,
                 files: vec![("model.safetensors", "weights", tensors(&["x"]))],
             },
         );
@@ -2298,8 +2316,6 @@ async fn p37_trainer_step_must_match_on_commit_and_backfill() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL"]
 async fn p37_node_loss_waits_for_legacy_verification_then_rechecks_recovery() {
-    use mrl_proto::agent::v1::{AttemptPhase, AttemptStatus};
-
     let env = Env::with_scheduler(true).await;
     // The test creates the running attempt itself. Only recovery should run.
     env.db
@@ -2322,20 +2338,7 @@ async fn p37_node_loss_waits_for_legacy_verification_then_rechecks_recovery() {
                SELECT attempt_id, '{}', org_id, 0, 0, 0 FROM checkpoints WHERE id='{save}';
              UPDATE checkpoints SET hf_resume_files=NULL WHERE id='{save}'", env.node
         )).await;
-        let reference = env.engine.attempt.lock().unwrap().clone();
-        env.engine
-            .link
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .send_control(agent_message::Body::AttemptStatus(AttemptStatus {
-                attempt: reference,
-                phase: AttemptPhase::SelfFenced as i32,
-                time: Some(prost_types::Timestamp::default()),
-                ..Default::default()
-            }))
-            .unwrap();
+        env.self_fence();
         env.until("the original attempt to be fenced", || async {
             env.db
                 .count(&format!(
@@ -2410,5 +2413,350 @@ async fn p37_backfill_storage_errors_do_not_starve_other_saves() {
         env.service.resume_point(run).await.unwrap(),
         env.latest(run).await
     );
+    env.stop().await;
+}
+
+impl Env {
+    fn self_fence(&self) {
+        use mrl_proto::agent::v1::{AttemptPhase, AttemptStatus};
+        let reference = self.engine.attempt.lock().unwrap().clone();
+        self.engine
+            .link
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send_control(agent_message::Body::AttemptStatus(AttemptStatus {
+                attempt: reference,
+                phase: AttemptPhase::SelfFenced as i32,
+                time: Some(prost_types::Timestamp::default()),
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_disabled_and_third_loss_hold_even_when_storage_cannot_check_a_save() {
+    let env = Env::with_scheduler(true).await;
+    env.db
+        .seed("UPDATE compute_pools SET flags='{paused}'")
+        .await;
+    for disabled in [false, true] {
+        let run = env.trl_run("full").await;
+        let save = env
+            .trainer_save(
+                1,
+                false,
+                vec![("model.safetensors", "weights", tensors(&["x"]))],
+            )
+            .await;
+        let job: Uuid = sqlx::query_scalar("SELECT job_id FROM checkpoints WHERE id=$1")
+            .bind(save)
+            .fetch_one(env.db.pool())
+            .await
+            .unwrap();
+        if disabled {
+            env.db
+                .seed(&format!(
+                    "INSERT INTO guardian_settings VALUES ('{}',0.1,false,20)",
+                    env.node
+                ))
+                .await;
+        }
+        let losses = if disabled { 1 } else { 3 };
+        for loss in 1..=losses {
+            if loss > 1 {
+                env.start_attempt(job, Some(save)).await;
+            }
+            env.db.seed(&format!(
+                "INSERT INTO attempt_placements (attempt_id,node_id,org_id,node_rank,rank_lo,rank_hi)
+                 SELECT current_attempt_id,'{}',org_id,0,0,0 FROM jobs WHERE id='{job}'",env.node
+            )).await;
+            if loss == losses {
+                env.db.seed(&format!("UPDATE checkpoints SET hf_resume_files=NULL,storage_org='bad/scope' WHERE id='{save}'")).await;
+                env.service.tick(&env.chains).await;
+                assert_eq!(env.service.resume_point(run).await.unwrap(), None);
+            }
+            env.self_fence();
+            env.until("lost attempt", || async {
+                env.db
+                    .count(&format!(
+                        "job_attempts WHERE job_id='{job}' AND state='LOST'"
+                    ))
+                    .await
+                    == loss
+            })
+            .await;
+            if loss < losses {
+                assert_eq!(env.job_state(job).await.0, "RETRY_WAIT");
+            }
+        }
+        assert_eq!(
+            env.job_state(job).await,
+            ("FAILED".into(), Some("SAFETY_HALT".into()))
+        );
+        let reason = if disabled {
+            "Automatic recovery is off%"
+        } else {
+            "%recover twice."
+        };
+        assert_eq!(
+            env.db
+                .count(&format!(
+                    "guardian_recovery_holds h JOIN jobs j ON h.attempt_id=j.current_attempt_id
+             JOIN alerts a ON a.scope_id=j.run_id AND a.code='MRL-NODE-371'
+             WHERE j.id='{job}' AND j.state_reason->>'code'=a.code AND a.fire_count=1
+               AND a.details->>'message' LIKE '{reason}' AND a.details->>'action'='review_resume'"
+                ))
+                .await,
+            1
+        );
+        assert_eq!(
+            env.db
+                .count(&format!(
+                    "checkpoints WHERE id='{save}' AND hf_resume_files IS NULL"
+                ))
+                .await,
+            1
+        );
+    }
+    env.stop().await;
+}
+
+type MlxFile = (&'static str, &'static str, Vec<u8>);
+
+pub(super) fn mlx_files(strategy: &str, step: u64) -> Vec<MlxFile> {
+    let adapter = strategy != "full";
+    let state = json!({
+        "format":"mlx-sft-v1","step":step,"total_steps":100,"epoch":step,"num_tokens":10*step,
+        "strategy":strategy,"optimizer":"sgd","precision":"fp32",
+        "lora":adapter.then(||json!({"r":16,"alpha":32.0,"dropout":0.05,"target_modules":"all-linear"})),
+        "quantization":(strategy=="qlora").then(||json!({"bits":4,"group_size":64})),
+        "plan":{"examples":3,"batch_size":4,"accumulation":1,"seed":0,"epoch_bounded":true}
+    });
+    let header = json!({"step":{"dtype":"U64","shape":[],"data_offsets":[0,8]},
+        "learning_rate":{"dtype":"F32","shape":[],"data_offsets":[8,12]}})
+    .to_string();
+    let mut optimizer = (header.len() as u64).to_le_bytes().to_vec();
+    optimizer.extend(header.as_bytes());
+    optimizer.extend(step.to_le_bytes());
+    optimizer.extend(0.001f32.to_le_bytes());
+    let mut files = vec![
+        (
+            "trainer_state.json",
+            "trainer_state",
+            state.to_string().into_bytes(),
+        ),
+        ("optimizer.safetensors", "optimizer", optimizer),
+    ];
+    if adapter {
+        let mut header = json!({"__metadata__":{"format":"pt"}});
+        for (i, side) in ["A", "B"].into_iter().enumerate() {
+            header
+                [format!("base_model.model.model.layers.0.self_attn.q_proj.lora_{side}.weight")] =
+                json!({"dtype":"F32","shape":[16,16],"data_offsets":[1024*i,1024*i+1024]});
+        }
+        let header = header.to_string();
+        let mut weights = (header.len() as u64).to_le_bytes().to_vec();
+        weights.extend(header.as_bytes());
+        weights.resize(weights.len() + 2048, 0);
+        files.push(("adapter_model.safetensors", "adapter", weights));
+        files.push((
+            "adapter_config.json",
+            "adapter",
+            json!({"peft_type":"LORA","task_type":"CAUSAL_LM",
+            "r":16,"lora_alpha":32.0,"lora_dropout":0.05,"target_modules":["q_proj"]})
+            .to_string()
+            .into_bytes(),
+        ));
+    } else {
+        files.push((
+            "model.safetensors",
+            "weights",
+            tensors(&["model.embed_tokens.weight"]),
+        ));
+    }
+    files
+}
+
+impl Env {
+    async fn mlx_run(&self, strategy: &str) -> Uuid {
+        let (run, _) = self
+            .running_run(json!({"common":{"update":{"strategy":strategy}},
+            "engine":{"optim":"sgd"},"checkpoint":{"retention":{"keep_last_n":1}}}))
+            .await;
+        let mut bundle: Value =
+            serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
+        bundle["manifest"]["metadata"]["name"] = json!("mlx");
+        bundle["manifest"]["spec"]["checkpoint"]["format"] = json!("mlx-sft-v1");
+        let bundle = mrl_domain::capability::manifest::Bundle::parse(&bundle.to_string()).unwrap();
+        mrl_server::modules::engines::store::register(self.db.db(), &[&bundle], false)
+            .await
+            .unwrap();
+        self.db
+            .seed(&format!(
+                "UPDATE runs SET engine_version_id=(SELECT ev.id FROM engine_versions ev
+            JOIN training_engines te ON te.id=ev.engine_id WHERE te.name='mlx') WHERE id='{run}'"
+            ))
+            .await;
+        run
+    }
+
+    async fn mlx_save(&self, step: u64, strategy: &str, files: Vec<MlxFile>) -> Uuid {
+        let (id, sha) = self.engine.stage_files(
+            step,
+            false,
+            &[],
+            false,
+            Save {
+                engine: "mlx",
+                format: "mlx-sft-v1",
+                adapter: (strategy != "full").then(
+                    || json!({"method":strategy,"rank":16,"alpha":32,"target_modules":["q_proj"]}),
+                ),
+                files,
+            },
+        );
+        self.engine.commit(id, &sha);
+        self.wait_state(id, "COMMITTED").await;
+        id
+    }
+
+    async fn kept_after_backfill(&self, run: Uuid, good: Uuid, bad: Uuid) {
+        self.kept(run, good).await;
+        self.db
+            .seed(&format!(
+                "UPDATE checkpoints SET hf_resume_files=NULL WHERE id IN ('{good}','{bad}')"
+            ))
+            .await;
+        cleanup::retention(&self.service).await.unwrap();
+        assert_eq!(self.state(good).await, "COMMITTED");
+        assert_eq!(self.service.resume_point(run).await.unwrap(), None);
+        self.service.tick(&self.chains).await;
+        self.kept(run, good).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_mlx_preserves_valid_state_on_commit_and_backfill() {
+    let env = Env::start().await;
+    let run = env.mlx_run("full").await;
+    let good = env.mlx_save(1, "full", mlx_files("full", 1)).await;
+    for (i, (key, value)) in [
+        ("format", json!("hf-trainer-v1")),
+        ("step", json!(1)),
+        ("step", json!(4.0)),
+        ("optimizer", json!("adamw")),
+        ("precision", json!("bf16")),
+        ("strategy", json!("lora")),
+        ("plan", json!({})),
+        (
+            "plan",
+            json!({"examples":3,"seed":0,"batch_size":2,"accumulation":1}),
+        ),
+        ("quantization", json!({"bits":4,"group_size":64})),
+        ("lora", json!({})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let step = i as u64 + 2;
+        let mut files = mlx_files("full", step);
+        let mut state: Value = serde_json::from_slice(&files[0].2).unwrap();
+        state[key] = value;
+        files[0].2 = state.to_string().into_bytes();
+        let bad = env.mlx_save(step, "full", files).await;
+        env.kept_after_backfill(run, good, bad).await;
+    }
+    for i in 0..3 {
+        let step = 12 + i as u64;
+        let mut files = mlx_files("full", step);
+        files[i].2 = b"bad".to_vec();
+        let bad = env.mlx_save(step, "full", files).await;
+        env.kept_after_backfill(run, good, bad).await;
+    }
+    let a = "model-00001-of-00002.safetensors";
+    let b = "model-00002-of-00002.safetensors";
+    let shards = |step| {
+        let mut files = mlx_files("full", step);
+        files.pop();
+        files.extend([
+            (
+                "model.safetensors.index.json",
+                "weights",
+                json!({"weight_map":{"x":a,"y":b}}).to_string().into_bytes(),
+            ),
+            (a, "weights", tensors(&["x"])),
+            (b, "weights", tensors(&["y"])),
+        ]);
+        files
+    };
+    for step in 15..=19 {
+        let mut files = shards(step);
+        match step {
+            15 => {
+                files.pop();
+            }
+            16 => files.last_mut().unwrap().2 = tensors(&["wrong"]),
+            17 => files.push(("model-extra.safetensors", "weights", tensors(&["x"]))),
+            18 => {
+                files.last_mut().unwrap().0 = "shadow.safetensors";
+                files[2].2 = json!({"weight_map":{"x":a,"y":"shadow.safetensors"}})
+                    .to_string()
+                    .into_bytes();
+            }
+            _ => {
+                files.pop();
+                files[2].2 = json!({"weight_map":{"x":a}}).to_string().into_bytes();
+            }
+        }
+        let bad = env.mlx_save(step, "full", files).await;
+        env.kept_after_backfill(run, good, bad).await;
+    }
+    let latest = env.mlx_save(20, "full", shards(20)).await;
+    assert_eq!(env.service.resume_point(run).await.unwrap(), Some(latest));
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET hf_resume_files=NULL WHERE id='{latest}'"
+        ))
+        .await;
+    env.service.tick(&env.chains).await;
+    assert_eq!(env.service.resume_point(run).await.unwrap(), Some(latest));
+    env.db
+        .seed(&format!(
+            "DELETE FROM checkpoint_files WHERE checkpoint_id='{latest}' AND path='{a}'"
+        ))
+        .await;
+    env.kept(run, good).await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_mlx_preserves_valid_adapters_on_commit_and_backfill() {
+    let env = Env::start().await;
+    for strategy in ["lora", "qlora"] {
+        let run = env.mlx_run(strategy).await;
+        let good = env.mlx_save(1, strategy, mlx_files(strategy, 1)).await;
+        for step in 2..=6 {
+            let mut files = mlx_files(strategy, step);
+            let mut state: Value = serde_json::from_slice(&files[0].2).unwrap();
+            match step {
+                2 => files[2].2 = b"bad".to_vec(),
+                3 => files[3].2 = b"{}".to_vec(),
+                4 => state["lora"]["alpha"] = json!(4),
+                5 => state["quantization"] = json!({"bits":8,"group_size":64}),
+                _ => {
+                    state.as_object_mut().unwrap().remove("plan");
+                }
+            }
+            files[0].2 = state.to_string().into_bytes();
+            let bad = env.mlx_save(step, strategy, files).await;
+            env.kept_after_backfill(run, good, bad).await;
+        }
+    }
     env.stop().await;
 }

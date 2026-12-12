@@ -11,7 +11,9 @@ use crate::modules::jobs::{
 };
 use crate::modules::machines;
 use crate::modules::nodes::lanes::{LaneItem, LaneKind, LaneRouter, LaneSink, SinkError};
-use crate::modules::scheduler::pipeline::{LaunchContributor, LaunchError, LaunchPlan, Placement};
+use crate::modules::scheduler::pipeline::{
+    LaunchContributor, LaunchError, LaunchPlan, Placement, Resume,
+};
 use crate::seams::{AuditEvent, AuditOutcome, AuditSink, RequestContext, Seams};
 use axum::extract::{Path, State};
 use axum::routing::get;
@@ -172,7 +174,7 @@ impl LaunchContributor for GuardianLaunch {
         job: &JobRow,
         attempt: &crate::modules::jobs::AttemptRow,
         failure: mrl_domain::failure::FailureCode,
-        checkpoint: Option<Uuid>,
+        checkpoint: Resume,
     ) -> Result<Option<&'static str>, JobsError> {
         let Some(run) = job.run_id else {
             return Ok(None);
@@ -195,6 +197,10 @@ impl LaunchContributor for GuardianLaunch {
             checkpoint,
         ) else {
             return Ok(None);
+        };
+        let checkpoint = match checkpoint {
+            Resume::Ready(id) => id,
+            Resume::Pending => None,
         };
         let detail = json!({"attempt_id": AttemptId::from_uuid(attempt.id).to_string(),
             "epoch":attempt.epoch, "failure":failure.to_string(), "retries_used":used,
@@ -341,7 +347,7 @@ impl GuardianLaunch {
         let Some(why) = recovery_reason(
             previous.iter().any(|(_, enabled)| *enabled == Some(false)),
             used.saturating_sub(1),
-            attempt.resume_from_checkpoint_id,
+            Resume::Ready(attempt.resume_from_checkpoint_id),
         ) else {
             return Ok(());
         };
@@ -416,12 +422,12 @@ impl GuardianLaunch {
     }
 }
 
-fn recovery_reason(disabled: bool, used: u64, checkpoint: Option<Uuid>) -> Option<&'static str> {
+fn recovery_reason(disabled: bool, used: u64, checkpoint: Resume) -> Option<&'static str> {
     if disabled {
         Some("Automatic recovery is off for the machine that stopped.")
     } else if used >= 2 {
         Some("Training has already tried to recover twice.")
-    } else if checkpoint.is_none() {
+    } else if matches!(checkpoint, Resume::Ready(None)) {
         Some("Training has no committed checkpoint to recover from.")
     } else {
         None

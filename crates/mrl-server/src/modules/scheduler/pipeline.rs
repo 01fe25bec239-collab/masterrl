@@ -342,6 +342,15 @@ pub enum LaunchError {
     Fail(FailureClass, String),
 }
 
+/// Whether a retry can use a checkpoint, under the job lock.
+#[derive(Clone, Copy)]
+pub enum Resume {
+    /// Verification is still in progress and no proven fallback exists.
+    Pending,
+    /// Selection finished, possibly without a usable checkpoint.
+    Ready(Option<Uuid>),
+}
+
 /// One member of the launch chain.
 #[async_trait::async_trait]
 pub trait LaunchContributor: Send + Sync {
@@ -354,7 +363,7 @@ pub trait LaunchContributor: Send + Sync {
         _job: &JobRow,
         _attempt: &AttemptRow,
         _failure: mrl_domain::failure::FailureCode,
-        _checkpoint: Option<Uuid>,
+        _checkpoint: Resume,
     ) -> Result<Option<&'static str>, crate::modules::jobs::JobsError> {
         Ok(None)
     }

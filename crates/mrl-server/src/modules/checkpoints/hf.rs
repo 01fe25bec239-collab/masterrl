@@ -72,16 +72,28 @@ impl Files<'_> {
         Ok(doc)
     }
 
-    async fn weights(&self) -> Result<Vec<String>, JobsError> {
+    async fn weights(&self, mlx: Option<&Value>) -> Result<Vec<String>, JobsError> {
         if self.row.kind == "adapter_only" {
             let config = self.read(CONFIG, "adapter", false).await?;
             let weights = self.read(ADAPTER, "adapter", true).await?;
-            if lora(&config, &weights) {
+            if lora(&config, &weights)
+                && mlx.is_none_or(|state| super::mlx::valid_adapter(state, &config, &weights))
+            {
                 return Ok(vec![CONFIG.into(), ADAPTER.into()]);
             }
             return Ok(vec![]);
         }
+        // MLX loads every top-level model*.safetensors file, including
+        // unindexed files that can override an otherwise valid tensor.
+        let mlx_weights = || {
+            self.files.keys().copied().filter(|p| {
+                p.starts_with("model") && p.ends_with(".safetensors") && !p.contains('/')
+            })
+        };
         if !self.files.contains_key(INDEX) {
+            if mlx.is_some() && mlx_weights().any(|path| path != MODEL) {
+                return Ok(vec![]);
+            }
             let weights = self.read(MODEL, "weights", true).await?;
             return Ok(if weights.as_object().is_some_and(has_base_weights) {
                 vec![MODEL.into()]
@@ -104,6 +116,19 @@ impl Files<'_> {
             };
             *shards.entry(path).or_insert(0usize) += 1;
             if name.is_empty() || path == ADAPTER {
+                return Ok(vec![]);
+            }
+        }
+        if mlx.is_some() {
+            // P40 numbers shards from one and writes the total in every name.
+            // A truncated index can otherwise omit an entire missing shard.
+            let n = shards.len();
+            if mlx_weights().count() != n
+                || !(1..=n).all(|i| {
+                    let name = format!("model-{i:05}-of-{n:05}.safetensors");
+                    shards.contains_key(name.as_str())
+                })
+            {
                 return Ok(vec![]);
             }
         }
@@ -224,14 +249,33 @@ pub(super) async fn verified_files(
     store: &Store,
     row: &CheckpointRow,
     files: &[FileRow],
+    mlx_config: Option<&Value>,
 ) -> Result<Vec<String>, JobsError> {
     let files = files.iter().map(|f| (file_path(row.id, f), f)).collect();
     let files = Files { store, row, files };
     let state = files
         .read("trainer_state.json", "trainer_state", false)
         .await?;
-    if state["global_step"].as_i64() != Some(row.global_step) {
-        return Ok(vec![]);
+    if row.layout == "mlx-sft-v1" {
+        if !mlx_config.is_some_and(|config| {
+            super::mlx::valid_state(&state, row.global_step, &row.kind, config)
+        }) {
+            return Ok(vec![]);
+        }
+        let optimizer = files
+            .read("optimizer.safetensors", "optimizer", true)
+            .await?;
+        if !["step", "learning_rate"].iter().all(|key| {
+            optimizer[*key]["shape"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        }) {
+            return Ok(vec![]);
+        }
+        files.weights(Some(&state)).await
+    } else if state["global_step"].as_i64() == Some(row.global_step) {
+        files.weights(None).await
+    } else {
+        Ok(vec![])
     }
-    files.weights().await
 }

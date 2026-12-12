@@ -584,18 +584,13 @@ pub(crate) async fn plan(
     Ok(Ok(plan))
 }
 
-/// Writes `cmd` in one transaction with the check that `attempt` is still its job's current
-/// PENDING attempt at this epoch (INT-2), so no command reaches a machine for an attempt that
-/// ended or was replaced meanwhile. `audit` is recorded with a newly written command, in the same
-/// transaction. `None`: not current any more, nothing written.
-async fn send_current(
+// A placement can outlive an upgrade, or a safety decision can change while the
+// plan is being built. Keep the exact pin locked through command publication.
+async fn lock_launch(
     core: &Core,
-    node: NodeId,
     job: &JobRow,
     attempt: &AttemptRow,
-    cmd: NewCommand,
-    audit: Option<&'static str>,
-) -> Result<Option<CommandRef>, SchedError> {
+) -> Result<Option<(crate::Tx, JobRow, AttemptRow)>, SchedError> {
     let mut tx = core.db.begin().await?;
     // Attempt before job, the order `end_unstarted` locks them in.
     let Some(a) = JobTransitions::lock_attempt(&mut tx, attempt.org_id, attempt.id).await? else {
@@ -608,9 +603,54 @@ async fn send_current(
         || j.current_attempt_id != Some(a.id)
         || j.epoch != a.epoch
         || a.state != "PENDING"
+        || a.epoch != attempt.epoch
+        || a.resume_from_checkpoint_id != attempt.resume_from_checkpoint_id
     {
         return Ok(None);
     }
+    if let Some(pin) = a.resume_from_checkpoint_id {
+        let status: Option<(bool, bool, bool)> = sqlx::query_as(concat!(
+            "SELECT c.safety_status='SUSPECT', ",
+            crate::modules::checkpoints::service::unchecked!(),
+            ", ",
+            crate::modules::checkpoints::service::resumable!(),
+            " FROM checkpoints c JOIN runs r ON c.run_id=r.id OR c.id=r.parent_checkpoint_id
+              WHERE r.id=$1 AND r.org_id=$2 AND c.org_id=r.org_id AND c.id=$3 FOR SHARE OF c",
+        ))
+        .bind(j.run_id)
+        .bind(j.org_id)
+        .bind(pin)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (class, why) = match status {
+            Some((true, _, _)) => (FailureClass::SafetyHalt,
+                "This checkpoint was saved after training became unstable. Choose an earlier checkpoint."),
+            Some((_, true, _)) => return Ok(None),
+            Some((_, _, true)) => return Ok(Some((tx, j, a))),
+            _ => (FailureClass::InfraTransient,
+                "The checkpoint this attempt resumes from is no longer available."),
+        };
+        super::control::end_pending_locked(core, tx, a, class, why.into(), None).await?;
+        return Ok(None);
+    }
+    Ok(Some((tx, j, a)))
+}
+
+/// Writes `cmd` in one transaction with the check that `attempt` is still its job's current
+/// PENDING attempt at this epoch (INT-2), so no command reaches a machine for an attempt that
+/// ended or was replaced meanwhile. `audit` is recorded with a newly written command, in the same
+/// transaction. `None`: not current any more, nothing written.
+async fn send_current(
+    core: &Core,
+    node: NodeId,
+    job: &JobRow,
+    attempt: &AttemptRow,
+    cmd: NewCommand,
+    audit: Option<&'static str>,
+) -> Result<Option<CommandRef>, SchedError> {
+    let Some((mut tx, j, a)) = lock_launch(core, job, attempt).await? else {
+        return Ok(None);
+    };
     let sent = core.sender.send_in(&mut tx, node, cmd).await?;
     if sent.new {
         if let Some(action) = audit {
@@ -880,20 +920,9 @@ async fn start_group(
             break;
         }
     }
-    let mut tx = core.db.begin().await?;
-    let Some(a) = JobTransitions::lock_attempt(&mut tx, attempt.org_id, attempt.id).await? else {
+    let Some((mut tx, _, a)) = lock_launch(core, job, attempt).await? else {
         return Ok(());
     };
-    let Some(j) = JobTransitions::lock(&mut tx, job.org_id, job.id).await? else {
-        return Ok(());
-    };
-    if j.state != "PREPARING"
-        || j.current_attempt_id != Some(a.id)
-        || j.epoch != a.epoch
-        || a.state != "PENDING"
-    {
-        return Ok(());
-    }
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM scheduler_attempt_reports
          WHERE attempt_id=$1 AND node_id=ANY($2) AND prepared",
@@ -985,6 +1014,14 @@ async fn launch_new(
     res: &ReservationRow,
     lease: Duration,
 ) -> Result<(), SchedError> {
+    // Don't issue tickets or consume a retry on a planning failure for
+    // an unchecked pin. Recheck under lock when each command is written.
+    if attempt.resume_from_checkpoint_id.is_some() {
+        let Some((tx, _, _)) = lock_launch(core, job, attempt).await? else {
+            return Ok(());
+        };
+        tx.rollback().await?;
+    }
     match plan(core, job, attempt, res, lease).await? {
         Ok(p) => {
             let Some((current_job, current_attempt)) = current(core, job.org_id, job.id).await?

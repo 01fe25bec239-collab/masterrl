@@ -73,20 +73,16 @@ macro_rules! has_training_state {
                   OR (c.layout = 'hf-trainer-v1' AND c.kind = CASE
                      WHEN rc.resolved #>> '{common,update,strategy}' = 'full' THEN 'full_resume'
                      ELSE 'adapter_only' END))
-             AND CASE WHEN c.layout = 'mlx-sft-v1' THEN
-               te.name = 'mlx' AND
-               (SELECT count(*) FILTER (WHERE (f.path,f.role) IN
-                  (('optimizer.safetensors','optimizer'),('trainer_state.json','trainer_state'))) = 2
-                  AND CASE WHEN rc.resolved #>> '{common,update,strategy}' = 'full'
-                    THEN c.kind = 'full_resume' AND bool_or(f.role = 'weights' AND
-                      f.path IN ('model.safetensors','model.safetensors.index.json'))
-                    ELSE c.kind = 'adapter_only' AND count(*) FILTER (WHERE f.role = 'adapter'
-                      AND f.path IN ('adapter_model.safetensors','adapter_config.json')) = 2 END
-                FROM checkpoint_files f WHERE f.checkpoint_id = c.id AND f.size_bytes > 0)
-             WHEN c.layout = 'hf-trainer-v1' THEN
-               (SELECT count(*) FILTER (WHERE (f.path,f.role) IN
-                  (('optimizer.pt','optimizer'),('scheduler.pt','scheduler'),
-                   ('rng_state.pth','rng'),('trainer_state.json','trainer_state'))) = 4
+             AND CASE WHEN c.layout IN ('mlx-sft-v1','hf-trainer-v1') THEN
+               (SELECT CASE WHEN c.layout = 'mlx-sft-v1' THEN
+                  te.name = 'mlx' AND c.kind = CASE
+                    WHEN rc.resolved #>> '{common,update,strategy}' = 'full' THEN 'full_resume'
+                    ELSE 'adapter_only' END
+                  AND count(*) FILTER (WHERE (f.path,f.role) IN
+                    (('optimizer.safetensors','optimizer'),('trainer_state.json','trainer_state'))) = 2
+                ELSE count(*) FILTER (WHERE (f.path,f.role) IN
+                    (('optimizer.pt','optimizer'),('scheduler.pt','scheduler'),
+                     ('rng_state.pth','rng'),('trainer_state.json','trainer_state'))) = 4 END
                   AND c.hf_resume_files <@ array_agg(f.path) FILTER (WHERE f.role =
                      CASE c.kind WHEN 'adapter_only' THEN 'adapter' ELSE 'weights' END)
                   AND CASE c.kind
@@ -101,6 +97,16 @@ macro_rules! has_training_state {
     };
 }
 pub(crate) use has_training_state;
+
+// The existing proof stores HF-format weight paths for both Trainer and MLX.
+// NULL means the storage check is pending, an empty list means it failed.
+macro_rules! unchecked {
+    () => {
+        "c.state='COMMITTED' AND c.layout IN ('hf-trainer-v1','mlx-sft-v1')
+           AND c.kind <> 'weights_only' AND c.hf_resume_files IS NULL"
+    };
+}
+pub(crate) use unchecked;
 
 // Keep implicit selection and retention consistent with the scheduler, including a
 // failed staging checksum that is still waiting for a server rehash.
@@ -903,11 +909,19 @@ impl CheckpointService {
         let engine = engine_for(&mut *tx, row.run_id).await?;
         let checked = self.head_check(&row, &files, engine.as_ref()).await?;
         let hf_files = if matches!(checked, Head::Ok(_))
-            && row.layout == "hf-trainer-v1"
+            && matches!(row.layout.as_str(), "hf-trainer-v1" | "mlx-sft-v1")
             && row.kind != "weights_only"
         {
             let store = self.org_store(&row.storage_org).await?;
-            Some(super::hf::verified_files(&store, &row, &files).await?)
+            Some(
+                super::hf::verified_files(
+                    &store,
+                    &row,
+                    &files,
+                    engine.as_ref().and_then(|e| e.mlx_config.as_ref()),
+                )
+                .await?,
+            )
         } else {
             None
         };
@@ -1532,25 +1546,25 @@ impl CheckpointService {
         log("finalize", super::verifier::finalize(self, chains).await);
         log("cadence", self.time_based_cadence().await);
         log("suspects", self.recheck_suspects().await);
-        log("legacy HF saves", self.check_legacy_hf().await);
+        log("legacy training saves", self.check_legacy_saves().await);
     }
 
     // Pre-upgrade saves need the same proof as new ones. Until checked, they
     // cannot displace another save and cleanup keeps them. Final flags may
     // have changed since publication, but the manifest and files must agree.
-    async fn check_legacy_hf(&self) -> Result<(), JobsError> {
+    async fn check_legacy_saves(&self) -> Result<(), JobsError> {
         let rows = sqlx::query_as::<_, CheckpointRow>(concat!(
             "SELECT ",
             ckpt_cols!(),
-            " FROM checkpoints WHERE state='COMMITTED' AND layout='hf-trainer-v1'
-              AND kind <> 'weights_only' AND hf_resume_files IS NULL
-              ORDER BY hf_last_check NULLS FIRST, committed_at DESC, id LIMIT 10"
+            " FROM checkpoints c WHERE ",
+            unchecked!(),
+            " ORDER BY hf_last_check NULLS FIRST, committed_at DESC, id LIMIT 10"
         ))
         .fetch_all(self.db.pool())
         .await?;
         for row in rows {
             // Keep failures unchecked, behind rows that have not had a turn yet.
-            let verified = match self.verify_legacy_hf(&row).await {
+            let verified = match self.verify_legacy_save(&row).await {
                 Ok(files) => Some(files),
                 Err(e) => {
                     tracing::warn!(checkpoint = %row.id, error = %e, "will retry checking legacy checkpoint");
@@ -1570,7 +1584,7 @@ impl CheckpointService {
         Ok(())
     }
 
-    async fn verify_legacy_hf(&self, row: &CheckpointRow) -> Result<Vec<String>, JobsError> {
+    async fn verify_legacy_save(&self, row: &CheckpointRow) -> Result<Vec<String>, JobsError> {
         let mut verified = Vec::new();
         if let Some(key) = &row.manifest_key {
             let store = self.org_store(&row.storage_org).await?;
@@ -1584,7 +1598,13 @@ impl CheckpointService {
                 let engine = engine_for(self.db.pool(), row.run_id).await?;
                 let bytes = store.get(key).await.map_err(storage)?;
                 if manifest_problem(row, &files, &bytes, engine.as_ref()).is_none() {
-                    verified = super::hf::verified_files(&store, row, &files).await?;
+                    verified = super::hf::verified_files(
+                        &store,
+                        row,
+                        &files,
+                        engine.as_ref().and_then(|e| e.mlx_config.as_ref()),
+                    )
+                    .await?;
                 }
             }
         }
@@ -1741,6 +1761,7 @@ struct Engine {
     name: String,
     version: String,
     format: String,
+    mlx_config: Option<Value>,
 }
 
 async fn engine_for<'e>(
@@ -1748,9 +1769,11 @@ async fn engine_for<'e>(
     run: Uuid,
 ) -> Result<Option<Engine>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT te.name, ev.version, ev.manifest #>> '{spec,checkpoint,format}' AS format
+        "SELECT te.name, ev.version, ev.manifest #>> '{spec,checkpoint,format}' AS format,
+                CASE WHEN te.name='mlx' THEN rc.resolved END AS mlx_config
          FROM runs r JOIN engine_versions ev ON ev.id = r.engine_version_id
-         JOIN training_engines te ON te.id = ev.engine_id WHERE r.id = $1",
+         JOIN training_engines te ON te.id = ev.engine_id
+         LEFT JOIN run_configs rc ON rc.run_id = r.id WHERE r.id = $1",
     )
     .bind(run)
     .fetch_optional(executor)

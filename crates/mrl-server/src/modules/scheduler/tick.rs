@@ -18,7 +18,9 @@
 
 use super::control::{self, cancel, end_unstarted, lock_job, refuse_pause};
 use super::launch::{self, attempt_ref, latest_command};
-use super::pipeline::{Admission, Demand, Fit, Placement, PlacementHints, PoolInfo, QueuedJob};
+use super::pipeline::{
+    Admission, Demand, Fit, Placement, PlacementHints, PoolInfo, QueuedJob, Resume,
+};
 use super::reservations::{self, NewReservation};
 use super::{codes, pools, Core, SchedError, WAKE_CHANNEL};
 use crate::db::LeaderElection;
@@ -1267,11 +1269,6 @@ async fn hold_and_launch(
 }
 
 /// Wait for backfill instead of treating an unverified save as a missing one.
-pub(super) enum Resume {
-    Pending,
-    Ready(Option<Uuid>),
-}
-
 pub(super) async fn resume_checkpoint(
     tx: &mut crate::Tx,
     run: Uuid,
@@ -1279,13 +1276,14 @@ pub(super) async fn resume_checkpoint(
 ) -> Result<Resume, sqlx::Error> {
     // Check pending first: if backfill finishes between these reads, the
     // candidate query sees its result. The opposite order could miss both.
-    let pending: bool = sqlx::query_scalar(
+    let pending: bool = sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT FROM checkpoints c
            JOIN runs r ON c.run_id = r.id OR c.id = r.parent_checkpoint_id
          WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id
-           AND c.state = 'COMMITTED' AND c.layout = 'hf-trainer-v1'
-           AND c.kind <> 'weights_only' AND c.hf_resume_files IS NULL)",
-    )
+           AND c.safety_status <> 'SUSPECT' AND ",
+        crate::modules::checkpoints::service::unchecked!(),
+        ")",
+    ))
     .bind(run)
     .bind(org)
     .fetch_one(&mut **tx)

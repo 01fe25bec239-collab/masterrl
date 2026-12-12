@@ -625,13 +625,7 @@ pub(crate) async fn fate(
             .run_id
             .filter(|_| row.kind == "TRAIN" && failure.class() == FailureClass::NodeLost)
         {
-            let super::tick::Resume::Ready(checkpoint) =
-                super::tick::resume_checkpoint(tx, run, row.org_id).await?
-            else {
-                // Commit the fence and release the holds now. The ended current
-                // attempt is the durable record for the scheduler's next pass.
-                return Ok(());
-            };
+            let checkpoint = super::tick::resume_checkpoint(tx, run, row.org_id).await?;
             for member in &core.pipeline.launch {
                 if let Some(why) = member
                     .before_recovery(tx, &row, attempt, failure, checkpoint)
@@ -650,6 +644,11 @@ pub(crate) async fn fate(
                     .await?;
                     return Ok(());
                 }
+            }
+            // A hold for settings or exhausted retries needs no proof. Otherwise
+            // commit the fence now and revisit this ended attempt after backfill.
+            if matches!(checkpoint, super::pipeline::Resume::Pending) {
+                return Ok(());
             }
         }
         JobTransitions::fail_or_retry(tx, &row, failure, message).await?;
@@ -829,6 +828,18 @@ async fn end_pending(
     if a.attempt_state()? != JobAttemptState::Pending {
         return Ok(());
     }
+    end_pending_locked(core, tx, a, class, why, stopped_node).await
+}
+
+/// Settle a PENDING attempt without dropping the locks used to reject its launch.
+pub(super) async fn end_pending_locked(
+    core: &Core,
+    mut tx: Tx,
+    a: AttemptRow,
+    class: FailureClass,
+    why: String,
+    stopped_node: Option<Uuid>,
+) -> Result<(), SchedError> {
     // The gateway locks each command when it claims it. Withdraw unsent commands
     // and keep the hold if any launch may already have left the core.
     CommandSender::withdraw_in(

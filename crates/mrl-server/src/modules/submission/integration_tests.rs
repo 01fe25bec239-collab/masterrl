@@ -291,6 +291,7 @@ struct World {
     checkpoint_access: Arc<Mutex<Decision>>,
     deny_replay: Arc<Mutex<bool>>,
     store: Arc<mrl_server::modules::artifacts::ArtifactStore>,
+    gw: Arc<mrl_server::modules::nodes::Gateway>,
     _objects: tempfile::TempDir,
 }
 
@@ -446,6 +447,7 @@ impl World {
             checkpoint_access,
             deny_replay,
             store,
+            gw,
             _objects: objects,
         };
         let r = w
@@ -2170,10 +2172,23 @@ async fn seed_resume_inputs(w: &World) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
 async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
-    use crate::p23_checkpoints::tensors;
+    use crate::p23_checkpoints::mlx_files;
+    use mrl_domain::ids::CheckpointId;
+    use mrl_server::modules::checkpoints::CheckpointsModule;
 
     let w = World::start(60).await;
     seed_resume_inputs(&w).await;
+    let chains = Chains::new(vec![], vec![], vec![]);
+    let checkpoints = CheckpointsModule::with_parts(
+        w.db.db().clone(),
+        w.store.clone(),
+        Arc::new(InMemorySecretStore::default()),
+        &w.gw,
+        &w.lanes,
+        Default::default(),
+        chains.clone(),
+    )
+    .service();
     register_mlx(&w, "0.1.2").await;
     let a = mac_machine(&w).await;
     w.db.seed(&format!(
@@ -2188,6 +2203,8 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
         ("null-common", "mlx-16gb", true),
     ] {
         let mut body = mlx_request(&w, preset, &[]);
+        // Use an optimizer supported by both the test schema and MLX.
+        body["config"]["engine"] = json!({"optim":"sgd","max_steps":100});
         if clear_common {
             body["config"]["common"] = Value::Null;
         }
@@ -2198,6 +2215,7 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
         }
         let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
         let ckpt = Uuid::now_v7();
+        let attempt = Uuid::now_v7();
         w.db.seed(&format!(
             "UPDATE jobs SET state = 'PAUSED', epoch = 1 WHERE run_id = '{r}';
              INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, ended_at)
@@ -2207,39 +2225,29 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
              SELECT '{ckpt}', org_id, 'local', run_id, id, '{attempt}', 1, 10, 'adapter_only',
                'mlx-sft-v1', 'COMMITTED', now() FROM jobs WHERE run_id = '{r}';
              UPDATE runs SET latest_committed_checkpoint_id = '{ckpt}' WHERE id = '{r}';",
-            r = id.as_uuid(), attempt = Uuid::now_v7()
+            r = id.as_uuid()
         )).await;
-        // P40 derives scheduling and randomness from the step. Both Mac
-        // presets use PEFT adapters with exactly these two state files.
+        // The same MLX files used by the commit and backfill tests.
         let store = w.store.org_store("local").await.unwrap();
-        let state = json!({"format":"mlx-sft-v1","step":10,
-            "strategy":resolved["common"]["update"]["strategy"],"optimizer":"adamw"});
-        for (name, role, contents) in [
-            (
-                "adapter_model.safetensors",
-                "adapter",
-                tensors(&[
-                    "base_model.model.q_proj.lora_A.weight",
-                    "base_model.model.q_proj.lora_B.weight",
-                ]),
-            ),
-            (
-                "adapter_config.json",
-                "adapter",
-                br#"{"peft_type":"LORA","r":1,"lora_alpha":2,"target_modules":["q_proj"]}"#
-                    .to_vec(),
-            ),
-            (
-                "optimizer.safetensors",
-                "optimizer",
-                tensors(&["step", "learning_rate"]),
-            ),
-            (
-                "trainer_state.json",
-                "trainer_state",
-                state.to_string().into_bytes(),
-            ),
-        ] {
+        let strategy = resolved["common"]["update"]["strategy"].as_str().unwrap();
+        let mut files = mlx_files(strategy, 10);
+        let manifest = json!({
+            "schema_version":"checkpoint-manifest/v1", "format":"mlx-sft-v1", "step":10,
+            "checkpoint_id":CheckpointId::from_uuid(ckpt).to_string(), "run_id":id.to_string(),
+            "attempt_id":AttemptId::from_uuid(attempt).to_string(), "kind":"adapter_only",
+            "engine":{"name":"mlx","adapter_version":"0.1.2"}, "is_final":false,
+            "base_model_sha256":"cd".repeat(32),"created_at":"2026-11-22T00:00:00Z",
+            "adapter":{"method":strategy,"rank":16,"alpha":32,"target_modules":["q_proj"]},
+            "files":files.iter().map(|(name,role,bytes)|json!({
+                "path":name,"role":role,"size":bytes.len(),"sha256":mrl_storage::sha256_hex(bytes)
+            })).collect::<Vec<_>>(),
+        });
+        files.push((
+            "checkpoint-manifest.json",
+            "manifest",
+            manifest.to_string().into_bytes(),
+        ));
+        for (name, role, contents) in files {
             let path = format!("orgs/local/checkpoints/{ckpt}/{name}");
             let hash = mrl_storage::sha256_hex(&contents);
             let size = contents.len() as i64;
@@ -2252,6 +2260,15 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
             .bind(hash).bind(size)
             .execute(w.pool()).await.unwrap();
         }
+        w.db.seed(&format!(
+            "UPDATE checkpoints c SET manifest_key=f.object_key, manifest_sha256=f.sha256
+               FROM checkpoint_files f WHERE f.checkpoint_id=c.id AND c.id='{ckpt}' AND f.role='manifest'"
+        )).await;
+        checkpoints.tick(&chains).await;
+        assert_eq!(
+            checkpoints.resume_point(id.as_uuid()).await.unwrap(),
+            Some(ckpt)
+        );
         if key == "small" {
             w.db.seed(&format!(
                 "UPDATE checkpoint_files SET path='optimizer.pt' WHERE checkpoint_id='{ckpt}' AND role='optimizer'"

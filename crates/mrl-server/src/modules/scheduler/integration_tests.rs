@@ -3434,3 +3434,122 @@ async fn unrequested_exits_on_reconcile_show_the_preemption_reason() {
         w.invariants().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
+    use mrl_server::modules::scheduler::failpoints;
+
+    for result in ["invalid", "valid", "suspect"] {
+        let mut w = World::start(false).await;
+        let m = w.agent(1).await;
+        let run = w.run().await;
+        let job = w
+            .queue_with(
+                json!({"roles":[{"role":"trainer","replicas":1,
+            "gpu_count":1,"cpu_millis":100,"mem_bytes":1<<20}]}),
+                Some(run),
+            )
+            .await;
+        let first = w.running(job).await;
+        let prior = checkpoint(&w, run, job, first, 1, "COMMITTED", false).await;
+        let pin = checkpoint(&w, run, job, first, 2, "COMMITTED", false).await;
+        m.script
+            .exit(first, ExitKind::Failed, Some(FailureClass::EngineError));
+        w.wait_state(job, "RETRY_WAIT").await;
+        // Place under the previous proof schema and block extra scheduler
+        // wakeups between the crash point and shutdown.
+        w.db.seed("ALTER TABLE checkpoints DROP COLUMN hf_last_check, DROP COLUMN hf_resume_files")
+            .await;
+        w.db.seed(include_str!(
+            "../../../migrations/37007_checkpoint_resume_files.sql"
+        ))
+        .await;
+        w.db.seed(&format!(
+            "UPDATE checkpoints SET layout='hf-trainer-v1', hf_resume_files=ARRAY['model.safetensors']
+               WHERE id='{pin}';
+             INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+             SELECT id,org_id,path,role,path,decode(repeat('00',32),'hex'),1 FROM checkpoints
+             CROSS JOIN (VALUES ('model.safetensors','weights'),('optimizer.pt','optimizer'),
+               ('scheduler.pt','scheduler'),('rng_state.pth','rng'),('trainer_state.json','trainer_state'))
+               f(path,role) WHERE id='{pin}';
+             ALTER TABLE agent_commands ADD CONSTRAINT stopped CHECK (kind <> 'LaunchAttempt' OR epoch = 1) NOT VALID"
+        )).await;
+        failpoints::arm("launch.after_placement", w.org);
+        w.retry_now(job).await;
+        let pending = w
+            .wait_state(job, "PREPARING")
+            .await
+            .current_attempt_id
+            .unwrap();
+        w.server.take().unwrap().shutdown().await.unwrap();
+        assert!(!failpoints::take("launch.after_placement", w.org));
+        // 37008 clears old proofs. Even though a different checkpoint is now
+        // preferred, changing the pin of an existing attempt is never safe.
+        w.db.seed(include_str!(
+            "../../../migrations/37008_checkpoint_recheck.sql"
+        ))
+        .await;
+        w.db.seed(include_str!(
+            "../../../migrations/37009_mlx_checkpoint_recheck.sql"
+        ))
+        .await;
+        w.db.seed(&format!(
+            "ALTER TABLE agent_commands DROP CONSTRAINT stopped;
+             UPDATE runs SET latest_committed_checkpoint_id='{prior}' WHERE id='{run}'"
+        ))
+        .await;
+        let pool = w.db.pool().clone();
+        let pinned = |id| {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT resume_from_checkpoint_id FROM job_attempts WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+        };
+        assert_eq!(pinned(pending).await.unwrap(), pin);
+        w.restart().await;
+        for _ in 0..2 {
+            let now: time::OffsetDateTime = sqlx::query_scalar("SELECT now()")
+                .fetch_one(w.db.pool())
+                .await
+                .unwrap();
+            w.until("a scheduler pass", || async {
+                sqlx::query_scalar("SELECT last_tick_at > $1 FROM scheduler_ticks")
+                    .bind(now)
+                    .fetch_one(w.db.pool())
+                    .await
+                    .unwrap()
+            })
+            .await;
+        }
+        assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
+        assert_eq!(w.attempt_state(pending).await, "PENDING");
+        let proof = match result {
+            "invalid" => "hf_resume_files='{}'",
+            "valid" => "hf_resume_files=ARRAY['model.safetensors']",
+            _ => "safety_status='SUSPECT'",
+        };
+        w.db.seed(&format!("UPDATE checkpoints SET {proof} WHERE id='{pin}'"))
+            .await;
+        match result {
+            "valid" => {
+                assert_eq!(w.running(job).await, pending);
+                assert_eq!(w.commands(pending, "LaunchAttempt").await.len(), 1);
+                assert_eq!(pinned(pending).await.unwrap(), pin);
+            }
+            "invalid" => {
+                w.retry_now(job).await;
+                assert_eq!(pinned(w.running(job).await).await.unwrap(), prior);
+                assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
+            }
+            _ => {
+                assert_eq!(
+                    w.wait_state(job, "FAILED").await.failure_class.as_deref(),
+                    Some("SAFETY_HALT")
+                );
+                assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
+            }
+        }
+    }
+}
