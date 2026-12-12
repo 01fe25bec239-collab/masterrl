@@ -3,8 +3,11 @@ in headers, limits under concurrency, caching, spending caps, retries and plain 
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
+import secrets
 import socket
 import threading
 import time
@@ -24,6 +27,7 @@ from mrl_runtime.providers import (
     ProviderClient,
     ProviderError,
     ProviderSpec,
+    admission,
     parse_answer,
     post_json,
 )
@@ -406,3 +410,112 @@ def test_private_network_setting_must_be_boolean(server: str) -> None:
     raw = {"id": "p", "kind": "local", "model": "m", "base_url": server, "allow_private": "false"}
     with pytest.raises(ProviderError, match="must be true or false"):
         ProviderSpec.from_input(raw)
+
+
+@pytest.mark.parametrize(
+    ("kind", "reply"),
+    [
+        (
+            "openai_compatible",
+            {"choices": [{"message": {"content": ""}}], "usage": {"prompt_tokens": 1000000}},
+        ),
+        (
+            "local",
+            {"choices": [{"message": {"content": "\ud800"}}], "usage": {"prompt_tokens": 1000000}},
+        ),
+        ("anthropic", {"content": [None], "usage": {"input_tokens": 1000000}}),
+        ("gemini", {"candidates": [], "usageMetadata": {"candidatesTokenCount": 1000000}}),
+    ],
+)
+def test_unusable_answer_still_counts_toward_cap(kind: str, reply: dict[str, Any]) -> None:
+    client = ProviderClient(
+        spec(
+            "https://example.test",
+            kind,
+            max_spend_usd_per_job=1.0,
+            price_in_per_mtok=1.0,
+            price_out_per_mtok=1.0,
+        ),
+        transport=lambda *args, **kwargs: reply,
+    )
+    with pytest.raises(ProviderError) as first:
+        client.complete("one")
+    assert first.value.code == UNREACHABLE
+    assert client.spent_usd == 1.0
+    with pytest.raises(ProviderError) as second:
+        client.complete("two")
+    assert second.value.code == LIMIT
+    assert client.calls == 1
+
+
+def test_shared_admission_covers_retries_but_not_cache_hits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issued: list[tuple[bytes, bool]] = []
+
+    def exchange(port: int, call: bytes, *, release: bool) -> int:
+        assert port == 4321
+        issued.append((call, release))
+        return 204
+
+    def send(*args: object, **kwargs: object) -> object:
+        if len(issued) == 1:
+            raise ProviderError(UNREACHABLE, "failed", detail="http:503")
+        return {"choices": [{"message": {"content": "OK"}}]}
+
+    monkeypatch.setattr(admission, "_exchange", exchange)
+    raw = {
+        "id": "p",
+        "kind": "local",
+        "base_url": "https://example.test",
+        "model": "m",
+        "shared_admission": True,
+    }
+    with pytest.raises(ProviderError):
+        ProviderSpec.from_input(raw)
+    client = ProviderClient(
+        ProviderSpec.from_input({**raw, "relay_port": 4321}), transport=send, sleep=lambda _: None
+    )
+    assert client.complete("one").text == "OK"
+    assert client.complete("one").cached
+    assert [released for _, released in issued] == [False, True, False, True]
+    assert issued[0][0] == issued[1][0] != issued[2][0] == issued[3][0]
+
+    def deny(*args: object, **kwargs: object) -> int:
+        return 403
+
+    monkeypatch.setattr(admission, "_exchange", deny)
+    with pytest.raises(ProviderError):
+        client.complete("two")
+    assert client.calls == 2
+
+
+def test_agent_channel_uses_only_attempt_scoped_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    local = secrets.token_hex(16)
+    grant = secrets.token_hex(32)
+    monkeypatch.setenv("MRL_ATTEMPT_TOKEN", local)
+    monkeypatch.setenv("MRL_CREDENTIAL_PROVIDER_ADMISSION", grant)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        port = listener.getsockname()[1]
+        client = ProviderClient(
+            ProviderSpec("p", "local", "https://example.test", "m", relay_port=port),
+            transport=lambda *args, **kwargs: {"choices": [{"message": {"content": "OK"}}]},
+            wait_seconds=0,
+        )
+        with ThreadPoolExecutor(max_workers=1) as jobs:
+            result = jobs.submit(client.complete, "hello")
+            calls: list[bytes] = []
+            for op in [0, 1]:
+                with listener.accept()[0] as conn, conn.makefile("rb") as data:
+                    conn.settimeout(5)
+                    challenge = data.read(32)
+                    expected = hashlib.sha256(b"worker" + challenge + local.encode()).digest()
+                    assert hmac.compare_digest(data.read(32), expected)
+                    conn.sendall(hashlib.sha256(b"agent" + challenge + local.encode()).digest())
+                    assert data.read(1) == bytes([op])
+                    calls.append(data.read(32))
+                    assert hmac.compare_digest(data.read(64), grant.encode())
+                    conn.sendall((204).to_bytes(2, "big"))
+            assert calls[0] == calls[1]
+            assert result.result().text == "OK"

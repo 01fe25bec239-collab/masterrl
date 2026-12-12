@@ -2012,6 +2012,7 @@ async fn label_task(
     };
     let id = Uuid::now_v7();
     let mut tx = c.svc.db.begin().await?;
+    providers::lock_live(&mut tx, &p).await?;
     let (current, guideline_version): (String, i32) = sqlx::query_as(
         "SELECT state, guideline_version FROM feedback_tasks WHERE id = $1 FOR NO KEY UPDATE",
     )

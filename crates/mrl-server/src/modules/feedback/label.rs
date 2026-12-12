@@ -2,8 +2,8 @@
 //!
 //! - API providers (OpenAI-compatible, Anthropic, Gemini, local servers, MasterRL models):
 //!   a built-in `judge_label` job (GENERATE) calls the provider from the machine that runs
-//!   it, with `mrl_runtime.providers` and the provider's limits; the key arrives as the
-//!   job's only credential. Its `labels.jsonl` holds each item's two raw replies; the server
+//!   it, with `mrl_runtime.providers` and the provider's limits; the key arrives as a
+//!   scoped credential. Its `labels.jsonl` holds each item's two raw replies; the server
 //!   reads them with [`super::judge`] when the job completes ([`JudgeLabels`]), so the job
 //!   can't vouch for its own labels.
 //! - Custom commands: the core runs them itself on a Solo computer ([`resume_pass`]), in the
@@ -383,6 +383,17 @@ pub async fn step(
     svc: &Feedback,
     secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Result<bool, SeamError> {
+    // A Solo database may restart in Team mode. Retire pending commands before reading
+    // any provider settings or resolving any key, even if there are no items left.
+    if svc.mode != crate::config::Mode::Solo {
+        let result = sqlx::query(
+            "UPDATE feedback_labelings SET state = 'FAILED', finished_at = now(), reason = $1
+             WHERE state = 'RUNNING' AND job_id IS NULL")
+            .bind(json!({"code": crate::modules::providers::codes::COMMAND_SOLO_ONLY.to_string(),
+                         "message": "A team server never runs people's own commands. Use the desktop app."}))
+            .execute(svc.db.pool()).await.map_err(seam)?;
+        return Ok(result.rows_affected() > 0);
+    }
     let mut tx = svc.db.begin().await.map_err(seam)?;
     let run: Option<CommandRun> = sqlx::query_as(
         "SELECT id, org_id, task_id, provider_id, guideline_version, provider_revision, item_ids
@@ -513,6 +524,10 @@ async fn label_with_command(
         forbidden: svc.providers.forbidden.clone(),
         scratch: svc.providers.scratch.clone(),
     };
+    let bounded = crate::modules::providers::command::Runner::bounded_template(
+        &cmd.0,
+        p.limits.0.timeout_seconds,
+    );
     let gate = Gate::of(p.id, &p.limits.0, p.limits_revision);
     let cache = command_cache();
     let mut out = Vec::new();
@@ -523,23 +538,21 @@ async fn label_with_command(
             (&i.response_b, &i.response_a),
         ] {
             let prompt = judge::fill(&i.prompt, first, second);
-            let k = Cache::key(p.id, &p.model, &prompt, MAX_TOKENS);
-            let reply = cache
-                .get_or_call(&k, || async {
-                    let _slot = gate.acquire(Duration::from_secs(120)).await?;
-                    runner
-                        .answer(
-                            &cmd.0,
-                            &p.model,
-                            key.as_ref(),
-                            &prompt,
-                            tokio_util::sync::CancellationToken::new(),
-                        )
-                        .await
-                })
-                .await;
+            let call = || async {
+                let _slot = gate.acquire(Duration::from_secs(120)).await?;
+                runner
+                    .answer(
+                        &bounded,
+                        &p.model,
+                        key.as_ref(),
+                        &prompt,
+                        tokio_util::sync::CancellationToken::new(),
+                    )
+                    .await
+            };
+            let reply = cache.command(p, &prompt, MAX_TOKENS, call).await;
             match reply {
-                Ok((a, _)) => replies.push(judge::parse(&a.text)),
+                Ok(a) => replies.push(judge::parse(&a.text)),
                 Err(e @ (CallError::Sandbox(_) | CallError::Limit(_))) => return Err(e),
                 Err(_) => {
                     replies.clear();

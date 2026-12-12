@@ -21,6 +21,7 @@
 //!
 //! Register with `Box::new(crate::modules::providers::ProvidersModule::new(db.clone(), config)),`.
 
+pub(crate) mod admission;
 pub mod api;
 pub mod command;
 pub mod connect;
@@ -41,7 +42,7 @@ impl crate::modules::artifacts::NodeLookup for LineageLookup {
         id: Uuid,
     ) -> Result<Option<(&'static str, crate::seams::Resource)>, crate::modules::artifacts::Error>
     {
-        Ok(api::fetch(&self.0, id)
+        Ok(api::fetch_in(&self.0, id, true)
             .await?
             .filter(|row| crate::modules::checkpoints::service::storage_org(row.org_id) == org)
             .map(|row| {
@@ -199,6 +200,18 @@ impl ServerModule for ProvidersModule {
 
     fn routes(&self) -> Router<AppState> {
         api::routes(self.svc.clone())
+    }
+
+    fn public_routes(&self) -> Router<AppState> {
+        self.transfer_routes()
+    }
+
+    fn transfer_routes(&self) -> Router<AppState> {
+        admission::routes(self.svc.db.clone())
+    }
+
+    fn handler_idempotency_paths(&self) -> &'static [&'static str] {
+        &["/providers/{p}:generate"]
     }
 
     fn openapi(&self) -> utoipa::openapi::OpenApi {

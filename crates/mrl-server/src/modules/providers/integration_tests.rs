@@ -660,3 +660,327 @@ async fn p39_team_cores_never_run_custom_commands() {
     assert_eq!(s, 404);
     e.provider(body).await;
 }
+
+async fn machine(e: &Env) -> mrl_domain::ids::NodeId {
+    let pool = Uuid::now_v7();
+    let node = mrl_domain::ids::NodeId::new();
+    e.core
+        .db
+        .seed(&format!(
+            "INSERT INTO compute_pools (id, org_id, name) VALUES ('{pool}', '{}', '{pool}');
+         INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+         VALUES ('{}', '{pool}', 'provider-node', 'STATIC', 'ONLINE');",
+            e.org.as_uuid(),
+            node.as_uuid()
+        ))
+        .await;
+    node
+}
+
+async fn queue_env() -> (Env, tempfile::TempDir) {
+    let mut e = env().await;
+    let files = tempfile::tempdir().unwrap();
+    let mut cfg = e.core.config.clone();
+    cfg.server.roles = vec![mrl_server::config::Role::Api];
+    cfg.object_store.url = Some(
+        reqwest::Url::from_directory_path(files.path())
+            .unwrap()
+            .into(),
+    );
+    e.core = e.core.restart(cfg).await;
+    (e, files)
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p39_generation_replay_and_deleted_history() {
+    use mrl_server::modules::artifacts::NodeLookup;
+    use mrl_server::modules::providers::LineageLookup;
+    let (mut e, _files) = queue_env().await;
+    let p = e
+        .provider(json!({"name":"local","kind":"local","server":"ollama","model":"m"}))
+        .await;
+    let path = format!("/api/v1/providers/{p}:generate");
+    let node = machine(&e).await;
+    let body = json!({"node_id":node, "use":"synthetic_data","prompts":["hello"]});
+    let headers = &[("idempotency-key", "generation")];
+    let submit = || {
+        e.core
+            .call_with(Method::POST, &path, &e.owner, Some(body.clone()), headers)
+    };
+    let (a, b) = tokio::join!(submit(), submit());
+    assert_eq!(
+        (a.status, b.status),
+        (202, 202),
+        "{} {}",
+        a.text(),
+        b.text()
+    );
+    assert_eq!(a.json(), b.json());
+    assert!(
+        a.headers.contains_key("idempotent-replayed")
+            || b.headers.contains_key("idempotent-replayed")
+    );
+    let config = e.core.config.clone();
+    e.core = e.core.restart(config).await;
+    let replay = e
+        .core
+        .call_with(Method::POST, &path, &e.owner, Some(body.clone()), headers)
+        .await;
+    assert_eq!(replay.json(), a.json());
+    assert_eq!(e.core.db.count("provider_submissions").await, 1);
+    assert_eq!(e.core.db.count("builtin_jobs").await, 1);
+    assert_eq!(e.core.db.count("provider_uses").await, 1);
+    let other = json!({"node_id":node, "use":"synthetic_data","prompts":["different"]});
+    assert_eq!(
+        e.core
+            .call_with(Method::POST, &path, &e.owner, Some(other), headers)
+            .await
+            .status,
+        422
+    );
+    let probe = format!("/api/v1/providers/{p}:test");
+    let check = || {
+        e.core.call_with(
+            Method::POST,
+            &probe,
+            &e.owner,
+            Some(json!({"node_id":node})),
+            &[("idempotency-key", "probe")],
+        )
+    };
+    let first = check().await;
+    assert_eq!(first.status, 202);
+    let second = check().await;
+    assert_eq!(first.json(), second.json());
+    assert_eq!(e.core.db.count("provider_submissions").await, 2);
+    let base = format!("/api/v1/providers/{p}");
+    assert_eq!(e.call(Method::DELETE, &base, &e.owner, None).await.0, 204);
+    assert_eq!(
+        e.core
+            .call_with(Method::POST, &path, &e.owner, Some(body), headers)
+            .await
+            .status,
+        404
+    );
+    let (status, uses) = e
+        .call(Method::GET, &format!("{base}/uses"), &e.owner, None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(uses["items"][0]["job_id"], a.json()["job_id"]);
+    let id = parse_provider_id(&p).unwrap();
+    let lookup = LineageLookup(e.core.db.db().clone());
+    assert_eq!(
+        lookup
+            .find(&e.org.to_string(), id)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        api::READ
+    );
+    assert!(lookup
+        .find(&OrgId::new().to_string(), id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(api::fetch(e.core.db.db(), id).await.unwrap().is_none());
+    e.core.stop().await;
+}
+
+struct Worker {
+    attempt: mrl_domain::ids::AttemptId,
+    grant: String,
+}
+
+async fn launch(e: &Env, job: mrl_domain::ids::JobId, node: mrl_domain::ids::NodeId) -> Worker {
+    use mrl_server::modules::jobs::{AttemptRow, JobRow};
+    use mrl_server::modules::scheduler::{
+        pipeline::{LaunchPlan, Placement},
+        registry,
+    };
+    let id = job.as_uuid();
+    let att = Uuid::now_v7();
+    e.core.db.seed(&format!(
+        "INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, lease_expires_at)
+         SELECT '{att}', org_id, id, 1, 1, 'RUNNING', now() + interval '10 minutes' FROM jobs WHERE id = '{id}';
+         UPDATE jobs SET state = 'RUNNING', current_attempt_id = '{att}', epoch = 1 WHERE id = '{id}';
+         INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi, role)
+         VALUES ('{att}', '{}', '{}', 0, 0, 0, 'service');", node.as_uuid(), e.org.as_uuid())).await;
+    let job: JobRow = sqlx::query_as("SELECT * FROM jobs WHERE id = $1")
+        .bind(id)
+        .fetch_one(e.core.db.pool())
+        .await
+        .unwrap();
+    let attempt: AttemptRow = sqlx::query_as("SELECT * FROM job_attempts WHERE id = $1")
+        .bind(att)
+        .fetch_one(e.core.db.pool())
+        .await
+        .unwrap();
+    let placement = Placement {
+        node_id: node.as_uuid(),
+        roles: vec![],
+        cpu_millis: 1000,
+        mem_bytes: 1 << 30,
+    };
+    let mut plan = LaunchPlan::default();
+    for hook in registry::pipeline(e.core.db.db(), &e.core.config.scheduler).launch {
+        if matches!(hook.name(), "builtin_launch" | "provider_admission") {
+            hook.contribute(&job, &attempt, &placement, &mut plan)
+                .await
+                .unwrap();
+        }
+    }
+    let grant = plan
+        .credentials
+        .into_iter()
+        .find(|c| c.name == "PROVIDER_ADMISSION")
+        .unwrap();
+    let grant = String::from_utf8(grant.value).unwrap();
+    assert!(!plan.launch.job_spec_json.contains(&grant));
+    Worker {
+        attempt: mrl_domain::ids::AttemptId::from_uuid(att),
+        grant,
+    }
+}
+
+async fn permit(e: &Env, w: &Worker, call: Uuid, release: bool) -> u16 {
+    e.core.call_with(Method::POST, "/api/v1/transfer/provider-permit", &Auth::None,
+        Some(json!({"attempt":w.attempt,"epoch":1,"call":call.simple().to_string(),"release":release})),
+        &[("x-mrl-provider-admission", &w.grant)]).await.status
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p39_attempts_share_concurrency_and_minute_across_nodes_and_restart() {
+    let (mut e, _files) = queue_env().await;
+    let p = e
+        .provider(
+            json!({"name":"local","kind":"local","server":"ollama","model":"m",
+        "limits":{"max_concurrency":1,"requests_per_minute":2}}),
+        )
+        .await;
+    let mut workers = Vec::new();
+    for action in ["test", "generate", "label"] {
+        let node = machine(&e).await;
+        let (path, body) = match action {
+            "test" => (
+                format!("/api/v1/providers/{p}:test"),
+                json!({"node_id":node}),
+            ),
+            "generate" => (
+                format!("/api/v1/providers/{p}:generate"),
+                json!({"node_id":node,"use":"synthetic_data","prompts":["hello"]}),
+            ),
+            _ => {
+                let (status, t) = e.call(Method::POST, &format!("/api/v1/projects/{}/feedback/tasks",e.prj), &e.owner,
+                    Some(json!({"name":"judge","kind":"pairwise","items":[{"prompt":"q","response_a":"a","response_b":"b"}]}))).await;
+                assert_eq!(status, 201, "{t}");
+                (
+                    format!("/api/v1/feedback/tasks/{}:label", t["id"].as_str().unwrap()),
+                    json!({"node_id":node,"provider_id":p}),
+                )
+            }
+        };
+        let (status, job) = e.call(Method::POST, &path, &e.owner, Some(body)).await;
+        assert_eq!(status, 202, "{job}");
+        workers.push(launch(&e, job["job_id"].as_str().unwrap().parse().unwrap(), node).await);
+    }
+    let x = Uuid::now_v7();
+    let y = Uuid::now_v7();
+    let (a, b) = tokio::join!(
+        permit(&e, &workers[0], x, false),
+        permit(&e, &workers[1], y, false)
+    );
+    assert!(matches!((a, b), (204, 429) | (429, 204)), "{a}, {b}");
+    let (owner, id) = if a == 204 {
+        (&workers[0], x)
+    } else {
+        (&workers[1], y)
+    };
+    let wrong = Worker {
+        attempt: workers[2].attempt,
+        grant: owner.grant.clone(),
+    };
+    assert_eq!(permit(&e, &wrong, id, true).await, 403);
+    assert_eq!(permit(&e, &workers[2], Uuid::now_v7(), false).await, 429);
+    assert_eq!(permit(&e, owner, id, true).await, 204);
+    let z = Uuid::now_v7();
+    assert_eq!(permit(&e, &workers[2], z, false).await, 204);
+    assert_eq!(permit(&e, &workers[2], z, true).await, 204);
+    let config = e.core.config.clone();
+    e.core = e.core.restart(config).await;
+    assert_eq!(permit(&e, owner, Uuid::now_v7(), false).await, 429);
+    e.core
+        .db
+        .seed("UPDATE provider_calls SET admitted_at = now() - interval '61 seconds'")
+        .await;
+    assert_eq!(permit(&e, owner, Uuid::now_v7(), false).await, 204);
+    // A dead worker holds only its unexpired concurrency lease. A live request
+    // must still spend the remaining minute debit after that lease expires.
+    assert_eq!(permit(&e, &workers[2], Uuid::now_v7(), false).await, 429);
+    e.core
+        .db
+        .seed("UPDATE provider_calls SET active_until = now() - interval '1 second'")
+        .await;
+    assert_eq!(permit(&e, &workers[2], Uuid::now_v7(), false).await, 204);
+    e.core.db.seed("UPDATE jobs SET state = 'CANCELLING'").await;
+    assert_eq!(permit(&e, owner, Uuid::now_v7(), false).await, 403);
+    e.core
+        .db
+        .seed("UPDATE jobs SET state = 'RUNNING', epoch = epoch + 1")
+        .await;
+    assert_eq!(permit(&e, owner, Uuid::now_v7(), false).await, 403);
+    e.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p39_team_retires_pending_solo_commands_before_resolving_keys() {
+    use mrl_server::modules::{
+        artifacts::ArtifactsModule,
+        feedback::{label, Feedback},
+        providers::ProvidersModule,
+    };
+    let (e, _files) = queue_env().await;
+    let (p, task, run) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let (org, project) = (e.org.as_uuid(), e.prj.as_uuid());
+    e.core
+        .db
+        .seed(&format!(
+            "INSERT INTO ai_providers (id, org_id, project_id, name, kind, open_weight,
+             secret_id, limits, command, created_by)
+         VALUES ('{p}','{org}','{project}','cmd','custom_command',true,'{}','{{}}',
+                 '{{\"program\":\"/unavailable\"}}','solo');
+         INSERT INTO feedback_tasks (id, org_id, project_id, name, kind, config, created_by)
+         VALUES ('{task}', '{org}', '{project}', 'pairs','pairwise','{{}}','solo');
+         INSERT INTO feedback_labelings (id, org_id, task_id, provider_id, item_ids,
+             provider_revision, guideline_version, state, created_by)
+         VALUES ('{run}','{org}','{task}','{p}','{{}}',0,1,'RUNNING','solo');",
+            Uuid::now_v7()
+        ))
+        .await;
+    let db = e.core.db.db().clone();
+    let svc = Feedback {
+        mode: Mode::Team,
+        store: ArtifactsModule::new(db.clone(), &e.core.config).store(),
+        providers: ProvidersModule::new(db.clone(), &e.core.config).shared(),
+        db,
+    };
+    assert!(label::step(&svc, None).await.unwrap());
+    assert!(!label::step(&svc, None).await.unwrap());
+    let state: (String, String, bool) = sqlx::query_as(
+        "SELECT state, reason->>'code', finished_at IS NOT NULL FROM feedback_labelings WHERE id=$1")
+        .bind(run).fetch_one(e.core.db.pool()).await.unwrap();
+    assert_eq!(state, ("FAILED".into(), "MRL-STATE-391".into(), true));
+    let path = format!(
+        "/api/v1/providers/{}:test",
+        mrl_server::modules::providers::provider_id_text(p)
+    );
+    let (status, body) = e.call(Method::POST, &path, &e.owner, None).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (409, Some("MRL-STATE-391"))
+    );
+    e.core.stop().await;
+}

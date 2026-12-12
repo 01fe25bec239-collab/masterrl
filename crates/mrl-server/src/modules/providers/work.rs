@@ -51,6 +51,8 @@ pub(crate) async fn provider_inputs(
     let provider = json!({
         "id": super::provider_id_text(row.id),
         "kind": row.kind,
+        "revision": row.limits_revision,
+        "shared_admission": true,
         "base_url": row.base_url,
         "model": row.model,
         "limits": row.limits.0,

@@ -25,6 +25,7 @@ use crate::app::AppState;
 use crate::config::Mode;
 use crate::db::Tx;
 use crate::error::{ApiError, ErrorCode, FieldError};
+use crate::http::idempotency::{IDEMPOTENCY_KEY, REPLAYED};
 use crate::modules::artifacts::{self, ArtifactsModule};
 use crate::modules::builtin::{self, BuiltinJob};
 use crate::modules::checkpoints::service::storage_org;
@@ -33,13 +34,14 @@ use crate::modules::jobs::{scope, JobsError, Projects};
 use crate::seams::{PrincipalKind, RequestContext, Resource, Secret};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
 use mrl_domain::ids::{JobId, ModelVersionId, ProjectId, SecretId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
@@ -486,7 +488,23 @@ pub async fn fetch(db: &crate::db::Db, id: Uuid) -> Result<Option<Row>, sqlx::Er
     fetch_in(db, id, false).await
 }
 
-async fn fetch_in(
+/// Keep a validated snapshot live until the job, grants and use are committed.
+pub(crate) async fn lock_live(tx: &mut Tx, row: &Row) -> Result<(), EvalsError> {
+    sqlx::query(
+        "SELECT 1 FROM ai_providers WHERE id = $1 AND org_id = $2 AND project_id = $3
+                 AND deleted_at IS NULL AND limits_revision = $4 FOR SHARE",
+    )
+    .bind(row.id)
+    .bind(row.org_id)
+    .bind(row.project_id)
+    .bind(row.limits_revision)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| JobsError::not_found("provider"))?;
+    Ok(())
+}
+
+pub(super) async fn fetch_in(
     db: &crate::db::Db,
     id: Uuid,
     removed_too: bool,
@@ -850,11 +868,25 @@ async fn provider_action(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(segment): Path<String>,
+    headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, EvalsError> {
+    let receipt = headers
+        .get(IDEMPOTENCY_KEY)
+        .and_then(|h| h.to_str().ok())
+        .map(|key| {
+            let mut hash = Sha256::new();
+            hash.update(segment.as_bytes());
+            hash.update([0]);
+            hash.update(&raw);
+            Receipt {
+                key,
+                fingerprint: hash.finalize().to_vec(),
+            }
+        });
     match segment.split_once(':') {
-        Some((p, "test")) => test_provider(&state, &c, &ctx, p, &raw).await,
-        Some((p, "generate")) => generate(&state, &c, &ctx, p, &raw).await,
+        Some((p, "test")) => test_provider(&state, &c, &ctx, p, &raw, receipt).await,
+        Some((p, "generate")) => generate(&state, &c, &ctx, p, &raw, receipt).await,
         _ => Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into()),
     }
 }
@@ -943,16 +975,68 @@ struct ProviderJob {
     job_id: String,
 }
 
+struct Receipt<'a> {
+    key: &'a str,
+    fingerprint: Vec<u8>,
+}
+
+impl Receipt<'_> {
+    async fn replay(
+        &self,
+        db: impl sqlx::PgExecutor<'_>,
+        org: Uuid,
+        who: &str,
+    ) -> Result<Option<Response>, EvalsError> {
+        let found: Option<(Vec<u8>, Uuid)> = sqlx::query_as(
+            "SELECT fingerprint, job_id FROM provider_submissions
+             WHERE org_id = $1 AND principal_id = $2 AND key = $3",
+        )
+        .bind(org)
+        .bind(who)
+        .bind(self.key)
+        .fetch_optional(db)
+        .await?;
+        let Some((fingerprint, id)) = found else {
+            return Ok(None);
+        };
+        if fingerprint != self.fingerprint {
+            return Err(ApiError::new(
+                ErrorCode::IdempotencyMismatch,
+                "This key was already used with a different provider request.",
+            )
+            .into());
+        }
+        Ok(Some(
+            (
+                StatusCode::ACCEPTED,
+                [(REPLAYED, "true")],
+                Json(ProviderJob {
+                    job_id: JobId::from_uuid(id).to_string(),
+                }),
+            )
+                .into_response(),
+        ))
+    }
+}
+
 async fn http_job(
     state: &AppState,
     c: &Ctx,
     ctx: &RequestContext,
     row: &Row,
-    node: Uuid,
+    (node, receipt): (Uuid, Option<Receipt<'_>>),
     prompts: &[String],
     usage: Option<(&str, Value)>,
 ) -> Result<Response, EvalsError> {
     let (provider, grants) = super::work::provider_inputs(&c.svc.db, row, c.svc.mode).await?;
+    if let Some(r) = &receipt {
+        if let Some(replay) = r
+            .replay(c.svc.db.pool(), row.org_id, &ctx.principal.id)
+            .await?
+        {
+            return Ok(replay);
+        }
+    }
     let store = ArtifactsModule::new(c.svc.db.clone(), &state.config).store();
     let rows: Vec<_> = prompts
         .iter()
@@ -969,6 +1053,7 @@ async fn http_job(
     .await
     .map_err(JobsError::from)?;
     let mut tx = c.svc.db.begin().await?;
+    lock_live(&mut tx, row).await?;
     let probe = usage.is_none();
     let job = builtin::submit(&mut tx, BuiltinJob {
         org_id: row.org_id,
@@ -983,6 +1068,27 @@ async fn http_job(
         grants,
         node_id: Some(node),
     }).await?;
+    if let Some(r) = receipt {
+        let added = sqlx::query(
+            "INSERT INTO provider_submissions (org_id, principal_id, key, fingerprint, job_id)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        )
+        .bind(row.org_id)
+        .bind(&ctx.principal.id)
+        .bind(r.key)
+        .bind(&r.fingerprint)
+        .bind(job.id)
+        .execute(&mut *tx)
+        .await?;
+        if added.rows_affected() == 0 {
+            // The concurrent winner committed. Roll back our provisional job and events.
+            tx.rollback().await.map_err(crate::db::DbError::from)?;
+            return r
+                .replay(c.svc.db.pool(), row.org_id, &ctx.principal.id)
+                .await?
+                .ok_or_else(|| JobsError::not_found("provider job").into());
+        }
+    }
     let action = if let Some((purpose, accepted)) = usage {
         record_use(
             &mut tx,
@@ -1027,6 +1133,7 @@ async fn generate(
     ctx: &RequestContext,
     p: &str,
     raw: &Bytes,
+    receipt: Option<Receipt<'_>>,
 ) -> Result<Response, EvalsError> {
     let input: ProviderGenerate = read_body(raw)?;
     let permission = match input.use_kind.as_str() {
@@ -1069,7 +1176,7 @@ async fn generate(
         c,
         ctx,
         &row,
-        node,
+        (node, receipt),
         &input.prompts,
         Some((&input.use_kind, accepted)),
     )
@@ -1088,6 +1195,7 @@ async fn test_provider(
     ctx: &RequestContext,
     p: &str,
     raw: &Bytes,
+    receipt: Option<Receipt<'_>>,
 ) -> Result<Response, EvalsError> {
     let row = load(state, ctx, &c.svc.db, p, MANAGE).await?;
     let node = if raw.is_empty() {
@@ -1098,16 +1206,29 @@ async fn test_provider(
     if row.kind != "custom_command" {
         let node =
             super::work::selected_node(state, &c.svc.db, ctx, row.org_id, node.as_deref()).await?;
-        return http_job(
+        let mut response = http_job(
             state,
             c,
             ctx,
             &row,
-            node,
+            (node, receipt),
             &[connect::TEST_PROMPT.into()],
             None,
         )
-        .await;
+        .await?;
+        // HTTP probes have their own durable receipt and must re-authorize on replay.
+        // Synchronous command checks keep the standard idempotency middleware.
+        response
+            .extensions_mut()
+            .insert(crate::http::idempotency::NotReplayable);
+        return Ok(response);
+    }
+    if c.svc.mode != Mode::Solo {
+        return Err(EvalsError::problem(
+            codes::COMMAND_SOLO_ONLY,
+            StatusCode::CONFLICT,
+            "A team server never runs people's own commands. Use the desktop app.",
+        ));
     }
     if node.is_some() {
         return Err(ApiError::new(
@@ -1434,7 +1555,7 @@ async fn list_uses(
     ctx: RequestContext,
     Path(p): Path<String>,
 ) -> Result<Json<UseList>, EvalsError> {
-    let row = load(&state, &ctx, &c.svc.db, &p, READ).await?;
+    let row = load_in(&state, &ctx, &c.svc.db, &p, READ, true).await?;
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
         String,
@@ -1446,11 +1567,12 @@ async fn list_uses(
         OffsetDateTime,
     )> = sqlx::query_as(
         "SELECT use_kind, job_id, feedback_task_id, provider, notices, used_by, created_at
-               FROM provider_uses WHERE provider_id = $1 AND org_id = $2
+               FROM provider_uses WHERE provider_id = $1 AND org_id = $2 AND project_id = $3
               ORDER BY created_at DESC LIMIT 200",
     )
     .bind(row.id)
     .bind(row.org_id)
+    .bind(row.project_id)
     .fetch_all(c.svc.db.pool())
     .await?;
     Ok(Json(UseList {

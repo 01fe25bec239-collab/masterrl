@@ -1,7 +1,7 @@
 """AI provider client for jobs and reward components (P39, Doc 26 Part A).
 
-Calls go from the machine running the job straight to the provider; nothing passes through a
-MasterRL service. Only the standard library is used (``http.client``, ``ssl``, ``json``).
+The worker requests a permit from its agent, then calls the provider directly.
+Prompts, provider keys and answers stay on the worker's connection to the provider.
 
     spec = ProviderSpec.from_input(job_inputs["provider"])      # what the core put in the job
     client = ProviderClient(spec, key=os.environ.get(spec.credential_env or ""))
@@ -17,9 +17,9 @@ MasterRL service. Only the standard library is used (``http.client``, ``ssl``, `
 - **Addresses:** the host is resolved once and every address checked; private and local
   addresses are refused unless ``allow_private`` (a Solo core's own jobs). The connection is
   made to the checked address (no second lookup), and redirects are never followed.
-- **Limits** (shared by every thread using the client): requests per minute, requests at
-  once, a timeout per request, single-flight caching of identical calls (failures are not
-  kept) and, where the provider reports token usage, a spending cap per job.
+- **Limits**: managed jobs share concurrency and rolling minute budgets across nodes.
+  Each client also enforces a timeout, single-flight caching of identical calls (failures
+  are discarded) and a spending cap per job when the provider reports token usage.
 - **Retries:** 429 and 5xx answers and dropped connections are retried twice with backoff;
   then :class:`ProviderError` with ``MRL-QUOTA-390`` (limits) or ``MRL-LINK-390``.
 """
@@ -43,6 +43,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, cast, override
 
 from mrl_runtime.errors import MrlError
+from mrl_runtime.providers import admission
 
 __all__ = [
     "LIMIT",
@@ -129,11 +130,19 @@ class ProviderSpec:
     credential_env: str | None = None
     allow_private: bool = False
     open_weight: bool = False
+    relay_port: int | None = None
 
     @classmethod
     def from_input(cls, raw: Mapping[str, Any]) -> ProviderSpec:
         """Reads ``{id, kind, base_url, model, limits?, credential_env?, allow_private?,
         open_weight?}``."""
+        relay_port = raw.get("relay_port")
+        if raw.get("shared_admission") is True and (
+            type(relay_port) is not int or not 0 < relay_port <= 65535
+        ):
+            raise ProviderError(
+                INVALID, "This machine cannot enforce the provider's shared limits."
+            )
         allow_private = raw.get("allow_private", False)
         if not isinstance(allow_private, bool):
             raise ProviderError(INVALID, "The private-network setting must be true or false.")
@@ -146,6 +155,7 @@ class ProviderSpec:
                 limits=Limits.from_input(raw.get("limits")),
                 credential_env=(str(raw["credential_env"]) if raw.get("credential_env") else None),
                 allow_private=allow_private,
+                relay_port=relay_port if raw.get("shared_admission") is True else None,
                 open_weight=bool(raw.get("open_weight", False)),
             )
         except (KeyError, TypeError, ValueError) as exc:
@@ -223,33 +233,46 @@ def _count(v: object) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
 
 
+def _usage(kind: str, v: object) -> tuple[int | None, int | None] | None:
+    if not isinstance(v, dict):
+        return None
+    usage: object = cast("dict[str, Any]", v).get("usageMetadata" if kind == "gemini" else "usage")
+    if usage is None:
+        return None, None
+    if not isinstance(usage, dict):
+        return None
+    counts = cast("dict[str, object]", usage)
+    if kind == "anthropic":
+        names = ("input_tokens", "output_tokens")
+    elif kind == "gemini":
+        names = ("promptTokenCount", "candidatesTokenCount")
+    else:
+        names = ("prompt_tokens", "completion_tokens")
+    return _count(counts.get(names[0])), _count(counts.get(names[1]))
+
+
 def parse_answer(kind: str, v: object) -> Answer | None:
     """The answer text and token counts in a provider's JSON, or ``None`` when it has none."""
     if not isinstance(v, dict):
         return None
     d = cast("dict[str, Any]", v)
-    usage = d.get("usageMetadata" if kind == "gemini" else "usage")
-    if usage is None:
-        usage = {}
-    if not isinstance(usage, dict):
+    counts = _usage(kind, d)
+    if counts is None:
         return None
     try:
         if kind == "anthropic":
             parts = [part for part in d["content"] if part["type"] == "text"]
-            names = ("input_tokens", "output_tokens")
         elif kind == "gemini":
             parts = [part for part in d["candidates"][0]["content"]["parts"] if "text" in part]
-            names = ("promptTokenCount", "candidatesTokenCount")
         else:
             parts = [{"text": d["choices"][0]["message"]["content"]}]
-            names = ("prompt_tokens", "completion_tokens")
         text = "".join(part["text"] for part in parts)
-    except (KeyError, IndexError, TypeError):
+        text.encode("utf-8")  # JSON can decode lone surrogates that cannot be written to JSONL.
+    except (KeyError, IndexError, TypeError, UnicodeError):
         return None
     if not text.strip():
         return None
-    counts = cast("dict[str, object]", usage)
-    return Answer(text, _count(counts.get(names[0])), _count(counts.get(names[1])))
+    return Answer(text, *counts)
 
 
 def _status_message(status: int) -> str:
@@ -458,10 +481,14 @@ class _Gate:
         self._clock = clock
         self._sleep = sleep
 
-    def enter(self, wait: float) -> None:
+    def enter(self, wait: float, *, shared: bool = False) -> None:
         deadline = self._clock() + wait
         if not self._at_once.acquire(timeout=max(wait, 0.0)):
             raise ProviderError(LIMIT, "Too many requests are waiting for this provider.")
+        if shared:
+            # The core debits the minute budget at actual admission. The local semaphore
+            # still protects the job's spending check and bounds the number of waiters.
+            return
         try:
             while True:
                 with self._lock:
@@ -596,11 +623,18 @@ class ProviderClient:
                     LIMIT, f"This job reached the provider's spending cap of {cap:.2f} US dollars."
                 )
 
-    def _add_spend(self, a: Answer) -> None:
+    def _add_spend(self, counts: tuple[int | None, int | None]) -> None:
         lim = self.spec.limits
-        cost = (a.tokens_in or 0) * (lim.price_in_per_mtok or 0.0) / 1e6 + (a.tokens_out or 0) * (
-            lim.price_out_per_mtok or 0.0
-        ) / 1e6
+        try:
+            cost = sum(
+                count * price / 1e6
+                for count, price in zip(
+                    counts, (lim.price_in_per_mtok, lim.price_out_per_mtok), strict=True
+                )
+                if count and price
+            )
+        except OverflowError:
+            cost = float("inf")
         with self._lock:
             self._spent += cost
 
@@ -610,25 +644,28 @@ class ProviderClient:
         )
         for attempt in range(RETRIES + 1):
             self._check_spend()
-            self._gate.enter(self._wait)
+            self._gate.enter(self._wait, shared=self.spec.relay_port is not None)
             try:
                 self._check_spend()
-                with self._lock:
-                    self.calls += 1
-                raw = self._transport(
-                    url,
-                    headers,
-                    body,
-                    timeout=self.spec.limits.timeout_seconds,
-                    allow_private=self.spec.allow_private,
-                )
+                with admission.permit(self.spec.relay_port, self._wait):
+                    with self._lock:
+                        self.calls += 1
+                    raw = self._transport(
+                        url,
+                        headers,
+                        body,
+                        timeout=self.spec.limits.timeout_seconds,
+                        allow_private=self.spec.allow_private,
+                    )
+                # Billing is independent of whether the model returned usable text.
+                if counts := _usage(self.spec.kind, raw):
+                    self._add_spend(counts)
                 answer = parse_answer(self.spec.kind, raw)
                 if answer is None:
                     raise ProviderError(
                         UNREACHABLE,
                         "The provider's answer has no text where this kind of provider puts it.",
                     )
-                self._add_spend(answer)
                 if self.__key and self.__key in answer.text:
                     raise ProviderError(UNREACHABLE, "The provider repeated its credential.")
                 return answer

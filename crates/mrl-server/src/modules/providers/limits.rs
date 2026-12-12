@@ -2,8 +2,7 @@
 //! requests per minute and at once per provider ([`Gate`]), identical calls answered once
 //! ([`Cache`], single-flight: concurrent identical calls share one request) and a spending
 //! cap per job ([`Spend`]). Jobs on connected machines apply the same limits in the Python
-//! client (`mrl_runtime.providers`); one labelling or generation job per provider runs at a
-//! time, so these limits hold per provider.
+//! client and request admission for every HTTP attempt through the agent.
 
 use super::connect::{Answer, CallError};
 use super::spec::Limits;
@@ -152,6 +151,27 @@ impl Cache {
         crate::modules::datasets::store::hex(&h.finalize())
     }
 
+    /// Only calls against the same command configuration and revision can share a result.
+    pub(crate) async fn command<F, Fut>(
+        &self,
+        provider: &super::api::Row,
+        prompt: &str,
+        tokens: u32,
+        call: F,
+    ) -> Result<Answer, CallError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Answer, CallError>>,
+    {
+        if !provider.limits.cache {
+            return call().await;
+        }
+        let model = serde_json::json!([provider.limits_revision, provider.model, provider.command])
+            .to_string();
+        let key = Self::key(provider.id, &model, prompt, tokens);
+        self.get_or_call(&key, call).await.map(|(answer, _)| answer)
+    }
+
     /// The answer for `key`: from the cache, or from `call` (concurrent callers with the same
     /// key wait for one call). The second value is true when it came from the cache.
     pub async fn get_or_call<F, Fut>(&self, key: &str, call: F) -> Result<(Answer, bool), CallError>
@@ -270,6 +290,76 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(cached, 31);
         assert_ne!(key, Cache::key(Uuid::nil(), "m", "other prompt", 8));
+    }
+
+    #[tokio::test]
+    async fn command_cache_respects_opt_out_revision_and_argv() {
+        use super::super::api::Row;
+        use super::super::command::Runner;
+        let now = time::OffsetDateTime::now_utc();
+        let mut row = Row {
+            id: Uuid::now_v7(),
+            org_id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            name: "judge".into(),
+            display_name: None,
+            kind: "custom_command".into(),
+            server: None,
+            base_url: None,
+            model: "m".into(),
+            model_version_id: None,
+            secret_id: None,
+            open_weight: true,
+            terms_url: None,
+            limits: sqlx::types::Json(Limits::default()),
+            command: Some(sqlx::types::Json(
+                serde_json::from_value(serde_json::json!({"program":"/judge"})).unwrap(),
+            )),
+            created_by: "test".into(),
+            created_at: now,
+            updated_at: now,
+            limits_revision: 0,
+        };
+        let calls = AtomicUsize::new(0);
+        let call = || async {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            Ok(answer(&n.to_string()))
+        };
+        let cache = Cache::default();
+        for expected in ["0", "0"] {
+            assert_eq!(
+                cache.command(&row, "prompt", 8, call).await.unwrap().text,
+                expected
+            );
+        }
+        row.limits_revision += 1;
+        assert_eq!(
+            cache.command(&row, "prompt", 8, call).await.unwrap().text,
+            "1"
+        );
+        row.command.as_mut().unwrap().args.push("--new".into());
+        assert_eq!(
+            cache.command(&row, "prompt", 8, call).await.unwrap().text,
+            "2"
+        );
+        row.command.as_mut().unwrap().program = "/other".into();
+        assert_eq!(
+            cache.command(&row, "prompt", 8, call).await.unwrap().text,
+            "3"
+        );
+        row.limits.cache = false;
+        for expected in ["4", "5"] {
+            assert_eq!(
+                cache.command(&row, "prompt", 8, call).await.unwrap().text,
+                expected
+            );
+        }
+        let cmd = row.command.as_ref().unwrap();
+        assert_eq!(Runner::bounded_template(cmd, 1).timeout_seconds, 1);
+        assert_eq!(
+            Runner::bounded_template(cmd, 120).timeout_seconds,
+            cmd.timeout_seconds
+        );
     }
 
     #[tokio::test]
