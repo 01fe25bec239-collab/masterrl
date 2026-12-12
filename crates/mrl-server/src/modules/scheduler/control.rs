@@ -621,16 +621,26 @@ pub(crate) async fn fate(
         row.job_state()?,
         JobState::Preparing | JobState::Running | JobState::Finalizing
     ) {
+        // A failed placement did not resume training. Check the fallback before
+        // spending another retry, keeping the original loss and its retry count.
+        let lost = failure.class() == FailureClass::NodeLost;
+        let unstarted = failure.class() == FailureClass::InfraTransient
+            && attempt.started_at.is_none()
+            && attempt.attempt_no > 1;
         if let Some(run) = row
             .run_id
-            .filter(|_| row.kind == "TRAIN" && failure.class() == FailureClass::NodeLost)
+            .filter(|_| row.kind == "TRAIN" && (lost || unstarted))
         {
             let checkpoint = super::tick::resume_checkpoint(tx, run, row.org_id).await?;
             for member in &core.pipeline.launch {
-                if let Some(why) = member
-                    .before_recovery(tx, &row, attempt, failure, checkpoint)
-                    .await?
-                {
+                let hold = if lost {
+                    member
+                        .before_recovery(tx, &row, attempt, failure, checkpoint)
+                        .await?
+                } else {
+                    member.before_launch(tx, &row, attempt, checkpoint).await?
+                };
+                if let Some(why) = hold {
                     JobTransitions::apply(
                         tx,
                         &row,
@@ -647,7 +657,7 @@ pub(crate) async fn fate(
             }
             // A hold for settings or exhausted retries needs no proof. Otherwise
             // commit the fence now and revisit this ended attempt after backfill.
-            if matches!(checkpoint, super::pipeline::Resume::Pending) {
+            if lost && matches!(checkpoint, super::pipeline::Resume::Pending) {
                 return Ok(());
             }
         }

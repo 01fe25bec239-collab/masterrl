@@ -368,6 +368,17 @@ pub trait LaunchContributor: Send + Sync {
         Ok(None)
     }
 
+    /// Recheck an automatic recovery under the job lock, including saved commands.
+    async fn before_launch(
+        &self,
+        _tx: &mut crate::Tx,
+        _job: &JobRow,
+        _attempt: &AttemptRow,
+        _checkpoint: Resume,
+    ) -> Result<Option<&'static str>, crate::modules::jobs::JobsError> {
+        Ok(None)
+    }
+
     /// Adds to `plan` for `attempt` of `job` placed as `placement`.
     async fn contribute(
         &self,

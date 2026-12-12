@@ -7,7 +7,7 @@ use crate::modules::alerts::{AlertScope, AlertSink, NewAlert, Severity};
 use crate::modules::events::{ConsumerError, Event, EventConsumer, NewEvent, OutboxWriter};
 use crate::modules::jobs::{
     transitions::{JobChange, JobTransitions},
-    JobRow, JobsError,
+    AttemptRow, JobRow, JobsError,
 };
 use crate::modules::machines;
 use crate::modules::nodes::lanes::{LaneItem, LaneKind, LaneRouter, LaneSink, SinkError};
@@ -98,6 +98,11 @@ async fn put_settings(
         .into());
     }
     let mut tx = db.begin().await?;
+    // Serialize with recovery even when this is the first settings row.
+    sqlx::query("SELECT id FROM compute_nodes WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO guardian_settings (node_id, memory_headroom, auto_resume, battery_pause_percent)
          VALUES ($1, $2, $3, $4) ON CONFLICT (node_id) DO UPDATE
@@ -179,23 +184,12 @@ impl LaunchContributor for GuardianLaunch {
         let Some(run) = job.run_id else {
             return Ok(None);
         };
-        let nodes: Vec<(Uuid, Option<bool>)> = sqlx::query_as(
-            "SELECT p.node_id, g.auto_resume FROM attempt_placements p
-             LEFT JOIN guardian_settings g ON g.node_id = p.node_id
-             WHERE p.attempt_id = $1 ORDER BY p.node_rank",
-        )
-        .bind(attempt.id)
-        .fetch_all(&mut **tx)
-        .await?;
+        let (nodes, disabled) = recovery_nodes(tx, attempt.id).await?;
         if nodes.is_empty() {
             return Ok(None);
         }
         let used = job.retries_used["NODE_LOST"].as_u64().unwrap_or(0);
-        let Some(why) = recovery_reason(
-            nodes.iter().any(|(_, enabled)| *enabled == Some(false)),
-            used,
-            checkpoint,
-        ) else {
+        let Some(why) = recovery_reason(disabled, used, checkpoint) else {
             return Ok(None);
         };
         let checkpoint = match checkpoint {
@@ -204,8 +198,30 @@ impl LaunchContributor for GuardianLaunch {
         };
         let detail = json!({"attempt_id": AttemptId::from_uuid(attempt.id).to_string(),
             "epoch":attempt.epoch, "failure":failure.to_string(), "retries_used":used,
-            "node_ids":nodes.iter().map(|(id,_)|NodeId::from_uuid(*id).to_string()).collect::<Vec<_>>()});
+            "node_ids":nodes.iter().map(|id|NodeId::from_uuid(*id).to_string()).collect::<Vec<_>>()});
         self.record_review(tx, job, run, attempt.id, checkpoint, why, detail)
+            .await?;
+        Ok(Some(why))
+    }
+
+    async fn before_launch(
+        &self,
+        tx: &mut Tx,
+        job: &JobRow,
+        attempt: &AttemptRow,
+        checkpoint: Resume,
+    ) -> Result<Option<&'static str>, JobsError> {
+        let Some(run) = job.run_id else {
+            return Ok(None);
+        };
+        let Some((interrupted, why)) = recovery_hold(tx, job, attempt, checkpoint).await? else {
+            return Ok(None);
+        };
+        let pin = match checkpoint {
+            Resume::Ready(id) => id,
+            Resume::Pending => None,
+        };
+        self.record_review(tx, job, run, interrupted, pin, why, json!({}))
             .await?;
         Ok(Some(why))
     }
@@ -322,62 +338,33 @@ impl GuardianLaunch {
         job: &JobRow,
         attempt: &crate::modules::jobs::AttemptRow,
     ) -> Result<(), LaunchError> {
-        let Some(run) = job.run_id else { return Ok(()) };
-        if attempt.attempt_no < 2 {
+        if attempt.attempt_no < 2 || job.run_id.is_none() {
             return Ok(());
         }
-        let transient = |e: sqlx::Error| LaunchError::Transient(e.to_string());
-        let previous: Vec<(Uuid, Option<bool>)> = sqlx::query_as(
-            "SELECT a.id, g.auto_resume FROM job_attempts a
-             JOIN attempt_placements p ON p.attempt_id = a.id
-             LEFT JOIN guardian_settings g ON g.node_id = p.node_id
-             WHERE a.job_id = $1 AND a.org_id = $2 AND a.attempt_no = $3
-               AND split_part(a.failure_class, '/', 1) = 'NODE_LOST'",
-        )
-        .bind(job.id)
-        .bind(job.org_id)
-        .bind(attempt.attempt_no - 1)
-        .fetch_all(self.0.pool())
-        .await
-        .map_err(transient)?;
-        let Some((interrupted, _)) = previous.first() else {
-            return Ok(());
-        };
-        let used = job.retries_used["NODE_LOST"].as_u64().unwrap_or(0);
-        let Some(why) = recovery_reason(
-            previous.iter().any(|(_, enabled)| *enabled == Some(false)),
-            used.saturating_sub(1),
-            Resume::Ready(attempt.resume_from_checkpoint_id),
-        ) else {
-            return Ok(());
-        };
-        // Recheck at launch if settings or checkpoint eligibility changed during backoff.
-        let mut tx = self
-            .0
-            .begin()
+        let transient = |e: JobsError| LaunchError::Transient(e.to_string());
+        let mut tx = self.0.begin().await.map_err(|e| transient(e.into()))?;
+        let Some(current) = JobTransitions::lock(&mut tx, job.org_id, job.id)
             .await
-            .map_err(|e| LaunchError::Transient(e.to_string()))?;
-        let Some(job) = JobTransitions::lock(&mut tx, job.org_id, job.id)
-            .await
-            .map_err(|e| LaunchError::Transient(e.to_string()))?
+            .map_err(transient)?
         else {
             return Ok(());
         };
-        if job.current_attempt_id != Some(attempt.id) || job.epoch != attempt.epoch {
+        if current.current_attempt_id != Some(attempt.id) || current.epoch != attempt.epoch {
             return Ok(());
         }
-        self.record_review(
-            &mut tx,
-            &job,
-            run,
-            *interrupted,
-            attempt.resume_from_checkpoint_id,
-            why,
-            json!({}),
-        )
-        .await
-        .map_err(|e| LaunchError::Transient(e.to_string()))?;
-        tx.commit().await.map_err(transient)?;
+        let Some(why) = self
+            .before_launch(
+                &mut tx,
+                job,
+                attempt,
+                Resume::Ready(attempt.resume_from_checkpoint_id),
+            )
+            .await
+            .map_err(transient)?
+        else {
+            return Ok(());
+        };
+        tx.commit().await.map_err(|e| transient(e.into()))?;
         Err(LaunchError::Fail(FailureClass::SafetyHalt, why.into()))
     }
 
@@ -420,6 +407,56 @@ impl GuardianLaunch {
         }
         Ok(())
     }
+}
+
+// Read settings after taking the locks, so a concurrent first insert is visible.
+async fn recovery_nodes(tx: &mut Tx, attempt: Uuid) -> Result<(Vec<Uuid>, bool), sqlx::Error> {
+    let nodes: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT n.id FROM attempt_placements p JOIN compute_nodes n ON n.id=p.node_id
+         WHERE p.attempt_id=$1 ORDER BY n.id FOR SHARE OF n",
+    )
+    .bind(attempt)
+    .fetch_all(&mut **tx)
+    .await?;
+    let disabled = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM guardian_settings WHERE node_id=ANY($1) AND NOT auto_resume)",
+    )
+    .bind(&nodes)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((nodes, disabled))
+}
+
+// Only a real start consumes the requirement to resume. A placement can be
+// killed before launch, including after a failed proof or staging attempt.
+pub(crate) async fn recovery_hold(
+    tx: &mut Tx,
+    job: &JobRow,
+    attempt: &AttemptRow,
+    checkpoint: Resume,
+) -> Result<Option<(Uuid, &'static str)>, sqlx::Error> {
+    if job.kind != "TRAIN" || job.run_id.is_none() || attempt.attempt_no < 2 {
+        return Ok(None);
+    }
+    let interrupted: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM job_attempts
+         WHERE job_id=$1 AND org_id=$2 AND attempt_no < $3
+           AND split_part(failure_class, '/', 1)='NODE_LOST'
+           AND attempt_no >= COALESCE((SELECT max(attempt_no) FROM job_attempts
+             WHERE job_id=$1 AND org_id=$2 AND attempt_no < $3 AND started_at IS NOT NULL), 1)
+         ORDER BY attempt_no LIMIT 1",
+    )
+    .bind(job.id)
+    .bind(job.org_id)
+    .bind(attempt.attempt_no)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(interrupted) = interrupted else {
+        return Ok(None);
+    };
+    let (_, disabled) = recovery_nodes(tx, interrupted).await?;
+    let used = job.retries_used["NODE_LOST"].as_u64().unwrap_or(0);
+    Ok(recovery_reason(disabled, used.saturating_sub(1), checkpoint).map(|why| (interrupted, why)))
 }
 
 fn recovery_reason(disabled: bool, used: u64, checkpoint: Resume) -> Option<&'static str> {

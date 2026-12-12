@@ -7,7 +7,7 @@
 //! the attempt when its launch failed, expired, or was accepted but never reported.
 
 use super::control::end_unstarted;
-use super::pipeline::{LaunchContributor, LaunchError, LaunchPlan, Placement};
+use super::pipeline::{LaunchContributor, LaunchError, LaunchPlan, Placement, Resume};
 use super::reservations::ReservationRow;
 use super::{Core, SchedError};
 use crate::db::Db;
@@ -608,32 +608,115 @@ async fn lock_launch(
     {
         return Ok(None);
     }
-    if let Some(pin) = a.resume_from_checkpoint_id {
-        let status: Option<(bool, bool, bool)> = sqlx::query_as(concat!(
-            "SELECT c.safety_status='SUSPECT', ",
-            crate::modules::checkpoints::service::unchecked!(),
-            ", ",
-            crate::modules::checkpoints::service::resumable!(),
-            " FROM checkpoints c JOIN runs r ON c.run_id=r.id OR c.id=r.parent_checkpoint_id
-              WHERE r.id=$1 AND r.org_id=$2 AND c.org_id=r.org_id AND c.id=$3 FOR SHARE OF c",
-        ))
-        .bind(j.run_id)
-        .bind(j.org_id)
-        .bind(pin)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let (class, why) = match status {
-            Some((true, _, _)) => (FailureClass::SafetyHalt,
-                "This checkpoint was saved after training became unstable. Choose an earlier checkpoint."),
-            Some((_, true, _)) => return Ok(None),
-            Some((_, _, true)) => return Ok(Some((tx, j, a))),
-            _ => (FailureClass::InfraTransient,
-                "The checkpoint this attempt resumes from is no longer available."),
-        };
-        super::control::end_pending_locked(core, tx, a, class, why.into(), None).await?;
-        return Ok(None);
+    // A disabled recovery must release its reservation even if proof never arrives.
+    for member in &core.pipeline.launch {
+        if let Some(why) = member
+            .before_launch(&mut tx, &j, &a, Resume::Ready(a.resume_from_checkpoint_id))
+            .await?
+        {
+            super::control::end_pending_locked(
+                core,
+                tx,
+                a,
+                FailureClass::SafetyHalt,
+                why.into(),
+                None,
+            )
+            .await?;
+            return Ok(None);
+        }
     }
-    Ok(Some((tx, j, a)))
+    let (class, why) = match pin_status(&mut tx, &j, &a).await? {
+        Pin::Ready => return Ok(Some((tx, j, a))),
+        Pin::Pending => return Ok(None),
+        Pin::Suspect => (FailureClass::SafetyHalt,
+            "This checkpoint was saved after training became unstable. Choose an earlier checkpoint."),
+        Pin::Invalid => (FailureClass::InfraTransient,
+            "The checkpoint this attempt resumes from is no longer available."),
+    };
+    super::control::end_pending_locked(core, tx, a, class, why.into(), None).await?;
+    Ok(None)
+}
+
+enum Pin {
+    Ready,
+    Pending,
+    Suspect,
+    Invalid,
+}
+
+// Publication and delivery must prove the exact same pin. Never substitute
+// another checkpoint into a command whose inputs have already been prepared.
+async fn pin_status(tx: &mut crate::Tx, j: &JobRow, a: &AttemptRow) -> Result<Pin, sqlx::Error> {
+    let Some(pin) = a.resume_from_checkpoint_id else {
+        return Ok(Pin::Ready);
+    };
+    let status: Option<(bool, bool, bool)> = sqlx::query_as(concat!(
+        "SELECT c.safety_status='SUSPECT', ",
+        crate::modules::checkpoints::service::unchecked!(),
+        ", ",
+        crate::modules::checkpoints::service::resumable!(),
+        " FROM checkpoints c JOIN runs r ON c.run_id=r.id OR c.id=r.parent_checkpoint_id
+              WHERE r.id=$1 AND r.org_id=$2 AND c.org_id=r.org_id AND c.id=$3 FOR SHARE OF c",
+    ))
+    .bind(j.run_id)
+    .bind(j.org_id)
+    .bind(pin)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(match status {
+        Some((true, _, _)) => Pin::Suspect,
+        Some((_, true, _)) => Pin::Pending,
+        Some((_, _, true)) => Pin::Ready,
+        _ => Pin::Invalid,
+    })
+}
+
+// Lock job, attempt and proof before the gateway locks the node and claims
+// the command. Standalone commands without a scheduler row have no pin.
+pub(crate) async fn can_dispatch(
+    tx: &mut crate::Tx,
+    attempt: Uuid,
+    epoch: i64,
+) -> Result<bool, sqlx::Error> {
+    use crate::modules::jobs::transitions::{attempt_cols, job_cols};
+    let Some(j) = sqlx::query_as::<_, JobRow>(concat!(
+        "SELECT ",
+        job_cols!(),
+        " FROM jobs WHERE id=(SELECT job_id FROM job_attempts WHERE id=$1) FOR SHARE",
+    ))
+    .bind(attempt)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(true);
+    };
+    let a = sqlx::query_as::<_, AttemptRow>(concat!(
+        "SELECT ",
+        attempt_cols!(),
+        " FROM job_attempts WHERE id=$1 AND org_id=$2 FOR SHARE",
+    ))
+    .bind(attempt)
+    .bind(j.org_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if j.current_attempt_id != Some(a.id)
+        || j.epoch != epoch
+        || a.epoch != epoch
+        || !matches!(a.state.as_str(), "PENDING" | "LAUNCHING" | "RUNNING")
+        || !matches!(j.state.as_str(), "PREPARING" | "RUNNING")
+    {
+        return Ok(false);
+    }
+    Ok(crate::modules::guardian::recovery_hold(
+        tx,
+        &j,
+        &a,
+        Resume::Ready(a.resume_from_checkpoint_id),
+    )
+    .await?
+    .is_none()
+        && matches!(pin_status(tx, &j, &a).await?, Pin::Ready))
 }
 
 /// Writes `cmd` in one transaction with the check that `attempt` is still its job's current
@@ -861,6 +944,14 @@ pub(crate) async fn ensure_launched(
     attempt: &AttemptRow,
     leader_for: Duration,
 ) -> Result<(), SchedError> {
+    // Check before the in-flight command shortcuts too. A saved launch or
+    // barrier release can outlive the proof or recovery policy it was built with.
+    if attempt.resume_from_checkpoint_id.is_some() || attempt.attempt_no > 1 {
+        let Some((tx, _, _)) = lock_launch(core, job, attempt).await? else {
+            return Ok(());
+        };
+        tx.rollback().await?;
+    }
     let mut tx = core.db.begin().await?;
     let holds: Vec<_> = super::reservations::live_for_job(&mut tx, job.id)
         .await?
@@ -1014,14 +1105,6 @@ async fn launch_new(
     res: &ReservationRow,
     lease: Duration,
 ) -> Result<(), SchedError> {
-    // Don't issue tickets or consume a retry on a planning failure for
-    // an unchecked pin. Recheck under lock when each command is written.
-    if attempt.resume_from_checkpoint_id.is_some() {
-        let Some((tx, _, _)) = lock_launch(core, job, attempt).await? else {
-            return Ok(());
-        };
-        tx.rollback().await?;
-    }
     match plan(core, job, attempt, res, lease).await? {
         Ok(p) => {
             let Some((current_job, current_attempt)) = current(core, job.org_id, job.id).await?
