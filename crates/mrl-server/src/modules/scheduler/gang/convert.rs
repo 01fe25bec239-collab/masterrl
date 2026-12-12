@@ -3,11 +3,14 @@ use crate::app::{AppState, ServerModule};
 use crate::modules::artifacts::InputFile;
 use crate::modules::builtin::{self, BuiltinJob};
 use crate::modules::checkpoints::service::{self, CheckpointRow, CheckpointService};
-use crate::modules::jobs::{scope, Job, JobRow, JobsError};
-use crate::seams::RequestContext;
+use crate::modules::jobs::{
+    scope, CompletionVerifier, Job, JobRow, JobsError, Rejection, Verification,
+};
+use crate::seams::{RequestContext, SeamError};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use mrl_domain::failure::{FailureClass, FailureCode};
 use mrl_domain::ids::CheckpointId;
 use serde_json::json;
 use utoipa::OpenApi;
@@ -98,18 +101,7 @@ pub async fn consolidate(
             f.path == "shards.json"
                 || f.path == "model.safetensors.index.json"
                 || (f.path.starts_with("model-") && f.path.ends_with(".safetensors"))
-                || matches!(
-                    f.path.as_str(),
-                    "config.json"
-                        | "generation_config.json"
-                        | "tokenizer.json"
-                        | "tokenizer_config.json"
-                        | "special_tokens_map.json"
-                        | "tokenizer.model"
-                        | "vocab.json"
-                        | "merges.txt"
-                        | "chat_template.jinja"
-                )
+                || model_metadata(&f.path)
         })
         .map(|f| InputFile {
             local_path: format!("checkpoint/{}", f.path),
@@ -146,4 +138,104 @@ pub async fn consolidate(
     .await?;
     tx.commit().await?;
     Ok((StatusCode::ACCEPTED, Json(job.view())).into_response())
+}
+
+fn model_metadata(name: &str) -> bool {
+    matches!(
+        name,
+        "config.json"
+            | "generation_config.json"
+            | "tokenizer.json"
+            | "tokenizer_config.json"
+            | "special_tokens_map.json"
+            | "tokenizer.model"
+            | "vocab.json"
+            | "merges.txt"
+            | "chat_template.jinja"
+    )
+}
+
+// The builtin sink already verifies uploaded hashes and the current attempt.
+fn model_files(manifest: &serde_json::Value) -> bool {
+    let Some(files) = manifest["files"].as_array() else {
+        return false;
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for file in files {
+        let Some(name) = file["path"].as_str().and_then(|p| p.strip_prefix("model/")) else {
+            return false;
+        };
+        let bytes = file["size"].as_u64().unwrap_or_default();
+        if !names.insert(name) {
+            return false;
+        }
+        if name == "model.safetensors" {
+            if bytes <= 8 || file["role"] != "weights" {
+                return false;
+            }
+        } else if !model_metadata(name)
+            || file["role"] != "config"
+            || (name == "config.json" && bytes == 0)
+        {
+            return false;
+        }
+    }
+    manifest["kind"] == "model"
+        && names.contains("model.safetensors")
+        && names.contains("config.json")
+}
+
+/// Require a weights-only Transformers artifact before completing a consolidation.
+pub struct ConvertedModel(pub crate::db::Db);
+
+#[async_trait::async_trait]
+impl CompletionVerifier for ConvertedModel {
+    fn name(&self) -> &'static str {
+        "consolidated_model"
+    }
+
+    async fn verify(&self, job: &JobRow) -> Result<Verification, SeamError> {
+        if job.kind != "CONVERT"
+            || job
+                .subject_ref
+                .as_ref()
+                .is_none_or(|s| s["kind"] != "consolidate")
+        {
+            return Ok(Verification::Abstain);
+        }
+        let output = builtin::outputs(&self.0, job.org_id, job.id)
+            .await
+            .map_err(|e| SeamError::new("consolidate", e.to_string()))?;
+        Ok(if output.is_some_and(|o| model_files(&o.manifest)) {
+            Verification::Verified
+        } else {
+            Verification::Failed(Rejection::failure(
+                FailureCode::class_only(FailureClass::VerificationFailed),
+                "The conversion did not return a complete model folder. Check the checkpoint and retry.",
+            ))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn conversion_requires_weights_and_configuration_and_excludes_training_state() {
+        let mut manifest = json!({"kind":"model","files":[
+            {"path":"model/model.safetensors","size":4096,"role":"weights"},
+            {"path":"model/config.json","size":128,"role":"config"}]});
+        assert!(model_files(&manifest));
+        manifest["files"][0]["size"] = json!(0);
+        assert!(!model_files(&manifest));
+        manifest["files"][0]["size"] = json!(4096);
+        manifest["files"][1]["path"] = json!("model/optimizer.pt");
+        assert!(!model_files(&manifest));
+        manifest["files"][1]["path"] = json!("model/config.json");
+        manifest["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"model/../key","size":1,"role":"config"}));
+        assert!(!model_files(&manifest));
+    }
 }

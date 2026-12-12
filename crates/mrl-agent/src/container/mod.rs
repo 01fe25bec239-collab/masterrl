@@ -81,7 +81,7 @@ impl Worker<'_> {
         {
             return Err(Error::Isolation);
         }
-        let mut limits = self.limits.clone();
+        let mut limits = *self.limits;
         if self.role.kind != "trainer"
             || self.role.count != 1
             || self.role.gpus.len() > 1
@@ -138,7 +138,7 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_host_network_unpinned_image_and_mount_injection() {
-        let mut role = RoleSpec {
+        let role = RoleSpec {
             role_id: "trainer".into(),
             kind: "trainer".into(),
             count: 1,
@@ -183,8 +183,11 @@ mod tests {
         bad.runtime_ref = "oci:latest".into();
         w.role = &bad;
         assert!(matches!(w.args(&[]), Err(Error::Image)));
-        role.runtime_ref = format!("oci:--privileged@sha256:{}", "a".repeat(64));
-        w.role = &role;
+        let malicious = RoleSpec {
+            runtime_ref: format!("oci:--privileged@sha256:{}", "a".repeat(64)),
+            ..role.clone()
+        };
+        w.role = &malicious;
         assert!(matches!(w.args(&[]), Err(Error::Image)));
     }
 }

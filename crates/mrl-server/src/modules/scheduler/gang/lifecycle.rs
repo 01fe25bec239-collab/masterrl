@@ -10,8 +10,9 @@ use crate::modules::scheduler::{
     reservations::{self, NewReservation},
     SchedError,
 };
+use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
 use mrl_domain::failure::FailureClass;
-use mrl_domain::ids::{AttemptId, JobId, NodeId};
+use mrl_domain::ids::{AttemptId, JobId, NodeId, ProjectId};
 use mrl_domain::resources::ReservationOwner;
 use mrl_proto::agent::v1::{command::Kind, AttemptPhase, AttemptStatus, StartAttempt};
 use mrl_proto::worker::v1::ExitKind;
@@ -194,10 +195,11 @@ pub enum Barrier {
 pub async fn barrier(
     tx: &mut Tx,
     sender: &CommandSender,
+    audit: &dyn AuditSink,
     a: &AttemptRow,
 ) -> Result<Barrier, SchedError> {
-    let row: Option<(Json<Vec<Member>>, bool, bool)> = sqlx::query_as(
-        "SELECT g.members,g.released_at IS NOT NULL,g.deadline<=now() FROM trainer_gangs g
+    let row: Option<(Json<Vec<Member>>, bool, bool, Uuid)> = sqlx::query_as(
+        "SELECT g.members,g.released_at IS NOT NULL,g.deadline<=now(),j.project_id FROM trainer_gangs g
          JOIN job_attempts a ON a.id=g.attempt_id JOIN jobs j ON j.id=a.job_id
          WHERE a.id=$1 AND a.epoch=$2 AND a.org_id=$3 AND j.org_id=$3 AND j.current_attempt_id=a.id
            AND a.job_id=$4 AND j.epoch=a.epoch AND j.state='PREPARING' AND a.state='PENDING'
@@ -209,7 +211,7 @@ pub async fn barrier(
     .bind(a.job_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((Json(members), released, expired)) = row else {
+    let Some((Json(members), released, expired, project)) = row else {
         return Ok(Barrier::Single);
     };
     if expired {
@@ -222,7 +224,8 @@ pub async fn barrier(
     let failed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM agent_commands WHERE attempt_id=$1 AND epoch=$2
         AND kind IN ('StartAttempt','LaunchAttempt') AND (state IN ('EXPIRED','FAILED')
-        OR (state='COMPLETED' AND result->>'accepted' IS DISTINCT FROM 'true')))",
+        OR (state IN ('PENDING','SENT','RECEIVED') AND deadline_at <= now())
+        OR (state='COMPLETED' AND result->'accepted' IS DISTINCT FROM 'true'::jsonb)))",
     )
     .bind(a.id)
     .bind(a.epoch)
@@ -240,7 +243,7 @@ pub async fn barrier(
          JOIN agent_commands c ON c.attempt_id=r.attempt_id AND c.node_id=r.node_id AND c.epoch=r.epoch
          WHERE r.attempt_id=$1 AND r.epoch=$2 AND r.state='ACTIVE' AND s.prepared
            AND r.node_id=ANY($3) AND c.kind='LaunchAttempt' AND c.state='COMPLETED'
-           AND c.result->>'accepted'='true'")
+           AND c.result->'accepted'='true'::jsonb")
         .bind(a.id).bind(a.epoch).bind(&ids).fetch_one(&mut **tx).await?;
     if ready != ids.len() as i64 {
         return Ok(Barrier::Waiting);
@@ -262,6 +265,21 @@ pub async fn barrier(
     sqlx::query("UPDATE trainer_gangs SET released_at=now() WHERE attempt_id=$1")
         .bind(a.id)
         .execute(&mut **tx)
+        .await?;
+    audit
+        .record_in(
+            tx,
+            AuditEvent {
+                at: time::OffsetDateTime::now_utc(),
+                actor: "system:scheduler".into(),
+                org: crate::modules::jobs::scope::org_text(a.org_id),
+                project: Some(ProjectId::from_uuid(project).to_string()),
+                action: "scheduler.start_trainers".into(),
+                target: AttemptId::from_uuid(a.id).to_string(),
+                outcome: AuditOutcome::Success,
+                trace_id: Uuid::new_v4().simple().to_string(),
+            },
+        )
         .await?;
     Ok(Barrier::Released)
 }

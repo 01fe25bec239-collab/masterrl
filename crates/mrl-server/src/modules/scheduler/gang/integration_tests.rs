@@ -18,7 +18,7 @@ use mrl_server::modules::{
     },
     scheduler::{
         launch::{attempt_ref, Transfer},
-        pipeline::{Demand, Fit, PoolInfo},
+        pipeline::{Demand, Fit, LaunchContributor, LaunchPlan, PoolInfo},
         registry, SchedulerModule,
     },
 };
@@ -48,20 +48,44 @@ impl Lab {
             scheduling_policy: json!({}),
             lease_ttl: Duration::from_secs(90),
         };
-        sqlx::query("INSERT INTO compute_pools(id,org_id,name) VALUES($1,$2,'lab')")
+        sqlx::query(
+            "INSERT INTO compute_pools(id,org_id,name)
+             VALUES($1,$2,'lab')",
+        )
+        .bind(pool.id)
+        .bind(org)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let ids = [Uuid::now_v7(), Uuid::now_v7()];
+        for (i, n) in ids.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory)
+             VALUES ($1,$2,'test','STATIC','ONLINE',$3)",
+            )
+            .bind(n)
             .bind(pool.id)
-            .bind(org)
+            .bind(json!({"platform":"PLATFORM_LINUX","cpu_cores":4,"ram_bytes":8589934592_u64}))
             .execute(db.pool())
             .await
             .unwrap();
-        let ids = [Uuid::now_v7(), Uuid::now_v7()];
-        for (i, n) in ids.iter().enumerate() {
-            sqlx::query("INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory) VALUES ($1,$2,'test','STATIC','ONLINE',$3)")
- .bind(n).bind(pool.id).bind(json!({"platform":"PLATFORM_LINUX","cpu_cores":4,"ram_bytes":8589934592_u64})).execute(db.pool()).await.unwrap();
-            sqlx::query("INSERT INTO gpu_devices(id,node_id,vendor,device_uuid,index_on_node,model,arch,vram_total_bytes) VALUES ($1,$2,'nvidia','gpu',0,'test','sm_80',$3)")
- .bind(Uuid::now_v7()).bind(n).bind((4+2*i as i64)<<30).execute(db.pool()).await.unwrap();
+            sqlx::query(
+                "INSERT INTO gpu_devices(id,node_id,vendor,device_uuid,index_on_node,
+             model,arch,vram_total_bytes)
+             VALUES ($1,$2,'nvidia','gpu',0,'test','sm_80',$3)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(n)
+            .bind((4 + 2 * i as i64) << 30)
+            .execute(db.pool())
+            .await
+            .unwrap();
         }
-        let request = json!({"roles":[{"role":"trainer","replicas":2,"gpu_count":1,"gpu":{"vendor":"nvidia","min_vram_bytes":4_u64<<30},"node_ids":ids.map(NodeId::from_uuid),"cpu_millis":100,"mem_bytes":1<<20}]});
+        let request = json!({"roles":[{
+            "role":"trainer", "replicas":2, "gpu_count":1,
+            "gpu":{"vendor":"nvidia","min_vram_bytes":4_u64<<30},
+            "node_ids":ids.map(NodeId::from_uuid), "cpu_millis":100, "mem_bytes":1<<20
+        }]});
         Self {
             db,
             pool,
@@ -75,10 +99,30 @@ impl Lab {
         let mut tx = self.db.db().begin().await.unwrap();
         let exp = Uuid::now_v7();
         let run = Uuid::now_v7();
-        sqlx::query("INSERT INTO experiments(id,org_id,project_id,name,created_by) VALUES($1,$2,$3,$1::text,'test')")
- .bind(exp).bind(self.org).bind(self.project).execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO runs(id,org_id,project_id,experiment_id,name,kind,algorithm_id,base_model_version_id,submit_key,submit_fingerprint,created_by)
- VALUES($1,$2,$3,$4,'train','TRAIN','sft',$5,$6,'\\x00','test')").bind(run).bind(self.org).bind(self.project).bind(exp).bind(Uuid::now_v7()).bind(run.to_string()).execute(&mut *tx).await.unwrap();
+        sqlx::query(
+            "INSERT INTO experiments(id,org_id,project_id,name,created_by)
+             VALUES($1,$2,$3,$1::text,'test')",
+        )
+        .bind(exp)
+        .bind(self.org)
+        .bind(self.project)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs(id,org_id,project_id,experiment_id,name,kind,algorithm_id,
+             base_model_version_id,submit_key,submit_fingerprint,created_by)
+             VALUES($1,$2,$3,$4,'train','TRAIN','sft',$5,$6,'\\x00','test')",
+        )
+        .bind(run)
+        .bind(self.org)
+        .bind(self.project)
+        .bind(exp)
+        .bind(Uuid::now_v7())
+        .bind(run.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
         let j = NewJob {
             id: Uuid::now_v7(),
             org_id: self.org,
@@ -103,8 +147,11 @@ impl Lab {
     }
     async fn link(&self) {
         let j = self.queue().await;
-        sqlx::query("INSERT INTO link_checks(id,org_id,project_id,node_a,node_b,address,port,state,job_a,side_a,side_b,result,created_by,finished_at)
- VALUES($1,$2,$3,$4,$5,'10.0.0.1',29500,'DONE',$6,$7,$8,$9,'test',now())")
+        sqlx::query(
+            "INSERT INTO link_checks(id,org_id,project_id,node_a,node_b,address,port,state,job_a,
+             side_a,side_b,result,created_by,finished_at)
+             VALUES($1,$2,$3,$4,$5,'10.0.0.1',29500,'DONE',$6,$7,$8,$9,'test',now())",
+        )
  .bind(Uuid::now_v7()).bind(self.org).bind(self.project).bind(self.ids[0]).bind(self.ids[1]).bind(j)
  .bind(json!({"role":"listen","connected":true,"peer":"10.0.0.2","local_ip":"10.0.0.1","interface":"eth0"}))
  .bind(json!({"role":"connect","connected":true,"interface":"wlan0","wifi":true}))
@@ -189,11 +236,22 @@ impl Lab {
         .execute(self.db.pool())
         .await
         .unwrap();
-        sqlx::query("INSERT INTO scheduler_attempt_reports(attempt_id,node_id,seq,prepared) VALUES ($1,$2,1,true)").bind(a.id).bind(n).execute(self.db.pool()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO scheduler_attempt_reports(attempt_id,node_id,seq,prepared)
+             VALUES ($1,$2,1,true)",
+        )
+        .bind(a.id)
+        .bind(n)
+        .execute(self.db.pool())
+        .await
+        .unwrap();
     }
     async fn advance(&self, a: &AttemptRow, commit: bool) -> Barrier {
         let mut tx = self.db.db().begin().await.unwrap();
-        let state = gang::barrier(&mut tx, &self.sender(), a).await.unwrap();
+        let audit = mrl_server::modules::audit::PgAuditSink::new(self.db.db().clone());
+        let state = gang::barrier(&mut tx, &self.sender(), &audit, a)
+            .await
+            .unwrap();
         if commit {
             tx.commit().await.unwrap();
         }
@@ -272,6 +330,29 @@ async fn concurrent_placement_restart_and_release_are_atomic() {
         2
     );
     assert_eq!(lab.count("SELECT count(*) FROM job_attempts").await, 1);
+    let mut tx = lab.db.db().begin().await.unwrap();
+    let job = JobTransitions::lock(&mut tx, lab.org, a.job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    for (rank, p) in plan.placements().iter().enumerate() {
+        let mut out = LaunchPlan::default();
+        out.launch.engine_name = "trl".into();
+        out.launch.allocation = Some(Default::default());
+        gang::Launch(lab.db.db().clone())
+            .contribute(&job, &a, p, &mut out)
+            .await
+            .unwrap();
+        assert_eq!(out.launch.engine_name, "trl-distributed");
+        assert!(out.launch.barrier);
+        let alloc = out.launch.allocation.unwrap();
+        assert_eq!(alloc.world_size, 2);
+        assert_eq!(alloc.node_rank, rank as u32);
+        assert_eq!(alloc.role_endpoints["master_addr"], "10.0.0.1");
+        assert_eq!(alloc.role_endpoints["wifi"], "true");
+        assert_eq!(alloc.role_endpoints["interface"], ["eth0", "wlan0"][rank]);
+    }
     lab.prepare(&a, lab.ids[0]).await;
     assert_eq!(lab.advance(&a, true).await, Barrier::Waiting);
     lab.prepare(&a, lab.ids[1]).await;
