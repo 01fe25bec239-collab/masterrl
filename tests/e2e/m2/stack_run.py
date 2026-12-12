@@ -191,7 +191,7 @@ def check_run(stack: Stack, run: str, step: int, reward: str) -> tuple[str, int]
 def main() -> None:
     stack = Stack(work=fresh_work("m2"), db_name=f"mrl_m2_{uuid.uuid4().hex[:8]}")
     try:
-        stack.up()
+        stack.up({"trl"})
         project, model, _ = Run(stack).seed()
         dataset = prompt_dataset(stack, project)
         reward = published_reward(stack, project)
