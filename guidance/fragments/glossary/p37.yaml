@@ -1,0 +1,7 @@
+terms:
+  - term: Guardian
+    plain: A check that watches the training machine for problems such as low memory or disk space.
+  - term: Safety monitor
+    plain: A check that looks for signs that a training run is going wrong.
+  - term: Suspect checkpoint
+    plain: A saved checkpoint that needs review because training showed signs of a problem before it was saved.
