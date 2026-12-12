@@ -425,7 +425,7 @@ async fn apply_live_status(
                         &a,
                         JobAttemptEvent::ExitError,
                         AttemptChange {
-                            exit_report: report,
+                            exit_report: Some(report),
                             last_step: step,
                             failure: Some(failure),
                         },
