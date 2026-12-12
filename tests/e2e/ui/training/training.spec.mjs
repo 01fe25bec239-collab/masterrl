@@ -40,6 +40,23 @@ async function start(page, path) {
   }
 }
 
+// Steps between settings and the check (Safety & resources, lane steps) vary; walk to the check.
+// The step heading changes synchronously on Next; the step body loads lazily, so wait on the heading.
+async function toCheck(page, next) {
+  const heading = page.getByRole('region', { name: 'New training run' }).getByRole('heading', {
+    level: 2,
+  });
+  for (let step = 0; step < 5; step++) {
+    const title = (await heading.textContent())?.trim();
+    if (title === 'Check and estimate') break;
+    await accessible(page);
+    await next.click();
+    await expect(heading).not.toHaveText(title ?? '');
+  }
+  await expect(heading).toHaveText('Check and estimate');
+  await expect(page.getByRole('button', { name: 'Check settings' })).toBeVisible();
+}
+
 async function validate(page) {
   await page.getByRole('button', { name: 'Check settings' }).click();
   await expect(page.getByText('These settings can start.')).toBeVisible({ timeout: 100_000 });
@@ -155,8 +172,7 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await accessible(page);
   await next.click();
   await page.getByLabel('Settings level').selectOption('advanced');
-  await accessible(page);
-  await next.click();
+  await toCheck(page, next);
   await page.getByRole('button', { name: 'Check settings' }).click();
   await expect(page.getByText('Fix these settings before starting.')).toBeVisible({
     timeout: 100_000,
@@ -206,7 +222,7 @@ test('Advanced refusal, training, live loss, pause, resume, promotion and restar
   await page.getByLabel('Settings level').selectOption('advanced');
   await expect(page.getByLabel(/max.steps/i)).toHaveValue('5000');
   await expect(page.getByLabel('Seed', { exact: true })).toHaveValue('29');
-  await next.click();
+  await toCheck(page, next);
   await validate(page);
   await accessible(page);
   await next.click();
