@@ -1955,6 +1955,89 @@ fn policy(evs: &str, metric: &str, min: f64) -> Value {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn p37_promotion_checks_a_merged_base_on_request_and_approval() {
+    let env = env().await;
+    let (_, base) = env.trained_model(env.training_set().await).await;
+    let adapter = ModelVersionId::new();
+    let merged = ModelVersionId::new();
+    env.core.db.seed(&format!(
+        "INSERT INTO model_versions (id,org_id,project_id,model_id,seq,kind,source_kind,
+           source_ref,base_model_version_id,state,weights_sha256,created_by)
+         SELECT '{a}',org_id,project_id,model_id,2,'adapter','upload','{{}}',id,'READY',weights_sha256,'seed'
+         FROM model_versions WHERE id='{b}';
+         INSERT INTO model_versions (id,org_id,project_id,model_id,seq,kind,source_kind,
+           source_ref,base_model_version_id,state,weights_sha256,created_by)
+         SELECT '{m}',org_id,project_id,model_id,3,'full_weights','merge',
+           jsonb_build_object('adapter','{adapter}'),id,'READY',weights_sha256,'seed'
+         FROM model_versions WHERE id='{b}';",
+        a=adapter.as_uuid(), b=base.as_uuid(), m=merged.as_uuid(),
+    )).await;
+    let suite = env.suite("gate", false).await;
+    let (status, body) = env
+        .call(
+            Method::PUT,
+            &format!("/api/v1/projects/{}/promotion-policy", env.prj),
+            &env.owner,
+            Some(policy(suite["id"].as_str().unwrap(), "exact_match", 0.5)),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    env.ready_eval(
+        suite["versions"][0]["id"].as_str().unwrap(),
+        merged,
+        "merge-gate",
+        &lines(&[(2.0, 1.0), (1.0, 1.0), (3.0, 1.0)]),
+    )
+    .await;
+    let set_status = |status: &'static str| {
+        sqlx::query("UPDATE checkpoints SET safety_status=$1 WHERE layout='hf-trainer-v1'")
+            .bind(status)
+            .execute(env.core.db.pool())
+    };
+    let url = format!("/api/v1/model-versions/{merged}:request-promotion");
+    set_status("SUSPECT").await.unwrap();
+    let (s, blocked) = env
+        .call(Method::POST, &url, &env.owner, Some(json!({})))
+        .await;
+    assert_eq!(
+        (s, blocked["code"].as_str()),
+        (409, Some("MRL-MODEL-377")),
+        "{blocked}"
+    );
+    set_status("CLEAN").await.unwrap();
+    let (s, req) = env
+        .call(Method::POST, &url, &env.owner, Some(json!({})))
+        .await;
+    assert_eq!(
+        (s, req["state"].as_str()),
+        (201, Some("REQUESTED")),
+        "{req}"
+    );
+    let approver = person(&env, "approver", env.org, Role::Maintainer).await;
+    let approve = format!("/api/v1/promotions/{}:approve", req["id"].as_str().unwrap());
+    set_status("SUSPECT").await.unwrap();
+    let (s, blocked) = env
+        .call(Method::POST, &approve, &approver, Some(json!({})))
+        .await;
+    assert_eq!(
+        (s, blocked["code"].as_str()),
+        (409, Some("MRL-MODEL-377")),
+        "{blocked}"
+    );
+    assert_eq!(env.core.db.count("promotion_approvals").await, 0);
+    set_status("CLEAN").await.unwrap();
+    let (s, approved) = env
+        .call(Method::POST, &approve, &approver, Some(json!({})))
+        .await;
+    assert_eq!(
+        (s, approved["state"].as_str()),
+        (200, Some("APPROVED")),
+        "{approved}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else() {
     let env = env().await;
     let suite = env.suite("gate", false).await;

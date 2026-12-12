@@ -1928,9 +1928,9 @@ async fn p37_retention_preserves_the_latest_usable_training_state() {
     cleanup::retention(&env.service).await.unwrap();
     assert_eq!(env.state(full).await, "COMMITTED");
     assert_eq!(env.service.resume_point(run).await.unwrap(), Some(full));
-    // TRL LoRA saves are adapter_only, with all four state roles until stripped.
+    // A non-Trainer adapter can supply the four state roles under different names.
     env.db.seed(&format!(
-        "UPDATE checkpoints SET kind='adapter_only' WHERE id='{latest}';
+        "UPDATE checkpoints SET kind='adapter_only', layout='mlx-adapter-v1' WHERE id='{latest}';
          UPDATE checkpoint_files SET role='adapter' WHERE checkpoint_id='{latest}' AND role='weights';"
     )).await;
     assert_eq!(env.service.resume_point(run).await.unwrap(), Some(full));
@@ -1948,5 +1948,84 @@ async fn p37_retention_preserves_the_latest_usable_training_state() {
         .await;
     let path = format!("/api/v1/checkpoints/{}", CheckpointId::from_uuid(full));
     assert_eq!(env.send(Method::DELETE, &path, None).await.status, 409);
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_incomplete_trainer_saves_cannot_displace_the_resume_point() {
+    let env = Env::start().await;
+    let (run, _) = env
+        .running_run(json!({"checkpoint": {"retention": {"keep_last_n": 1}}}))
+        .await;
+    let prior = env.engine.checkpoint(10, false, &[]);
+    env.wait_state(prior, "COMMITTED").await;
+    let latest = env.engine.checkpoint(20, false, &[]);
+    env.wait_state(latest, "COMMITTED").await;
+
+    // Give each required path a real, unchanged object. Selection reads the file
+    // list verified at commit. Keep all the roles even when a path is missing.
+    for id in [prior, latest] {
+        env.db.seed(&format!(
+            "UPDATE checkpoints SET layout='hf-trainer-v1' WHERE id='{id}';
+             UPDATE checkpoint_files SET path='model.safetensors'
+               WHERE checkpoint_id='{id}' AND role='weights';
+             INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+             SELECT checkpoint_id,org_id,name,state_role,object_key,sha256,size_bytes
+             FROM checkpoint_files CROSS JOIN (VALUES ('rng_state.pth','rng'),
+                ('scheduler.pt','scheduler'),('trainer_state.json','trainer_state')) s(name,state_role)
+             WHERE checkpoint_id='{id}' AND role='optimizer';"
+        )).await;
+    }
+    for adapter in [false, true] {
+        if adapter {
+            env.db.seed(&format!(
+                "UPDATE checkpoints SET kind='adapter_only' WHERE id='{latest}';
+                 UPDATE checkpoint_files SET path='adapter_model.safetensors',role='adapter'
+                   WHERE checkpoint_id='{latest}' AND role='weights';
+                 INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+                 SELECT checkpoint_id,org_id,'adapter_config.json','adapter',object_key,sha256,size_bytes
+                 FROM checkpoint_files WHERE checkpoint_id='{latest}' AND role='adapter';"
+            )).await;
+        }
+        let required = if adapter {
+            &["adapter_model.safetensors", "adapter_config.json"][..]
+        } else {
+            &["model.safetensors"][..]
+        };
+        for path in [
+            "optimizer.pt",
+            "scheduler.pt",
+            "rng_state.pth",
+            "trainer_state.json",
+        ]
+        .iter()
+        .chain(required)
+        {
+            assert_eq!(env.service.resume_point(run).await.unwrap(), Some(latest));
+            env.db.seed(&format!(
+                "UPDATE checkpoint_files SET path='nested/{path}' WHERE checkpoint_id='{latest}' AND path='{path}'"
+            )).await;
+            cleanup::retention(&env.service).await.unwrap();
+            assert_eq!(env.state(prior).await, "COMMITTED", "missing {path}");
+            assert_eq!(
+                env.service.resume_point(run).await.unwrap(),
+                Some(prior),
+                "missing {path}"
+            );
+            env.db.seed(&format!(
+                "UPDATE checkpoint_files SET path='{path}' WHERE checkpoint_id='{latest}' AND path='nested/{path}'"
+            )).await;
+        }
+        if !adapter {
+            env.db
+                .seed(&format!(
+                    "UPDATE checkpoint_files SET path='model.safetensors.index.json'
+                 WHERE checkpoint_id='{latest}' AND role='weights'"
+                ))
+                .await;
+            assert_eq!(env.service.resume_point(run).await.unwrap(), Some(latest));
+        }
+    }
     env.stop().await;
 }

@@ -1001,9 +1001,11 @@ async fn a_retry_pins_a_committed_checkpoint_never_a_corrupt_one() {
     // A newer stripped adapter or weights-only save cannot replace a training state.
     let weights = checkpoint(&w, run, job, first, 3, "COMMITTED", false).await;
     let adapter = checkpoint(&w, run, job, first, 4, "COMMITTED", false).await;
+    let incomplete = checkpoint(&w, run, job, first, 5, "COMMITTED", false).await;
     w.db.seed(&format!(
         "UPDATE checkpoints SET kind='weights_only' WHERE id='{weights}';
-         UPDATE checkpoints SET kind='adapter_only' WHERE id='{adapter}';"
+         UPDATE checkpoints SET kind='adapter_only' WHERE id='{adapter}';
+         UPDATE checkpoints SET layout='hf-trainer-v1' WHERE id='{incomplete}';"
     ))
     .await;
     sqlx::query("UPDATE runs SET latest_committed_checkpoint_id = $2 WHERE id = $1")
@@ -2320,6 +2322,15 @@ async fn exhausted_policy_versions_end_the_attempt_before_launch() {
         VALUES ($1,$2,'local',$3,$4,$5,1,10,$6,'full_resume','hf-trainer-v1','COMMITTED')")
         .bind(checkpoint).bind(w.org).bind(parent).bind(parent_job).bind(parent_attempt)
         .bind(i64::MAX - 1).execute(w.db.pool()).await.unwrap();
+    w.db.seed(&format!(
+        "INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+         SELECT '{checkpoint}', '{}', path, role, path, decode(repeat('00',32),'hex'), 1
+         FROM (VALUES ('model.safetensors','weights'), ('optimizer.pt','optimizer'),
+           ('scheduler.pt','scheduler'), ('rng_state.pth','rng'),
+           ('trainer_state.json','trainer_state')) f(path,role);",
+        w.org
+    ))
+    .await;
     let run = w.run().await;
     sqlx::query("UPDATE runs SET parent_checkpoint_id=$2 WHERE id=$1")
         .bind(run)
