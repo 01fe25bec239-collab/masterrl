@@ -1156,6 +1156,18 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     // <mrl:errors P41> rows for P41 go right below this line.
     // <mrl:errors P42> rows for P42 go right below this line.
     // <mrl:errors P43> rows for P43 go right below this line.
+    (
+        code(ErrorFamily::Quota, 430),
+        "This job is waiting for its turn on the team.",
+    ),
+    (
+        code(ErrorFamily::Auth, 431),
+        "This team invite cannot be used.",
+    ),
+    (
+        code(ErrorFamily::Link, 432),
+        "The team server is unreachable.",
+    ),
     // <mrl:errors P44> rows for P44 go right below this line.
     // <mrl:errors P45> rows for P45 go right below this line.
 ];

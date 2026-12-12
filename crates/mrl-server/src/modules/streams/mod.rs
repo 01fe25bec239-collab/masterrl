@@ -192,6 +192,7 @@ impl Cursor {
 /// The authorized subscription.
 #[derive(Debug, Default, Clone)]
 struct Sub {
+    members: std::collections::HashSet<crate::modules::team::access::Membership>,
     /// `run → job` for state topics.
     state_jobs: Vec<Uuid>,
     projects: Vec<Uuid>,
@@ -290,6 +291,17 @@ async fn authorize(
     topics: &[(String, Topic)],
 ) -> Result<Sub, JobsError> {
     let mut sub = Sub::default();
+    let check = async |text: &str, actions: &[&str], res: &Resource| {
+        use crate::modules::team::access::Membership;
+        let (_, member) = Membership::authorize(
+            &hub.db,
+            ctx,
+            res.org.as_deref().and_then(Membership::org),
+            allow(state, ctx, text, actions, res),
+        )
+        .await?;
+        Ok::<_, JobsError>(member)
+    };
     for (text, topic) in topics {
         match *topic {
             Topic::Run(run, what) => {
@@ -304,7 +316,8 @@ async fn authorize(
                     RunTopic::State | RunTopic::Progress => "runs.read",
                     RunTopic::Metrics | RunTopic::Logs => "metrics_logs.read",
                 };
-                allow(state, ctx, text, &["streams.subscribe", action], &res).await?;
+                sub.members
+                    .extend(check(text, &["streams.subscribe", action], &res).await?);
                 match what {
                     RunTopic::State => sub.state_jobs.push(row.job_id),
                     RunTopic::Metrics => sub.metrics.push(run),
@@ -320,7 +333,8 @@ async fn authorize(
                     Err(_) => return Err(refused(text)),
                 };
                 let res = scope::resource("project", Some(id.to_string()), org, project);
-                allow(state, ctx, text, &["streams.subscribe", "runs.read"], &res).await?;
+                sub.members
+                    .extend(check(text, &["streams.subscribe", "runs.read"], &res).await?);
                 sub.projects.push(project);
             }
             Topic::Alerts => {
@@ -331,7 +345,8 @@ async fn authorize(
                     org: org_text(org),
                     project: None,
                 };
-                allow(state, ctx, text, &["streams.subscribe"], &res).await?;
+                sub.members
+                    .extend(check(text, &["streams.subscribe"], &res).await?);
                 sub.alerts = Some(org);
             }
         }
@@ -397,6 +412,8 @@ async fn open(
         topics.push((t, topic));
     }
     let sub = authorize(&hub, &state, &ctx, &topics).await?;
+    use crate::modules::team::access::Membership;
+    let members = sub.members.iter().copied().collect();
     let slot = hub.take_slot(&ctx.principal.id)?;
     let resume = headers
         .get("last-event-id")
@@ -436,11 +453,11 @@ async fn open(
     });
     let events = tokio_stream::wrappers::ReceiverStream::new(rx)
         .flat_map(futures_util::stream::iter)
-        .chain(futures_util::stream::once(end_rx).filter_map(|e| async { e.ok() }))
-        .map(move |e| {
-            let _ = &slot; // The body owns the connection slot until it closes.
-            Ok::<_, Infallible>(e)
-        });
+        .chain(futures_util::stream::once(end_rx).filter_map(|e| async { e.ok() }));
+    let events = Membership::guard(hub.db.clone(), members, events).map(move |e| {
+        let _ = &slot; // The body owns the connection slot until it closes.
+        Ok::<_, Infallible>(e)
+    });
     Ok(Sse::new(events).into_response())
 }
 

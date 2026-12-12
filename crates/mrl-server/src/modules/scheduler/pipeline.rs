@@ -111,7 +111,7 @@ impl Demand {
         Self::with_placement(v, EnginePlacement::new())
     }
 
-    pub(super) fn with_placement(
+    pub(crate) fn with_placement(
         v: &serde_json::Value,
         mut placement: EnginePlacement,
     ) -> Option<Self> {

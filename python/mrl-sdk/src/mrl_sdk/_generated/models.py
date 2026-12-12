@@ -6305,6 +6305,104 @@ class SyncStatus(TypedDict):
     """This install's sign-in."""
 
 
+TeamChange = dict[str, Any]
+
+
+class TeamConnect(TypedDict):
+    address: str
+
+    change: NotRequired[dict[str, Any]]
+
+    history_after: NotRequired[str | None]
+    """Empty for the first history page. Omit for normal team operations."""
+
+    invite: NotRequired[str | None]
+
+    project: NotRequired[str | None]
+
+
+class TeamExperiment(TypedDict):
+    description: NotRequired[str | None]
+
+    id: str
+
+    name: str
+
+    tags: list[str]
+
+
+class TeamHistory(TypedDict):
+    next: NotRequired[str | None]
+
+    project: NotRequired[dict[str, Any]]
+
+
+class TeamIdentity(TypedDict):
+    address: str
+
+    name: str
+
+    org: str
+
+    role: str
+
+    user: str
+
+
+class TeamInstall(TypedDict):
+    address: str
+
+    name: str
+
+    node: str
+
+    transport: str
+
+
+class TeamJoin(TypedDict):
+    address: str
+
+    invite: NotRequired[str | None]
+    """Omit to reopen an existing membership after a lost reply."""
+
+
+class TeamLimits(TypedDict):
+    """One member's limits across all projects in the team."""
+
+    high: bool
+    """Place ahead of normal priority members."""
+
+    machines: list[str]
+    """Allowed machine IDs. Empty means all shared machines."""
+
+    max_gpus: int
+    """Maximum number of occupied devices."""
+
+    max_queued: int
+    """Maximum number of jobs waiting."""
+
+    max_seconds: int
+    """Maximum runtime in seconds."""
+
+
+class TeamMachine(TypedDict):
+    id: str
+
+    name: str
+
+    status: str
+
+
+class TeamMember(TypedDict):
+    limits: NotRequired[dict[str, Any]]
+
+    name: str
+
+    role: str
+
+    user: str
+
+
 class TeamMembership(TypedDict):
     """A team this person belongs to."""
 
@@ -6316,6 +6414,104 @@ class TeamMembership(TypedDict):
 
     role: NotRequired[str | None]
     """The person's role there."""
+
+
+class TeamOverview(TypedDict):
+    machines: list[TeamMachine]
+
+    members: list[TeamMember]
+
+    personal: list[str]
+
+    preemption: bool
+
+    queue: list[TeamWaiting]
+
+    revision: int
+
+    transport: str
+
+    usage: list[TeamUsage]
+
+
+class TeamProject(TypedDict):
+    experiments: list[TeamExperiment]
+
+    name: str
+
+    runs: list[TeamRun]
+
+    source: str
+
+
+class TeamReply(TypedDict):
+    history: NotRequired[dict[str, Any]]
+
+    identity: NotRequired[dict[str, Any]]
+
+    invite: NotRequired[str | None]
+
+    overview: NotRequired[dict[str, Any]]
+
+
+class TeamRequest(TypedDict):
+    """A generated API request for a saved workspace. Only the Solo core sees the account token."""
+
+    address: str
+
+    binary: NotRequired[bool | None]
+
+    body: NotRequired[str | None]
+
+    idempotency_key: NotRequired[str | None]
+
+    if_match: NotRequired[str | None]
+
+    last_event_id: NotRequired[str | None]
+
+    method: str
+
+    path: str
+
+    range: NotRequired[str | None]
+
+
+class TeamRun(TypedDict):
+    algorithm: str
+
+    experiment: str
+
+    id: str
+
+    name: str
+
+    parent: NotRequired[str | None]
+
+    status: str
+
+
+class TeamUsage(TypedDict):
+    gpu_hours: float
+
+    member: str
+
+    project: str
+
+    project_id: str
+
+
+class TeamWaiting(TypedDict):
+    eta_seconds: NotRequired[int | None]
+
+    high: bool
+
+    job: str
+
+    member: str
+
+    name: str
+
+    reason: str
 
 
 class TimelineEntry(TypedDict):
@@ -6963,7 +7159,24 @@ __all__ = [
     "SignInState",
     "SignedIn",
     "SyncStatus",
+    "TeamChange",
+    "TeamConnect",
+    "TeamExperiment",
+    "TeamHistory",
+    "TeamIdentity",
+    "TeamInstall",
+    "TeamJoin",
+    "TeamLimits",
+    "TeamMachine",
+    "TeamMember",
     "TeamMembership",
+    "TeamOverview",
+    "TeamProject",
+    "TeamReply",
+    "TeamRequest",
+    "TeamRun",
+    "TeamUsage",
+    "TeamWaiting",
     "TimelineEntry",
     "TimelineEntryPage",
     "TokenCreated",

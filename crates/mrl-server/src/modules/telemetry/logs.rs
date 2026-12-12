@@ -609,7 +609,24 @@ pub async fn download(
     Path(run): Path<String>,
     Query(p): Query<LogParams>,
 ) -> Result<Response, JobsError> {
-    let row = read_run(&state, &t.db, &ctx, &run, "metrics_logs.download").await?;
+    use crate::modules::{jobs::scope, team::access::Membership};
+    let db = t.db.clone();
+    let id: RunId = scope::parse_id(&run, "run")?;
+    let row = super::find_run(&db, id.as_uuid())
+        .await?
+        .ok_or_else(|| JobsError::not_found("run"))?;
+    let (_, member) = Membership::authorize(
+        &db,
+        &ctx,
+        Some(row.org_id),
+        scope::authorize(
+            &state,
+            &ctx,
+            "metrics_logs.download",
+            &super::run_resource(&row),
+        ),
+    )
+    .await?;
     let filter = LogFilter::from_params(&p)?;
     let run_id = row.id;
     let body = futures_util::stream::unfold(Some(0i64), move |after| {
@@ -626,7 +643,8 @@ pub async fn download(
             }
         }
     });
-    let mut res = Body::from_stream(body).into_response();
+    let mut res = Body::from_stream(Membership::guard(db, member.into_iter().collect(), body))
+        .into_response();
     let h = res.headers_mut();
     h.insert(
         header::CONTENT_TYPE,

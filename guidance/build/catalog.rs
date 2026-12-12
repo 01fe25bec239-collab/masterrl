@@ -2049,6 +2049,16 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-AUTH-431")),
+            ("title", Value::Str("This team invite cannot be used.")),
+            ("why", Value::Str("The link has changed, expired, been used or been withdrawn.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Ask a team owner for a new invite and check the server address with them."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CAP-001")),
             ("title", Value::Str("No engine here supports this method.")),
             ("why", Value::Str("The training engines on this machine can't run the method you picked.")),
@@ -3825,6 +3835,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-LINK-432")),
+            ("title", Value::Str("The team server is unreachable.")),
+            ("why", Value::Str("The app could not reach the team server over the selected connection.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Your running jobs are safe. Check the server address and your network, then try again."),
+                    Value::Str("For SSH or Cloudflare, make sure your tunnel is running."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-MODEL-001")),
             ("title", Value::Str("The app did not load this model's files, to keep your computer safe.")),
             ("why", Value::Str("The weights use the pickle format, which can run hidden code. The app allows only safetensors files.")),
@@ -4420,6 +4441,17 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Wait a minute and try again."),
                     Value::Str("Or raise the limit in the provider's settings."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-QUOTA-430")),
+            ("title", Value::Str("This job is waiting for its turn on the team.")),
+            ("why", Value::Str("A member limit, a personal machine, or another member’s turn is keeping this job in the queue.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the reason in the team queue. A free machine goes to the highest priority member with the least recent GPU use."),
+                    Value::Str("Ask the owner to review your limits if the job cannot fit."),
                 ])),
             ])),
         ]),

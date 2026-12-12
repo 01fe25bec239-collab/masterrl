@@ -5,8 +5,8 @@ import { deepLinks } from './deeplinks.registry';
 const ctx = () => ({ completeSignIn: vi.fn(() => true), navigate: vi.fn() });
 
 describe('deep links', () => {
-  it('registers auth/callback and open', () => {
-    expect(deepLinks.map((d) => d.path)).toEqual(['auth/callback', 'open']);
+  it('registers auth/callback, open and team/join', () => {
+    expect(deepLinks.map((d) => d.path)).toEqual(['auth/callback', 'open', 'team/join']);
   });
 
   it('finishes a sign-in from the browser', () => {
@@ -47,5 +47,30 @@ describe('deep links', () => {
       'MasterRL://open?screen=/',
     );
     expect(parseDeepLink('MASTERRL://Auth/Callback/')?.path).toBe('auth/callback');
+  });
+});
+
+describe('team/join', () => {
+  const tag = 'b'.repeat(43);
+  const link = 'masterrl://team/join?invite=eyJpZCI6MX0.' + tag;
+
+  it('opens the invite for review without signing in or joining automatically', () => {
+    const c = ctx();
+    expect(routeDeepLink(link, c)).toBe('team/join');
+    expect(c.navigate).toHaveBeenCalledWith('/team/join/eyJpZCI6MX0/' + tag);
+    expect(c.completeSignIn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'masterrl://team/join',
+    'masterrl://team/join?invite=bad',
+    'masterrl://team/join?invite=../path.' + tag,
+    'masterrl://team/join?invite=' + 'a'.repeat(981) + '.' + tag,
+    link + '&screen=/settings',
+    link + '&invite=another',
+  ])('refuses malformed or ambiguous invites', (raw) => {
+    const c = ctx();
+    expect(routeDeepLink(raw, c)).toBeNull();
+    expect(c.navigate).not.toHaveBeenCalled();
   });
 });
