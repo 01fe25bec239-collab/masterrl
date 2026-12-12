@@ -67,23 +67,28 @@ pub(super) async fn reconcile(db: &Db, state: &AppState) -> Result<(), JobsError
 }
 
 impl Pending {
-    async fn submit(&self, db: &Db, state: &AppState) -> Result<(), JobsError> {
-        let org = scope::org_text(self.org_id);
-        let principal = if self.org_id.is_nil() && self.created_by == Principal::local_owner().id {
+    fn principal(&self, mode: crate::config::Mode) -> Principal {
+        // Solo projects have real organization IDs too. Only a solo server may
+        // reconstruct the local owner, and P31 still checks its current permissions.
+        if mode == crate::config::Mode::Solo && self.created_by == Principal::local_owner().id {
             Principal::local_owner()
         } else {
             Principal {
                 id: self.created_by.clone(),
-                org: org.clone(),
+                org: scope::org_text(self.org_id),
                 kind: if self.created_by.parse::<mrl_domain::ids::UserId>().is_ok() {
                     PrincipalKind::User
                 } else {
                     PrincipalKind::Service
                 },
             }
-        };
+        }
+    }
+
+    async fn submit(&self, db: &Db, state: &AppState) -> Result<(), JobsError> {
+        let org = scope::org_text(self.org_id);
         let ctx = RequestContext {
-            principal,
+            principal: self.principal(state.config.server.mode),
             org,
             project: Some(ProjectId::from_uuid(self.project_id).to_string()),
             trace_id: Uuid::new_v4().simple().to_string(),
@@ -147,5 +152,32 @@ impl Pending {
         guardian::audit(state.seams.audit.as_ref(), &mut tx, &job, "safety.rollback").await?;
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Mode;
+
+    #[test]
+    fn p37_local_owner_depends_on_server_mode_even_for_an_organization_project() {
+        let request = Pending {
+            run_id: Uuid::new_v4(),
+            org_id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            job_id: Uuid::new_v4(),
+            created_by: Principal::local_owner().id,
+            checkpoint_id: Uuid::new_v4(),
+            learning_rate: 0.0001,
+        };
+        assert_eq!(
+            request.principal(Mode::Solo).kind,
+            PrincipalKind::LocalOwner
+        );
+        assert_ne!(
+            request.principal(Mode::Team).kind,
+            PrincipalKind::LocalOwner
+        );
     }
 }
