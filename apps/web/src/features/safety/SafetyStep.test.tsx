@@ -58,6 +58,18 @@ it.each(['beginner', 'advanced'] as const)(
       </QueryClientProvider>,
     );
     const battery = await screen.findByRole('spinbutton', { name: 'Pause on battery at (%)' });
+    const recovery = screen.getByRole<HTMLInputElement>('checkbox', {
+      name: /half the learning rate/,
+    });
+    expect(recovery.checked).toBe(false);
+    await user.click(recovery);
+    expect(saved).toHaveBeenLastCalledWith({
+      config: {
+        keep: true,
+        safety: { rollback: { policy: 'auto_resume', mitigation: 'halve_learning_rate' } },
+      },
+    });
+    await user.click(recovery);
     await user.type(battery, '25');
     await user.selectOptions(
       screen.getByRole('combobox', { name: 'When a training check finds a problem' }),
@@ -66,7 +78,7 @@ it.each(['beginner', 'advanced'] as const)(
     expect(saved).toHaveBeenLastCalledWith({
       config: {
         keep: true,
-        safety: { action: 'pause', battery_pause_percent: 25 },
+        safety: { rollback: { policy: 'hold' }, action: 'pause', battery_pause_percent: 25 },
       },
     });
     if (level === 'advanced') {
@@ -75,7 +87,12 @@ it.each(['beginner', 'advanced'] as const)(
       expect(saved).toHaveBeenLastCalledWith({
         config: {
           keep: true,
-          safety: { action: 'pause', battery_pause_percent: 25, detectors: { 'D-RH-02': 'alert' } },
+          safety: {
+            rollback: { policy: 'hold' },
+            action: 'pause',
+            battery_pause_percent: 25,
+            detectors: { 'D-RH-02': 'alert' },
+          },
         },
       });
     }

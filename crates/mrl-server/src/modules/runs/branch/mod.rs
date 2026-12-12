@@ -378,6 +378,12 @@ pub(crate) async fn safety_branch(
     if let Some(id) = key.lookup(db.pool()).await? {
         return Ok(id);
     }
+    // Recover an already committed child above, but never turn an older pending
+    // intent into a new run without the parent's explicit mitigation policy.
+    let options = crate::modules::safety::guard_overrides(db, run).await?;
+    if !crate::modules::safety::auto_rollback_enabled(&options) {
+        return Err(JobsError::changed("rollback policy"));
+    }
     branch(state, db, ctx, &row, &body, Some(&key)).await?;
     key.lookup(db.pool())
         .await?
@@ -797,21 +803,23 @@ impl SubmissionResolver for BranchLineage {
         let Some(ckpt) = scope.parent_checkpoint_id else {
             return Ok(());
         };
-        let parent: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT run_id, kind FROM checkpoints WHERE id = $1 AND org_id = $2
-             AND state = 'COMMITTED' AND safety_status <> 'SUSPECT' FOR SHARE",
-        )
+        let parent: Option<(Uuid, bool)> = sqlx::query_as(concat!(
+            "SELECT c.run_id, ",
+            crate::modules::checkpoints::service::has_training_state!(),
+            " FROM checkpoints c WHERE c.id = $1 AND c.org_id = $2
+             AND c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT' FOR SHARE OF c",
+        ))
         .bind(ckpt)
         .bind(scope.org_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db_seam)?;
-        let Some((parent, kind)) = parent else {
+        let Some((parent, has_state)) = parent else {
             return Err(ResolveError::Invalid(vec![checkpoint_field(
                 "The checkpoint is no longer committed.",
             )]));
         };
-        if kind == "weights_only" {
+        if !has_state {
             return Err(ResolveError::Invalid(vec![checkpoint_field(
                 "This checkpoint contains only weights. Choose one with training state, or start a new run from promoted weights.",
             )]));

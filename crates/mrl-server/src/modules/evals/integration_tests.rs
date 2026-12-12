@@ -1126,6 +1126,11 @@ impl Env {
         let (o, p) = (self.org.as_uuid(), self.prj.as_uuid());
         let (rd, rv) = (Uuid::now_v7(), mrl_domain::ids::RewardVersionId::new());
         let (e, r) = (Uuid::now_v7(), RunId::new());
+        let (job, attempt, checkpoint) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            mrl_domain::ids::CheckpointId::new(),
+        );
         let (m, mv) = (ModelId::new().as_uuid(), ModelVersionId::new());
         self.core
             .db
@@ -1144,12 +1149,19 @@ impl Env {
                  INSERT INTO run_configs (run_id, org_id, submitted, resolved, resolved_sha256,
                    dataset_version_ids, seeds)
                  VALUES ('{ru}', '{o}', '{{}}', '{{}}', decode(repeat('00', 32), 'hex'), ARRAY['{dv}']::uuid[], '{{}}');
+                 INSERT INTO jobs (id,org_id,project_id,kind,run_id,state,resource_request,retry_policy,created_by)
+                 VALUES ('{job}','{o}','{p}','TRAIN','{ru}','COMPLETED','{{}}','{{}}','seed');
+                 INSERT INTO job_attempts (id,org_id,job_id,attempt_no,epoch,state)
+                 VALUES ('{attempt}','{o}','{job}',1,1,'EXITED_OK');
+                 INSERT INTO checkpoints (id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,kind,layout,state)
+                 VALUES ('{ckpt}','{o}','{o}','{ru}','{job}','{attempt}',1,10,'weights_only','hf-trainer-v1','COMMITTED');
                  INSERT INTO models (id, org_id, project_id, name, created_by)
                  VALUES ('{m}', '{o}', '{p}', 'trained', 'seed');
                  INSERT INTO model_versions (id, org_id, project_id, model_id, seq, kind, source_kind,
                    source_ref, state, license_kind, license_sha256, weights_sha256, created_by)
-                 VALUES ('{mvu}', '{o}', '{p}', '{m}', 1, 'full_weights', 'checkpoint', '{{\"run_id\": \"{r}\"}}',
+                 VALUES ('{mvu}', '{o}', '{p}', '{m}', 1, 'full_weights', 'checkpoint', '{{\"run_id\": \"{r}\", \"checkpoint_id\": \"{checkpoint}\"}}',
                    'READY', 'spdx', decode(repeat('ab', 32), 'hex'), decode(repeat('cd', 32), 'hex'), 'seed');",
+                ckpt = checkpoint.as_uuid(),
                 rvu = rv.as_uuid(),
                 ru = r.as_uuid(),
                 base = self.model.as_uuid(),
@@ -2054,6 +2066,27 @@ async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else
         &lines(&[(2.0, 1.0), (1.0, 1.0), (3.0, 1.0)]),
     )
     .await;
+    let set_status = |status: &'static str| {
+        sqlx::query("UPDATE checkpoints SET safety_status=$1 WHERE layout='hf-trainer-v1'")
+            .bind(status)
+            .execute(env.core.db.pool())
+    };
+    set_status("SUSPECT").await.unwrap();
+    let (s, blocked) = env
+        .call(
+            Method::POST,
+            &request_url(trained),
+            &requester,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        (s, blocked["code"].as_str()),
+        (409, Some("MRL-MODEL-377")),
+        "{blocked}"
+    );
+    assert_eq!(stage(trained).await, "EXPERIMENTAL");
+    set_status("CLEAN").await.unwrap();
     let (s, req) = env
         .call(
             Method::POST,
@@ -2067,6 +2100,22 @@ async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else
         (201, Some("REQUESTED")),
         "{req}"
     );
+    set_status("SUSPECT").await.unwrap();
+    let (s, blocked) = env
+        .call(
+            Method::POST,
+            &format!("/api/v1/promotions/{}:approve", req["id"].as_str().unwrap()),
+            &approver,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        (s, blocked["code"].as_str()),
+        (409, Some("MRL-MODEL-377")),
+        "{blocked}"
+    );
+    assert_eq!(stage(trained).await, "CANDIDATE");
+    set_status("CLEAN").await.unwrap();
     env.ready_eval(
         &evsv,
         trained,

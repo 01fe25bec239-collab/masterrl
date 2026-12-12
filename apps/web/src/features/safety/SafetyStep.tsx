@@ -31,6 +31,13 @@ export default function SafetyStep({ draft, level, onChange }: WizardStepProps) 
     !Array.isArray(settings.detectors)
       ? settings.detectors
       : {};
+  const rollback = settings.rollback;
+  const automatic =
+    !!rollback &&
+    typeof rollback === 'object' &&
+    !Array.isArray(rollback) &&
+    rollback.policy === 'auto_resume' &&
+    rollback.mitigation === 'halve_learning_rate';
   const update = (patch: JsonObject) => {
     onChange({ ...draft, config: { ...config, safety: { ...settings, ...patch } } });
   };
@@ -64,6 +71,22 @@ export default function SafetyStep({ draft, level, onChange }: WizardStepProps) 
               ))}
             </select>
           </label>
+          {(detectors['D-DV-01'] ?? action) === 'default' && (
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={automatic}
+                onChange={(event) => {
+                  update({
+                    rollback: event.currentTarget.checked
+                      ? { policy: 'auto_resume', mitigation: 'halve_learning_rate' }
+                      : { policy: 'hold' },
+                  });
+                }}
+              />
+              If training diverges, start one recovery run at half the learning rate
+            </label>
+          )}
           <fieldset className="flex flex-col gap-2">
             <legend className="font-semibold">Resource limits for this run</legend>
             <p>

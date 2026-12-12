@@ -1283,6 +1283,35 @@ async fn promote_merge_and_export_round_trip() {
         ModelVersionId::from_uuid(base).to_string()
     );
 
+    // A late hold invalidates even an already prepared import. The retry settles it.
+    let late_job = uuid_of(&continued, "job_id");
+    env.register_outputs(late_job, &Outputs::tiny(|_| {})).await;
+    let (outcome, write) = ModelOutputs::with(env.models.clone())
+        .prepare(&env.job_row(late_job).await)
+        .await
+        .unwrap();
+    assert_eq!(outcome, Verification::Verified);
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET safety_status='SUSPECT' WHERE id='{ckpt}'"
+        ))
+        .await;
+    let mut tx = env.db.db().begin().await.unwrap();
+    assert!(write.unwrap().commit(&mut tx).await.is_err());
+    tx.rollback().await.unwrap();
+    assert!(matches!(
+        env.verify(late_job).await,
+        Verification::Failed(_)
+    ));
+    let refused = env.get_version(uuid_of(&continued, "id")).await;
+    assert_eq!(refused["state"], "INVALID");
+    assert_eq!(refused["invalid_reason"]["code"], "MRL-MODEL-377");
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET safety_status='CLEAN' WHERE id='{ckpt}'"
+        ))
+        .await;
+
     // A checkpoint whose stored bytes changed since commit is not promoted.
     st.put(
         &format!("{prefix}model.safetensors"),

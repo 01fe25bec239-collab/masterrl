@@ -59,6 +59,31 @@ static KINDS: &[CommandKind] = &[
     CommandKind::CheckpointDecision,
 ];
 
+// TRL LoRA saves adapter weights plus training state. Stripped adapters lack that state.
+macro_rules! has_training_state {
+    () => {
+        "(c.kind = 'full_resume' OR (c.kind = 'adapter_only' AND
+          (SELECT count(DISTINCT f.role) FROM checkpoint_files f WHERE f.checkpoint_id = c.id
+            AND f.role IN ('optimizer','scheduler','rng','trainer_state')) = 4))"
+    };
+}
+pub(crate) use has_training_state;
+
+// Keep implicit selection and retention consistent with the scheduler, including a
+// failed staging checksum that is still waiting for a server rehash.
+macro_rules! resumable {
+    () => {
+        concat!(
+            "c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT' AND ",
+            crate::modules::checkpoints::service::has_training_state!(),
+            " AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
+                 AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
+                 AND s.ended_at > COALESCE(c.verified_at, '-infinity'))"
+        )
+    };
+}
+pub(crate) use resumable;
+
 macro_rules! ckpt_cols {
     () => {
         "id, org_id, storage_org, run_id, job_id, attempt_id, attempt_epoch, global_step, \
@@ -1195,12 +1220,13 @@ impl CheckpointService {
         executor: impl sqlx::PgExecutor<'e>,
         run: Uuid,
     ) -> Result<Option<Uuid>, JobsError> {
-        Ok(sqlx::query_scalar(
+        Ok(sqlx::query_scalar(concat!(
             "SELECT c.id FROM runs r JOIN checkpoints c ON c.run_id = r.id AND c.org_id = r.org_id
-             WHERE r.id = $1 AND c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT'
-             ORDER BY (c.id = r.latest_committed_checkpoint_id) DESC NULLS LAST,
+             WHERE r.id = $1 AND ",
+            resumable!(),
+            " ORDER BY (c.id = r.latest_committed_checkpoint_id) DESC NULLS LAST,
                  c.global_step DESC, c.committed_at DESC, c.id DESC LIMIT 1",
-        )
+        ))
         .bind(run)
         .fetch_optional(executor)
         .await?)

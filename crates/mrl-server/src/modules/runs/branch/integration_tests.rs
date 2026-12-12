@@ -66,6 +66,10 @@ async fn grant(core: &CoreServer, org: OrgId, user: UserId, role: Role) {
 
 /// A team core with one org and project, an owner, and a run with three checkpoints.
 async fn world() -> World {
+    world_with_config(json!({"engine": {"learning_rate": 0.001, "max_steps": 40}})).await
+}
+
+async fn world_with_config(run_config: Value) -> World {
     let sb = MockSupabase::start().await;
     let objects = tempfile::tempdir().unwrap();
     let mut settings = config(Mode::Team, &sb);
@@ -98,7 +102,7 @@ async fn world() -> World {
                 "algorithm_id": "sft",
                 "base_model_version_id": ModelVersionId::new().to_string(),
                 "dataset_version_ids": [DatasetVersionId::new().to_string()],
-                "config": {"engine": {"learning_rate": 0.001, "max_steps": 40}},
+                "config": run_config,
             })),
             &[("idempotency-key", "parent")],
         )
@@ -580,7 +584,7 @@ async fn paused_run_with_no_checkpoint_cannot_restart_from_scratch() {
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
-async fn branch_refuses_a_weights_only_checkpoint() {
+async fn p37_implicit_branch_and_resume_skip_weights_only_and_explicit_choice_fails() {
     let w = world().await;
     w.core
         .db
@@ -589,8 +593,21 @@ async fn branch_refuses_a_weights_only_checkpoint() {
             w.latest.as_uuid()
         ))
         .await;
+    w.set_state("FAILED").await;
+    for action in ["branch", "resume"] {
+        let response = w
+            .post(&w.owner, &format!("{}:{action}", w.run), None, None)
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert_eq!(response.json()["parent_checkpoint_id"], w.early.to_string());
+    }
     let response = w
-        .post(&w.owner, &format!("{}:branch", w.run), None, None)
+        .post(
+            &w.owner,
+            &format!("{}:branch", w.run),
+            Some(json!({"checkpoint_id": w.latest.to_string()})),
+            None,
+        )
         .await;
     assert_eq!(response.status, 422, "{}", response.text());
     assert!(
@@ -761,10 +778,7 @@ async fn the_invariant_checker_names_each_broken_rule() {
     w.core.stop().await;
 }
 
-#[tokio::test]
-#[ignore = "needs DATABASE_URL"]
-async fn p37_rollback_uses_the_parent_permissions_and_p31_ledger_once() {
-    let w = world().await;
+async fn pending_rollback(w: &World) {
     w.core
         .db
         .seed(&format!(
@@ -778,6 +792,43 @@ async fn p37_rollback_uses_the_parent_permissions_and_p31_ledger_once() {
             early = w.early.as_uuid()
         ))
         .await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn p37_pending_rollback_without_opt_in_settles_for_review() {
+    let w = world().await;
+    pending_rollback(&w).await;
+    tokio::time::timeout(std::time::Duration::from_secs(18), async {
+        loop {
+            if let Some(action) = sqlx::query_scalar::<_, String>(
+                "SELECT details->>'action' FROM alerts WHERE code='MRL-MODEL-370'",
+            )
+            .fetch_optional(w.core.db.pool())
+            .await
+            .unwrap()
+            {
+                assert_eq!(action, "review_resume");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(w.core.db.count("runs").await, 1);
+    w.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn p37_rollback_uses_the_parent_permissions_and_p31_ledger_once() {
+    let w = world_with_config(json!({
+        "engine": {"learning_rate": 0.001, "max_steps": 40},
+        "safety": {"rollback": {"policy": "auto_resume", "mitigation": "halve_learning_rate"}}
+    }))
+    .await;
+    pending_rollback(&w).await;
     for delivery in 0..2 {
         let child = tokio::time::timeout(std::time::Duration::from_secs(18),async {
             loop {

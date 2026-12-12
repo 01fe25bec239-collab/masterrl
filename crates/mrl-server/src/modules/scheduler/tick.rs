@@ -1121,18 +1121,15 @@ pub(crate) async fn resume_checkpoint(
     run: Uuid,
     org: Uuid,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(concat!(
         "SELECT c.id FROM checkpoints c
                JOIN runs r ON c.run_id = r.id OR c.id = r.parent_checkpoint_id
-             WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id AND c.state = 'COMMITTED'
-               AND c.safety_status <> 'SUSPECT' AND c.kind <> 'weights_only'
-               AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
-                     AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
-                     AND s.ended_at > COALESCE(c.verified_at, '-infinity'))
-             ORDER BY (c.run_id = r.id) DESC, (c.id = r.latest_committed_checkpoint_id) DESC,
-                      c.global_step DESC, c.id DESC
+             WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id AND ",
+        crate::modules::checkpoints::service::resumable!(),
+        " ORDER BY (c.run_id = r.id) DESC, (c.id = r.latest_committed_checkpoint_id) DESC NULLS LAST,
+                      c.global_step DESC, c.committed_at DESC, c.id DESC
              LIMIT 1 FOR SHARE OF c",
-    )
+    ))
     .bind(run)
     .bind(org)
     .fetch_optional(&mut **tx)
