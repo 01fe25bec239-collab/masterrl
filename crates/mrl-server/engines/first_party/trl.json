@@ -13,7 +13,7 @@
         "MasterRL core"
       ],
       "name": "trl",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "spec": {
       "adapter": {
@@ -45,9 +45,42 @@
             },
             {
               "kind": "live",
-              "name": "rl/reward/mean",
+              "name": "train/grad_norm",
               "required": false,
-              "source": "reward"
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "rl/kl_ref",
+              "required": false,
+              "source": "kl"
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": false,
+              "source": "clip_ratio/region_mean"
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": false,
+              "source": "entropy"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": false
             },
             {
               "kind": "live",
@@ -123,9 +156,42 @@
             },
             {
               "kind": "live",
-              "name": "rl/reward/mean",
+              "name": "train/grad_norm",
               "required": false,
-              "source": "reward"
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "rl/kl_ref",
+              "required": false,
+              "source": "kl"
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": false,
+              "source": "clip_ratio/region_mean"
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": false,
+              "source": "entropy"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": false
             },
             {
               "kind": "live",
@@ -202,9 +268,42 @@
             },
             {
               "kind": "live",
-              "name": "rl/reward/mean",
+              "name": "train/grad_norm",
               "required": false,
-              "source": "reward"
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "rl/kl_ref",
+              "required": false,
+              "source": "kl"
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": false,
+              "source": "clip_ratio/region_mean"
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": false,
+              "source": "entropy"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": false
             },
             {
               "kind": "live",
@@ -280,9 +379,42 @@
             },
             {
               "kind": "live",
-              "name": "rl/reward/mean",
+              "name": "train/grad_norm",
               "required": false,
-              "source": "reward"
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "rl/kl_ref",
+              "required": false,
+              "source": "kl"
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": false,
+              "source": "clip_ratio/region_mean"
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": false,
+              "source": "entropy"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": false
             },
             {
               "kind": "live",
@@ -359,9 +491,42 @@
             },
             {
               "kind": "live",
-              "name": "rl/reward/mean",
+              "name": "train/grad_norm",
               "required": false,
-              "source": "reward"
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "rl/kl_ref",
+              "required": false,
+              "source": "kl"
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": false,
+              "source": "clip_ratio/region_mean"
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": false,
+              "source": "entropy"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": false
             },
             {
               "kind": "live",
@@ -437,9 +602,42 @@
             },
             {
               "kind": "live",
-              "name": "rl/reward/mean",
+              "name": "train/grad_norm",
               "required": false,
-              "source": "reward"
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "rl/kl_ref",
+              "required": false,
+              "source": "kl"
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": false,
+              "source": "clip_ratio/region_mean"
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": false,
+              "source": "entropy"
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": false
             },
             {
               "kind": "live",

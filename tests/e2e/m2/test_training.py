@@ -10,6 +10,7 @@ import os
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -207,6 +208,9 @@ def test_real_trl_trains_and_verifies(method, tmp_path, reward, train):
     events = run(tmp_path / "start", config(method, 1, reward=reward[1]), reward, train)
     checkpoint = assert_train(events, [0, 1])
     assert checkpoint.policy_version == 1
+    points = [e.values for e in events if isinstance(e, Metrics) and e.step == 1]
+    assert any("entropy" in p and "clip_ratio/region_mean" in p for p in points)
+    assert all("kl" not in p and "approx_kl" not in p for p in points)
 
 
 def test_resume_continues_after_committed_policy(tmp_path, reward, train):
@@ -352,6 +356,21 @@ def test_worker_commits_and_resumes_rl(tmp_path, reward, train):
             assert len(probes) == (3 if base == 0 else 2)
             assert all(p.split == "train" and not p.undeclared for p in probes)
             (batch,) = agent.of("rollout_batch")
+            for name, clock in {
+                "rl/entropy": step,
+                "rl/clip_fraction": step,
+                "train/grad_norm": step,
+                "rl/reward/mean": step - 1,
+                "rl/reward/failure_rate": step - 1,
+                "rl/reward/frac_zero_std_groups": step - 1,
+            }.items():
+                (point,) = [
+                    p for e in agent.of("metrics") for p in e.metrics.points if p.name == name
+                ]
+                assert point.step == clock
+                assert point.split == "train"
+                assert not point.undeclared
+            assert batch.rollout_batch.trainer_step == step - 1
             assert batch.rollout_batch.policy_version_min == base
             assert dict(batch.rollout_batch.lag_histogram) == {0: 2}
             return latest, folder
@@ -711,14 +730,15 @@ def test_spearman_requires_a_complete_nonconstant_optimizer_batch(size, values, 
         )
         == values
     )
-    metrics = [e for e in events if isinstance(e, Metrics)]
+    key = "rl/completion/reward_length_spearman"
+    metrics = [e for e in events if isinstance(e, Metrics) and key in e.values]
     if expected is None:
         assert not metrics
         return
     (reading,) = metrics
     manifest = installed_manifest()
     mapper = MetricsMapper(manifest.algorithms["grpo"], manifest.namespaces)
-    (point,) = mapper.batch(reading).points
+    (point,) = [p for p in mapper.batch(reading).points if p.name == key]
     assert point.name == "rl/completion/reward_length_spearman"
     assert not point.undeclared
     assert point.split == "train"
@@ -739,7 +759,7 @@ def test_resume_uses_patched_rate_after_restoring_schedule(
         rates.append({group["lr"] for group in optimizer.param_groups})
 
     cfg = config(method, 4, reward=reward[1])
-    cfg.engine["learning_rate"] = 0.0002
+    cfg = replace(cfg, engine={**cfg.engine, "learning_rate": 0.0002})
     with register_optimizer_step_pre_hook(record):
         events = run(tmp_path / "parent", cfg, reward, train, pause=True)
         checkpoint = next(e for e in events if isinstance(e, CheckpointReady))
@@ -751,7 +771,7 @@ def test_resume_uses_patched_rate_after_restoring_schedule(
             child = config(
                 method, 4, reward=reward[1], policy_version_base=2, parent_policy_version=1
             )
-            child.engine["learning_rate"] = rate
+            child = replace(child, engine={**child.engine, "learning_rate": rate})
             run(tmp_path / name, child, reward, train, resume=checkpoint.path)
     assert all(len(group) == 1 for group in rates)
     assert [next(iter(group)) for group in rates] == pytest.approx(
@@ -800,3 +820,67 @@ def test_hf_stale_blocks_optimizer(  # noqa: PLR0913, PLR0917
     ):
         run(tmp_path / "stale", cfg, reward, train)
     assert not updates
+
+
+@pytest.mark.parametrize("method", ["grpo", "rloo"])
+def test_reference_kl_uses_logged_token_kl(method, tmp_path, reward, train):
+    cfg = config(method, 2, reward=reward[1])
+    cfg = replace(cfg, engine={**cfg.engine, "beta": 0.1})
+    events = run(tmp_path / "with_ref", cfg, reward, train)
+    manifest = installed_manifest()
+    mapper = MetricsMapper(manifest.algorithms[method], manifest.namespaces)
+    (checkpoint,) = [e for e in events if isinstance(e, CheckpointReady)]
+    logs = json.loads((checkpoint.path / "trainer_state.json").read_text())["log_history"]
+    for source, name in [
+        ("kl", "rl/kl_ref"),
+        ("entropy", "rl/entropy"),
+        ("clip_ratio/region_mean", "rl/clip_fraction"),
+    ]:
+        points = [
+            point
+            for event in events
+            if isinstance(event, Metrics)
+            for point in mapper.batch(event).points
+            if point.name == name
+        ]
+        assert [point.step for point in points] == [1, 2]
+        assert all(not point.undeclared and point.split == "train" for point in points)
+        assert [point.value for point in points] == [log[source] for log in logs if source in log]
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_failure_counts_samples_and_zero_variance_counts_groups(masked):
+    client = create_autospec(TrainingRewardClient, instance=True)
+    client.version = "test"
+    client.score.return_value = [
+        RewardOutcome(
+            "1",
+            None if masked else 1,
+            "MASKED" if masked else "FALLBACK_APPLIED",
+            {},
+            {"x": "ERROR", "y": "TIMEOUT"},
+            {},
+            (),
+        ),
+        *[
+            RewardOutcome(str(i), value, "SCORED", {}, {}, {}, ())
+            for i, value in enumerate([1, 1, 0], start=2)
+        ],
+    ]
+    events = []
+    sync = PolicySync("test", 0, None, events.append)
+    sync.active = 8
+    rewards = Rewards(client, sync, 2, 8, events.append)
+    rewards.optimizer_batch_size = 4
+    args = (["p"] * 4, ["a"] * 4, [[1]] * 4, SimpleNamespace(global_step=17), ["r"] * 4)
+    if masked:
+        with pytest.raises(ConfigError, match="MRL-CAP-383"):
+            rewards.score(*args)
+    else:
+        rewards.score(*args)
+    (reading,) = [e for e in events if isinstance(e, Metrics)]
+    assert reading.step == 17
+    expected = {"rl/reward/failure_rate": 0.25}
+    if not masked:
+        expected.update({"rl/reward/mean": 0.75, "rl/reward/frac_zero_std_groups": 0.5})
+    assert reading.values == expected

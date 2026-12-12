@@ -18,7 +18,15 @@ spec:
       metrics: &metrics
         - { name: train/loss, source: loss, kind: live, required: true }
         - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
-        - { name: rl/reward/mean, source: reward, kind: live, required: false }
+        # Trainer logs describe the completed optimizer update.
+        - { name: train/grad_norm, source: grad_norm, kind: live, required: false }
+        - { name: rl/kl_ref, source: kl, kind: live, required: false }
+        - { name: rl/clip_fraction, source: clip_ratio/region_mean, kind: live, required: false }
+        - { name: rl/entropy, source: entropy, kind: live, required: false }
+        # Platform rewards share the rollout's pre-update trainer step.
+        - { name: rl/reward/mean, kind: live, required: false }
+        - { name: rl/reward/frac_zero_std_groups, kind: live, required: false }
+        - { name: rl/reward/failure_rate, kind: live, required: false }
         - { name: rl/rollout/stale_dropped, source: stale_dropped, kind: live, required: false }
         - { name: rl/sampling/probe_logp_diff_mean, kind: live, required: false }
         - { name: rl/sampling/probe_logp_diff_mean_v0, kind: live, required: false }

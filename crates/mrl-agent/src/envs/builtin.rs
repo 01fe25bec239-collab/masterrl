@@ -12,7 +12,7 @@ const LOCK: &[u8] = include_bytes!("../../../../python/builtin-env/uv.lock");
 const TRL_LOCK: &[u8] = include_bytes!("../../../../python/adapters/mrl-adapter-trl/uv.lock");
 const PREFIX: &str = ".mrl-builtin-";
 const TRL_PREFIX: &str = ".mrl-trl-";
-pub(crate) const EMBEDDED_TRL_VERSION: &str = "0.2.0";
+pub(crate) const EMBEDDED_TRL_VERSION: &str = "0.2.1";
 
 fn digest(files: &[(&str, &[u8])]) -> String {
     let mut manifest = String::new();

@@ -108,7 +108,7 @@ def install_mock_rollout(stack: Stack) -> None:
                 '{spec,runtimes}', (ev.manifest #> '{spec,runtimes}')
                   || '[{"role":"rollout","runtime_ref":"cpu-uv"}]'::jsonb)
            FROM training_engines te
-           WHERE te.id=ev.engine_id AND te.name='trl' AND ev.version='0.2.0'"""
+           WHERE te.id=ev.engine_id AND te.name='trl' AND ev.version='0.2.1'"""
     )
     digest = sha256_file(TRL / "uv.lock")
     envs = stack.work / "agent-state" / "envs"
@@ -202,7 +202,7 @@ def main() -> None:
             reward_version_id=reward,
             config={
                 "common": {
-                    "engine": "trl@0.2.0",
+                    "engine": "trl@0.2.1",
                     "seed": 173,
                     "update": {"strategy": "full"},
                 },

@@ -270,13 +270,36 @@ async fn scalar_text(db: &TestDb, sql: &str) -> Option<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
-async fn startup_preserves_the_pre_rl_trl_version() {
+async fn startup_preserves_earlier_trl_versions() {
     use mrl_domain::capability::manifest::Bundle;
     use mrl_server::modules::engines::store;
 
     let db = TestDb::new().await;
     let mut prior: Value =
         serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
+    let mut online = prior.clone();
+    online["manifest"]["metadata"]["version"] = json!("0.2.0");
+    for method in online["manifest"]["spec"]["algorithms"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if !matches!(method["id"].as_str(), Some("sft" | "cpt")) {
+            let metrics = method["metrics"].as_array_mut().unwrap();
+            metrics.retain(|m| {
+                matches!(
+                    m["name"].as_str(),
+                    Some(
+                        "train/loss"
+                            | "train/learning_rate"
+                            | "rl/reward/mean"
+                            | "rl/rollout/stale_dropped"
+                    )
+                )
+            });
+            metrics[2]["source"] = json!("reward");
+        }
+    }
+    let before_signals = Bundle::parse(&online.to_string()).unwrap();
     let manifest = &mut prior["manifest"];
     manifest["metadata"]["version"] = json!("0.1.0");
     manifest["spec"]["adapter"]["entrypoint"] = json!("mrl_adapter_trl.sft:TrlSftEngine");
@@ -295,7 +318,9 @@ async fn startup_preserves_the_pre_rl_trl_version() {
                 .all(|method| matches!(method.as_str(), Some("sft" | "cpt")))
         });
     let old = Bundle::parse(&prior.to_string()).unwrap();
-    store::register(db.db(), &[&old], false).await.unwrap();
+    store::register(db.db(), &[&old, &before_signals], false)
+        .await
+        .unwrap();
 
     let secrets = Arc::new(InMemorySecretStore::default());
     for _ in 0..2 {
@@ -323,6 +348,7 @@ async fn startup_preserves_the_pre_rl_trl_version() {
         [
             ("0.1.0".into(), "mrl_adapter_trl.sft:TrlSftEngine".into()),
             ("0.2.0".into(), "mrl_adapter_trl.rl:TrlEngine".into()),
+            ("0.2.1".into(), "mrl_adapter_trl.rl:TrlEngine".into()),
         ],
     );
 }

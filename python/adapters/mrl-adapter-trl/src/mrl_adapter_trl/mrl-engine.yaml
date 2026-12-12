@@ -14,7 +14,7 @@ apiVersion: mrl.dev/engine/v1
 kind: EngineManifest
 metadata:
   name: trl
-  version: 0.2.0
+  version: 0.2.1
   displayName: Hugging Face TRL
   description: Supervised fine-tuning, continued pre-training and reinforcement learning on Transformers.
   license: Apache-2.0

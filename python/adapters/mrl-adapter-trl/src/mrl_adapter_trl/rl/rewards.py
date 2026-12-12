@@ -131,6 +131,7 @@ class Rewards:
                     components[key].append(value)
         accepted = [values for key, values in groups.items() if key not in masked]
         values = [value for group in accepted for value in group]
+        zero_groups = sum(min(g) == max(g) for g in accepted)
         self.emit(
             RewardStats(
                 pb.RewardBatchStats(
@@ -141,13 +142,29 @@ class Rewards:
                     min=min(values, default=0.0),
                     max=max(values, default=0.0),
                     component_means={key: mean(items) for key, items in components.items()},
-                    zero_variance_frac=sum(min(g) == max(g) for g in accepted)
-                    / max(1, len(accepted)),
+                    zero_variance_frac=zero_groups / max(1, len(accepted)),
                     failures_by_status=dict(failures),
                     groups_dropped=len(masked),
                 )
             )
         )
+        # Count each failed sample once, including fallback scores. A rejected
+        # batch still supplies a failure rate, but no optimizer reward statistics.
+        if (
+            samples
+            and len(samples) == self.optimizer_batch_size
+            and not len(samples) % self.group_size
+        ):
+            readings = {"rl/reward/failure_rate": failures.total() / len(samples)}
+            if not masked and all(map(isfinite, values)):
+                readings["rl/reward/mean"] = mean(values)
+                readings["rl/reward/frac_zero_std_groups"] = zero_groups / len(accepted)
+                lengths = [s.completion_token_count for s in samples]
+                if len(set(values)) > 1 and len(set(lengths)) > 1:
+                    readings["rl/completion/reward_length_spearman"] = correlation(
+                        values, lengths, method="ranked"
+                    )
+            self.emit(Metrics(step, readings))
         # TRL's fixed batch cannot remove a masked group from the loss.
         if masked:
             raise ConfigError(
@@ -171,16 +188,4 @@ class Rewards:
                 )
             )
         )
-        # Use paired scores and lengths before any sample selection or archival.
-        # Spearman is undefined when either ranking is constant.
-        if (
-            len(values) == self.optimizer_batch_size
-            and len(values) % self.group_size == 0
-            and all(map(isfinite, values))
-            and len(set(values)) > 1
-        ):
-            lengths = [s.completion_token_count for s in samples]
-            if len(set(lengths)) > 1:
-                rho = correlation(values, lengths, method="ranked")
-                self.emit(Metrics(step, {"rl/completion/reward_length_spearman": rho}))
         return values
