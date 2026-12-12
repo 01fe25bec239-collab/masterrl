@@ -325,6 +325,20 @@ struct Batch {
     action: String,
     options: Value,
     resolved: Value,
+    synchronous_trl: bool,
+}
+
+impl Batch {
+    fn policy_lag_limit(&self) -> Option<f64> {
+        let sync = self.resolved.pointer("/rollout/sync");
+        if self.synchronous_trl || sync.is_some_and(|s| s["mode"] == "synchronous") {
+            return Some(0.0);
+        }
+        sync.and_then(|s| s.get("max_policy_lag"))
+            .or_else(|| self.resolved.pointer("/params/max_policy_lag"))
+            .and_then(Value::as_u64)
+            .map(|n| n as f64)
+    }
 }
 
 impl Watch {
@@ -334,6 +348,8 @@ impl Watch {
              JOIN job_attempts a ON a.id = b.attempt_id
              JOIN jobs j ON j.id = a.job_id AND j.run_id = b.run_id
              WHERE j.kind = 'TRAIN' AND b.max_step IS NOT NULL
+               AND (j.current_attempt_id IS DISTINCT FROM a.id OR a.epoch <> j.epoch
+                    OR j.state NOT IN ('ALLOCATING', 'PREPARING'))
                AND NOT EXISTS (SELECT FROM safety_metric_receipts r WHERE r.batch_id = b.id)
              ORDER BY b.id LIMIT 128",
         )
@@ -349,7 +365,12 @@ impl Watch {
         let mut tx = self.0.begin().await?;
         let Some(batch) = sqlx::query_as::<_, Batch>(
             "SELECT b.run_id, j.org_id, b.attempt_id, a.epoch, j.id AS job_id,
-                    COALESCE(s.action, 'default') AS action, COALESCE(s.options, '{}') AS options, c.resolved
+                    COALESCE(s.action, 'default') AS action, COALESCE(s.options, '{}') AS options, c.resolved,
+                    EXISTS (SELECT FROM runs r JOIN engine_versions e ON e.id = r.engine_version_id
+                            JOIN training_engines t ON t.id = e.engine_id
+                            WHERE r.id = j.run_id AND t.name = 'trl' AND t.origin = 'first_party'
+                              AND r.algorithm_id IN ('grpo','dr_grpo','dapo','gspo','rloo','reinforce_pp'))
+                        AS synchronous_trl
              FROM metric_batches b
              JOIN job_attempts a ON a.id = b.attempt_id AND a.org_id = b.org_id
              JOIN jobs j ON j.id = a.job_id AND j.run_id = b.run_id AND j.org_id = b.org_id
@@ -367,6 +388,13 @@ impl Watch {
         let Some(job) = JobTransitions::lock(&mut tx, batch.org_id, batch.job_id).await? else {
             return Ok(());
         };
+        // METRICS may overtake the CONTROL start report. Leave the batch pending
+        // until the current attempt can act, or a later transition fences it out.
+        let was_current =
+            job.current_attempt_id == Some(batch.attempt_id) && job.epoch == batch.epoch;
+        if was_current && matches!(job.job_state()?, JobState::Allocating | JobState::Preparing) {
+            return Ok(());
+        }
         if sqlx::query("INSERT INTO safety_metric_receipts VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(id)
             .execute(&mut *tx)
@@ -382,7 +410,7 @@ impl Watch {
             .collect();
         let mut steps: Vec<i64> = sqlx::query_scalar(
             "SELECT DISTINCT p.step FROM metric_points p JOIN metric_series s ON s.id = p.series_id
-             WHERE p.batch_id = $1 AND s.run_id = $2 AND s.declared AND s.rank IS NULL
+             WHERE p.batch_id = $1 AND s.run_id = $2 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL
                AND s.split IN ('', 'train') AND s.name = ANY($3) ORDER BY p.step",
         )
         .bind(id)
@@ -405,12 +433,14 @@ impl Watch {
             return Ok(());
         }
         // A late input can change later evaluations that already used its window.
-        let baseline_changed = steps.iter().any(|step| (10..=50).contains(step));
+        let baseline_changed = steps
+            .iter()
+            .any(|step| *step == 0 || (10..=50).contains(step));
         let rows: Vec<(String, i64, f64, bool)> = sqlx::query_as(
             "WITH current_points AS (
                SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
                FROM metric_series s JOIN metric_points p ON p.series_id = s.id
-               WHERE s.run_id = $1 AND s.declared AND s.rank IS NULL AND s.split IN ('', 'train')
+               WHERE s.run_id = $1 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL AND s.split IN ('', 'train')
                  AND s.name = ANY($2) AND p.attempt_id = $3 AND ($5 OR EXISTS (
                    SELECT 1 FROM unnest($4::bigint[]) AS changed(step)
                    WHERE p.step BETWEEN changed.step - 300 AND changed.step + 300))
@@ -419,9 +449,14 @@ impl Watch {
                SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
                FROM metric_series s JOIN metric_points p ON p.series_id = s.id
                JOIN job_attempts a ON a.id = $3 AND p.attempt_no <= a.attempt_no
-               WHERE s.run_id = $1 AND s.declared AND s.rank IS NULL AND s.split IN ('', 'train')
-                 AND s.name = ANY($2) AND p.step BETWEEN 10 AND 50
-               ORDER BY s.name, p.step, p.attempt_no, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
+               JOIN job_attempts source ON source.id = p.attempt_id AND source.job_id = a.job_id
+                 AND source.attempt_no = p.attempt_no
+               WHERE s.run_id = $1 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL AND s.split IN ('', 'train')
+                 AND s.name = ANY($2) AND (p.step BETWEEN 10 AND 50 OR
+                     (s.name = 'rl/sampling/probe_logp_diff_mean_v0' AND p.step = 0 AND p.declared
+                      AND EXISTS (SELECT FROM rollout_attempt_policy r
+                                  WHERE r.attempt_id = p.attempt_id AND r.run_id = $1 AND r.base = 0)))
+               ORDER BY s.name, p.step, p.attempt_no DESC, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
              )
              SELECT name, step, value, false FROM current_points
              UNION ALL SELECT name, step, value, true FROM baseline_points",
@@ -432,10 +467,7 @@ impl Watch {
                 .resolved
                 .pointer("/engine/max_grad_norm")
                 .and_then(Value::as_f64),
-            max_policy_lag: batch
-                .resolved
-                .pointer("/params/max_policy_lag")
-                .and_then(Value::as_f64),
+            max_policy_lag: batch.policy_lag_limit(),
             ..History::default()
         };
         for (name, step, value, baseline) in rows {
@@ -462,8 +494,6 @@ impl Watch {
                 before > 0 && (baseline_changed || step - steps[before - 1] <= 300)
             })
             .collect();
-        let was_current =
-            job.current_attempt_id == Some(batch.attempt_id) && job.epoch == batch.epoch;
         let mut monitors = if was_current {
             sqlx::query_as::<_, (String, i64, i16, i32, i32)>(
                 "SELECT detector, step, severity, clear_count, clear_after FROM safety_monitors
@@ -505,7 +535,9 @@ impl Watch {
                 sqlx::query(
                     "INSERT INTO safety_monitors (run_id, detector, attempt_id, step, severity, clear_count, clear_after)
                      VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (run_id, detector) DO UPDATE SET
-                         attempt_id = EXCLUDED.attempt_id, step = EXCLUDED.step, severity = EXCLUDED.severity,
+                         attempt_id = EXCLUDED.attempt_id, severity = EXCLUDED.severity,
+                         step = CASE WHEN safety_monitors.attempt_id = EXCLUDED.attempt_id
+                             THEN GREATEST(safety_monitors.step, EXCLUDED.step) ELSE EXCLUDED.step END,
                          clear_count = EXCLUDED.clear_count, clear_after = EXCLUDED.clear_after",
                 ).bind(batch.run_id).bind(id).bind(batch.attempt_id).bind(monitor.step)
                     .bind(monitor.level).bind(monitor.clears).bind(monitor.clear_after)
@@ -544,7 +576,19 @@ impl Watch {
         let classified = classification.is_some();
         let resume = classification.flatten();
         let raised = if live {
-            let (raised, resolved) = update_monitor(monitors, detector.id, finding);
+            let fresh = finding.level != Level::Clear && sqlx::query(
+                "INSERT INTO safety_findings (attempt_id, detector, step, severity)
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (attempt_id, detector, step) DO UPDATE
+                 SET severity = EXCLUDED.severity WHERE safety_findings.severity < EXCLUDED.severity",
+            )
+            .bind(batch.attempt_id)
+            .bind(detector.id)
+            .bind(finding.step)
+            .bind(finding.level as i16)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected() > 0;
+            let (raised, resolved) = update_monitor(monitors, detector.id, finding, fresh);
             if resolved {
                 if let Some(id) = AlertSink::resolve(
                     tx,
@@ -689,13 +733,16 @@ fn update_monitor(
     monitors: &mut HashMap<String, Monitor>,
     id: &str,
     finding: Finding,
+    fresh: bool,
 ) -> (bool, bool) {
     let level = finding.level as i16;
     let m = monitors.entry(id.to_owned()).or_insert_with(|| Monitor {
         step: -1,
         ..Monitor::default()
     });
-    if finding.step < m.step || (finding.step == m.step && level <= m.level) {
+    // Reopen only a newly discovered escalation, then replay later clears
+    // in step order. Re-reading an old window cannot re-raise a resolved alert.
+    if finding.step <= m.step && !(fresh && level > m.level) {
         return (false, false);
     }
     m.step = finding.step;
@@ -712,7 +759,7 @@ fn update_monitor(
             let raised = level > m.level;
             m.level = level;
             m.clear_after = finding.clear_after;
-            return (raised, false);
+            return (raised && fresh, false);
         }
     }
     (false, false)

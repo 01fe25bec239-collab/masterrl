@@ -227,3 +227,220 @@ async fn publish(
     .await
     .unwrap();
 }
+
+async fn watched_run() -> (crate::p22_telemetry::World, crate::p22_telemetry::Seeded) {
+    let w = crate::p22_telemetry::World::solo().await;
+    let s = p37_guardian::running(&w.db).await;
+    SafetyModule::with_observers(
+        w.db.db().clone(),
+        &w.observers,
+        Arc::new(PgAuditSink::new(w.db.db().clone())),
+    );
+    (w, s)
+}
+
+async fn received(db: &TestDb, count: i64) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while db.count("safety_metric_receipts").await < count {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_late_fifth_kl_acts_once_after_a_normal_sixth() {
+    use crate::p22_telemetry::{points, send_metrics};
+    let (w, s) = watched_run().await;
+    let mut initial = points("rl/approx_kl", 1..5, |_| 0.06);
+    initial.extend(points("rl/approx_kl", 6..7, |_| 0.0));
+    send_metrics(&w, &s, 1, initial).await;
+    received(&w.db, 1).await;
+    assert_eq!(w.db.count("alerts").await, 0);
+    send_metrics(&w, &s, 2, points("rl/approx_kl", 5..6, |_| 0.06)).await;
+    received(&w.db, 2).await;
+    let (state, step, clears): (String, i64, i32) = sqlx::query_as(
+        "SELECT j.state, m.step, m.clear_count FROM jobs j JOIN safety_monitors m ON m.run_id=j.run_id
+         WHERE j.id=$1 AND m.detector='D-KL-01'",
+    ).bind(s.job).fetch_one(w.db.pool()).await.unwrap();
+    assert_eq!((state.as_str(), step, clears), ("PAUSING", 6, 1));
+    send_metrics(&w, &s, 3, points("rl/approx_kl", 7..16, |_| 0.0)).await;
+    received(&w.db, 3).await;
+    assert_eq!(w.db.count("safety_action_events").await, 2);
+    // Overlapping evidence after resolution must not raise the same finding again.
+    send_metrics(&w, &s, 4, points("rl/approx_kl", 4..5, |_| 0.06)).await;
+    received(&w.db, 4).await;
+    assert_eq!(w.db.count("safety_action_events").await, 2);
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_retry_uses_declared_readings_and_latest_recomputed_baseline() {
+    use crate::p22_telemetry::{next_attempt, points, send_metrics};
+    let (w, old) = watched_run().await;
+    let mut initial = points("train/loss", 10..51, |_| 100.0);
+    let mut sample = points("rl/entropy", 1..2, |_| 0.01);
+    sample[0].undeclared = true;
+    initial.extend(sample);
+    send_metrics(&w, &old, 1, initial).await;
+    received(&w.db, 1).await;
+    assert_eq!(w.db.count("alerts").await, 0);
+    let s = next_attempt(&w.db, &old).await;
+    w.db.seed(&format!(
+        "UPDATE jobs SET current_attempt_id='{}', epoch=2 WHERE id='{}'",
+        s.attempt, s.job
+    ))
+    .await;
+    let clean = p37_guardian::checkpoint(&w.db, &s, 50).await;
+    let suspect = p37_guardian::checkpoint(&w.db, &s, 52).await;
+    send_metrics(&w, &s, 2, points("rl/entropy", 1..2, |_| 0.01)).await;
+    received(&w.db, 2).await;
+    assert_eq!(w.db.count("alerts").await, 1);
+    // Recomputed baseline beats attempt one's much larger loss. A late, undeclared
+    // outlier must neither poison the new series nor replace a declared reading.
+    let mut retry = points(
+        "train/loss",
+        10..54,
+        |step| if step <= 50 { 1.0 } else { 200.0 },
+    );
+    let mut sample = points("train/loss", 52..53, |_| 1.0);
+    sample[0].undeclared = true;
+    retry.extend(sample);
+    send_metrics(&w, &s, 3, retry).await;
+    received(&w.db, 3).await;
+    assert!(check_checkpoint(w.db.db(), suspect).await.is_err());
+    let resume: uuid::Uuid = sqlx::query_scalar("SELECT checkpoint_id FROM safety_rollbacks")
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(resume, clean);
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_early_nonfinite_waits_for_running_before_rollback() {
+    use crate::p22_telemetry::{points, send_metrics};
+    let (w, s) = watched_run().await;
+    let clean = p37_guardian::checkpoint(&w.db, &s, 10).await;
+    w.db.seed(&format!(
+        "UPDATE jobs SET state='PREPARING' WHERE id='{}'",
+        s.job
+    ))
+    .await;
+    send_metrics(&w, &s, 1, points("train/loss", 11..12, |_| f64::NAN)).await;
+    // The same observer processes a second job after the early batch.
+    let other = crate::p22_telemetry::seed_run(&w.db, s.org, serde_json::json!({})).await;
+    w.db.seed(&format!(
+        "UPDATE jobs SET current_attempt_id='{}' WHERE id='{}'",
+        other.attempt, other.job
+    ))
+    .await;
+    send_metrics(&w, &other, 2, points("rl/entropy", 1..2, |_| 1.0)).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while w.db.count("safety_monitors").await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(w.db.count("safety_metric_receipts").await, 1);
+    assert_eq!(w.db.count("safety_holds").await, 0);
+    w.db.seed(&format!(
+        "UPDATE jobs SET state='RUNNING' WHERE id='{}'",
+        s.job
+    ))
+    .await;
+    let restarted =
+        crate::server::TestServer::solo(vec![Box::new(SafetyModule::new(w.db.db().clone()))]).await;
+    received(&w.db, 2).await;
+    let resume: uuid::Uuid = sqlx::query_scalar("SELECT checkpoint_id FROM safety_rollbacks")
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(resume, clean);
+    restarted.shutdown().await.unwrap();
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_probe_requires_its_own_declared_version_zero_calibration() {
+    use crate::p22_telemetry::{points, send_metrics};
+    let (w, s) = watched_run().await;
+    w.db.seed(&format!(
+        "INSERT INTO rollout_attempt_policy (attempt_id,run_id,base,high)
+                        VALUES ('{}','{}',0,403)",
+        s.attempt, s.run
+    ))
+    .await;
+    let calibration = "rl/sampling/probe_logp_diff_mean_v0";
+    let mut readings = points("rl/sampling/probe_logp_diff_mean", 401..404, |_| 0.04);
+    let mut undeclared = points(calibration, 0..1, |_| 0.001);
+    undeclared[0].undeclared = true;
+    readings.extend(undeclared);
+    readings.extend(points(calibration, 401..402, |_| 0.001));
+    send_metrics(&w, &s, 1, readings).await;
+    received(&w.db, 1).await;
+    assert_eq!(w.db.count("alerts").await, 0);
+    send_metrics(&w, &s, 2, points(calibration, 0..1, |_| 0.005)).await;
+    received(&w.db, 2).await;
+    let step: String =
+        sqlx::query_scalar("SELECT details->>'step' FROM alerts WHERE code='MRL-MODEL-376'")
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(step, "403");
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_synchronous_lag_below_one_percent_still_raises() {
+    use crate::p22_telemetry::{relay, seed_run, World};
+    use mrl_proto::worker::v1::{worker_message::Body, RolloutBatchSummary};
+    use mrl_server::modules::nodes::lanes::LaneKind;
+    let w = World::solo().await;
+    let s = seed_run(
+        &w.db,
+        uuid::Uuid::nil(),
+        serde_json::json!({
+            "rollout": {"sync": {"mode": "synchronous"}}
+        }),
+    )
+    .await;
+    w.db.seed(&format!(
+        "UPDATE jobs SET current_attempt_id='{}' WHERE id='{}'",
+        s.attempt, s.job
+    ))
+    .await;
+    SafetyModule::with_observers(
+        w.db.db().clone(),
+        &w.observers,
+        Arc::new(PgAuditSink::new(w.db.db().clone())),
+    );
+    let msg = relay(
+        &s,
+        1,
+        Body::RolloutBatch(RolloutBatchSummary {
+            trainer_step: 100,
+            n_samples: 200,
+            policy_version_min: 99,
+            policy_version_max: 100,
+            lag_histogram: [(0, 199), (1, 1)].into_iter().collect(),
+            ..Default::default()
+        }),
+    );
+    w.deliver(s.node, LaneKind::Metrics, 1, 0, msg).await;
+    received(&w.db, 1).await;
+    let step: String =
+        sqlx::query_scalar("SELECT details->>'step' FROM alerts WHERE code='MRL-MODEL-375'")
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(step, "100");
+    w.srv.shutdown().await.unwrap();
+}
