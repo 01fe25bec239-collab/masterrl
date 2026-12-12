@@ -22,7 +22,7 @@ metadata:
   maintainers: [MasterRL core]
 spec:
   adapter:
-    entrypoint: mrl_adapter_trl.rl:TrlEngine
+    entrypoint: mrl_adapter_trl.preference:TrlEngine
     adapterApi: ">=1.0,<2"
     workerProtocol: ">=1.0,<2"
   upstream:
