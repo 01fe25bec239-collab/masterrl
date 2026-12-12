@@ -325,6 +325,7 @@ async fn start_point(
     .fetch_optional(db.pool())
     .await?;
     let found = found.ok_or_else(|| JobsError::not_found("committed checkpoint of this run"))?;
+    crate::modules::safety::check_checkpoint(db, found).await?;
     checkpoints.require_full_verification(found).await?;
     Ok(found)
 }
@@ -343,6 +344,50 @@ fn incompatible_checkpoint() -> JobsError {
         StatusCode::UNPROCESSABLE_ENTITY,
         "This checkpoint has only weights. Pick a checkpoint with training state, or start a new run from the promoted weights.",
     )
+}
+
+/// P37 uses the normal P31 checks and child ledger with a private, per-run action key.
+pub(crate) async fn safety_branch(
+    state: &AppState,
+    db: &Db,
+    ctx: &RequestContext,
+    run: Uuid,
+    checkpoint: Uuid,
+    learning_rate: f64,
+) -> Result<Uuid, JobsError> {
+    let row = read(state, db, ctx, &RunId::from_uuid(run).to_string()).await?;
+    if row.created_by != ctx.principal.id
+        || row.state != "CANCELLED"
+        || row.failure_class.as_deref() != Some("SAFETY_HALT")
+        || ctx.project.as_deref() != Some(&ProjectId::from_uuid(row.project_id).to_string())
+        || ctx.org != scope::org_text(row.org_id)
+    {
+        return Err(JobsError::changed("rollback parent"));
+    }
+    let body = Bytes::from(
+        json!({"checkpoint_id": CheckpointId::from_uuid(checkpoint).to_string(),
+        "config_patch":{"engine":{"learning_rate":learning_rate}}})
+        .to_string(),
+    );
+    let key = ActionKey {
+        org: row.org_id,
+        principal: row.created_by.clone(),
+        key: format!("p37:rollback:{run}"),
+        fingerprint: Sha256::digest(&body).to_vec(),
+    };
+    if let Some(id) = key.lookup(db.pool()).await? {
+        return Ok(id);
+    }
+    // Recover an already committed child above, but never turn an older pending
+    // intent into a new run without the parent's explicit mitigation policy.
+    let options = crate::modules::safety::guard_overrides(db, run).await?;
+    if !crate::modules::safety::auto_rollback_enabled(&options) {
+        return Err(JobsError::changed("rollback policy"));
+    }
+    branch(state, db, ctx, &row, &body, Some(&key)).await?;
+    key.lookup(db.pool())
+        .await?
+        .ok_or_else(|| JobsError::changed("rollback result"))
 }
 
 /// The new run's name: `name`, else `<parent> <suffix>`, cut to 200 characters.
@@ -611,12 +656,10 @@ async fn resume_in_place(
         ));
     }
     // This row is locked before the checkpoint, matching the publisher's lock order.
-    let latest: Option<Uuid> = sqlx::query_scalar(
-        "SELECT latest_committed_checkpoint_id FROM runs WHERE id = $1 FOR UPDATE",
-    )
-    .bind(row.id)
-    .fetch_one(&mut *tx)
-    .await?;
+    sqlx::query("SELECT id FROM runs WHERE id = $1 FOR UPDATE")
+        .bind(row.id)
+        .fetch_one(&mut *tx)
+        .await?;
     // A child locks the parent through its foreign key before it can claim the action.
     if let Some(key) = key {
         if let Some(id) = key.claim(&mut tx, row.id).await? {
@@ -624,11 +667,11 @@ async fn resume_in_place(
             return answer(db, id, true).await;
         }
     }
-    if latest != Some(checkpoint) {
+    if CheckpointService::latest_resumable(&mut *tx, row.id).await? != Some(checkpoint) {
         return Err(JobsError::changed("resume checkpoint"));
     }
     let kind: Option<String> = sqlx::query_scalar(
-        "SELECT kind FROM checkpoints WHERE id = $1 AND run_id = $2 AND state = 'COMMITTED' FOR SHARE",
+        "SELECT kind FROM checkpoints WHERE id = $1 AND run_id = $2 AND state = 'COMMITTED' AND safety_status <> 'SUSPECT' FOR SHARE",
     ).bind(checkpoint).bind(row.id).fetch_optional(&mut *tx).await?;
     match kind.as_deref() {
         Some("weights_only") => return Err(incompatible_checkpoint()),
@@ -744,21 +787,23 @@ impl SubmissionResolver for BranchLineage {
         let Some(ckpt) = scope.parent_checkpoint_id else {
             return Ok(());
         };
-        let parent: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT run_id, kind FROM checkpoints WHERE id = $1 AND org_id = $2
-             AND state = 'COMMITTED' FOR SHARE",
-        )
+        let parent: Option<(Uuid, bool)> = sqlx::query_as(concat!(
+            "SELECT c.run_id, ",
+            crate::modules::checkpoints::service::has_training_state!(),
+            " FROM checkpoints c WHERE c.id = $1 AND c.org_id = $2
+             AND c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT' FOR SHARE OF c",
+        ))
         .bind(ckpt)
         .bind(scope.org_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db_seam)?;
-        let Some((parent, kind)) = parent else {
+        let Some((parent, has_state)) = parent else {
             return Err(ResolveError::Invalid(vec![checkpoint_field(
                 "The checkpoint is no longer committed.",
             )]));
         };
-        if kind == "weights_only" {
+        if !has_state {
             return Err(ResolveError::Invalid(vec![checkpoint_field(
                 "This checkpoint contains only weights. Choose one with training state, or start a new run from promoted weights.",
             )]));

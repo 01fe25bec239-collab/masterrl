@@ -14,7 +14,7 @@ use axum::http::Method;
 use mrl_agent::hw::{GpuDevice, GpuVendor};
 use mrl_agent::session::{CommandHandler, Link};
 use mrl_domain::capability::manifest::Bundle;
-use mrl_domain::ids::{AttemptId, NodeId, OrgId, PoolId, ProjectId, RunId};
+use mrl_domain::ids::{AttemptId, CheckpointId, NodeId, OrgId, PoolId, ProjectId, RunId};
 use mrl_proto::agent::v1::agent_message::Body as Msg;
 use mrl_proto::agent::v1::command::Kind;
 use mrl_proto::agent::v1::{AgentMessage, AttemptPhase, AttemptStatus, Command, WorkerRelay};
@@ -23,6 +23,7 @@ use mrl_proto::worker::v1::worker_message::Body as WorkerBody;
 use mrl_proto::worker::v1::{ExitKind, MetricPoint, Prepared, ResourceEstimate, WorkerMessage};
 use mrl_server::config::Mode;
 use mrl_server::modules::artifacts::ArtifactsModule;
+use mrl_server::modules::checkpoints::{CheckpointService, CheckpointsModule};
 use mrl_server::modules::compute::LocalAgentPool;
 use mrl_server::modules::engines::launch::EngineRuntime;
 use mrl_server::modules::engines::CapabilityValidator;
@@ -291,6 +292,7 @@ struct World {
     checkpoint_access: Arc<Mutex<Decision>>,
     deny_replay: Arc<Mutex<bool>>,
     store: Arc<mrl_server::modules::artifacts::ArtifactStore>,
+    gw: Arc<mrl_server::modules::nodes::Gateway>,
     _objects: tempfile::TempDir,
 }
 
@@ -446,6 +448,7 @@ impl World {
             checkpoint_access,
             deny_replay,
             store,
+            gw,
             _objects: objects,
         };
         let r = w
@@ -1864,6 +1867,7 @@ async fn register_mlx(w: &World, version: &str) {
     bundle["manifest"]["metadata"]["name"] = json!("mlx");
     bundle["manifest"]["metadata"]["version"] = json!(version);
     let spec = &mut bundle["manifest"]["spec"];
+    spec["checkpoint"]["format"] = json!("mlx-sft-v1");
     spec["runtime"]["environments"][2]["accelerator"]["runtime"] = json!("mlx");
     spec["capabilities"]["quantizedTraining"] = json!(["mlx-4bit"]);
     spec["constraints"] = json!([]);
@@ -2051,12 +2055,22 @@ async fn wait_for_trainer(w: &World, run: RunId, attempt: i32) -> (Uuid, Value) 
 #[ignore = "needs PostgreSQL (just test-integration)"]
 async fn placement_refreshes_after_lease_loss_on_a_new_machine() {
     let w = World::start(60).await;
+    let checkpoints = seed_mlx_resume_fixture(&w).await;
     register_mlx(&w, "0.1.2").await;
     let a = mac_machine(&w).await;
-    let (run, resolved, _) = submit(&w, mlx_request(&w, "mlx-16gb", &[]), "retry").await;
+    let mut body = mlx_request(&w, "mlx-16gb", &[]);
+    body["config"]["engine"] = json!({"optim":"sgd","max_steps":100});
+    let (run, resolved, _) = submit(&w, body, "retry").await;
     assert_eq!(resolved["common"]["engine"], "mlx@0.1.2");
     let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
     assert_eq!(wait_for_trainer(&w, id, 1).await.0, a.node);
+    let first: Uuid = sqlx::query_scalar("SELECT current_attempt_id FROM jobs WHERE run_id = $1")
+        .bind(id.as_uuid())
+        .fetch_one(w.pool())
+        .await
+        .unwrap();
+    let strategy = resolved["common"]["update"]["strategy"].as_str().unwrap();
+    let ckpt = seed_verified_mlx_checkpoint(&w, &checkpoints, id, first, strategy).await;
     let cuda = w.machine(24, Answer::Reject).await;
     let b = mac_machine(&w).await;
     register_mlx(&w, "0.1.3").await;
@@ -2079,6 +2093,15 @@ async fn placement_refreshes_after_lease_loss_on_a_new_machine() {
     w.db.seed("UPDATE jobs SET next_eligible_at = now() WHERE state = 'RETRY_WAIT'")
         .await;
     assert_eq!(wait_for_trainer(&w, id, 2).await.0, b.node);
+    let recovered_from: Option<Uuid> = sqlx::query_scalar(
+        "SELECT a.resume_from_checkpoint_id FROM job_attempts a JOIN jobs j ON j.id = a.job_id
+         WHERE j.run_id = $1 AND a.attempt_no = 2",
+    )
+    .bind(id.as_uuid())
+    .fetch_one(w.pool())
+    .await
+    .unwrap();
+    assert_eq!(recovered_from, Some(ckpt));
     let stored: (Value, Uuid) = sqlx::query_as(
         "SELECT c.resolved, r.engine_version_id FROM runs r JOIN run_configs c ON c.run_id = r.id
          WHERE r.id = $1",
@@ -2166,11 +2189,89 @@ async fn seed_resume_inputs(w: &World) {
     )).await;
 }
 
+async fn seed_mlx_resume_fixture(w: &World) -> Arc<CheckpointService> {
+    seed_resume_inputs(w).await;
+    crate::p23_checkpoints::seed_mlx_model(&w.db, &w.store, w.fixture.model.as_uuid()).await;
+    let chains = Chains::new(vec![], vec![], vec![]);
+    CheckpointsModule::with_parts(
+        w.db.db().clone(),
+        w.store.clone(),
+        Arc::new(InMemorySecretStore::default()),
+        &w.gw,
+        &w.lanes,
+        Default::default(),
+        chains.clone(),
+    )
+    .service()
+}
+
+async fn seed_verified_mlx_checkpoint(
+    w: &World,
+    checkpoints: &CheckpointService,
+    id: RunId,
+    attempt: Uuid,
+    strategy: &str,
+) -> Uuid {
+    let ckpt = Uuid::now_v7();
+    w.db.seed(&format!(
+        "INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,
+           attempt_epoch, global_step, kind, layout, state, committed_at)
+         SELECT '{ckpt}', j.org_id, 'local', j.run_id, j.id, a.id, a.epoch, 10, 'adapter_only',
+           'mlx-sft-v1', 'COMMITTED', now() FROM jobs j JOIN job_attempts a ON a.job_id=j.id
+         WHERE j.run_id='{run}' AND a.id='{attempt}';
+         UPDATE runs SET latest_committed_checkpoint_id='{ckpt}' WHERE id='{run}';",
+        run = id.as_uuid()
+    ))
+    .await;
+    // The same MLX files used by the commit and backfill tests.
+    let store = w.store.org_store("local").await.unwrap();
+    let mut files = crate::p23_checkpoints::mlx_files(strategy, 10);
+    let manifest = json!({
+        "schema_version":"checkpoint-manifest/v1", "format":"mlx-sft-v1", "step":10,
+        "checkpoint_id":CheckpointId::from_uuid(ckpt).to_string(), "run_id":id.to_string(),
+        "attempt_id":AttemptId::from_uuid(attempt).to_string(), "kind":"adapter_only",
+        "engine":{"name":"mlx","adapter_version":"0.1.2"}, "is_final":false,
+        "base_model_sha256":"cd".repeat(32),"created_at":"2026-11-22T00:00:00Z",
+        "adapter":{"method":strategy,"rank":16,"alpha":32,"target_modules":["q_proj"]},
+        "files":files.iter().map(|(name,role,bytes)|json!({
+            "path":name,"role":role,"size":bytes.len(),"sha256":mrl_storage::sha256_hex(bytes)
+        })).collect::<Vec<_>>(),
+    });
+    files.push((
+        "checkpoint-manifest.json",
+        "manifest",
+        manifest.to_string().into_bytes(),
+    ));
+    for (name, role, contents) in files {
+        let path = format!("orgs/local/checkpoints/{ckpt}/{name}");
+        let hash = mrl_storage::sha256_hex(&contents);
+        let size = contents.len() as i64;
+        store.put(&path, contents.into()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO checkpoint_files (checkpoint_id, org_id, path, role, object_key, sha256, size_bytes)
+             VALUES ($1, $2, $3, $4, $5, decode($6, 'hex'), $7)"
+        )
+        .bind(ckpt).bind(Uuid::nil()).bind(name).bind(role).bind(path)
+        .bind(hash).bind(size)
+        .execute(w.pool()).await.unwrap();
+    }
+    w.db.seed(&format!(
+        "UPDATE checkpoints c SET manifest_key=f.object_key, manifest_sha256=f.sha256
+           FROM checkpoint_files f WHERE f.checkpoint_id=c.id AND c.id='{ckpt}' AND f.role='manifest'"
+    )).await;
+    checkpoints.tick(&Chains::new(vec![], vec![], vec![])).await;
+    assert_eq!(
+        checkpoints.resume_point(id.as_uuid()).await.unwrap(),
+        Some(ckpt)
+    );
+    ckpt
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
 async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
     let w = World::start(60).await;
-    seed_resume_inputs(&w).await;
+    let checkpoints = seed_mlx_resume_fixture(&w).await;
     register_mlx(&w, "0.1.2").await;
     let a = mac_machine(&w).await;
     w.db.seed(&format!(
@@ -2185,6 +2286,8 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
         ("null-common", "mlx-16gb", true),
     ] {
         let mut body = mlx_request(&w, preset, &[]);
+        // Use an optimizer supported by both the test schema and MLX.
+        body["config"]["engine"] = json!({"optim":"sgd","max_steps":100});
         if clear_common {
             body["config"]["common"] = Value::Null;
         }
@@ -2194,29 +2297,31 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
             assert_eq!(resolved["common"]["update"]["strategy"], "lora");
         }
         let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
-        let ckpt = Uuid::now_v7();
-        let path = format!("orgs/local/checkpoints/{ckpt}/file");
-        w.store
-            .org_store("local")
-            .await
-            .unwrap()
-            .put(&path, "checkpoint".into())
-            .await
-            .unwrap();
+        let attempt = Uuid::now_v7();
         w.db.seed(&format!(
             "UPDATE jobs SET state = 'PAUSED', epoch = 1 WHERE run_id = '{r}';
              INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, ended_at)
-             SELECT '{attempt}', org_id, id, 1, 1, 'EXITED_OK', now() FROM jobs WHERE run_id = '{r}';
-             INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,
-               attempt_epoch, global_step, kind, layout, state, committed_at)
-             SELECT '{ckpt}', org_id, 'local', run_id, id, '{attempt}', 1, 10, 'full_resume',
-               'hf-trainer-v1', 'COMMITTED', now() FROM jobs WHERE run_id = '{r}';
-             INSERT INTO checkpoint_files (checkpoint_id, org_id, path, role, object_key, sha256, size_bytes)
-             VALUES ('{ckpt}', '{o}', 'file', 'weights', '{path}', decode('{hash}', 'hex'), 10);
-             UPDATE runs SET latest_committed_checkpoint_id = '{ckpt}' WHERE id = '{r}';",
-            r = id.as_uuid(), attempt = Uuid::now_v7(), o = Uuid::nil(),
-            hash = mrl_storage::sha256_hex(b"checkpoint")
+             SELECT '{attempt}', org_id, id, 1, 1, 'EXITED_OK', now() FROM jobs WHERE run_id = '{r}';",
+            r = id.as_uuid()
         )).await;
+        let strategy = resolved["common"]["update"]["strategy"].as_str().unwrap();
+        let ckpt = seed_verified_mlx_checkpoint(&w, &checkpoints, id, attempt, strategy).await;
+        if key == "small" {
+            w.db.seed(&format!(
+                "UPDATE checkpoint_files SET path='optimizer.pt' WHERE checkpoint_id='{ckpt}' AND role='optimizer'"
+            )).await;
+            let response = w
+                .call(
+                    Method::POST,
+                    &format!("/api/v1/runs/{id}:resume"),
+                    json!({}),
+                )
+                .await;
+            assert_eq!(response.status, 409, "{}", response.text());
+            w.db.seed(&format!(
+                "UPDATE checkpoint_files SET path='optimizer.safetensors' WHERE checkpoint_id='{ckpt}' AND role='optimizer'"
+            )).await;
+        }
         paused.push((id, run, resolved));
     }
     register_mlx(&w, "0.1.3").await;
@@ -2266,4 +2371,13 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
     ))
     .await;
     assert_eq!(wait_for_trainer(&w, paused[0].0, 2).await.0, b.node);
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT a.resume_from_checkpoint_id = r.latest_committed_checkpoint_id
+         FROM runs r JOIN jobs j ON j.run_id = r.id JOIN job_attempts a ON a.job_id = j.id
+         WHERE r.id = $1 AND a.attempt_no = 2"
+    )
+    .bind(paused[0].0.as_uuid())
+    .fetch_one(w.pool())
+    .await
+    .unwrap());
 }

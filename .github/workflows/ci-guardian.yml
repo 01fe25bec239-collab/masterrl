@@ -1,0 +1,58 @@
+name: ci-guardian
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-guardian-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  guardian:
+    name: guardian (CPU and PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: postgres://mrl:mrl-dev-only@127.0.0.1:55432/masterrl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
+      - run: "cargo test --locked -p mrl-agent --lib guard:: -- --nocapture"
+      - run: "cargo test --locked -p mrl-server --lib modules::safety::"
+      - run: cargo test --locked -p mrl-testkit --lib p37_ -- --ignored
+      - run: cargo test --locked -p mrl-testkit --lib every_route_answers_by_role_in_team_mode -- --ignored
+
+  reboot:
+    name: guardian reboot and safety pause (CPU and real binaries)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.28"
+          enable-cache: true
+      - name: allow the CPU worker sandbox
+        run: |
+          .github/scripts/install-ubuntu-packages.sh --no-install-recommends bubblewrap postgresql-client
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
+      - run: cargo build --locked -p mrl-agent -p mrl-cli -p mrl-invariants -p mrl-server --bins
+      - run: uv run --locked python tools/fixtures/make_fixtures.py
+      - run: uv run --script tests/chaos/guardian/reboot.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: guardian-reboot-evidence
+          path: target/m1/*/summary.json
+          if-no-files-found: ignore

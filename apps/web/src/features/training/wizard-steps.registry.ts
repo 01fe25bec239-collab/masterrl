@@ -81,4 +81,10 @@ export const wizardSteps: readonly WizardStepEntry[] = [
     load: () => import('./steps').then((module) => ({ default: module.ReviewStep })),
   },
   // <mrl:entries P37> P37 entries go right below this line.
+  {
+    id: 'safety',
+    title: 'Safety & resources',
+    order: 60,
+    load: () => import('../safety/SafetyStep'),
+  },
 ];

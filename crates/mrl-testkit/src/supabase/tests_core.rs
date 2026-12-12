@@ -1073,6 +1073,52 @@ async fn every_route_answers_by_role_in_team_mode() {
         "data": {"sample_id": "example-chat"}
     });
     // <mrl:roles-seed P37> P37 seed data for the role table goes right below this line.
+    let (p37_foreign_node, p37_foreign_pool) = (NodeId::new(), PoolId::new());
+    core.db.seed(&format!(
+        "INSERT INTO compute_pools (id, org_id, name) VALUES ('{pool}', '{org}', 'guardian foreign');
+         INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+            VALUES ('{node}', '{pool}', 'foreign guard', 'STATIC', 'ONLINE');",
+        node = p37_foreign_node.as_uuid(),
+        pool = p37_foreign_pool.as_uuid(),
+        org = foreign_org.as_uuid(),
+    )).await;
+    for (method, body) in [
+        (Method::GET, None),
+        (
+            Method::PUT,
+            Some(
+                json!({"memory_headroom": 0.08, "auto_resume": true, "battery_pause_percent": 15}),
+            ),
+        ),
+    ] {
+        let path = format!("/api/v1/machines/{p37_foreign_node}/guardian");
+        let response = core
+            .call(method, &path, &Auth::Bearer(seed_jwt.clone()), body)
+            .await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
+    let p37_foreign_run = crate::p22_telemetry::seed_run_in(
+        &core.db,
+        crate::p22_telemetry::Seeded {
+            org: foreign_org.as_uuid(),
+            project: foreign_project.as_uuid(),
+            run: uuid::Uuid::now_v7(),
+            job: uuid::Uuid::now_v7(),
+            attempt: uuid::Uuid::now_v7(),
+            attempt_no: 1,
+            node: p37_foreign_node.as_uuid(),
+        },
+        json!({}),
+    )
+    .await
+    .run_id();
+    for suffix in ["safety", "safety-events"] {
+        let path = format!("/api/v1/runs/{p37_foreign_run}/{suffix}");
+        let response = core
+            .call(Method::GET, &path, &Auth::Bearer(seed_jwt.clone()), None)
+            .await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
     // <mrl:roles-seed P38> P38 seed data for the role table goes right below this line.
     // <mrl:roles-seed P39> P39 seed data for the role table goes right below this line.
     // <mrl:roles-seed P40> P40 seed data for the role table goes right below this line.
@@ -2145,6 +2191,38 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         // <mrl:roles-routes P37> P37 role-table rows go right below this line.
+        row(
+            Method::GET,
+            "/api/v1/safety/monitor-schema".into(),
+            Action::RunsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/safety"),
+            Action::MetricsLogsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/safety-events"),
+            Action::MetricsLogsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/machines/{p33_node}/guardian"),
+            Action::ComputeRead,
+            None,
+        ),
+        row(
+            Method::PUT,
+            format!("/api/v1/machines/{p33_node}/guardian"),
+            Action::ComputeManage,
+            Some(
+                json!({"memory_headroom": 0.08, "auto_resume": true, "battery_pause_percent": 15}),
+            ),
+        ),
         // <mrl:roles-routes P38> P38 role-table rows go right below this line.
         // <mrl:roles-routes P39> P39 role-table rows go right below this line.
         // <mrl:roles-routes P40> P40 role-table rows go right below this line.
@@ -2296,6 +2374,7 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("POST", "/api/v1/guided/plan") => &[200],
             ("POST", p) if p.ends_with(":pause") || p.ends_with(":checkpoint") => &[400],
             // <mrl:roles-expected P37> P37 expected-status arms go right below this line.
+            ("PUT", p) if p.ends_with("/guardian") => &[200],
             // <mrl:roles-expected P38> P38 expected-status arms go right below this line.
             // <mrl:roles-expected P39> P39 expected-status arms go right below this line.
             // <mrl:roles-expected P40> P40 expected-status arms go right below this line.

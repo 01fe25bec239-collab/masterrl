@@ -2337,6 +2337,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/machines/{node}/guardian:
+    get:
+      tags: []
+      operationId: get_guardian_settings
+      parameters:
+      - name: node
+        in: path
+        description: Machine id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardianSettings'
+        '403': {}
+        '404': {}
+    put:
+      tags: []
+      operationId: put_guardian_settings
+      parameters:
+      - name: node
+        in: path
+        description: Machine id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuardianSettings'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardianSettings'
+        '403': {}
+        '404': {}
+        '422': {}
   /api/v1/machines/{node}/live:
     get:
       tags:
@@ -5000,6 +5044,58 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '404':
           description: No such run
+  /api/v1/runs/{run}/safety:
+    get:
+      tags: []
+      operationId: list_run_safety_monitors
+      parameters:
+      - name: run
+        in: path
+        description: Run id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SafetyRunMonitor'
+        '403': {}
+        '404': {}
+  /api/v1/runs/{run}/safety-events:
+    get:
+      tags: []
+      operationId: list_run_safety_events
+      parameters:
+      - name: run
+        in: path
+        description: Run id
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_SafetyActionEvent'
+        '403': {}
+        '404': {}
   /api/v1/runs/{run}/samples:
     get:
       tags:
@@ -5421,6 +5517,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/safety/monitor-schema:
+    get:
+      tags: []
+      operationId: get_safety_monitor_schema
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SafetyMonitorSchema'
+        '403': {}
+        '404': {}
   /api/v1/secrets:
     get:
       tags:
@@ -9626,6 +9734,26 @@ components:
         truncated:
           type: boolean
           description: True when the walk stopped at the edge limit (1000).
+    GuardianSettings:
+      type: object
+      description: Machine limits for future training attempts.
+      required:
+      - memory_headroom
+      - auto_resume
+      - battery_pause_percent
+      properties:
+        auto_resume:
+          type: boolean
+          description: Allow automatic recovery after an interruption.
+        battery_pause_percent:
+          type: integer
+          format: int32
+          description: Charge below which training pauses on battery (15 through 90).
+        memory_headroom:
+          type: number
+          format: double
+          description: Fraction of memory to keep available (0.04 through 0.35).
+      additionalProperties: false
     GuidedPlan:
       type: object
       description: One recipe on one machine, or the machine to add if none is connected.
@@ -13580,6 +13708,39 @@ components:
           - string
           - 'null'
           description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_SafetyActionEvent:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - at
+            - code
+            - title
+            - details
+            properties:
+              at:
+                type: string
+                format: date-time
+              code:
+                type: string
+              details: {}
+              id:
+                type: string
+              title:
+                type: string
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
     Page_TimelineEntry:
       type: object
       description: One page of results.
@@ -15586,6 +15747,84 @@ components:
           - 'null'
           description: 'Random seeds; the server picks `{"global": n}` when absent.'
       additionalProperties: false
+    SafetyAction:
+      type: string
+      description: Run-wide action preference. The default uses each detector's recommended action.
+      enum:
+      - default
+      - alert
+      - pause
+    SafetyActionEvent:
+      type: object
+      required:
+      - id
+      - at
+      - code
+      - title
+      - details
+      properties:
+        at:
+          type: string
+          format: date-time
+        code:
+          type: string
+        details: {}
+        id:
+          type: string
+        title:
+          type: string
+    SafetyDetectorSchema:
+      type: object
+      required:
+      - id
+      - title
+      - inputs
+      - condition
+      properties:
+        condition:
+          type: string
+        id:
+          type: string
+        inputs:
+          type: array
+          items:
+            type: string
+        title:
+          type: string
+    SafetyMonitorSchema:
+      type: object
+      required:
+      - actions
+      - detectors
+      properties:
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SafetyAction'
+        detectors:
+          type: array
+          items:
+            $ref: '#/components/schemas/SafetyDetectorSchema'
+    SafetyMonitorStatus:
+      type: string
+      enum:
+      - unavailable
+      - watching
+      - warning
+      - critical
+    SafetyRunMonitor:
+      type: object
+      required:
+      - id
+      - title
+      - status
+      properties:
+        id:
+          type: string
+        status:
+          $ref: '#/components/schemas/SafetyMonitorStatus'
+        title:
+          type: string
     SamplePage:
       type: object
       description: A page of samples.

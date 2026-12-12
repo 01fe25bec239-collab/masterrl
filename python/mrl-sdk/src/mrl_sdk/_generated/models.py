@@ -2271,6 +2271,19 @@ class Graph(TypedDict):
     """True when the walk stopped at the edge limit (1000)."""
 
 
+class GuardianSettings(TypedDict):
+    """Machine limits for future training attempts."""
+
+    auto_resume: bool
+    """Allow automatic recovery after an interruption."""
+
+    battery_pause_percent: int
+    """Charge below which training pauses on battery (15 through 90)."""
+
+    memory_headroom: float
+    """Fraction of memory to keep available (0.04 through 0.35)."""
+
+
 class GuidedPlan(TypedDict):
     """One recipe on one machine, or the machine to add if none is connected."""
 
@@ -5104,6 +5117,59 @@ class RunSubmission(TypedDict):
     """Random seeds; the server picks `{"global": n}` when absent."""
 
 
+SafetyAction = Literal["default", "alert", "pause"]
+"""Run-wide action preference. The default uses each detector's recommended action."""
+
+
+class SafetyActionEvent(TypedDict):
+    at: str
+
+    code: str
+
+    details: dict[str, Any]
+
+    id: str
+
+    title: str
+
+
+class SafetyActionEventPage(TypedDict):
+    """One page of results."""
+
+    items: list[SafetyActionEvent]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+class SafetyDetectorSchema(TypedDict):
+    condition: str
+
+    id: str
+
+    inputs: list[str]
+
+    title: str
+
+
+class SafetyMonitorSchema(TypedDict):
+    actions: list[SafetyAction]
+
+    detectors: list[SafetyDetectorSchema]
+
+
+SafetyMonitorStatus = Literal["unavailable", "watching", "warning", "critical"]
+
+
+class SafetyRunMonitor(TypedDict):
+    id: str
+
+    status: SafetyMonitorStatus
+
+    title: str
+
+
 class SamplePage(TypedDict):
     """A page of samples."""
 
@@ -5766,6 +5832,7 @@ __all__ = [
     "FieldError",
     "GpuView",
     "Graph",
+    "GuardianSettings",
     "GuidedPlan",
     "GuidedPlanData",
     "GuidedPlanRequest",
@@ -5921,6 +5988,13 @@ __all__ = [
     "RunResources",
     "RunResumeRequest",
     "RunSubmission",
+    "SafetyAction",
+    "SafetyActionEvent",
+    "SafetyActionEventPage",
+    "SafetyDetectorSchema",
+    "SafetyMonitorSchema",
+    "SafetyMonitorStatus",
+    "SafetyRunMonitor",
     "SamplePage",
     "SampleView",
     "SchedulerQueue",

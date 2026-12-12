@@ -90,7 +90,12 @@ impl LaneSink for ControlSink {
                     return Ok(());
                 }
                 Err(e) if e.is_race() => continue,
-                Err(e @ (SchedError::Db(_) | SchedError::Seam(_) | SchedError::Nodes(_))) => {
+                Err(
+                    e @ (SchedError::Db(_)
+                    | SchedError::Seam(_)
+                    | SchedError::Nodes(_)
+                    | SchedError::Jobs(crate::modules::jobs::JobsError::Seam(_))),
+                ) => {
                     return Err(SinkError {
                         sink: "scheduler",
                         detail: e.to_string(),
@@ -186,7 +191,8 @@ pub(crate) async fn on_status(
         return Ok(());
     };
     let state = attempt.attempt_state()?;
-    let stale = i64::try_from(r.fencing_epoch).ok() != Some(attempt.epoch);
+    let stale = i64::try_from(r.fencing_epoch).ok() != Some(attempt.epoch)
+        || r.job_id != mrl_domain::ids::JobId::from_uuid(attempt.job_id).to_string();
     if (stale || is_ended(state)) && live {
         // Leave the inbox entry replayable until the cancel is saved. This branch does
         // not apply any attempt state, so it needs no status watermark.
@@ -402,13 +408,31 @@ async fn apply_live_status(
                     &a,
                     FailureCode::from_sub(SubCode::RequiredRoleExited),
                     "A required rollout role exited before the trainer finished.",
-                    Some(node),
+                    HoldEnd::AttemptEnded(Some(node)),
                 )
                 .await?;
                 return Ok(());
             }
             let mut report = exit_report(s);
             match kind {
+                _ if job.job_state()? == JobState::Pausing
+                    && crate::modules::guardian::stop_source(&job) == "SAFETY"
+                    && (kind != ExitKind::Paused || fallback_command(&job).is_some()) =>
+                {
+                    let failure = FailureCode::class_only(FailureClass::SafetyHalt);
+                    JobTransitions::apply_attempt(
+                        tx,
+                        &a,
+                        JobAttemptEvent::ExitError,
+                        AttemptChange {
+                            exit_report: Some(report),
+                            last_step: step,
+                            failure: Some(failure),
+                        },
+                    )
+                    .await?;
+                    fate(core, tx, &a, failure, "The safety pause did not complete.").await?;
+                }
                 ExitKind::Completed | ExitKind::DryRunOk => {
                     let change = AttemptChange {
                         exit_report: Some(report),
@@ -456,7 +480,10 @@ async fn apply_live_status(
                         &job,
                         JobEvent::ConfirmPause,
                         Owner::Jobs,
-                        JobChange::default(),
+                        JobChange {
+                            reason: job.state_reason.clone(),
+                            failure: None,
+                        },
                     )
                     .await?;
                 }
@@ -464,7 +491,8 @@ async fn apply_live_status(
                     let change = AttemptChange {
                         exit_report: Some(report),
                         last_step: step,
-                        failure: None,
+                        failure: (crate::modules::guardian::stop_source(&job) != "USER")
+                            .then_some(FailureCode::class_only(FailureClass::SafetyHalt)),
                     };
                     JobTransitions::apply_attempt(tx, &a, JobAttemptEvent::Kill, change).await?;
                 }
@@ -489,7 +517,7 @@ async fn apply_live_status(
                     };
                     JobTransitions::apply_attempt(tx, &a, JobAttemptEvent::ExitError, change)
                         .await?;
-                    fate(tx, org, job_id, failure, &message).await?;
+                    fate(core, tx, &a, failure, &message).await?;
                 }
             }
             settle_holds(
@@ -534,6 +562,13 @@ pub(crate) async fn lock_job(
         .ok_or_else(|| SchedError::internal(format!("job {job} of an attempt is missing")))
 }
 
+pub(crate) fn fallback_command(job: &crate::modules::jobs::JobRow) -> Option<Uuid> {
+    job.state_reason.as_ref()?["safety_checkpoint_command"]
+        .as_str()?
+        .parse()
+        .ok()
+}
+
 pub(crate) async fn refuse_pause(
     tx: &mut Tx,
     job: &crate::modules::jobs::JobRow,
@@ -549,30 +584,94 @@ pub(crate) async fn refuse_pause(
 /// After an attempt ended badly: the job retries or fails, as its rules say. A pausing job
 /// stops pausing first; a cancelling job was already settled by the attempt ending.
 pub(crate) async fn fate(
+    core: &Core,
     tx: &mut Tx,
-    org: Uuid,
-    job: Uuid,
+    attempt: &AttemptRow,
     failure: FailureCode,
     message: &str,
 ) -> Result<(), SchedError> {
-    let mut row = lock_job(tx, org, job).await?;
+    let mut row = lock_job(tx, attempt.org_id, attempt.job_id).await?;
+    if row.current_attempt_id != Some(attempt.id) {
+        return Ok(());
+    }
     if row.job_state()? == JobState::Pausing {
+        // Lease loss has already bumped the job epoch. The PAUSING row still
+        // belongs to the ending attempt. Keep the detector and original fence.
+        let source = crate::modules::guardian::stop_source(&row);
+        if source == "SAFETY"
+            || (crate::modules::guardian::hard_guard_pause(&row)
+                && failure.class() == FailureClass::Preempted)
+        {
+            JobTransitions::apply(
+                tx,
+                &row,
+                JobEvent::Fail,
+                Owner::Jobs,
+                JobChange {
+                    reason: row.state_reason.clone(),
+                    failure: Some(FailureCode::class_only(FailureClass::SafetyHalt)),
+                },
+            )
+            .await?;
+            return Ok(());
+        }
         row = refuse_pause(tx, &row, message).await?;
     }
     if matches!(
         row.job_state()?,
         JobState::Preparing | JobState::Running | JobState::Finalizing
     ) {
+        // A failed placement did not resume training. Check the fallback before
+        // spending another retry, keeping the original loss and its retry count.
+        let lost = failure.class() == FailureClass::NodeLost;
+        let unstarted = failure.class() == FailureClass::InfraTransient
+            && attempt.started_at.is_none()
+            && attempt.attempt_no > 1;
+        if let Some(run) = row
+            .run_id
+            .filter(|_| row.kind == "TRAIN" && (lost || unstarted))
+        {
+            let checkpoint = super::tick::resume_checkpoint(tx, run, row.org_id).await?;
+            for member in &core.pipeline.launch {
+                let hold = if lost {
+                    member
+                        .before_recovery(tx, &row, attempt, failure, checkpoint)
+                        .await?
+                } else {
+                    member.before_launch(tx, &row, attempt, checkpoint).await?
+                };
+                if let Some(why) = hold {
+                    JobTransitions::apply(
+                        tx,
+                        &row,
+                        JobEvent::Fail,
+                        Owner::Jobs,
+                        JobChange {
+                            reason: Some(json!({"code":"MRL-NODE-371", "message":why})),
+                            failure: Some(FailureCode::class_only(FailureClass::SafetyHalt)),
+                        },
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+            // A hold for settings or exhausted retries needs no proof. Otherwise
+            // commit the fence now and revisit this ended attempt after backfill.
+            if lost && matches!(checkpoint, super::pipeline::Resume::Pending) {
+                return Ok(());
+            }
+        }
         JobTransitions::fail_or_retry(tx, &row, failure, message).await?;
     }
     Ok(())
 }
 
 /// Gives back every live reservation `attempt` uses.
-enum HoldEnd {
+enum HoldEnd<'a> {
     AllStopped,
     NodeStopped(Uuid),
     AttemptEnded(Option<Uuid>),
+    LaunchLost(&'a [Uuid]),
 }
 
 /// Each machine's hold survives until that machine is known to be stopped.
@@ -580,7 +679,7 @@ async fn settle_holds(
     core: &Core,
     tx: &mut Tx,
     attempt: Uuid,
-    end: HoldEnd,
+    end: HoldEnd<'_>,
     why: &str,
 ) -> Result<(), SchedError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -597,6 +696,7 @@ async fn settle_holds(
                 HoldEnd::NodeStopped(node) if r.node_id == node => true,
                 HoldEnd::NodeStopped(_) => continue,
                 HoldEnd::AttemptEnded(node) => node == Some(r.node_id),
+                HoldEnd::LaunchLost(nodes) => !nodes.contains(&r.node_id),
             };
             let (ended, action) = if release {
                 (
@@ -638,7 +738,7 @@ async fn lose(
         attempt,
         failure,
         why,
-        Some(stopped_node),
+        HoldEnd::AttemptEnded(Some(stopped_node)),
         Some(report),
     )
     .await
@@ -669,7 +769,7 @@ pub(crate) async fn lease_ran_out(
         attempt,
         FailureCode::from_sub(sub),
         why,
-        None,
+        HoldEnd::AttemptEnded(None),
         Some(report),
     )
     .await
@@ -681,10 +781,10 @@ async fn lose_with_failure(
     attempt: &AttemptRow,
     failure: FailureCode,
     why: &str,
-    stopped_node: Option<Uuid>,
+    holds: HoldEnd<'_>,
 ) -> Result<(), SchedError> {
     let report = scheduler_report(failure, why);
-    lose_with(core, tx, attempt, failure, why, stopped_node, Some(report)).await
+    lose_with(core, tx, attempt, failure, why, holds, Some(report)).await
 }
 
 async fn lose_with(
@@ -693,7 +793,7 @@ async fn lose_with(
     attempt: &AttemptRow,
     failure: FailureCode,
     why: &str,
-    stopped_node: Option<Uuid>,
+    holds: HoldEnd<'_>,
     exit_report: Option<serde_json::Value>,
 ) -> Result<(), SchedError> {
     let change = AttemptChange {
@@ -702,15 +802,8 @@ async fn lose_with(
         ..AttemptChange::default()
     };
     JobTransitions::apply_attempt(tx, attempt, JobAttemptEvent::LoseLease, change).await?;
-    settle_holds(
-        core,
-        tx,
-        attempt.id,
-        HoldEnd::AttemptEnded(stopped_node),
-        why,
-    )
-    .await?;
-    fate(tx, attempt.org_id, attempt.job_id, failure, why).await
+    settle_holds(core, tx, attempt.id, holds, why).await?;
+    fate(core, tx, attempt, failure, why).await
 }
 
 /// Ends a still-PENDING attempt. A possibly delivered launch is fenced and keeps its hold.
@@ -740,6 +833,18 @@ async fn end_pending(
     if a.attempt_state()? != JobAttemptState::Pending {
         return Ok(());
     }
+    end_pending_locked(core, tx, a, class, why, stopped_node).await
+}
+
+/// Settle a PENDING attempt without dropping the locks used to reject its launch.
+pub(super) async fn end_pending_locked(
+    core: &Core,
+    mut tx: Tx,
+    a: AttemptRow,
+    class: FailureClass,
+    why: String,
+    stopped_node: Option<Uuid>,
+) -> Result<(), SchedError> {
     // The gateway locks each command when it claims it. Withdraw unsent commands
     // and keep the hold if any launch may already have left the core.
     CommandSender::withdraw_in(
@@ -754,20 +859,20 @@ async fn end_pending(
         ],
     )
     .await?;
-    let may_have_started: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM agent_commands
+    let may_have_started: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT node_id FROM agent_commands
          WHERE attempt_id = $1 AND epoch = $2 AND kind = 'LaunchAttempt'
            AND ($3::uuid IS NULL OR node_id <> $3) AND sent_at IS NOT NULL AND (
              state <> 'FAILED' OR COALESCE(result->'failure'->>'sub_code', '') NOT IN
                ('node_draining', 'unsupported_command', 'MRL-VAL-200', 'MRL-VAL-205', 'MRL-NODE-206', 'MRL-NODE-207', 'MRL-STATE-210')
-           ))",
+           )",
     )
     .bind(a.id)
     .bind(a.epoch)
     .bind(stopped_node)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    if may_have_started {
+    if !may_have_started.is_empty() {
         let a = acknowledge(&mut tx, a).await?;
         lose_with_failure(
             core,
@@ -775,7 +880,7 @@ async fn end_pending(
             &a,
             FailureCode::class_only(class),
             &why,
-            stopped_node,
+            HoldEnd::LaunchLost(&may_have_started),
         )
         .await?;
         let job = lock_job(&mut tx, a.org_id, a.job_id).await?;
@@ -809,7 +914,7 @@ pub(super) async fn end_before_launch(
     };
     JobTransitions::apply_attempt(tx, attempt, JobAttemptEvent::Kill, change).await?;
     settle_holds(core, tx, attempt.id, HoldEnd::AllStopped, why).await?;
-    fate(tx, attempt.org_id, attempt.job_id, failure, why).await?;
+    fate(core, tx, attempt, failure, why).await?;
     let job = lock_job(tx, attempt.org_id, attempt.job_id).await?;
     core.audit_job(tx, &job, action).await?;
     Ok(())
@@ -909,17 +1014,19 @@ pub(crate) async fn on_reconcile(
             .await?;
         }
     }
-    // For a possibly delivered launch with no status, an empty startup report can predate
-    // the launch. Keep its hold until a terminal report, a report covering its launch, or
-    // decommission proves it stopped.
+    // An empty startup report can predate a claimed launch. Keep the hold until
+    // a status or a report covering the launch confirms the attempt is gone.
+    // A covering report also settles a claimed launch that replay skipped,
+    // expired, or rejected. The terminal command state does not erase the claim.
     let quarantined: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
         "SELECT r.id, r.attempt_id FROM resource_reservations r
          LEFT JOIN job_attempts a ON a.id = r.attempt_id
          LEFT JOIN scheduler_attempt_reports s ON s.attempt_id = r.attempt_id AND s.node_id = r.node_id
          WHERE r.node_id = $1
            AND (s.seq <= $2 OR EXISTS (SELECT 1 FROM agent_commands c
-                 WHERE c.attempt_id = r.attempt_id AND c.node_id = $1 AND c.kind = 'LaunchAttempt'
-                   AND c.state IN ('RECEIVED','COMPLETED') AND c.seq <= $3))
+                 WHERE c.attempt_id = r.attempt_id AND c.epoch = a.epoch
+                   AND c.node_id = $1 AND c.kind = 'LaunchAttempt' AND c.seq <= $3
+                   AND (c.sent_at IS NOT NULL OR c.state IN ('RECEIVED','COMPLETED'))))
            AND (r.state = 'QUARANTINED' OR (r.state = 'RELEASING' AND a.state IN ('LOST','KILLED','EXITED_OK','EXITED_ERROR')))",
     )
     .bind(node)

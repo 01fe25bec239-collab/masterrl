@@ -157,6 +157,11 @@ fn pipeline(db: &Db, pause: bool) -> Pipeline {
         vec![
             Arc::new(RunConfigSpec::new(db.clone())),
             Arc::new(FakeEngine),
+            Arc::new(mrl_server::modules::guardian::GuardianLaunch(
+                db.clone(),
+                Arc::new(mrl_server::modules::audit::PgAuditSink::new(db.clone())),
+                37,
+            )),
         ],
         vec![Arc::new(CanPause(pause))],
         vec![Arc::new(LocalAgentPool::new(db.clone()))],
@@ -229,6 +234,13 @@ async fn boot(
     let transfer = Transfer::new(store.clone(), artifacts.secrets(), secrets.clone());
     let nodes = NodesModule::new(db.db().clone(), &cfg, secrets.clone(), lanes.clone());
     let gw = nodes.gateway();
+    mrl_server::modules::guardian::GuardianModule::with_router(
+        db.db().clone(),
+        &lanes,
+        Arc::new(mrl_server::modules::audit::PgAuditSink::new(
+            db.db().clone(),
+        )),
+    );
     let chains = Chains::new(
         vec![Arc::new(FakeEngine)],
         vec![Arc::new(VerifyAll)],
@@ -991,6 +1003,21 @@ async fn a_retry_pins_a_committed_checkpoint_never_a_corrupt_one() {
     let first = w.running(job).await;
     let good = checkpoint(&w, run, job, first, 1, "COMMITTED", false).await;
     let bad = checkpoint(&w, run, job, first, 2, "CORRUPT", false).await;
+    // A newer stripped adapter or weights-only save cannot replace a training state.
+    let weights = checkpoint(&w, run, job, first, 3, "COMMITTED", false).await;
+    let adapter = checkpoint(&w, run, job, first, 4, "COMMITTED", false).await;
+    let incomplete = checkpoint(&w, run, job, first, 5, "COMMITTED", false).await;
+    w.db.seed(&format!(
+        "UPDATE checkpoints SET kind='weights_only' WHERE id='{weights}';
+         UPDATE checkpoints SET kind='adapter_only' WHERE id='{adapter}';
+         UPDATE checkpoints SET layout='hf-trainer-v1', hf_resume_files='{{}}' WHERE id='{incomplete}';
+         INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+         SELECT '{incomplete}', org_id, path, role, path, decode(repeat('00',32),'hex'), 1
+         FROM checkpoints CROSS JOIN (VALUES ('model.safetensors.index.json','weights'),
+             ('optimizer.pt','optimizer'), ('scheduler.pt','scheduler'), ('rng_state.pth','rng'),
+             ('trainer_state.json','trainer_state')) f(path,role) WHERE id='{incomplete}';"
+    ))
+    .await;
     sqlx::query("UPDATE runs SET latest_committed_checkpoint_id = $2 WHERE id = $1")
         .bind(run)
         .bind(bad)
@@ -1719,6 +1746,159 @@ async fn a_pause_that_expired_while_the_machine_was_away_is_sent_again() {
     w.invariants().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_guard_restart_reconciles_disk_stop_before_cancelled_exit() {
+    use mrl_proto::agent::v1::{GuardAction, GuardEvent, GuardLevel, GuardSignal};
+    let w = World::start(true).await;
+    let mut m = w.agent(1).await;
+    let job = w
+        .queue_with(
+            json!({"roles":[{"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":100,"mem_bytes":1048576}]}),
+            Some(w.run().await),
+        )
+        .await;
+    let attempt = w.running(job).await;
+    m.disconnect().await;
+    let reference = m.script.launches()[0].attempt.clone().unwrap();
+    m.script
+        .link
+        .send_control(Msg::Guard(GuardEvent {
+            attempt: Some(reference.clone()),
+            signal: GuardSignal::DiskFree as i32,
+            level: GuardLevel::Hard as i32,
+            action: GuardAction::Pause as i32,
+            message: "guard_stop_intent".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    // Only the startup snapshot survives the local cancellation.
+    m.script.running.lock().unwrap().clear();
+    m.script.publish();
+    for _ in 0..2 {
+        m.script
+            .link
+            .send_control(Msg::Reconcile(ReconcileReport {
+                attempts: vec![status(
+                    &reference,
+                    AttemptPhase::Exited,
+                    ExitKind::Cancelled,
+                    None,
+                )],
+                commands_through: m.script.link.commands_through(),
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+    m.reconnect();
+    let row = w.wait_state(job, "CANCELLED").await;
+    assert_eq!(row.failure_class.as_deref(), Some("SAFETY_HALT"));
+    let reason = row.state_reason.unwrap();
+    assert_eq!(reason["source"], "GUARD");
+    assert_eq!(reason["code"], "MRL-ENV-372");
+    assert_eq!(reason["epoch"], reference.fencing_epoch);
+    assert_eq!(reason["attempt_id"], reference.attempt_id);
+    assert_eq!(w.attempt_state(attempt).await, "KILLED");
+    assert_eq!(w.reservations(job).await[0].0, "RELEASED");
+    w.invariants().await;
+}
+
+async fn safety_pause(w: &World, job: Uuid, attempt: Uuid) -> Value {
+    let mut tx = w.db.db().begin().await.unwrap();
+    let row = JobTransitions::lock(&mut tx, w.org, job)
+        .await
+        .unwrap()
+        .unwrap();
+    let reason = json!({"source":"SAFETY", "code":"MRL-ENV-373", "message":"Detector fired",
+        "attempt_id":AttemptId::from_uuid(attempt).to_string(), "epoch":row.epoch, "checkpoint":"save"});
+    JobTransitions::apply(
+        &mut tx,
+        &row,
+        JobEvent::RequestPause,
+        Owner::Jobs,
+        JobChange {
+            reason: Some(reason.clone()),
+            failure: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    reason
+}
+
+struct RefuseSafetyPause;
+
+#[async_trait::async_trait]
+impl CommandHandler for RefuseSafetyPause {
+    async fn handle(&self, _: Command) -> Result<(), Failure> {
+        Err(Failure {
+            message: "Cannot pause here".into(),
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_safety_pause_unsupported_or_refused_requests_one_save_then_halts() {
+    for supported in [false, true] {
+        let w = World::start(supported).await;
+        let m = w.agent(1).await;
+        let job = w
+            .queue_with(
+                json!({"roles":[{"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":100,"mem_bytes":1048576}]}),
+                Some(w.run().await),
+            )
+            .await;
+        let attempt = w.running(job).await;
+        m.script
+            .link
+            .register("PauseAttempt", Arc::new(RefuseSafetyPause));
+        m.script
+            .link
+            .register("CheckpointAttempt", Arc::new(RefuseSafetyPause));
+        let reason = safety_pause(&w, job, attempt).await;
+        let row = w.wait_state(job, "FAILED").await;
+        assert_eq!(row.failure_class.as_deref(), Some("SAFETY_HALT"));
+        let saved = row.state_reason.unwrap();
+        for (key, value) in reason.as_object().unwrap() {
+            assert_eq!(&saved[key], value);
+        }
+        assert_eq!(
+            w.commands(attempt, "PauseAttempt").await.len(),
+            usize::from(supported)
+        );
+        assert_eq!(w.commands(attempt, "CheckpointAttempt").await.len(), 1);
+        assert_eq!(m.script.cancels()[0].reason, "SAFETY");
+        assert_eq!(w.reservations(job).await[0].0, "RELEASED");
+        assert!(w
+            .events(job)
+            .await
+            .iter()
+            .all(|e| e != "job.pause_refused" && e != "job.interrupted"));
+        w.invariants().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_safety_pause_lease_expiry_keeps_the_original_attempt_and_never_retries() {
+    let w = World::start(true).await;
+    let mut m = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    m.disconnect().await;
+    let reason = safety_pause(&w, job, attempt).await;
+    let row = w.wait_state(job, "FAILED").await;
+    assert_eq!(row.failure_class.as_deref(), Some("SAFETY_HALT"));
+    assert_eq!(row.state_reason, Some(reason));
+    assert_eq!(row.epoch, 2);
+    assert_eq!(w.attempt_state(attempt).await, "LOST");
+    assert_eq!(w.reservations(job).await[0].0, "QUARANTINED");
+    w.invariants().await;
+}
+
 /// Pause: sent only when the engine says it can pause; otherwise refused at once.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
@@ -2152,6 +2332,16 @@ async fn exhausted_policy_versions_end_the_attempt_before_launch() {
         VALUES ($1,$2,'local',$3,$4,$5,1,10,$6,'full_resume','hf-trainer-v1','COMMITTED')")
         .bind(checkpoint).bind(w.org).bind(parent).bind(parent_job).bind(parent_attempt)
         .bind(i64::MAX - 1).execute(w.db.pool()).await.unwrap();
+    w.db.seed(&format!(
+        "UPDATE checkpoints SET hf_resume_files=ARRAY['model.safetensors'] WHERE id='{checkpoint}';
+         INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+         SELECT '{checkpoint}', '{}', path, role, path, decode(repeat('00',32),'hex'), 1
+         FROM (VALUES ('model.safetensors','weights'), ('optimizer.pt','optimizer'),
+           ('scheduler.pt','scheduler'), ('rng_state.pth','rng'),
+           ('trainer_state.json','trainer_state')) f(path,role);",
+        w.org
+    ))
+    .await;
     let run = w.run().await;
     sqlx::query("UPDATE runs SET parent_checkpoint_id=$2 WHERE id=$1")
         .bind(run)
@@ -3248,4 +3438,331 @@ async fn unrequested_exits_on_reconcile_show_the_preemption_reason() {
             .is_some_and(|msg| !msg.is_empty()));
         w.invariants().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
+    use mrl_server::modules::scheduler::failpoints;
+
+    for result in [
+        "invalid",
+        "valid",
+        "suspect",
+        "disabled",
+        "disabled_claimed",
+        "disabled_claimed_expired",
+        "disabled_claimed_draining",
+        "missing",
+        "lost_fallback",
+    ] {
+        let mut w = World::start(false).await;
+        let mut m = w.agent(1).await;
+        let run = w.run().await;
+        let job = w
+            .queue_with(
+                json!({"roles":[{"role":"trainer","replicas":1,
+            "gpu_count":1,"cpu_millis":100,"mem_bytes":1<<20}]}),
+                Some(run),
+            )
+            .await;
+        let first = w.running(job).await;
+        let prior = checkpoint(&w, run, job, first, 1, "COMMITTED", false).await;
+        let pin = checkpoint(&w, run, job, first, 2, "COMMITTED", false).await;
+        m.script
+            .exit(first, ExitKind::Failed, Some(FailureClass::NodeLost));
+        w.wait_state(job, "RETRY_WAIT").await;
+        // Place under the previous proof schema and block extra scheduler
+        // wakeups between the crash point and shutdown.
+        w.db.seed("ALTER TABLE checkpoints DROP COLUMN hf_last_check, DROP COLUMN hf_resume_files")
+            .await;
+        w.db.seed(include_str!(
+            "../../../migrations/37007_checkpoint_resume_files.sql"
+        ))
+        .await;
+        w.db.seed(&format!(
+            "UPDATE checkpoints SET layout='hf-trainer-v1', hf_resume_files=ARRAY['model.safetensors']
+               WHERE id='{pin}';
+             INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+             SELECT id,org_id,path,role,path,decode(repeat('00',32),'hex'),1 FROM checkpoints
+             CROSS JOIN (VALUES ('model.safetensors','weights'),('optimizer.pt','optimizer'),
+               ('scheduler.pt','scheduler'),('rng_state.pth','rng'),('trainer_state.json','trainer_state'))
+               f(path,role) WHERE id='{pin}';
+             ALTER TABLE agent_commands ADD CONSTRAINT stopped CHECK (kind <> 'LaunchAttempt' OR epoch = 1) NOT VALID"
+        )).await;
+        failpoints::arm("launch.after_placement", w.org);
+        w.retry_now(job).await;
+        let pending = w
+            .wait_state(job, "PREPARING")
+            .await
+            .current_attempt_id
+            .unwrap();
+        w.server.take().unwrap().shutdown().await.unwrap();
+        assert!(!failpoints::take("launch.after_placement", w.org));
+        // 37008 clears old proofs. Even though a different checkpoint is now
+        // preferred, changing the pin of an existing attempt is never safe.
+        w.db.seed(include_str!(
+            "../../../migrations/37008_checkpoint_recheck.sql"
+        ))
+        .await;
+        w.db.seed(include_str!(
+            "../../../migrations/37009_mlx_checkpoint_recheck.sql"
+        ))
+        .await;
+        w.db.seed(&format!(
+            "ALTER TABLE agent_commands DROP CONSTRAINT stopped;
+             UPDATE runs SET latest_committed_checkpoint_id='{prior}' WHERE id='{run}'"
+        ))
+        .await;
+        let pool = w.db.pool().clone();
+        let pinned = |id| {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT resume_from_checkpoint_id FROM job_attempts WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+        };
+        assert_eq!(pinned(pending).await.unwrap(), pin);
+        w.restart().await;
+        for _ in 0..2 {
+            let now: time::OffsetDateTime = sqlx::query_scalar("SELECT now()")
+                .fetch_one(w.db.pool())
+                .await
+                .unwrap();
+            w.until("a scheduler pass", || async {
+                sqlx::query_scalar("SELECT last_tick_at > $1 FROM scheduler_ticks")
+                    .bind(now)
+                    .fetch_one(w.db.pool())
+                    .await
+                    .unwrap()
+            })
+            .await;
+        }
+        assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
+        assert_eq!(w.attempt_state(pending).await, "PENDING");
+        let claimed = result.starts_with("disabled_claimed");
+        let disabled = claimed || result == "disabled";
+        let peer = if claimed {
+            let peer = w.agent(1).await;
+            add_peer_hold(&w, pending, peer.node).await;
+            m.disconnect().await;
+            // Stop the core between committing SENT and sending to the trainer.
+            w.db.seed(&format!(
+                "UPDATE compute_nodes SET command_seq=101 WHERE id='{node}';
+                 INSERT INTO agent_commands
+                   (id,node_id,seq,kind,payload,attempt_id,epoch,state,sent_at,deadline_at)
+                 SELECT gen_random_uuid(),'{node}',101,'LaunchAttempt','',id,epoch,
+                        'SENT',now(),now()+interval '1 hour'
+                 FROM job_attempts WHERE id='{pending}'",
+                node = m.node
+            ))
+            .await;
+            Some(peer)
+        } else {
+            None
+        };
+        if disabled {
+            w.db.seed(&format!(
+                "UPDATE jobs SET retry_policy='{{\"budgets\":{{\"SAFETY_HALT\":1}}}}' WHERE id='{job}';
+                 INSERT INTO guardian_settings VALUES ('{}',0.1,false,20)",
+                m.node
+            ))
+            .await;
+        }
+        if result == "missing" {
+            w.db.seed(&format!(
+                "UPDATE checkpoints SET safety_status='SUSPECT' WHERE id='{prior}'"
+            ))
+            .await;
+        }
+        let proof = match result {
+            _ if disabled => "hf_resume_files=NULL",
+            "invalid" | "missing" | "lost_fallback" => "hf_resume_files='{}'",
+            "valid" => "hf_resume_files=ARRAY['model.safetensors']",
+            _ => "safety_status='SUSPECT'",
+        };
+        w.db.seed(&format!("UPDATE checkpoints SET {proof} WHERE id='{pin}'"))
+            .await;
+        match result {
+            "valid" => {
+                assert_eq!(w.running(job).await, pending);
+                assert_eq!(w.commands(pending, "LaunchAttempt").await.len(), 1);
+                assert_eq!(pinned(pending).await.unwrap(), pin);
+            }
+            "invalid" => {
+                w.retry_now(job).await;
+                assert_eq!(pinned(w.running(job).await).await.unwrap(), prior);
+                assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
+            }
+            _ => {
+                if result == "lost_fallback" {
+                    w.wait_state(job, "RETRY_WAIT").await;
+                    w.db.seed(&format!(
+                        "UPDATE checkpoints SET safety_status='SUSPECT' WHERE id='{prior}'"
+                    ))
+                    .await;
+                    w.retry_now(job).await;
+                }
+                assert_eq!(
+                    w.wait_state(job, "FAILED").await.failure_class.as_deref(),
+                    Some("SAFETY_HALT")
+                );
+                if let Some(peer) = peer {
+                    let holds = w.reservations(job).await;
+                    assert!(holds.contains(&("RELEASED".into(), peer.node)));
+                    assert!(holds.contains(&("QUARANTINED".into(), m.node)));
+                    w.until("a fence follows the possibly sent launch", || async {
+                        !w.commands(pending, "CancelAttempt").await.is_empty()
+                    })
+                    .await;
+                    let final_state = match result {
+                        "disabled_claimed_expired" => {
+                            w.db.seed(&format!(
+                                "UPDATE agent_commands SET deadline_at = now() - interval '1 second'
+                                 WHERE attempt_id='{pending}' AND kind='LaunchAttempt'"
+                            ))
+                            .await;
+                            "EXPIRED"
+                        }
+                        "disabled_claimed_draining" => {
+                            w.db.seed(&format!(
+                                "UPDATE compute_nodes SET status='DRAINING' WHERE id='{}'",
+                                m.node
+                            ))
+                            .await;
+                            "FAILED"
+                        }
+                        _ => "SUPERSEDED",
+                    };
+                    m.reconnect();
+                    w.until(
+                        "the agent handles the fence without replaying the launch",
+                        || async { m.script.link.commands_through() > 101 },
+                    )
+                    .await;
+                    let commands = w.commands(pending, "LaunchAttempt").await;
+                    assert_eq!(commands.len(), 1);
+                    assert_eq!(commands[0].0, final_state);
+                    assert!(w
+                        .reservations(job)
+                        .await
+                        .contains(&("QUARANTINED".into(), m.node)));
+                    m.script
+                        .link
+                        .send_control(Msg::Reconcile(ReconcileReport {
+                            commands_through: m.script.link.commands_through(),
+                            ..Default::default()
+                        }))
+                        .unwrap();
+                    w.until(
+                        "covering reconcile frees the withdrawn trainer hold",
+                        || async {
+                            w.reservations(job)
+                                .await
+                                .iter()
+                                .all(|(s, _)| s == "RELEASED")
+                        },
+                    )
+                    .await;
+                } else {
+                    assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
+                }
+                assert_eq!(m.script.launches().len(), 1);
+                assert!(w
+                    .reservations(job)
+                    .await
+                    .iter()
+                    .all(|(s, _)| s == "RELEASED"));
+                if result != "suspect" {
+                    assert_eq!(
+                        w.db.count(&format!(
+                            "guardian_recovery_holds WHERE attempt_id='{first}'"
+                        ))
+                        .await,
+                        1
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_gateway_rechecks_saved_launch_and_barrier_before_send_and_replay() {
+    use mrl_server::modules::nodes::store::{claim_commands, commands_received, Claim};
+
+    let mut w = World::start(false).await;
+    let m = w.agent(1).await;
+    let run = w.run().await;
+    let job = w.queue_with(
+        json!({"roles":[{"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":100,"mem_bytes":1<<20}]}),
+        Some(run),
+    ).await;
+    let first = w.running(job).await;
+    let pin = checkpoint(&w, run, job, first, 1, "COMMITTED", false).await;
+    m.script
+        .exit(first, ExitKind::Failed, Some(FailureClass::NodeLost));
+    w.wait_state(job, "RETRY_WAIT").await;
+    w.server.take().unwrap().shutdown().await.unwrap();
+    // Recover the durable queue before the first scheduler pass. The session
+    // journal is behind both commands, including on the repeated claim.
+    let node = m.node;
+    let pending = Uuid::now_v7();
+    w.db.seed(&format!(
+        "UPDATE compute_nodes SET session_epoch=99, session_holder='test' WHERE id='{node}';
+         INSERT INTO job_attempts (id,org_id,job_id,attempt_no,epoch,state,resume_from_checkpoint_id)
+            SELECT '{pending}',org_id,id,2,2,'PENDING','{pin}' FROM jobs WHERE id='{job}';
+         UPDATE jobs SET current_attempt_id='{pending}',state='PREPARING',epoch=2 WHERE id='{job}';
+         INSERT INTO agent_commands (id,node_id,seq,kind,payload,attempt_id,epoch,state,deadline_at)
+           SELECT gen_random_uuid(),'{node}',seq,kind,'','{pending}',2,'PENDING',now()+interval '1 hour'
+           FROM (VALUES (101,'LaunchAttempt'),(102,'StartAttempt')) x(seq,kind);
+         UPDATE checkpoints SET layout='hf-trainer-v1',hf_resume_files=NULL WHERE id='{pin}'"
+    )).await;
+    let claim = || async {
+        let Claim::Send(rows) = claim_commands(w.db.db(), node, 99, 100).await.unwrap() else {
+            panic!("stale session")
+        };
+        rows.into_iter().map(|(_, seq, _)| seq).collect::<Vec<_>>()
+    };
+    for state in ["PENDING", "SENT"] {
+        for proof in [
+            "hf_resume_files=NULL",
+            "hf_resume_files='{}'",
+            "safety_status='SUSPECT'",
+        ] {
+            w.db.seed(&format!(
+                "UPDATE checkpoints SET layout='hf-trainer-v1',{proof} WHERE id='{pin}'"
+            ))
+            .await;
+            assert!(claim().await.is_empty(), "{state} {proof}");
+        }
+        w.db.seed(&format!(
+            "UPDATE checkpoints SET layout='fake-v1',safety_status='CLEAN' WHERE id='{pin}';
+             INSERT INTO guardian_settings VALUES ('{node}',0.1,false,20)"
+        ))
+        .await;
+        assert!(claim().await.is_empty());
+        assert_eq!(
+            w.db.count(&format!(
+                "agent_commands WHERE attempt_id='{pending}' AND state='{state}'"
+            ))
+            .await,
+            2
+        );
+        w.db.seed(&format!(
+            "DELETE FROM guardian_settings WHERE node_id='{node}'"
+        ))
+        .await;
+        assert_eq!(claim().await, [101, 102]);
+    }
+    w.db.seed(&format!(
+        "UPDATE checkpoints SET layout='hf-trainer-v1',hf_resume_files=NULL WHERE id='{pin}';
+         INSERT INTO agent_commands (id,node_id,seq,kind,payload,attempt_id,epoch,state,deadline_at)
+           SELECT gen_random_uuid(),'{node}',seq,kind,'','{pending}',2,'PENDING',now()+interval '1 hour'
+           FROM (VALUES (103,'CancelAttempt'),(104,'StopDeployment')) x(seq,kind)"
+    )).await;
+    assert_eq!(claim().await, [103, 104]);
+    assert!(commands_received(w.db.db(), node, 99, 104).await.unwrap());
+    assert_eq!(w.db.count(&format!("agent_commands WHERE attempt_id='{pending}' AND state='SUPERSEDED' AND sent_at IS NOT NULL")).await,2);
 }

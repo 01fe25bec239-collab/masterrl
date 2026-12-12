@@ -1065,6 +1065,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/machines/{node}/guardian': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_guardian_settings'];
+    put: operations['put_guardian_settings'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/machines/{node}/live': {
     parameters: {
       query?: never;
@@ -2461,6 +2477,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/runs/{run}/safety': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_run_safety_monitors'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}/safety-events': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_run_safety_events'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/runs/{run}/samples': {
     parameters: {
       query?: never;
@@ -2487,6 +2535,22 @@ export interface paths {
     };
     /** `GET /runs/{run}/timeline`: the outbox events of the run's job and attempts, in order. */
     get: operations['get_run_timeline'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/safety/monitor-schema': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_safety_monitor_schema'];
     put?: never;
     post?: never;
     delete?: never;
@@ -4791,6 +4855,21 @@ export interface components {
       /** @description True when the walk stopped at the edge limit (1000). */
       truncated: boolean;
     };
+    /** @description Machine limits for future training attempts. */
+    GuardianSettings: {
+      /** @description Allow automatic recovery after an interruption. */
+      auto_resume: boolean;
+      /**
+       * Format: int32
+       * @description Charge below which training pauses on battery (15 through 90).
+       */
+      battery_pause_percent: number;
+      /**
+       * Format: double
+       * @description Fraction of memory to keep available (0.04 through 0.35).
+       */
+      memory_headroom: number;
+    };
     /** @description One recipe on one machine, or the machine to add if none is connected. */
     GuidedPlan: {
       download_gb?: components['schemas']['GuidedRange'] | null;
@@ -7024,6 +7103,20 @@ export interface components {
       next_cursor?: string | null;
     };
     /** @description One page of results. */
+    Page_SafetyActionEvent: {
+      /** @description The items on this page. */
+      items: {
+        /** Format: date-time */
+        at: string;
+        code: string;
+        details: unknown;
+        id: string;
+        title: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
     Page_TimelineEntry: {
       /** @description The items on this page. */
       items: {
@@ -8135,6 +8228,36 @@ export interface components {
       secret_ids?: string[];
       /** @description Random seeds; the server picks `{"global": n}` when absent. */
       seeds?: Record<string, never> | null;
+    };
+    /**
+     * @description Run-wide action preference. The default uses each detector's recommended action.
+     * @enum {string}
+     */
+    SafetyAction: 'default' | 'alert' | 'pause';
+    SafetyActionEvent: {
+      /** Format: date-time */
+      at: string;
+      code: string;
+      details: unknown;
+      id: string;
+      title: string;
+    };
+    SafetyDetectorSchema: {
+      condition: string;
+      id: string;
+      inputs: string[];
+      title: string;
+    };
+    SafetyMonitorSchema: {
+      actions: components['schemas']['SafetyAction'][];
+      detectors: components['schemas']['SafetyDetectorSchema'][];
+    };
+    /** @enum {string} */
+    SafetyMonitorStatus: 'unavailable' | 'watching' | 'warning' | 'critical';
+    SafetyRunMonitor: {
+      id: string;
+      status: components['schemas']['SafetyMonitorStatus'];
+      title: string;
     };
     /** @description A page of samples. */
     SamplePage: {
@@ -11125,6 +11248,84 @@ export interface operations {
         content: {
           'application/json': components['schemas']['Problem'];
         };
+      };
+    };
+  };
+  get_guardian_settings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Machine id */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GuardianSettings'];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  put_guardian_settings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Machine id */
+        node: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GuardianSettings'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GuardianSettings'];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };
@@ -14881,6 +15082,79 @@ export interface operations {
       };
     };
   };
+  list_run_safety_monitors: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Run id */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SafetyRunMonitor'][];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  list_run_safety_events: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Run id */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_SafetyActionEvent'];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   list_run_samples: {
     parameters: {
       query?: {
@@ -14959,6 +15233,37 @@ export interface operations {
         content: {
           'application/json': components['schemas']['Page_TimelineEntry'];
         };
+      };
+    };
+  };
+  get_safety_monitor_schema: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SafetyMonitorSchema'];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

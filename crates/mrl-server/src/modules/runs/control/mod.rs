@@ -199,7 +199,11 @@ async fn act(
             .bind(row.org_id)
             .fetch_one(db.pool())
             .await?;
-        let pipeline = crate::modules::scheduler::registry::pipeline(db, &state.config.scheduler);
+        let pipeline = crate::modules::scheduler::registry::pipeline(
+            db,
+            &state.config,
+            state.seams.audit.clone(),
+        );
         let allowed = pipeline
             .can_pause(&observed)
             .await

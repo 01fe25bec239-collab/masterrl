@@ -1308,6 +1308,28 @@ pub async fn claim_commands(
     after: u64,
 ) -> Result<Claim, NodesError> {
     let mut tx = db.begin().await?;
+    // Freeze the candidate ids before checking them. Take scheduler locks
+    // before the session's node lock, as command publication does.
+    let candidates: Vec<(Uuid, Option<Uuid>, Option<i64>)> = sqlx::query_as(
+        "SELECT id, CASE WHEN kind IN ('LaunchAttempt','StartAttempt') THEN attempt_id END, epoch
+         FROM agent_commands WHERE node_id=$1 AND state IN ('PENDING','SENT')
+           AND seq > $2 AND deadline_at > now() ORDER BY seq LIMIT 64",
+    )
+    .bind(node)
+    .bind(i64::try_from(after).unwrap_or(i64::MAX))
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut allowed = Vec::new();
+    let mut blocked = Vec::new();
+    for (id, attempt, fence) in &candidates {
+        if let (Some(attempt), Some(fence)) = (attempt, fence) {
+            if !crate::modules::scheduler::launch::can_dispatch(&mut tx, *attempt, *fence).await? {
+                blocked.push(*id);
+                continue;
+            }
+        }
+        allowed.push(*id);
+    }
     if !holds(&mut tx, node, epoch).await? {
         return Ok(Claim::Stale);
     }
@@ -1337,17 +1359,27 @@ pub async fn claim_commands(
     .bind(i64::try_from(after).unwrap_or(i64::MAX))
     .execute(&mut *tx)
     .await?;
+    // Leave a waiting command replayable unless a later command (including
+    // cancellation) needs to pass it. An ack is cumulative, so withdraw any
+    // skipped starts before sending past them. Keep sent_at for fencing.
+    if !blocked.is_empty() {
+        sqlx::query(
+            "UPDATE agent_commands SET state='SUPERSEDED', updated_at=now()
+             WHERE id=ANY($1) AND state IN ('PENDING','SENT') AND
+               ($3 OR seq < (SELECT max(seq) FROM agent_commands WHERE id=ANY($2)))",
+        )
+        .bind(&blocked)
+        .bind(&allowed)
+        .bind(candidates.len() == 64)
+        .execute(&mut *tx)
+        .await?;
+    }
     let rows = sqlx::query(
         "UPDATE agent_commands SET state = 'SENT', sent_at = now(), updated_at = now()
-         WHERE id IN (SELECT id FROM agent_commands
-                      WHERE node_id = $1 AND state IN ('PENDING','SENT') AND seq > $2
-                        AND deadline_at > now()
-                      ORDER BY seq LIMIT 64)
-           AND state IN ('PENDING','SENT') AND deadline_at > now()
+         WHERE id = ANY($1) AND state IN ('PENDING','SENT') AND deadline_at > now()
          RETURNING id, seq, payload",
     )
-    .bind(node)
-    .bind(i64::try_from(after).unwrap_or(i64::MAX))
+    .bind(&allowed)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

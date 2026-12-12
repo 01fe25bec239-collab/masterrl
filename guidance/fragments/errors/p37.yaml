@@ -1,0 +1,121 @@
+errors:
+  - code: MRL-ENV-370
+    title: Training is using most of the GPU memory.
+    why: The GPU has little memory available for another training step.
+    what_to_do:
+      steps:
+        - Lower the batch size or select a machine with more GPU memory.
+  - code: MRL-ENV-371
+    title: Training is using most of the computer’s memory.
+    why: Training shares memory with other software on this computer.
+    what_to_do:
+      steps:
+        - Close other memory-heavy apps or resume with smaller batches.
+  - code: MRL-ENV-372
+    title: There is very little room to save a checkpoint.
+    why: The training disk needs enough free space for the next save.
+    what_to_do:
+      steps:
+        - Free disk space before continuing.
+  - code: MRL-ENV-373
+    title: A GPU is getting too hot.
+    why: The GPU may slow down while it cools.
+    what_to_do:
+      steps:
+        - Let the machine cool and check its airflow before continuing.
+  - code: MRL-ENV-374
+    title: The training machine is running on battery.
+    why: Training can drain the battery quickly. The machine pauses at its configured limit.
+    what_to_do:
+      steps:
+        - Plug the machine in to keep training.
+  - code: MRL-ENV-375
+    title: The machine is staying awake for training.
+    why: The app holds off idle sleep while the computer is plugged in and training.
+    what_to_do:
+      steps:
+        - Leave the machine plugged in while training runs.
+  - code: MRL-NODE-370
+    title: The training worker stopped answering.
+    why: The machine could not confirm that training is still progressing.
+    what_to_do:
+      steps:
+        - Review the run logs before resuming from a committed checkpoint.
+  - code: MRL-MODEL-370
+    title: Training loss is unstable.
+    why: Loss or gradient readings became unstable.
+    what_to_do:
+      steps:
+        - Review the loss and resume from an earlier committed checkpoint with a lower learning rate.
+  - code: MRL-MODEL-371
+    title: Training gradients are unusually large.
+    why: Large or repeatedly clipped gradients can make training unstable.
+    what_to_do:
+      steps:
+        - Review the learning rate and gradient clipping settings before you continue.
+  - code: MRL-MODEL-372
+    title: The model is changing too quickly.
+    why: The model is moving away from the reference or its previous weights faster than expected.
+    what_to_do:
+      steps:
+        - Review the learning rate and policy settings before you continue.
+  - code: MRL-MODEL-373
+    title: The model is giving less varied answers.
+    why: Low variety can prevent the model from exploring better answers.
+    what_to_do:
+      steps:
+        - Review recent samples and sampling settings.
+  - code: MRL-MODEL-374
+    title: The reward no longer gives a useful training signal.
+    why: Rewards are falling or many answers are receiving the same score.
+    what_to_do:
+      steps:
+        - Review the reward rules and check a sample of answers.
+  - code: MRL-RWD-370
+    title: Some answers could not be scored.
+    why: The reward scorer failed for part of the training data.
+    what_to_do:
+      steps:
+        - Check the reward scorer and its recent failures.
+  - code: MRL-MODEL-375
+    title: Training is using answers from older model versions.
+    why: The sampler used an older copy of the weights than training allows.
+    what_to_do:
+      steps:
+        - Check the sampler’s connection and weight update rate.
+  - code: MRL-MODEL-376
+    title: The trainer and sampler disagree about the model weights.
+    why: The sampler and trainer report different scores for the same weights.
+    what_to_do:
+      steps:
+        - Check that the sampler is running the same weights and settings as the trainer.
+  - code: MRL-RWD-371
+    title: Rewards are rising without better independent test results.
+    why: The scores from a separate evaluation are flat or falling as training rewards rise.
+    what_to_do:
+      steps:
+        - Compare recent outputs using the independent evaluation.
+  - code: MRL-RWD-372
+    title: Answer length may be driving the reward.
+    why: Training may be learning to change answer lengths to get higher rewards.
+    what_to_do:
+      steps:
+        - Review short and long answers and check how the scorer treats them.
+  - code: MRL-RWD-373
+    title: A minor part of the reward accounts for most of its rise.
+    why: The main part of the reward stayed about the same while a less important part improved.
+    what_to_do:
+      steps:
+        - Review the reward weights and score each component separately.
+  - code: MRL-MODEL-377
+    title: This checkpoint needs a safety review.
+    why: Training became unstable before this checkpoint was saved.
+    what_to_do:
+      steps:
+        - Choose an earlier committed checkpoint.
+  - code: MRL-NODE-371
+    title: Training needs your help to recover.
+    why: The machine stopped and the run could not restart safely on its own.
+    what_to_do:
+      steps:
+        - Open the run and check the last committed checkpoint before resuming.

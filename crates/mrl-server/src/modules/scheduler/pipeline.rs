@@ -342,11 +342,43 @@ pub enum LaunchError {
     Fail(FailureClass, String),
 }
 
+/// Whether a retry can use a checkpoint, under the job lock.
+#[derive(Clone, Copy)]
+pub enum Resume {
+    /// Verification is still in progress and no proven fallback exists.
+    Pending,
+    /// Selection finished, possibly without a usable checkpoint.
+    Ready(Option<Uuid>),
+}
+
 /// One member of the launch chain.
 #[async_trait::async_trait]
 pub trait LaunchContributor: Send + Sync {
     /// Name for logs.
     fn name(&self) -> &'static str;
+    /// May require manual review before retrying a lost attempt, under the job lock.
+    async fn before_recovery(
+        &self,
+        _tx: &mut crate::Tx,
+        _job: &JobRow,
+        _attempt: &AttemptRow,
+        _failure: mrl_domain::failure::FailureCode,
+        _checkpoint: Resume,
+    ) -> Result<Option<&'static str>, crate::modules::jobs::JobsError> {
+        Ok(None)
+    }
+
+    /// Recheck an automatic recovery under the job lock, including saved commands.
+    async fn before_launch(
+        &self,
+        _tx: &mut crate::Tx,
+        _job: &JobRow,
+        _attempt: &AttemptRow,
+        _checkpoint: Resume,
+    ) -> Result<Option<&'static str>, crate::modules::jobs::JobsError> {
+        Ok(None)
+    }
+
     /// Adds to `plan` for `attempt` of `job` placed as `placement`.
     async fn contribute(
         &self,
