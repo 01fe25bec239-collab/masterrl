@@ -439,6 +439,7 @@ class TrlEngine(TrlSftEngine):
                 "MRL-CAP-251", "The launch did not reserve a policy after the committed checkpoint."
             )
         sync = PolicySync(ctx.run_id, next_version, parent, bridge.emit, last_version=last_version)
+        sync.emit_metrics = bridge.emit
         rewards = Rewards(
             client, sync, engine.num_generations, engine.max_completion_length, bridge.emit
         )
@@ -495,6 +496,14 @@ class TrlEngine(TrlSftEngine):
             start_server_trainer(construct_trainer) if url else construct_trainer()
         )
         rewards.eos_token_ids = set(trainer.eos_token_ids)
+        # A local callback covers a whole update only in this pinned layout.
+        if (
+            trainer.accelerator.num_processes == 1
+            and args.gradient_accumulation_steps == 1
+            and args.steps_per_generation == 1
+            and args.num_iterations == 1
+        ):
+            rewards.optimizer_batch_size = args.generation_batch_size
         trainer.remove_callback(PrinterCallback)
         peer = self._peer(trainer, use_vllm, url)
         probe = tokenizer("A short test of the policy.", add_special_tokens=False)["input_ids"][:8]

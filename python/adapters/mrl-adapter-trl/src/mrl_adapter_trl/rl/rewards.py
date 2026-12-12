@@ -2,12 +2,13 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
-from statistics import mean, pstdev
+from math import isfinite
+from statistics import correlation, mean, pstdev
 from typing import Any
 
 from mrl_adapter_trl.failures import ConfigError
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
-from mrl_runtime.adapter.events import RolloutBatch
+from mrl_runtime.adapter.events import Metrics, RolloutBatch
 from mrl_runtime.errors import MrlError
 from mrl_runtime.rewards_client import (
     RewardClient,
@@ -65,7 +66,7 @@ class Rewards:
         sync: PolicySync,
         group_size: int,
         max_tokens: int,
-        emit: Callable[[RolloutBatch | RewardStats], None],
+        emit: Callable[[Metrics | RolloutBatch | RewardStats], None],
     ) -> None:
         self.client = client
         self.sync = sync
@@ -73,6 +74,7 @@ class Rewards:
         self.max_tokens = max_tokens
         self.emit = emit
         self.batch = 0
+        self.optimizer_batch_size: int | None = None
         self.eos_token_ids: set[int] = set()
 
     def score(
@@ -169,4 +171,16 @@ class Rewards:
                 )
             )
         )
+        # Use paired scores and lengths before any sample selection or archival.
+        # Spearman is undefined when either ranking is constant.
+        if (
+            len(values) == self.optimizer_batch_size
+            and len(values) % self.group_size == 0
+            and all(map(isfinite, values))
+            and len(set(values)) > 1
+        ):
+            lengths = [s.completion_token_count for s in samples]
+            if len(set(lengths)) > 1:
+                rho = correlation(values, lengths, method="ranked")
+                self.emit(Metrics(step, {"rl/completion/reward_length_spearman": rho}))
         return values

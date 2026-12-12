@@ -7,6 +7,7 @@ from time import monotonic
 from typing import Protocol, cast
 
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
+from mrl_runtime.adapter.events import Metrics
 from mrl_runtime.adapter.events import PolicyVersion as PolicyVersion
 from mrl_runtime.adapter.events import RewardStats as RewardStats
 from mrl_runtime.errors import MrlError
@@ -106,6 +107,7 @@ class PolicySync:
         self.last_version = last_version
         self.parent = parent
         self.active: int | None = None
+        self.emit_metrics: Callable[[Metrics], None] | None = None
         self._last_active: pb.PolicyVersionEvent | None = None
         self.emit = emit
 
@@ -168,7 +170,8 @@ class PolicySync:
                     type(v) in (float, int) and math.isfinite(v) for v in actual
                 ):
                     raise SyncError("The rollout returned an invalid log-probability probe.")
-                delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True))
+                errors = [abs(a - b) for a, b in zip(actual, expected, strict=True)]
+                delta = max(errors)
                 if delta > PROBE_TOLERANCE_NATS:
                     raise SyncError("The rollout log-probabilities differ from the trainer's.")
                 if peer.label() != label:
@@ -191,9 +194,21 @@ class PolicySync:
                 superseded.CopyFrom(prior)
                 superseded.state = pb.POLICY_VERSION_STATE_SUPERSEDED
                 self.emit(PolicyVersion(superseded))
+            self._report_probe(version, step, errors)
             self.active = self.parent = version
             return version
         raise SyncError("The rollout could not verify the new policy weights after two transfers.")
+
+    def _report_probe(self, version: int, step: int, errors: Sequence[float]) -> None:
+        # Keep the proof's maximum unchanged. Calibrate the mean only on a
+        # verified version zero, never on a retry or a resumed policy.
+        if self.emit_metrics is None:
+            return
+        mean_error = math.fsum(errors) / len(errors)
+        values = {"rl/sampling/probe_logp_diff_mean": mean_error}
+        if version == 0 and step == 0:
+            values["rl/sampling/probe_logp_diff_mean_v0"] = mean_error
+        self.emit_metrics(Metrics(step, values))
 
     def count_stale(self, labels: Sequence[str], max_lag: int = 0) -> int:
         """Count samples outside the version window, including invalid and future labels."""

@@ -54,6 +54,21 @@
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/completion/reward_length_spearman",
+              "required": false
             }
           ],
           "objective": "grpo",
@@ -117,6 +132,21 @@
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/completion/reward_length_spearman",
+              "required": false
             }
           ],
           "objective": "dr_grpo",
@@ -181,6 +211,21 @@
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/completion/reward_length_spearman",
+              "required": false
             }
           ],
           "objective": "dapo",
@@ -244,6 +289,21 @@
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/completion/reward_length_spearman",
+              "required": false
             }
           ],
           "objective": "gspo",
@@ -308,6 +368,21 @@
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/completion/reward_length_spearman",
+              "required": false
             }
           ],
           "objective": "rloo",
@@ -371,6 +446,21 @@
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/completion/reward_length_spearman",
+              "required": false
             }
           ],
           "objective": "reinforce_pp",

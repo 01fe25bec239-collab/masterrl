@@ -63,3 +63,21 @@ def test_resume_parent_is_the_committed_version():
     sync = PolicySync("run", 48, 40, events.append)
     assert sync.synchronize(Peer([]), 12, "fp", [0, 1], [-1]) == 48
     assert all(e.message.parent_policy_version == 40 for e in events)
+
+
+def test_verified_probe_mean_is_distinct_from_the_maximum_and_excludes_failures():
+    class Uneven(Peer):
+        def score(self, tokens):
+            return [-1.0, -2.04]
+
+    events = []
+    metrics = []
+    sync = PolicySync("run", 0, None, events.append)
+    sync.emit_metrics = metrics.append
+    assert sync.synchronize(Uneven([]), 0, "fp", [0, 1, 2], [-1, -2]) == 0
+    (reading,) = metrics
+    assert reading.values["rl/sampling/probe_logp_diff_mean_v0"] == pytest.approx(0.02)
+    assert events[-1].message.probe_delta == pytest.approx(0.04)
+    with pytest.raises(SyncError):
+        sync.synchronize(Peer(["dropped", "dropped"]), 1, "fp", [0, 1], [-1])
+    assert metrics == [reading]

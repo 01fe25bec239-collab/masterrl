@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 
@@ -40,7 +41,8 @@ from mrl_runtime.adapter import (
 )
 from mrl_runtime.adapter.events import RolloutBatch
 from mrl_runtime.harness.worker import Harness, HarnessOptions
-from mrl_runtime.rewards_client import SANDBOX_VIOLATION, RewardClientError, Sample
+from mrl_runtime.metrics import MetricsMapper
+from mrl_runtime.rewards_client import SANDBOX_VIOLATION, RewardClientError, RewardOutcome, Sample
 from mrl_runtime.rl import PolicySync, PolicyVersion, RewardStats
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
 
@@ -166,6 +168,12 @@ def assert_train(events, expected_versions):
     ]
     assert [e.policy_version for e in active] == expected_versions
     assert all(e.acked_workers == 1 and e.probe_delta <= 0.05 for e in active)
+    probe = "rl/sampling/probe_logp_diff_mean"
+    readings = [e for e in events if isinstance(e, Metrics) and probe in e.values]
+    assert [e.step for e in readings] == [v.trainer_step for v in active]
+    for reading, version in zip(readings, active, strict=True):
+        assert 0.0 <= reading.values[probe] <= version.probe_delta
+        assert (f"{probe}_v0" in reading.values) == (version.policy_version == 0)
     rollouts = [e.summary for e in events if isinstance(e, RolloutBatch)]
     assert rollouts
     assert all(dict(e.lag_histogram) == {0: e.n_samples} for e in rollouts)
@@ -335,6 +343,14 @@ def test_worker_commits_and_resumes_rl(tmp_path, reward, train):
             assert policy["policy_version"] == base + 1
             assert (folder / "rng_state.pth").is_file()
             assert agent.protocol_errors == []
+            probes = [
+                p
+                for event in agent.of("metrics")
+                for p in event.metrics.points
+                if p.name.startswith("rl/sampling/probe_logp_diff_mean")
+            ]
+            assert len(probes) == (3 if base == 0 else 2)
+            assert all(p.split == "train" and not p.undeclared for p in probes)
             (batch,) = agent.of("rollout_batch")
             assert batch.rollout_batch.policy_version_min == base
             assert dict(batch.rollout_batch.lag_histogram) == {0: 2}
@@ -660,3 +676,51 @@ def test_reward_verifier_and_finish_at_limit(train, reward, method, monkeypatch,
     assert all(s.reference == {"answer": "2", "verifier": verifier} for s in samples)
     (batch,) = [e.summary for e in events if isinstance(e, RolloutBatch)]
     assert batch.truncated_frac == 0.5
+
+
+@pytest.mark.parametrize(
+    ("size", "values", "lengths", "expected"),
+    [
+        (4, [4, 2, 2, 1], [1, 2, 2, 4], -1.0),
+        (4, [1, 2, 3, 4], [1, 2, 2, 4], 0.9486832980505138),
+        (4, [1, 2], [1, 2], None),
+        (None, [1, 2], [1, 2], None),
+        (2, [1, 1], [1, 2], None),
+        (2, [1, 2], [1, 1], None),
+    ],
+)
+def test_spearman_requires_a_complete_nonconstant_optimizer_batch(size, values, lengths, expected):
+    client = create_autospec(TrainingRewardClient, instance=True)
+    client.version = "test"
+    client.score.return_value = [
+        RewardOutcome(str(i), value, "SCORED", {}, {}, {}, ()) for i, value in enumerate(values)
+    ]
+    events = []
+    sync = PolicySync("test", 0, None, events.append)
+    sync.active = 8
+    rewards = Rewards(client, sync, 2, 8, events.append)
+    rewards.optimizer_batch_size = size
+    n = len(values)
+    assert (
+        rewards.score(
+            ["prompt"] * n,
+            ["answer"] * n,
+            [[1] * k for k in lengths],
+            SimpleNamespace(global_step=17),
+            ["reference"] * n,
+        )
+        == values
+    )
+    metrics = [e for e in events if isinstance(e, Metrics)]
+    if expected is None:
+        assert not metrics
+        return
+    (reading,) = metrics
+    manifest = installed_manifest()
+    mapper = MetricsMapper(manifest.algorithms["grpo"], manifest.namespaces)
+    (point,) = mapper.batch(reading).points
+    assert point.name == "rl/completion/reward_length_spearman"
+    assert not point.undeclared
+    assert point.split == "train"
+    assert point.step == 17
+    assert point.value == pytest.approx(expected)

@@ -20,6 +20,9 @@ spec:
         - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
         - { name: rl/reward/mean, source: reward, kind: live, required: false }
         - { name: rl/rollout/stale_dropped, source: stale_dropped, kind: live, required: false }
+        - { name: rl/sampling/probe_logp_diff_mean, kind: live, required: false }
+        - { name: rl/sampling/probe_logp_diff_mean_v0, kind: live, required: false }
+        - { name: rl/completion/reward_length_spearman, kind: live, required: false }
       resume: true
       pause: true
     - id: dr_grpo
