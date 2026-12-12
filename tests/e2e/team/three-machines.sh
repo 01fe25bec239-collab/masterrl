@@ -8,6 +8,7 @@ step() {
   date -u '+Pass %FT%TZ'
 }
 step "Laptop A. Confirm WSL2 systemd user services, a trusted TLS certificate and an always-on power setting. Check the team package matches the laptop."
+step "Mac and laptop B. Add the exact team origin to team.trusted_cores on each desktop. Confirm both use the same Supabase project."
 step "Mac. Sign in, connect laptop A through SSH, choose Team, select A, install the server and verify the owner role."
 step "Laptop A. Check systemctl --user is-active masterrl-team and curl -fsS http://127.0.0.1:9091/readyz inside WSL2."
 step "Mac. Create a researcher invite. On laptop B open it, sign in as a different person and join. Confirm the same team on both computers."

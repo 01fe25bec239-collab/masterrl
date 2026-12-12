@@ -51,7 +51,7 @@ EOF
   systemctl --user enable masterrl-team.service
   systemctl --user restart masterrl-team.service
 fi
-for attempt in $(seq 1 90); do
+for _ in $(seq 1 90); do
   if curl -fsS --max-time 2 http://127.0.0.1:9091/readyz >/dev/null 2>&1; then exit 0; fi
   sleep 1
 done

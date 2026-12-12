@@ -337,6 +337,10 @@ export function Sharing({
             Paused training returns to the queue automatically.
           </p>
           <Transport initial={data.transport} />
+          <p className="text-sm text-fg-muted">
+            This saves the team’s connection choice. Upgrade the server at the same address to
+            change its network settings.
+          </p>
           <Button type="submit">Save sharing settings</Button>
         </form>
       )}
