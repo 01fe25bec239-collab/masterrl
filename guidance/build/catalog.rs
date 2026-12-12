@@ -2399,6 +2399,40 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CAP-400")),
+            ("title", Value::Str("MLX can't train this kind of model.")),
+            ("why", Value::Str("MLX has no code for this model's design. Or MLX names its layers differently from Hugging Face, so the app couldn't read its checkpoints.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Pick a model MLX supports, like Llama, Qwen, Mistral, Gemma or Phi."),
+                    Value::Str("Or train this model with the TRL engine on an NVIDIA machine."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-401")),
+            ("title", Value::Str("This model is too big for full fine-tuning on a Mac.")),
+            ("why", Value::Str("Full fine-tuning updates every weight and keeps the optimizer state for each one. With MLX, the app offers it for models up to 3 billion parameters.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Pick LoRA or QLoRA for this model. Both train a small adapter and need far less memory."),
+                    Value::Str("Or pick a model with 3 billion parameters or fewer."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CAP-402")),
+            ("title", Value::Str("This run needs more memory than the Mac can give it.")),
+            ("why", Value::Str("The app keeps a quarter of the Mac's memory free for macOS and other apps. The run's estimated peak doesn't fit in the rest.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Use QLoRA, which trains on a 4-bit copy of the model."),
+                    Value::Str("Lower the batch size or max_length, or turn on gradient checkpointing."),
+                    Value::Str("Or pick a smaller model, or the preset for this Mac's memory size."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CONFLICT-001")),
             ("title", Value::Str("Someone changed this item after you opened it.")),
             ("why", Value::Str("The version you edited is older than the saved one.")),
@@ -3126,6 +3160,20 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Check that the machine is online."),
                     Value::Str("Wait for any current download or check to finish, then try again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-ENV-400")),
+            ("title", Value::Str("MLX can't train on this machine.")),
+            ("why", Value::Str("MLX runs only on Apple Silicon Macs with macOS 14 or later, and it needs the Mac's GPU. This machine is another kind of computer, or its macOS is too old.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Run the job on an Apple Silicon Mac, or pick the TRL engine for an NVIDIA machine."),
+                ])),
+                ("macos", Value::List(&[
+                    Value::Str("Update macOS to version 14 or later in System Settings, then run the job again."),
+                    Value::Str("Check that the app runs as an Apple Silicon program, not under Rosetta."),
                 ])),
             ])),
         ]),
