@@ -432,7 +432,9 @@ class Stack:
         for a in self.api("GET", f"/runs/{run}/attempts")["items"]:
             if a["state"] not in {"EXITED_ERROR", "LOST"} and not a.get("failure_class"):
                 continue
-            reason = next((r for epoch, r in reasons if epoch == a["epoch"]), {})
+            # LoseLease fences the attempt by advancing the job epoch before retry or failure.
+            job_epoch = a["epoch"] + 1 if a["state"] == "LOST" else a["epoch"]
+            reason = next((r for epoch, r in reasons if epoch == job_epoch), {})
             code = reason.get("code") or a.get("failure_class") or ""
             entry = CATALOG.get(code) or CATALOG.get(code.split("/")[0])
             seen = {
