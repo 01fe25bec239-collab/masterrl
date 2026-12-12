@@ -1005,7 +1005,12 @@ async fn a_retry_pins_a_committed_checkpoint_never_a_corrupt_one() {
     w.db.seed(&format!(
         "UPDATE checkpoints SET kind='weights_only' WHERE id='{weights}';
          UPDATE checkpoints SET kind='adapter_only' WHERE id='{adapter}';
-         UPDATE checkpoints SET layout='hf-trainer-v1' WHERE id='{incomplete}';"
+         UPDATE checkpoints SET layout='hf-trainer-v1', hf_resume_files='{{}}' WHERE id='{incomplete}';
+         INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+         SELECT '{incomplete}', org_id, path, role, path, decode(repeat('00',32),'hex'), 1
+         FROM checkpoints CROSS JOIN (VALUES ('model.safetensors.index.json','weights'),
+             ('optimizer.pt','optimizer'), ('scheduler.pt','scheduler'), ('rng_state.pth','rng'),
+             ('trainer_state.json','trainer_state')) f(path,role) WHERE id='{incomplete}';"
     ))
     .await;
     sqlx::query("UPDATE runs SET latest_committed_checkpoint_id = $2 WHERE id = $1")
@@ -2323,7 +2328,8 @@ async fn exhausted_policy_versions_end_the_attempt_before_launch() {
         .bind(checkpoint).bind(w.org).bind(parent).bind(parent_job).bind(parent_attempt)
         .bind(i64::MAX - 1).execute(w.db.pool()).await.unwrap();
     w.db.seed(&format!(
-        "INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+        "UPDATE checkpoints SET hf_resume_files=ARRAY['model.safetensors'] WHERE id='{checkpoint}';
+         INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
          SELECT '{checkpoint}', '{}', path, role, path, decode(repeat('00',32),'hex'), 1
          FROM (VALUES ('model.safetensors','weights'), ('optimizer.pt','optimizer'),
            ('scheduler.pt','scheduler'), ('rng_state.pth','rng'),

@@ -66,7 +66,7 @@ async fn grant(core: &CoreServer, org: OrgId, user: UserId, role: Role) {
 
 /// A team core with one org and project, an owner, and a run with three checkpoints.
 async fn world() -> World {
-    world_with_config(json!({"engine": {"learning_rate": 0.001, "max_steps": 40}})).await
+    world_with_config(json!({"common":{"update":{"strategy":"full"}}, "engine": {"learning_rate": 0.001, "max_steps": 40}})).await
 }
 
 async fn world_with_config(run_config: Value) -> World {
@@ -129,6 +129,7 @@ async fn world_with_config(run_config: Value) -> World {
              VALUES ('{e}', '{o}', '{org}', '{r}', '{job}', '{a}', 1, 10, 'full_resume', 'hf-trainer-v1', 'COMMITTED', now()),
                     ('{l}', '{o}', '{org}', '{r}', '{job}', '{a}', 1, 20, 'full_resume', 'hf-trainer-v1', 'COMMITTED', now()),
                     ('{w}', '{o}', '{org}', '{r}', '{job}', '{a}', 1, 30, 'full_resume', 'hf-trainer-v1', 'WRITING', NULL);
+             UPDATE checkpoints SET hf_resume_files = ARRAY['model.safetensors'] WHERE id IN ('{e}','{l}');
              UPDATE runs SET latest_committed_checkpoint_id = '{l}' WHERE id = '{r}';",
             a = Uuid::now_v7(),
             o = org.as_uuid(),
@@ -235,7 +236,7 @@ async fn a_branch_is_a_new_run_from_the_checkpoint_through_submit() {
     let sub = w.submitted(b["id"].as_str().unwrap()).await;
     assert_eq!(
         sub["config"],
-        json!({"engine": {"learning_rate": 0.001, "max_steps": 40}})
+        json!({"common":{"update":{"strategy":"full"}}, "engine": {"learning_rate": 0.001, "max_steps": 40}})
     );
     // The registered validators decided, exactly as they did for the parent.
     assert_eq!(b["state"], parent["state"]);
@@ -261,7 +262,7 @@ async fn a_branch_is_a_new_run_from_the_checkpoint_through_submit() {
     assert_eq!(c["parent_checkpoint_id"], w.early.to_string());
     assert_eq!(
         w.submitted(&child).await["config"],
-        json!({"engine": {"learning_rate": 0.0001, "max_steps": 40}})
+        json!({"common":{"update":{"strategy":"full"}}, "engine": {"learning_rate": 0.0001, "max_steps": 40}})
     );
 
     // Simulate a lost reply with no middleware cache. The run transaction owns replay.
@@ -618,6 +619,25 @@ async fn p37_implicit_branch_and_resume_skip_weights_only_and_explicit_choice_fa
         "{}",
         response.text()
     );
+    // Even with every state file and a valid hash, an index alone cannot be resumed.
+    w.core
+        .db
+        .seed(&format!(
+            "UPDATE checkpoints SET kind='full_resume', hf_resume_files='{{}}' WHERE id='{id}';
+         UPDATE checkpoint_files SET path='model.safetensors.index.json'
+           WHERE checkpoint_id='{id}' AND role='weights';",
+            id = w.latest.as_uuid()
+        ))
+        .await;
+    let response = w
+        .post(
+            &w.owner,
+            &format!("{}:branch", w.run),
+            Some(json!({"checkpoint_id": w.latest.to_string()})),
+            None,
+        )
+        .await;
+    assert_eq!(response.status, 422, "{}", response.text());
     w.core.stop().await;
 }
 
@@ -827,6 +847,7 @@ async fn p37_pending_rollback_without_opt_in_settles_for_review() {
 #[ignore = "needs DATABASE_URL"]
 async fn p37_rollback_uses_the_parent_permissions_and_p31_ledger_once() {
     let w = world_with_config(json!({
+        "common":{"update":{"strategy":"full"}},
         "engine": {"learning_rate": 0.001, "max_steps": 40},
         "safety": {"rollback": {"policy": "auto_resume", "mitigation": "halve_learning_rate"}}
     }))
