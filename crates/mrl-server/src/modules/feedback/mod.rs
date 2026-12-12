@@ -118,7 +118,9 @@ impl ServerModule for FeedbackModule {
             "/feedback/tasks/{ft}/items",
             "/feedback/tasks/{ft}/guidelines",
             "/feedback/tasks/{ft}/next-item",
+            "/feedback/items/{fi}/records",
             "/feedback/items/{fi}:resolve",
+            "/feedback/tasks/{ft}:label",
             "/feedback/tasks/{ft}:export",
         ]
     }

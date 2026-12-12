@@ -25,6 +25,7 @@ use crate::app::AppState;
 use crate::config::Mode;
 use crate::db::Tx;
 use crate::error::{ApiError, ErrorCode, FieldError};
+use crate::http::idempotency::REPLAYED;
 use crate::modules::artifacts::{self, Idempotency};
 use crate::modules::builtin::{self, BuiltinJob};
 
@@ -319,7 +320,7 @@ pub struct ExportList {
 }
 
 /// `POST /feedback/tasks/{ft}:label`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(as = FeedbackLabelInput)]
 pub struct LabelInput {
@@ -330,7 +331,7 @@ pub struct LabelInput {
 }
 
 /// An AI labelling run.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[schema(as = FeedbackLabeling)]
 pub struct LabelingView {
     /// Id.
@@ -1111,7 +1112,8 @@ fn request_hash(input: &RecordInput) -> String {
 }
 
 #[utoipa::path(post, path = "/feedback/items/{fi}/records", tag = "feedback", operation_id = "create_feedback_record",
-    params(("fi" = String, Path, description = "Item id, `fbi_…`.")),
+    params(("fi" = String, Path, description = "Item id, `fbi_…`."),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key to retry a submission.")),
     request_body = RecordInput,
     responses((status = 201, description = "Your label is saved.", body = Receipt),
               (status = 200, description = "The same request again with the same key: the first answer.", body = Receipt),
@@ -1123,6 +1125,7 @@ async fn submit_record(
     Extension(c): Extension<Ctx>,
     ctx: RequestContext,
     Path(fi): Path<String>,
+    headers: HeaderMap,
     raw: Bytes,
 ) -> Result<Response, EvalsError> {
     let (item, t) = load_item(&state, &ctx, &c, &fi, ANNOTATE).await?;
@@ -1137,12 +1140,27 @@ async fn submit_record(
             ));
         }
     }
+    let request = Request::new(t.id, &who, "record", item, &headers, &input);
     let hash = request_hash(&input);
     let mut tx = c.svc.db.begin().await?;
     sqlx::query("SELECT id FROM feedback_tasks WHERE id = $1 FOR NO KEY UPDATE")
         .bind(t.id)
         .execute(&mut *tx)
         .await?;
+    if let Some((created, id)) = request.earlier::<(bool, [u8; 16])>(&mut tx).await? {
+        tx.rollback().await.map_err(crate::db::DbError::from)?;
+        let status = if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        };
+        return Ok((
+            status,
+            [(REPLAYED, "true")],
+            Json(receipt(&c, Uuid::from_bytes(id)).await?),
+        )
+            .into_response());
+    }
     if let Some(k) = &input.client_key {
         let earlier: Option<(Uuid, Option<String>)> = sqlx::query_as(
             "SELECT id, request_sha256 FROM feedback_records
@@ -1161,7 +1179,8 @@ async fn submit_record(
                 )
                 .into());
             }
-            tx.rollback().await.map_err(crate::db::DbError::from)?;
+            request.save(&mut tx, &(false, id.into_bytes())).await?;
+            tx.commit().await.map_err(crate::db::DbError::from)?;
             return Ok(Json(receipt(&c, id).await?).into_response());
         }
     }
@@ -1303,6 +1322,7 @@ async fn submit_record(
     };
     let id = Uuid::now_v7();
     assign::insert(&mut tx, &rec, id).await?;
+    request.save(&mut tx, &(true, id.into_bytes())).await?;
     let target = FeedbackRecordId::from_uuid(id).to_string();
     audit(&mut tx, &state, &ctx, &t, "feedback.record.create", target).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
@@ -1512,7 +1532,7 @@ async fn task_action(
     match segment.split_once(':') {
         Some((ft, "close")) => close_task(&state, &c, &ctx, ft).await,
         Some((ft, "export")) => export_task(&state, &c, &ctx, ft, &headers, &raw).await,
-        Some((ft, "label")) => label_task(&state, &c, &ctx, ft, &raw).await,
+        Some((ft, "label")) => label_task(&state, &c, &ctx, ft, &headers, &raw).await,
         _ => Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into()),
     }
 }
@@ -1599,6 +1619,29 @@ async fn agreement(
     Ok(Json(quality_of(&c, &t, names).await?.0))
 }
 
+// Exports and judge jobs both copy prompts out of the queue.
+async fn check_clearance(tx: &mut Tx, task: Uuid, actor: &str) -> Result<bool, EvalsError> {
+    let restricted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM feedback_items WHERE task_id=$1 AND restricted_pii)",
+    )
+    .bind(task)
+    .fetch_one(&mut **tx)
+    .await?;
+    if restricted {
+        let cleared: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM feedback_members WHERE task_id=$1 AND principal=$2 AND pii_allowed)",
+        ).bind(task).bind(actor).fetch_one(&mut **tx).await?;
+        if !cleared {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "This queue includes restricted prompts. Ask a maintainer for clearance.",
+            )
+            .into());
+        }
+    }
+    Ok(restricted)
+}
+
 async fn earlier_export(
     conn: &mut sqlx::PgConnection,
     task: Uuid,
@@ -1665,12 +1708,6 @@ async fn export_task(
         scope::authorize(state, ctx, MAINTAINER, &task_resource(&t)).await?;
     }
     let idem = Idempotency::of(headers, &input);
-    if let Some(key) = &idem {
-        let mut conn = c.svc.db.pool().acquire().await?;
-        if let Some(result) = earlier_export(&mut conn, t.id, &ctx.principal.id, key).await? {
-            return Ok((StatusCode::ACCEPTED, Json(result)).into_response());
-        }
-    }
     // Read inputs from one snapshot, even while people and AI jobs submit new labels.
     let mut snapshot = c.svc.db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -1681,22 +1718,10 @@ async fn export_task(
             .bind(t.id)
             .fetch_one(&mut *snapshot)
             .await?;
-    let restricted: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM feedback_items WHERE task_id=$1 AND restricted_pii)",
-    )
-    .bind(t.id)
-    .fetch_one(&mut *snapshot)
-    .await?;
-    if restricted {
-        let cleared: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM feedback_members WHERE task_id=$1 AND principal=$2 AND pii_allowed)",
-        ).bind(t.id).bind(&ctx.principal.id).fetch_one(&mut *snapshot).await?;
-        if !cleared {
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "This queue includes restricted prompts. Ask a maintainer for clearance.",
-            )
-            .into());
+    let restricted = check_clearance(&mut snapshot, t.id, &ctx.principal.id).await?;
+    if let Some(key) = &idem {
+        if let Some(result) = earlier_export(&mut snapshot, t.id, &ctx.principal.id, key).await? {
+            return Ok((StatusCode::ACCEPTED, Json(result)).into_response());
         }
     }
     let labels = quality::labels(&mut snapshot, t.id).await?;
@@ -1789,6 +1814,9 @@ async fn export_task(
         .bind(t.id)
         .fetch_one(&mut *tx)
         .await?;
+    if restricted {
+        check_clearance(&mut tx, t.id, &ctx.principal.id).await?;
+    }
     if let Some(key) = &idem {
         if let Some(result) = earlier_export(&mut tx, t.id, &ctx.principal.id, key).await? {
             return Ok((StatusCode::ACCEPTED, Json(result)).into_response());
@@ -1931,9 +1959,11 @@ fn labeling_view(
 }
 
 #[utoipa::path(post, path = "/feedback/tasks/{ft}:label", tag = "feedback", operation_id = "label_feedback_task",
-    params(("ft" = String, Path, description = "Task id, `fbt_…`.")),
+    params(("ft" = String, Path, description = "Task id, `fbt_…`."),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key to retry a labelling run.")),
     request_body = LabelInput,
     responses((status = 202, description = "AI labelling started.", body = LabelingView),
+              (status = 403, description = "This queue needs clearance for restricted prompts.", body = crate::error::Problem),
               (status = 404, description = "No such task or provider.", body = crate::error::Problem),
               (status = 409, description = "Accept the provider's notice first (MRL-STATE-390), another run uses the provider (MRL-CONFLICT-392), a team server never runs commands (MRL-STATE-391), or commands need Linux with bubblewrap (MRL-CAP-390).", body = crate::error::Problem),
               (status = 422, description = "Only pairwise tasks, and only pairs without a label from this provider (MRL-VAL-391).", body = crate::error::Problem)))]
@@ -1942,6 +1972,7 @@ async fn label_task(
     c: &Ctx,
     ctx: &RequestContext,
     ft: &str,
+    headers: &HeaderMap,
     raw: &Bytes,
 ) -> Result<Response, EvalsError> {
     let t = load_task(state, ctx, c, ft, MANAGE).await?;
@@ -1957,9 +1988,7 @@ async fn label_task(
             "Use a pairwise task.",
         ));
     }
-    if t.state != "OPEN" {
-        return Err(not_open());
-    }
+    let request = Request::new(t.id, &ctx.principal.id, "label", t.id, headers, &input);
     let accepted =
         providers::require_notices(&c.svc.db, &p, "ai_labels", &ctx.principal.id).await?;
     let command = p.kind == "custom_command";
@@ -2008,6 +2037,10 @@ async fn label_task(
     .bind(t.id)
     .fetch_one(&mut *tx)
     .await?;
+    check_clearance(&mut tx, t.id, &ctx.principal.id).await?;
+    if let Some(result) = request.earlier::<LabelingView>(&mut tx).await? {
+        return Ok((StatusCode::ACCEPTED, [(REPLAYED, "true")], Json(result)).into_response());
+    }
     if current != "OPEN" {
         return Err(not_open());
     }
@@ -2072,11 +2105,11 @@ async fn label_task(
             .id,
         ),
     };
-    sqlx::query("UPDATE feedback_labelings SET job_id = $2, item_ids = $3 WHERE id = $1")
+    let created_at = sqlx::query_scalar("UPDATE feedback_labelings SET job_id = $2, item_ids = $3 WHERE id = $1 RETURNING created_at")
         .bind(id)
         .bind(job)
         .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
     providers::record_use(
         &mut tx,
@@ -2097,21 +2130,19 @@ async fn label_task(
         crate::modules::providers::provider_id_text(p.id),
     )
     .await?;
+    let result = labeling_view((
+        id,
+        p.id,
+        job,
+        "RUNNING".into(),
+        json!({}),
+        None,
+        created_at,
+        items.len() as i32,
+    ));
+    request.save(&mut tx, &result).await?;
     tx.commit().await.map_err(crate::db::DbError::from)?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(labeling_view((
-            id,
-            p.id,
-            job,
-            "RUNNING".into(),
-            json!({}),
-            None,
-            OffsetDateTime::now_utc(),
-            items.len() as i32,
-        ))),
-    )
-        .into_response())
+    Ok((StatusCode::ACCEPTED, Json(result)).into_response())
 }
 
 #[utoipa::path(get, path = "/feedback/tasks/{ft}/labelings", tag = "feedback", operation_id = "list_feedback_labelings",

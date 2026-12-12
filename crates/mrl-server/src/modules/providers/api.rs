@@ -1123,7 +1123,8 @@ async fn http_job(
 }
 
 #[utoipa::path(post, path = "/providers/{p}:generate", tag = "providers", operation_id = "generate_with_ai_provider",
-    params(("p" = String, Path, description = "Provider id")),
+    params(("p" = String, Path, description = "Provider id"),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key when retrying the request.")),
     request_body = ProviderGenerate,
     responses((status = 202, body = ProviderJob), (status = 409, body = crate::error::Problem),
               (status = 422, body = crate::error::Problem)))]
@@ -1184,7 +1185,8 @@ async fn generate(
 }
 
 #[utoipa::path(post, path = "/providers/{p}:test", tag = "providers", operation_id = "test_ai_provider",
-    params(("p" = String, Path, description = "Provider id, `prv_…`.")),
+    params(("p" = String, Path, description = "Provider id, `prv_…`."),
+            ("Idempotency-Key" = Option<String>, Header, description = "Reuse this key when retrying the request.")),
     request_body = Option<ProviderTest>,
     responses((status = 202, description = "HTTP check queued on the selected machine.", body = ProviderJob),
               (status = 200, description = "Each step of the command test, with plain diagnostics (MRL-LINK-390, MRL-QUOTA-390, MRL-CAP-390 when one fails).", body = Report),

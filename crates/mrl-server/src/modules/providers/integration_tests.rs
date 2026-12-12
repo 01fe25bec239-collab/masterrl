@@ -826,6 +826,20 @@ async fn launch(e: &Env, job: mrl_domain::ids::JobId, node: mrl_domain::ids::Nod
     let mut plan = LaunchPlan::default();
     for hook in registry::pipeline(e.core.db.db(), &e.core.config.scheduler).launch {
         if matches!(hook.name(), "builtin_launch" | "provider_admission") {
+            if hook.name() == "provider_admission" {
+                let wrong = Placement {
+                    node_id: Uuid::now_v7(),
+                    ..placement.clone()
+                };
+                assert!(hook
+                    .contribute(&job, &attempt, &wrong, &mut plan)
+                    .await
+                    .is_err());
+                assert!(plan
+                    .credentials
+                    .iter()
+                    .all(|c| c.name != "PROVIDER_ADMISSION"));
+            }
             hook.contribute(&job, &attempt, &placement, &mut plan)
                 .await
                 .unwrap();

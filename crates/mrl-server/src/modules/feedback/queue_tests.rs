@@ -100,17 +100,15 @@ async fn p39_feedback_queue_membership_clearance_and_lease_replay() {
     let (_, renewed) = e.call(Method::POST, &next, &ann, None).await;
     assert_eq!(renewed["id"], safe["id"]);
     e.keyed(&next, &ann, None, 204).await;
+    let records = format!("{path}/records");
+    let vote = json!({"value":{"thumb":"up"}});
+    let receipt = e.keyed(&records, &ann, Some(vote.clone()), 201).await;
+    e.core.db.seed("DELETE FROM idempotency_keys").await;
     assert_eq!(
-        e.call(
-            Method::POST,
-            &format!("{path}/records"),
-            &ann,
-            Some(json!({"value":{"thumb":"up"}}))
-        )
-        .await
-        .0,
-        201
+        e.keyed(&records, &ann, Some(vote.clone()), 201).await,
+        receipt
     );
+    assert_eq!(e.core.db.count("feedback_records").await, 1);
     assert_eq!(e.call(Method::GET, &path, &ann, None).await.0, 404);
     assert_eq!(e.call(Method::POST, &next, &ann, None).await.0, 204);
     let member = format!(
@@ -164,16 +162,13 @@ async fn p39_feedback_queue_membership_clearance_and_lease_replay() {
         204
     );
     e.keyed(&next, &ann, None, 404).await;
+    e.keyed(&records, &ann, Some(vote), 404).await;
     e.label_all(&ft, &e.owner, |_| json!({"thumb":"up"})).await;
-    let (s, result) = e
-        .call(
-            Method::POST,
-            &export,
-            &e.owner,
-            Some(json!({"dataset_id":ds})),
-        )
-        .await;
-    assert_eq!(s, 202, "{result}");
+    let body = json!({"dataset_id":ds});
+    e.keyed(&export, &e.owner, Some(body.clone()), 202).await;
+    e.enroll(&ft, &e.owner, false).await;
+    e.keyed(&export, &e.owner, Some(body), 403).await;
+    assert_eq!(e.core.db.count("feedback_exports").await, 1);
     let restricted: bool = sqlx::query_scalar(
         "SELECT dataset_version_is_restricted(dataset_version_id) FROM feedback_exports",
     )
@@ -471,4 +466,57 @@ async fn p39_feedback_gold_is_mixed_per_person() {
         1,
         "{prompts:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_label_receipt_rechecks_clearance_and_selected_node_after_settlement() {
+    let e = Env::start().await;
+    let ft = e
+        .task(json!({"name":"private","kind":"pairwise","items":[{
+        "prompt":"private","response_a":"a","response_b":"b",
+        "origin":{"sensitivity":"restricted-pii"}}]}))
+        .await;
+    let (status, p) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{}/providers", e.prj),
+            &e.owner,
+            Some(json!({"name":"local","kind":"local","server":"ollama","model":"m"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{p}");
+    let path = format!("/api/v1/feedback/tasks/{ft}:label");
+    let body = json!({"provider_id":p["id"],"node_id":e.node(e.org).await});
+    let submit = || e.keyed(&path, &e.owner, Some(body.clone()), 202);
+    e.keyed(&path, &e.owner, Some(body.clone()), 403).await;
+    assert_eq!(e.core.db.count("feedback_labelings").await, 0);
+    e.enroll(&ft, &e.owner, true).await;
+    let (first, retry) = tokio::join!(submit(), submit());
+    assert_eq!(first, retry);
+    // A lost confirmation and a failed job must not start a second pass with the same key.
+    e.core
+        .db
+        .seed(
+            "DELETE FROM idempotency_keys;
+        UPDATE feedback_labelings SET state='FAILED', finished_at=now()",
+        )
+        .await;
+    assert_eq!(submit().await, first);
+    for (org, status) in [(e.org, 422), (OrgId::new(), 404)] {
+        let other = json!({"provider_id":p["id"],"node_id":e.node(org).await});
+        e.keyed(&path, &e.owner, Some(other), status).await;
+    }
+    e.enroll(&ft, &e.owner, false).await;
+    e.keyed(
+        &path.replace(":label", "%3Alabel"),
+        &e.owner,
+        Some(body),
+        403,
+    )
+    .await;
+    assert_eq!(e.core.db.count("feedback_labelings").await, 1);
+    assert_eq!(e.core.db.count("provider_uses").await, 1);
+    assert_eq!(e.core.db.count("builtin_jobs").await, 1);
+    e.core.stop().await;
 }
