@@ -74,6 +74,7 @@ thiserror = { workspace = true }
 # <mrl:deps P41> P41 dependencies go right below this line.
 # <mrl:deps P42> P42 dependencies go right below this line.
 # <mrl:deps P43> P43 dependencies go right below this line.
+hmac = "=0.13.0"
 # <mrl:deps P44> P44 dependencies go right below this line.
 # <mrl:deps P45> P45 dependencies go right below this line.
 

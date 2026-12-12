@@ -196,6 +196,14 @@ pub async fn live(
     Path(node): Path<String>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, JobsError> {
     let node = node_id(&node)?;
-    authorize_node(&state, &m.db, &ctx, "compute.read", node).await?;
-    Ok(Sse::new(events(m, node)).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+    use crate::modules::team::access::Membership;
+    let org = authorize_node(&state, &m.db, &ctx, "compute.read", node).await?;
+    let db = m.db.clone();
+    let member = Membership::capture(&db, &ctx.principal, org).await?;
+    Ok(Sse::new(Membership::guard(
+        db,
+        member.into_iter().collect(),
+        events(m, node),
+    ))
+    .keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }

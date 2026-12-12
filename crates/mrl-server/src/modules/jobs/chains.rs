@@ -480,7 +480,6 @@ impl Chains {
                 // <mrl:submission-resolvers P41> P41 resolvers go right below this line.
                 // <mrl:submission-resolvers P42> P42 resolvers go right below this line.
                 // <mrl:submission-resolvers P43> P43 resolvers go right below this line.
-                std::sync::Arc::new(crate::modules::quotas::QueueLimit),
                 // <mrl:submission-resolvers P44> P44 resolvers go right below this line.
                 // <mrl:submission-resolvers P45> P45 resolvers go right below this line.
                 // <mrl:submission-resolvers> Resolvers go right below this line.

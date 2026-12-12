@@ -14,6 +14,7 @@ use axum::{
 };
 use mrl_domain::ids::{ExperimentId, ProjectId, RunId};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -89,6 +90,40 @@ impl TeamProject {
                 "Check the project size, names, lineage and private values before copying.",
             ));
         }
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        for e in &self.experiments {
+            if !ids.insert(&e.id) || !names.insert(&e.name) {
+                return Err(bad("Each experiment needs its own ID and name."));
+            }
+        }
+        let parents: HashMap<_, _> = self
+            .runs
+            .iter()
+            .map(|r| (r.id.as_str(), r.parent.as_deref()))
+            .collect();
+        if parents.len() != self.runs.len() {
+            return Err(bad("Each run needs its own ID."));
+        }
+        let mut checked = HashSet::new();
+        for start in parents.keys() {
+            let mut path = HashSet::new();
+            let mut current = Some(*start);
+            while let Some(id) = current {
+                if checked.contains(id) {
+                    break;
+                }
+                if !path.insert(id) {
+                    return Err(bad(
+                        "A run cannot be its own ancestor. Check parent run IDs.",
+                    ));
+                }
+                current = *parents
+                    .get(id)
+                    .ok_or_else(|| bad("Include the parent of each imported run."))?;
+            }
+            checked.extend(path);
+        }
         Ok(())
     }
 }
@@ -99,7 +134,7 @@ pub(super) async fn import(
     Extension(db): Extension<Db>,
     Caller(ctx): Caller,
     Path(id): Path<String>,
-    Json(project): Json<TeamProject>,
+    Json(mut project): Json<TeamProject>,
 ) -> Result<Json<TeamReply>, JobsError> {
     let (org, _, mut tx) = begin(&db, &state, &ctx, &id, "tenancy.manage_org").await?;
     let o = org.as_uuid();
@@ -125,9 +160,17 @@ pub(super) async fn import(
         .bind(&project.name)
         .execute(&mut *tx)
         .await?;
-        for e in &project.experiments {
+        let mut replacements = HashMap::new();
+        project.source = target.to_string();
+        for e in &mut project.experiments {
+            let id = ExperimentId::new();
+            replacements.insert(e.id.clone(), id);
+            e.id = id.to_string();
             sqlx::query("INSERT INTO experiments(id,org_id,project_id,name,description,tags,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)")
-                .bind(Uuid::now_v7()).bind(o).bind(target.as_uuid()).bind(&e.name).bind(&e.description).bind(&e.tags).bind(&ctx.principal.id).execute(&mut *tx).await?;
+                .bind(id.as_uuid()).bind(o).bind(target.as_uuid()).bind(&e.name).bind(&e.description).bind(&e.tags).bind(&ctx.principal.id).execute(&mut *tx).await?;
+        }
+        for run in &mut project.runs {
+            run.experiment = replacements[&run.experiment].to_string();
         }
         sqlx::query(
             "INSERT INTO team_imports(org_id,source,project_id,lineage) VALUES($1,$2,$3,$4)",

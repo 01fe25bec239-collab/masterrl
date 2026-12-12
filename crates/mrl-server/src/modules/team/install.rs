@@ -66,7 +66,12 @@ async fn provision(shell: &dyn Shell, archive: &Path, config: &str) -> Result<()
     )
     .await?;
     run(shell, &format!("{cd} cat > run"), include_bytes!("run.sh")).await?;
-    run(shell, &format!("{cd} sh -s"), include_bytes!("install.sh")).await
+    run(
+        shell,
+        &format!("{cd} cat > install.sh; sh install.sh"),
+        include_bytes!("install.sh"),
+    )
+    .await
 }
 
 #[utoipa::path(post,path="/team/install",operation_id="team_install",tag="team",request_body=TeamInstall,responses((status=200,body=TeamReply,description="Headless team service installed")))]

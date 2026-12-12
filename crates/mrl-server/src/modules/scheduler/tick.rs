@@ -978,6 +978,7 @@ async fn place_one(
             .get(&pool.id)
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let nodes = &crate::modules::policy::allowed_nodes(&core.db, job, nodes).await?;
         let topology = topology(&job.resource_request, &demand);
         let (fit, link) = if topology == Topology::AcrossNodes {
             match across_fit(core, pool, &demand, nodes, &hints).await? {

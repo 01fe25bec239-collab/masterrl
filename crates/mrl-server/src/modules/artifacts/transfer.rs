@@ -16,6 +16,25 @@
 
 use super::{ArtifactStore, Error};
 use crate::app::AppState;
+use crate::modules::team::access::{self, Membership};
+
+async fn verify(
+    s: &AppState,
+    store: &ArtifactStore,
+    token: &str,
+    method: TicketMethod,
+) -> Result<(mrl_storage::TicketClaims, Option<Membership>), Error> {
+    if token.starts_with("team-") {
+        let (claims, access) = access::verify(store.db(), token, method).await?;
+        return Ok((claims, Some(access)));
+    }
+    Ok((
+        store
+            .verify(s.seams.secrets.as_ref(), token, method)
+            .await?,
+        None,
+    ))
+}
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -45,9 +64,7 @@ pub(super) async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<serde_json::Value>, Error> {
-    let claims = store
-        .verify(s.seams.secrets.as_ref(), &token, TicketMethod::Put)
-        .await?;
+    let (claims, access) = verify(&s, &store, &token, TicketMethod::Put).await?;
     let st = store.org_store(claims.org_id()).await?;
     if super::is_immutable(&st, &claims.key) {
         return Err(super::immutable());
@@ -71,7 +88,7 @@ pub(super) async fn upload(
     let (size, sha) = receive(
         &store,
         &st,
-        &claims,
+        (&claims, access),
         part.as_ref(),
         &headers,
         body,
@@ -87,7 +104,7 @@ pub(super) async fn upload(
 async fn receive(
     store: &ArtifactStore,
     st: &mrl_storage::Store,
-    claims: &mrl_storage::TicketClaims,
+    (claims, access): (&mrl_storage::TicketClaims, Option<Membership>),
     part: Option<&crate::modules::uploads::PartTarget>,
     headers: &HeaderMap,
     body: Body,
@@ -132,6 +149,9 @@ async fn receive(
             }
             .into());
         }
+    }
+    if !Membership::permits(store.db(), access).await {
+        return Err(StorageError::TicketInvalid("team access changed").into());
     }
     if let Some(p) = part {
         p.check_len(size)?;
@@ -182,9 +202,7 @@ pub(super) async fn download(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let claims = store
-        .verify(s.seams.secrets.as_ref(), &token, TicketMethod::Get)
-        .await?;
+    let (claims, access) = verify(&s, &store, &token, TicketMethod::Get).await?;
     let org = store.org_store(claims.org_id()).await?;
     let info = org.head(&claims.key).await?;
     claims.check_size(info.size)?;
@@ -210,6 +228,7 @@ pub(super) async fn download(
     // fails, which cuts the response short instead of mixing two versions.
     let version = (info.etag.clone(), info.size, info.last_modified);
     let stream = futures_util::stream::try_unfold(start, move |at| {
+        let store = store.clone();
         let (org, key, version) = (org.clone(), key.clone(), version.clone());
         async move {
             if at >= end {
@@ -224,6 +243,9 @@ pub(super) async fn download(
                     expected: format!("version {:?}", version.0),
                     actual: format!("version {:?}", now.etag),
                 });
+            }
+            if !Membership::permits(store.db(), access).await {
+                return Err(StorageError::TicketInvalid("team access changed"));
             }
             Ok(Some((piece, next)))
         }

@@ -1,6 +1,4 @@
-use super::{
-    ComputeProvider, Demand, FairShare, Fit, LocalAgentPool, PlacementHints, PlacementStrategy,
-};
+use super::{ComputeProvider, FairShare, LocalAgentPool, MemberLimits};
 use crate::{
     app::Task,
     db::{Db, LeaderElection, Tx},
@@ -25,11 +23,21 @@ pub struct Preemption {
     db: Db,
     checkpoints: Arc<dyn EmergencyCheckpoints>,
     deadline: Duration,
+    policy: MemberLimits,
 }
 impl Preemption {
     /// Use the same emergency protocol as a desktop update.
     pub fn new(db: Db, checkpoints: Arc<dyn EmergencyCheckpoints>, deadline: Duration) -> Self {
+        Self::configured(db, checkpoints, deadline, &Config::default())
+    }
+    fn configured(
+        db: Db,
+        checkpoints: Arc<dyn EmergencyCheckpoints>,
+        deadline: Duration,
+        cfg: &Config,
+    ) -> Self {
         Self {
+            policy: MemberLimits::new(db.clone(), cfg),
             db,
             checkpoints,
             deadline,
@@ -59,29 +67,26 @@ impl Preemption {
         Ok(())
     }
     async fn resume(&self) -> Result<(), JobsError> {
-        let rows=sqlx::query_as::<_,(Uuid,Uuid,i64,Uuid)>("SELECT j.org_id,j.id,p.epoch,p.checkpoint_id FROM team_pauses p JOIN jobs j ON j.id=p.job_id
-          WHERE j.state<>'PAUSING'").fetch_all(self.db.pool()).await?;
-        for (org, id, epoch, checkpoint) in rows {
+        let rows=sqlx::query_as::<_,(Uuid,Uuid)>("SELECT j.org_id,j.id FROM team_pauses p JOIN jobs j ON j.id=p.job_id WHERE j.state NOT IN ('PAUSING','QUEUED','ALLOCATING')").fetch_all(self.db.pool()).await?;
+        for (org, id) in rows {
             let mut tx = self.db.begin().await?;
             let Some(j) = JobTransitions::lock(&mut tx, org, id).await? else {
                 continue;
             };
-            if j.state == "PAUSING" {
+            let Some((epoch,version,queued))=sqlx::query_as::<_,(i64,i64,Option<i64>)>(
+                "SELECT epoch,pause_version,queued_version FROM team_pauses WHERE job_id=$1 FOR UPDATE")
+                .bind(id).fetch_optional(&mut *tx).await? else{continue};
+            if matches!(j.state.as_str(), "PAUSING" | "QUEUED" | "ALLOCATING") {
                 continue;
             }
-            if sqlx::query("DELETE FROM team_pauses WHERE job_id=$1 AND epoch=$2")
-                .bind(id)
-                .bind(epoch)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                == 0
+            if j.state == "PAUSED"
+                && j.epoch == epoch
+                && j.state_version == version + 1
+                && queued.is_none()
             {
-                continue;
-            }
-            if j.state == "PAUSED" && j.epoch == epoch {
-                if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM checkpoints c JOIN runs r ON r.id=c.run_id WHERE c.id=$1 AND c.job_id=$2 AND c.state='COMMITTED' AND r.latest_committed_checkpoint_id IS NOT NULL)")
-                    .bind(checkpoint).bind(id).fetch_one(&mut *tx).await?{continue}
+                if pinned(&mut tx, &j).await?.is_none() {
+                    continue;
+                }
                 let j = JobTransitions::apply(
                     &mut tx,
                     &j,
@@ -90,15 +95,31 @@ impl Preemption {
                     JobChange::default(),
                 )
                 .await?;
-                JobTransitions::apply(
+                let queued = match JobTransitions::apply(
                     &mut tx,
                     &j,
                     JobEvent::Requeue,
                     Owner::Jobs,
                     JobChange::default(),
                 )
-                .await?;
+                .await
+                {
+                    Ok(row) => row,
+                    Err(e) if e.code() == "MRL-QUOTA-430" => continue,
+                    Err(e) => return Err(e),
+                };
+                sqlx::query("UPDATE team_pauses SET queued_version=$2 WHERE job_id=$1")
+                    .bind(id)
+                    .bind(queued.state_version)
+                    .execute(&mut *tx)
+                    .await?;
                 self.audit(&mut tx, org, id, "team.resume").await?;
+            } else {
+                sqlx::query("DELETE FROM team_pauses WHERE job_id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                self.audit(&mut tx, org, id, "team.pause_discarded").await?;
             }
             tx.commit().await?;
         }
@@ -138,10 +159,23 @@ impl Preemption {
     }
     /// One pass. A refusal, timeout or stale epoch leaves the running job alone.
     pub async fn tick(&self) -> Result<(), JobsError> {
-        self.resume().await?;
         self.enforce().await?;
-        let candidates = sqlx::query_as::<_,(Uuid,Uuid,Uuid,i64,Uuid,Uuid,serde_json::Value)>(
-            "SELECT q.org_id,q.id,j.id,j.epoch,r.node_id,r.pool_id,q.resource_request
+        self.resume().await?;
+        // A save can take minutes. Keep checking all running jobs during that wait.
+        let enforce = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                self.enforce().await?;
+            }
+        };
+        tokio::select! {
+            result=self.preempt()=>result,
+            result=enforce=>result,
+        }
+    }
+    async fn preempt(&self) -> Result<(), JobsError> {
+        let candidates = sqlx::query_as::<_,(Uuid,Uuid,Uuid,i64,Uuid)>(
+            "SELECT q.org_id,q.id,j.id,j.epoch,r.pool_id
              FROM team_queue q JOIN team_settings s ON s.org_id=q.org_id
              JOIN resource_reservations r ON r.org_id=q.org_id AND r.state='ACTIVE'
              JOIN jobs j ON j.id=r.job_id JOIN team_jobs t ON t.job_id=j.id
@@ -150,18 +184,21 @@ impl Preemption {
              AND q.member_position<=q.max_queued AND (q.pool_id IS NULL OR q.pool_id=r.pool_id)
              AND NOT r.node_id=ANY(s.personal) AND (cardinality(q.machines)=0 OR r.node_id=ANY(q.machines))
              AND q.state_reason->>'code'='MRL-QUOTA-210'
-             AND NOT EXISTS(SELECT FROM team_pauses p WHERE p.waiting_for=q.id)
+             AND NOT EXISTS(SELECT FROM team_pauses p WHERE p.waiting_for=q.id AND p.queued_version IS NULL)
+             AND NOT EXISTS(SELECT FROM outbox_events e WHERE e.aggregate_kind='job' AND e.aggregate_id=j.id
+                 AND e.aggregate_seq=j.state_version AND e.type='job.pause_refused' AND e.created_at>now()-interval '1 minute')
              ORDER BY q.recent,q.priority DESC,q.queued_at,j.started_at DESC LIMIT 64")
              .fetch_all(self.db.pool()).await?;
-        for (org, waiting, id, epoch, node, pool, req) in candidates {
-            let Some(d) = Demand::from_request(&req) else {
-                continue;
-            };
-            if d.gpus() == 0 || !self.would_fit(&d, pool, node, id).await? {
+        let mut tried = std::collections::HashSet::new();
+        for (org, waiting, id, epoch, pool) in candidates {
+            if !tried.insert((waiting, id)) {
                 continue;
             }
+            let Some(need) = self.would_fit(org, waiting, pool, id).await? else {
+                continue;
+            };
             let mut check = self.db.begin().await?;
-            if !Self::eligible(&mut check, org, waiting, id, d.gpus()).await? {
+            if !Self::eligible(&mut check, org, waiting, id, need).await? {
                 continue;
             }
             check.commit().await?;
@@ -170,7 +207,7 @@ impl Preemption {
                 .checkpoint(id, "team priority", self.deadline)
                 .await
             else {
-                break;
+                continue;
             };
             let mut tx = self.db.begin().await?;
             let Some(j) = JobTransitions::lock(&mut tx, org, id).await? else {
@@ -194,12 +231,18 @@ impl Preemption {
                 .bind(org)
                 .execute(&mut *tx)
                 .await?;
-            if !Self::eligible(&mut tx, org, waiting, id, d.gpus()).await? {
+            let Some(need) = self.would_fit(org, waiting, pool, id).await? else {
+                continue;
+            };
+            if !Self::eligible(&mut tx, org, waiting, id, need).await? {
                 continue;
             }
-            if sqlx::query("SELECT id FROM checkpoints WHERE id=$1 AND job_id=$2 AND attempt_epoch=$3 AND state='COMMITTED' FOR SHARE").bind(ckpt).bind(id).bind(epoch).fetch_optional(&mut *tx).await?.is_none(){continue}
-            JobTransitions::apply(&mut tx,&j,JobEvent::RequestPause,Owner::Jobs,JobChange{reason:Some(serde_json::json!({"source":"team","message":"Saved your work for a higher priority job. It will resume automatically."})),failure:None}).await?;
-            sqlx::query("INSERT INTO team_pauses(job_id,epoch,checkpoint_id,waiting_for) VALUES($1,$2,$3,$4)").bind(id).bind(epoch).bind(ckpt).bind(waiting).execute(&mut *tx).await?;
+            let Some(step)=sqlx::query_scalar::<_,i64>(concat!(
+                "SELECT c.global_step FROM checkpoints c WHERE c.id=$1 AND c.job_id=$2 AND c.attempt_epoch=$3 AND c.run_id=$4 AND c.org_id=$5 AND ",
+                crate::modules::checkpoints::service::resumable!()," FOR SHARE OF c"))
+                .bind(ckpt).bind(id).bind(epoch).bind(j.run_id).bind(org).fetch_optional(&mut *tx).await? else{continue};
+            let pause=JobTransitions::apply(&mut tx,&j,JobEvent::RequestPause,Owner::Jobs,JobChange{reason:Some(serde_json::json!({"source":"team","message":"Saved your work for a higher priority job. It will resume automatically."})),failure:None}).await?;
+            sqlx::query("INSERT INTO team_pauses(job_id,epoch,checkpoint_id,waiting_for,pause_version,min_step) VALUES($1,$2,$3,$4,$5,$6)").bind(id).bind(epoch).bind(ckpt).bind(waiting).bind(pause.state_version).bind(step).execute(&mut *tx).await?;
             self.audit(&mut tx, org, id, "team.preempt").await?;
             tx.commit().await?;
             break;
@@ -209,46 +252,68 @@ impl Preemption {
     // Only ask for a checkpoint when freeing this particular allocation would help.
     async fn would_fit(
         &self,
-        demand: &Demand,
+        org: Uuid,
+        waiting: Uuid,
         pool: Uuid,
-        node: Uuid,
         job: Uuid,
-    ) -> Result<bool, JobsError> {
-        let capacity = LocalAgentPool::new(self.db.clone())
+    ) -> Result<Option<u32>, JobsError> {
+        use crate::seams::SeamError;
+        let Some(info) = crate::modules::scheduler::pool_info(&self.db, pool)
+            .await
+            .map_err(SeamError::from)?
+        else {
+            return Ok(None);
+        };
+        if info.org_id != Some(org) || info.provider_kind != "agent" {
+            return Ok(None);
+        }
+        let order = FairShare::order(&self.db, org, pool)
+            .await
+            .map_err(SeamError::from)?;
+        let Some(w) = order.iter().find(|w| w.id == waiting) else {
+            return Ok(None);
+        };
+        let mut nodes = LocalAgentPool::new(self.db.clone())
             .capacity(pool)
             .await
-            .map_err(crate::seams::SeamError::from)?;
-        let fits = |nodes: &[_]| {
-            matches!(
-                FairShare.place(demand, nodes, &PlacementHints::default()),
-                Fit::Placed(_)
-            )
-        };
-        if fits(&capacity) {
-            return Ok(false);
+            .map_err(SeamError::from)?;
+        if self
+            .policy
+            .fit(w, &info, &nodes)
+            .await
+            .map_err(SeamError::from)?
+            .is_some()
+        {
+            return Ok(None);
         }
-        let Some(mut n) = capacity.into_iter().find(|n| n.node_id == node) else {
-            return Ok(false);
-        };
-        let Some((cpu, mem, devices)) = sqlx::query_as::<_,(i64, i64, Vec<Uuid>)>(
-            "SELECT r.cpu_millis,r.mem_bytes,array_agg(d.gpu_device_id)
+        let allocations=sqlx::query_as::<_,(Uuid,i64,i64,Vec<Uuid>)>(
+            "SELECT r.node_id,r.cpu_millis,r.mem_bytes,array_agg(d.gpu_device_id)
              FROM resource_reservations r JOIN reservation_devices d ON d.reservation_id=r.id AND d.active
-             WHERE r.job_id=$1 AND r.node_id=$2 AND r.state='ACTIVE' GROUP BY r.id")
-            .bind(job).bind(node).fetch_optional(self.db.pool()).await? else {return Ok(false)};
-        n.cpu_millis_free = n
-            .cpu_millis_free
-            .saturating_add(cpu as u64)
-            .min(n.cpu_millis_total);
-        n.mem_bytes_free = n
-            .mem_bytes_free
-            .saturating_add(mem as u64)
-            .min(n.mem_bytes_total);
-        for gpu in &mut n.gpus {
-            if devices.contains(&gpu.id) {
-                gpu.free = true;
+             WHERE r.job_id=$1 AND r.pool_id=$2 AND r.state='ACTIVE' GROUP BY r.id")
+             .bind(job).bind(pool).fetch_all(self.db.pool()).await?;
+        for (id, cpu, mem, devices) in allocations {
+            let Some(n) = nodes.iter_mut().find(|n| n.node_id == id) else {
+                continue;
+            };
+            n.cpu_millis_free = n
+                .cpu_millis_free
+                .saturating_add(cpu as u64)
+                .min(n.cpu_millis_total);
+            n.mem_bytes_free = n
+                .mem_bytes_free
+                .saturating_add(mem as u64)
+                .min(n.mem_bytes_total);
+            for gpu in &mut n.gpus {
+                if devices.contains(&gpu.id) {
+                    gpu.free = true;
+                }
             }
         }
-        Ok(fits(&[n]))
+        Ok(self
+            .policy
+            .fit(w, &info, &nodes)
+            .await
+            .map_err(SeamError::from)?)
     }
     async fn eligible(
         tx: &mut Tx,
@@ -263,17 +328,52 @@ impl Preemption {
             AND q.state_reason->>'code'='MRL-QUOTA-210' AND q.member_position<=q.max_queued
             AND (w.max_runtime_seconds IS NULL OR w.max_runtime_seconds<=q.max_seconds)
             AND NOT r.node_id=ANY(s.personal) AND (cardinality(q.machines)=0 OR r.node_id=ANY(q.machines))
-            AND NOT EXISTS(SELECT FROM team_pauses WHERE waiting_for=q.id)
+            AND NOT EXISTS(SELECT FROM team_pauses WHERE waiting_for=q.id AND queued_version IS NULL)
             AND EXISTS(SELECT FROM role_bindings b WHERE b.principal_id=q.member AND b.org_id=q.org_id AND b.scope_kind='org' AND b.role IN ('owner','maintainer','researcher'))
             AND NOT EXISTS(SELECT FROM team_limits l JOIN team_jobs t ON t.member=l.user_id WHERE t.job_id=$3 AND l.org_id=q.org_id AND l.high))")
             .bind(org).bind(waiting).bind(id).bind(i64::from(gpus)).fetch_one(&mut **tx).await?)
     }
 }
+async fn pinned(tx: &mut Tx, j: &crate::modules::jobs::JobRow) -> Result<Option<Uuid>, JobsError> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT c.id FROM checkpoints c JOIN team_pauses p ON p.job_id=c.job_id AND p.epoch=c.attempt_epoch
+         WHERE p.job_id=$1 AND c.run_id=$2 AND c.org_id=$3 AND (c.id=p.checkpoint_id OR c.global_step>p.min_step) AND ",
+        crate::modules::checkpoints::service::resumable!(),
+        " ORDER BY (c.id=p.checkpoint_id) DESC,c.global_step DESC,c.id DESC LIMIT 1 FOR SHARE OF c"))
+        .bind(j.id).bind(j.run_id).bind(j.org_id).fetch_optional(&mut **tx).await?)
+}
+
+// Recheck inside launch. A disappearing save rolls back the placement, never a fresh start.
+pub(crate) async fn resume_checkpoint(
+    tx: &mut Tx,
+    j: &crate::modules::jobs::JobRow,
+    default: Option<Uuid>,
+) -> Result<Option<Uuid>, JobsError> {
+    // A member may click Resume before the automatic resume pass sees PAUSED.
+    let intent=sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM team_pauses p WHERE p.job_id=$1 AND p.epoch=$2 AND
+           (p.queued_version IS NOT NULL OR EXISTS(SELECT FROM outbox_events e WHERE e.aggregate_kind='job'
+             AND e.aggregate_id=p.job_id AND e.aggregate_seq=p.pause_version+1 AND e.payload->>'to'='PAUSED')))")
+        .bind(j.id).bind(j.epoch).fetch_one(&mut **tx).await?;
+    if !intent {
+        return Ok(default);
+    }
+    let save = pinned(tx, j)
+        .await?
+        .ok_or_else(|| JobsError::changed("team resume checkpoint"))?;
+    sqlx::query("DELETE FROM team_pauses WHERE job_id=$1")
+        .bind(j.id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(Some(save))
+}
+
 pub(crate) fn maintenance(db: Db, cfg: &Config) -> Task {
-    let service = Preemption::new(
+    let service = Preemption::configured(
         db.clone(),
         Arc::new(ServiceCheckpoints::new(db.clone(), cfg)),
         Duration::from_secs(cfg.checkpoints.emergency_deadline_seconds),
+        cfg,
     );
     Task::new(
         "team.scheduler",
@@ -281,10 +381,18 @@ pub(crate) fn maintenance(db: Db, cfg: &Config) -> Task {
         move |cancel| async move {
             LeaderElection::new(db,"team.scheduler",Duration::from_secs(15)).run(cancel,|lead|{
             let service=&service;
-            async move{loop{
-                tokio::select!{()=lead.cancelled()=>return Ok(()),result=service.tick()=>if let Err(e)=result{tracing::warn!(error=%e,"Team scheduling pass failed")}}
-                tokio::select!{()=lead.cancelled()=>return Ok(()),()=tokio::time::sleep(Duration::from_secs(3))=>{}}
-            }}
+            async move{
+                loop {
+                    tokio::select!{
+                        ()=lead.cancelled()=>return Ok(()),
+                        result=service.tick()=>if let Err(e)=result {tracing::warn!(error=%e,"Team scheduling pass failed")}
+                    }
+                    tokio::select!{
+                        ()=lead.cancelled()=>return Ok(()),
+                        ()=tokio::time::sleep(Duration::from_secs(1))=>{}
+                    }
+                }
+            }
         }).await;
             Ok(())
         },

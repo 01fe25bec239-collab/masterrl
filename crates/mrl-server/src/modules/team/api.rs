@@ -106,11 +106,13 @@ pub(super) async fn begin(
     let user = human(ctx)?;
     let allowed = tenancy::roles_allowing(tenancy::action_from_str(action).ok_or_else(forbidden)?);
     let mut tx = db.begin().await?;
-    sqlx::query("SELECT org_id FROM team_settings WHERE org_id=$1 FOR UPDATE")
-        .bind(org.as_uuid())
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| JobsError::not_found("team"))?;
+    sqlx::query(
+        "SELECT org_id FROM team_settings WHERE org_id=$1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(org.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| JobsError::not_found("team"))?;
     // The binding can change between authorization and acquiring the team lock.
     let authorized: Option<bool> = sqlx::query_scalar(
         "SELECT bool_or(b.role=ANY($3)) FROM role_bindings b JOIN users u ON u.id=b.principal_id
@@ -148,6 +150,9 @@ pub(super) struct TeamIdentity {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum TeamChange {
+    Delete {
+        revision: i64,
+    },
     Invite {
         role: String,
         hours: u32,
@@ -194,6 +199,7 @@ pub(super) struct TeamOverview {
     machines: Vec<TeamMachine>,
     queue: Vec<usage::TeamWaiting>,
     usage: Vec<usage::TeamUsage>,
+    history: Vec<super::projects::TeamProject>,
 }
 fn role(s: &str) -> Result<Role, JobsError> {
     Role::ALL
@@ -248,7 +254,7 @@ pub(super) async fn join(
         return Err(invalid());
     }
     let mut tx = db.begin().await?;
-    let (id,name,key):(Uuid,String,Vec<u8>)=sqlx::query_as("SELECT s.org_id,o.name,s.signing_key FROM team_settings s JOIN organizations o ON o.id=s.org_id WHERE s.address=$1 FOR UPDATE OF s")
+    let (id,name,key):(Uuid,String,Vec<u8>)=sqlx::query_as("SELECT s.org_id,o.name,s.signing_key FROM team_settings s JOIN organizations o ON o.id=s.org_id WHERE s.address=$1 AND s.deleted_at IS NULL FOR UPDATE OF s")
         .bind(&b.address).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
     let org = OrgId::from_uuid(id);
     let current:Option<String>=sqlx::query_scalar("SELECT role FROM role_bindings WHERE principal_kind='user' AND principal_id=$1 AND org_id=$2 AND scope_kind='org' ORDER BY created_at LIMIT 1")
@@ -294,7 +300,7 @@ async fn machines(tx: &mut Tx, org: Uuid, ids: &[String]) -> Result<Vec<Uuid>, J
         .iter()
         .map(|v| scope::parse_id::<NodeId>(v, "machine").map(|n| n.as_uuid()))
         .collect::<Result<Vec<_>, _>>()?;
-    let count:i64=sqlx::query_scalar("SELECT count(*) FROM compute_nodes n JOIN compute_pools p ON n.pool_id=p.id WHERE p.org_id=$1 AND n.id=ANY($2) AND n.status<>'DECOMMISSIONED'")
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM compute_nodes n JOIN compute_pools p ON n.pool_id=p.id WHERE p.org_id=$1 AND n.id=ANY($2)")
         .bind(org).bind(&ids).fetch_one(&mut **tx).await?;
     if count != ids.len() as i64 {
         return Err(JobsError::not_found("machine"));
@@ -322,10 +328,45 @@ pub(super) async fn manage(
     Path(id): Path<String>,
     Json(change): Json<TeamChange>,
 ) -> Result<Json<TeamReply>, JobsError> {
-    let (org, actor, mut tx) = begin(&db, &state, &ctx, &id, "tenancy.manage_members").await?;
+    let permission = if matches!(change, TeamChange::Delete { .. }) {
+        "tenancy.manage_org"
+    } else {
+        "tenancy.manage_members"
+    };
+    let (org, actor, mut tx) = begin(&db, &state, &ctx, &id, permission).await?;
     let o = org.as_uuid();
     let mut reply = TeamReply::default();
     match change {
+        TeamChange::Delete { revision: v } => {
+            revision(&mut tx, o, v).await?;
+            sqlx::query(
+                "UPDATE team_settings SET deleted_at=now(), preemption=false WHERE org_id=$1",
+            )
+            .bind(o)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("UPDATE team_invites SET withdrawn=true WHERE org_id=$1")
+                .bind(o)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM role_bindings WHERE org_id=$1")
+                .bind(o)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE projects SET deleted_at=now() WHERE org_id=$1 AND deleted_at IS NULL",
+            )
+            .bind(o)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE workspaces SET deleted_at=now() WHERE org_id=$1 AND deleted_at IS NULL",
+            )
+            .bind(o)
+            .execute(&mut *tx)
+            .await?;
+            record(&mut tx, &state, &ctx, org, "team.delete", &id).await?;
+        }
         TeamChange::Invite { role: r, hours } => {
             let role = role(&r)?;
             if role == Role::Owner || !(1..=168).contains(&hours) {
@@ -486,8 +527,11 @@ pub(super) async fn overview(
             }),
         })
         .collect();
-    let machines=sqlx::query_as::<_,(Uuid,String,String)>("SELECT n.id,n.hostname,n.status FROM compute_nodes n JOIN compute_pools p ON p.id=n.pool_id WHERE p.org_id=$1 AND n.status<>'DECOMMISSIONED' ORDER BY n.hostname,n.id")
+    let machines=sqlx::query_as::<_,(Uuid,String,String)>("SELECT n.id,n.hostname,n.status FROM compute_nodes n JOIN compute_pools p ON p.id=n.pool_id WHERE p.org_id=$1 ORDER BY n.hostname,n.id")
         .bind(o).fetch_all(&mut *tx).await?.into_iter().map(|(n,name,status)|TeamMachine{id:NodeId::from_uuid(n).to_string(),name,status}).collect();
+    let history=sqlx::query_scalar::<_,sqlx::types::Json<super::projects::TeamProject>>(
+        "SELECT i.lineage FROM team_imports i JOIN projects p ON p.id=i.project_id AND p.org_id=i.org_id WHERE i.org_id=$1 AND p.deleted_at IS NULL ORDER BY i.project_id")
+        .bind(o).fetch_all(&mut *tx).await?.into_iter().map(|p|p.0).collect();
     let queue = usage::queue(&mut tx, o).await?;
     let usage = usage::totals(&mut tx, o).await?;
     record(&mut tx, &state, &ctx, org, "team.overview", &id).await?;
@@ -501,5 +545,6 @@ pub(super) async fn overview(
         machines,
         queue,
         usage,
+        history,
     }))
 }

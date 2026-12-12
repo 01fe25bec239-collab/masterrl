@@ -1,5 +1,12 @@
 //! Team scheduling. Compare members before packing, when the job identity is available.
 mod preempt;
+use crate::modules::{
+    jobs::{Chains, JobRow, JobSpec},
+    scheduler::{
+        admission::{MaxQueuedPerProject, PoolFlags, PoolMembership},
+        roles,
+    },
+};
 use crate::{
     db::Db,
     modules::{
@@ -14,14 +21,29 @@ use crate::{
         },
     },
 };
-use mrl_domain::ids::NodeId;
 pub(crate) use preempt::maintenance;
+pub(crate) use preempt::resume_checkpoint;
 pub use preempt::Preemption;
 use serde_json::Value;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Scheduler admission across the member's jobs and projects.
-pub struct MemberLimits(pub Db);
+pub struct MemberLimits {
+    db: Db,
+    chains: Chains,
+    max: u32,
+}
+impl MemberLimits {
+    /// Use the scheduler's configured cutoff and the same registered engine validators.
+    pub fn new(db: Db, cfg: &crate::Config) -> Self {
+        Self {
+            chains: Chains::registered(&db, cfg),
+            db,
+            max: cfg.scheduler.max_queued_per_project,
+        }
+    }
+}
 /// Order feasible requests by owner priority, GPU seconds over seven days, then FIFO.
 pub struct FairShare;
 
@@ -44,6 +66,7 @@ fn hold(message: &str) -> Admission {
 struct Waiting {
     id: Uuid,
     original: Value,
+    ahead: i64,
     active: i64,
     max_gpus: Option<i32>,
     max_queued: Option<i32>,
@@ -79,34 +102,172 @@ impl Waiting {
     fn available(&self, n: Uuid) -> bool {
         !self.personal.contains(&n) && (self.machines.is_empty() || self.machines.contains(&n))
     }
-    fn narrowed(&self, all: &[Uuid]) -> Option<Value> {
-        if self.personal.is_empty() && self.machines.is_empty() {
-            return Some(self.original.clone());
+    fn shared(&self) -> bool {
+        self.original["roles"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|r| r["gpu"]["shared"] == true))
+    }
+    fn need(&self, d: &Demand) -> u32 {
+        if self.shared() && !across(d) {
+            d.roles.iter().map(|r| r.gpu_count).max().unwrap_or(0)
+        } else {
+            d.gpus()
         }
-        let mut v = self.original.clone();
-        for role in v.get_mut("roles")?.as_array_mut()? {
-            let pins = role["node_ids"].as_array().filter(|a| !a.is_empty());
-            let ids: Vec<_> = all
-                .iter()
-                .filter(|n| self.available(**n))
-                .map(|n| NodeId::from_uuid(*n).to_string())
-                .filter(|id| pins.is_none_or(|p| p.iter().any(|i| i == id)))
-                .collect();
-            if ids.is_empty() {
-                return None;
+    }
+}
+
+fn across(d: &Demand) -> bool {
+    d.roles.iter().all(|r| r.node_ids.len() == 1)
+        && d.roles
+            .iter()
+            .map(|r| r.node_ids[0])
+            .collect::<HashSet<_>>()
+            .len()
+            > 1
+}
+
+/// Restrict only this placement, never the saved request or the pool's cached capacity.
+pub(crate) async fn allowed_nodes(
+    db: &Db,
+    job: &JobRow,
+    nodes: &[NodeCapacity],
+) -> Result<Vec<NodeCapacity>, SchedError> {
+    let limits=sqlx::query_as::<_,(Vec<Uuid>,Vec<Uuid>)>(
+        "SELECT s.personal,coalesce(l.machines,'{}') FROM team_settings s LEFT JOIN team_jobs t ON t.job_id=$1 LEFT JOIN team_limits l ON l.org_id=s.org_id AND l.user_id=t.member WHERE s.org_id=$2")
+        .bind(job.id).bind(job.org_id).fetch_optional(db.pool()).await?;
+    Ok(nodes
+        .iter()
+        .filter(|n| {
+            limits.as_ref().is_none_or(|(personal, allowed)| {
+                !personal.contains(&n.node_id)
+                    && (allowed.is_empty() || allowed.contains(&n.node_id))
+            })
+        })
+        .cloned()
+        .collect())
+}
+
+impl MemberLimits {
+    // A contender must be placeable by the scheduler before anyone yields to it.
+    async fn fit(
+        &self,
+        w: &Waiting,
+        pool: &PoolInfo,
+        nodes: &[NodeCapacity],
+    ) -> Result<Option<u32>, SchedError> {
+        let Some(job) =
+            sqlx::query_as::<_, JobRow>("SELECT * FROM jobs WHERE id=$1 AND state='QUEUED'")
+                .bind(w.id)
+                .fetch_optional(self.db.pool())
+                .await?
+        else {
+            return Ok(None);
+        };
+        let q = QueuedJob {
+            job,
+            ahead_in_project: u32::try_from(w.ahead).unwrap_or(u32::MAX),
+        };
+        if !matches!(PoolMembership.admit(&q, pool).await?, Admission::Admit)
+            || !matches!(PoolFlags.admit(&q, pool).await?, Admission::Admit)
+            || !matches!(
+                (MaxQueuedPerProject { max: self.max })
+                    .admit(&q, pool)
+                    .await?,
+                Admission::Admit
+            )
+        {
+            return Ok(None);
+        }
+        let mut placement = Default::default();
+        if let Some(run) = q.job.run_id {
+            let Ok((spec, engine)) = JobSpec::stored(&self.db, q.job.org_id, run).await else {
+                return Ok(None);
+            };
+            if let Some(engine) = engine {
+                let Some(pin) = self.chains.pinned_placement(&spec, engine).await? else {
+                    return Ok(None);
+                };
+                placement = pin;
             }
-            role["node_ids"] = serde_json::json!(ids);
         }
-        Some(v)
+        let Some(d) = Demand::with_placement(&q.job.resource_request, placement) else {
+            return Ok(None);
+        };
+        if d.gpus() == 0 || w.limits(w.need(&d)).is_some() {
+            return Ok(None);
+        }
+        let choices: Vec<_> = nodes
+            .iter()
+            .filter(|n| w.available(n.node_id))
+            .cloned()
+            .collect();
+        let hints = PlacementHints::default();
+        let placed = if across(&d) {
+            let pin = |name: &str| {
+                d.roles
+                    .iter()
+                    .find(|r| r.role == name)
+                    .map(|r| r.node_ids[0])
+            };
+            let (Some(trainer), Some(rollout)) = (pin("trainer"), pin("rollout")) else {
+                return Ok(None);
+            };
+            if trainer == rollout
+                || d.roles
+                    .iter()
+                    .any(|r| ![trainer, rollout].contains(&r.node_ids[0]))
+            {
+                return Ok(None);
+            }
+            let link = crate::modules::doctor::link::passed(
+                &self.db,
+                pool.org_id,
+                rollout,
+                trainer,
+                std::time::Duration::from_secs(7 * 86400),
+            )
+            .await?;
+            if !link.is_some_and(|l| l.listener == rollout && l.dialer == trainer) {
+                return Ok(None);
+            }
+            let Ok(placed) = roles::across_nodes(&d, &choices, &hints, true) else {
+                return Ok(None);
+            };
+            placed
+        } else if w.shared() {
+            let Some(p) = choices
+                .iter()
+                .find_map(|n| match roles::shared_on_node(&d, n) {
+                    Fit::Placed(p) => Some(p),
+                    _ => None,
+                })
+            else {
+                return Ok(None);
+            };
+            vec![p]
+        } else {
+            let Fit::Placed(p) = FairShare.place(&d, &choices, &hints) else {
+                return Ok(None);
+            };
+            vec![p]
+        };
+        let devices = placed
+            .iter()
+            .flat_map(|p| p.gpu_ids())
+            .collect::<HashSet<_>>()
+            .len() as u32;
+        Ok(w.limits(devices).is_none().then_some(devices))
     }
 }
 impl FairShare {
     async fn order(db: &Db, org: Uuid, pool: Uuid) -> Result<Vec<Waiting>, SchedError> {
-        Ok(sqlx::query_as("SELECT q.id,coalesce(t.original,q.resource_request) original,q.active,q.max_gpus,q.max_queued,q.max_seconds,
+        Ok(sqlx::query_as("SELECT q.id,q.resource_request original,
+            (SELECT count(*) FROM jobs x WHERE x.project_id=q.project_id AND x.state='QUEUED'
+              AND (-x.priority::bigint,coalesce(x.queued_at,'infinity'),x.id)<(-q.priority::bigint,coalesce(q.queued_at,'infinity'),q.id)) ahead,q.active,q.max_gpus,q.max_queued,q.max_seconds,
             j.max_runtime_seconds,q.member_position,q.machines,q.personal,
             EXISTS(SELECT FROM role_bindings b JOIN users u ON u.id=b.principal_id WHERE u.status='active' AND b.org_id=q.org_id AND b.principal_id=q.member
               AND b.principal_kind='user' AND b.scope_kind='org' AND b.role IN ('owner','maintainer','researcher')) permitted
-            FROM team_queue q JOIN jobs j ON q.id=j.id LEFT JOIN team_requests t ON t.job_id=q.id
+            FROM team_queue q JOIN jobs j ON q.id=j.id
             WHERE q.org_id=$1 AND (q.pool_id IS NULL OR q.pool_id=$2)
             ORDER BY q.high DESC,q.recent,q.priority DESC,q.queued_at,q.id").bind(org).bind(pool).fetch_all(db.pool()).await?)
     }
@@ -122,7 +283,7 @@ impl AdmissionPolicy for MemberLimits {
             "SELECT EXISTS(SELECT FROM team_settings WHERE org_id=$1)",
         )
         .bind(job.org_id)
-        .fetch_one(self.0.pool())
+        .fetch_one(self.db.pool())
         .await?
         {
             return Ok(Admission::Admit);
@@ -130,7 +291,7 @@ impl AdmissionPolicy for MemberLimits {
         if pool.org_id != Some(job.org_id) {
             return Ok(hold("Choose a machine in this team."));
         }
-        let order = FairShare::order(&self.0, job.org_id, pool.id).await?;
+        let order = FairShare::order(&self.db, job.org_id, pool.id).await?;
         let Some(idx) = order.iter().position(|w| w.id == job.id) else {
             return Ok(
                 if job.created_by.starts_with("usr_") || job.created_by.starts_with("tok_") {
@@ -144,49 +305,31 @@ impl AdmissionPolicy for MemberLimits {
         let Some(d) = Demand::from_request(&w.original) else {
             return Ok(hold("Check the resources for this job."));
         };
-        if let Some(reason) = w.limits(d.gpus()) {
+        if let Some(reason) = w.limits(w.need(&d)) {
             return Ok(hold(reason));
         }
-        if !w.personal.is_empty() || !w.machines.is_empty() || job.resource_request != w.original {
-            let all:Vec<Uuid>=sqlx::query_scalar("SELECT n.id FROM compute_nodes n JOIN compute_pools p ON p.id=n.pool_id WHERE p.org_id=$1 AND n.status<>'DECOMMISSIONED' ORDER BY n.id")
-                .bind(job.org_id).fetch_all(self.0.pool()).await?;
-            let Some(req) = w.narrowed(&all) else {
-                return Ok(hold("Waiting for a shared machine you can use."));
-            };
-            if req != job.resource_request {
-                // The pipeline has already read demand. Re-read next pass with the approved pins.
-                let mut tx = self.0.begin().await?;
-                sqlx::query("INSERT INTO team_requests(job_id,original) VALUES($1,$2) ON CONFLICT DO NOTHING")
-                    .bind(job.id).bind(&w.original).execute(&mut *tx).await?;
-                sqlx::query("UPDATE jobs SET resource_request=$2 WHERE id=$1 AND state='QUEUED' AND state_version=$3")
-                    .bind(job.id).bind(req).bind(job.state_version).execute(&mut *tx).await?;
-                tx.commit().await?;
-                return Ok(hold("Checking the machines your team has shared with you."));
-            }
-        }
-        if idx > 0 && d.gpus() > 0 && pool.provider_kind == "agent" {
-            let nodes = LocalAgentPool::new(self.0.clone())
+        if pool.provider_kind == "agent"
+            && (idx > 0 || !w.personal.is_empty() || !w.machines.is_empty() || w.shared())
+        {
+            let nodes = LocalAgentPool::new(self.db.clone())
                 .capacity(pool.id)
                 .await?;
-            for earlier in &order[..idx] {
-                let Some(want) = Demand::from_request(&earlier.original) else {
-                    continue;
-                };
-                if want.gpus() == 0 || earlier.limits(want.gpus()).is_some() {
-                    continue;
-                }
+            if (!w.personal.is_empty() || !w.machines.is_empty())
+                && !nodes.iter().any(|n| w.available(n.node_id))
+            {
+                return Ok(hold("Waiting for a shared machine you can use."));
+            }
+            if d.gpus() > 0 {
                 let choices: Vec<_> = nodes
-                    .iter()
-                    .filter(|n| earlier.available(n.node_id) && w.available(n.node_id))
-                    .cloned()
+                    .into_iter()
+                    .filter(|n| w.available(n.node_id))
                     .collect();
-                if matches!(
-                    FairShare.place(&want, &choices, &PlacementHints::default()),
-                    Fit::Placed(_)
-                ) {
-                    return Ok(hold(
-                        "Another member has priority or has used fewer GPU hours this week.",
-                    ));
+                for earlier in &order[..idx] {
+                    if self.fit(earlier, pool, &choices).await?.is_some() {
+                        return Ok(hold(
+                            "Another member has priority or has used fewer GPU hours this week.",
+                        ));
+                    }
                 }
             }
         }

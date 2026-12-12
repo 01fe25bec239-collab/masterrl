@@ -41,14 +41,14 @@ pub(crate) async fn totals(tx: &mut Tx, org: Uuid) -> Result<Vec<TeamUsage>, Job
 pub(crate) async fn queue(tx: &mut Tx, org: Uuid) -> Result<Vec<TeamWaiting>, JobsError> {
     let rows=sqlx::query_as::<_,(Uuid,String,Uuid,bool,Option<String>,Option<i64>)>(
         "WITH active AS (
-            SELECT min(greatest(0,least(max_runtime_seconds,max_seconds)-seconds))::bigint remaining
+            SELECT min(greatest(0,least(max_runtime_seconds,max_seconds)-seconds)) remaining
             FROM team_runtime WHERE org_id=$1 AND least(max_runtime_seconds,max_seconds) IS NOT NULL
         )
-        SELECT q.id,coalesce(r.name,j.kind),q.member,q.high,q.state_reason->>'message',
+        , estimates AS (SELECT q.id,coalesce(r.name,j.kind) AS name,q.member,q.high,q.state_reason->>'message' AS reason,
           a.remaining + coalesce(sum(least(j.max_runtime_seconds,q.max_seconds)) OVER
-            (ORDER BY q.high DESC,q.recent,q.priority DESC,q.queued_at,q.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)::bigint
+            (ORDER BY q.high DESC,q.recent,q.priority DESC,q.queued_at,q.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS eta,q.recent,q.priority,q.queued_at
         FROM team_queue q JOIN jobs j ON j.id=q.id LEFT JOIN runs r ON j.run_id=r.id CROSS JOIN active a
-        WHERE q.org_id=$1 ORDER BY q.high DESC,q.recent,q.priority DESC,q.queued_at,q.id LIMIT 500")
+        WHERE q.org_id=$1) SELECT id,name,member,high,reason,CASE WHEN eta<=9007199254740991 THEN eta::bigint END FROM estimates ORDER BY high DESC,recent,priority DESC,queued_at,id LIMIT 500")
         .bind(org).fetch_all(&mut **tx).await?;
     Ok(rows
         .into_iter()

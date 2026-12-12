@@ -1,4 +1,5 @@
 //! Team membership, desktop connections and the headless service.
+pub(crate) mod access;
 mod api;
 mod desktop;
 mod install;
@@ -63,7 +64,7 @@ fn origin(v: &str) -> bool {
 }
 fn valid_name(v: &str) -> bool {
     !v.trim().is_empty()
-        && v.len() <= 100
+        && v.chars().count() <= 100
         && !v.chars().any(char::is_control)
         && crate::modules::sync::find_secret(&serde_json::json!(v), "").is_none()
 }
@@ -117,15 +118,28 @@ impl StartupStep for FirstBoot {
             .execute(&mut *tx)
             .await
             .map_err(crate::db::DbError::from)?;
-        if sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT FROM team_settings)")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(crate::db::DbError::from)?
-        {
-            return Ok(());
-        }
         let sub = Uuid::parse_str(&b.owner)
             .map_err(|_| SeamError::new("team", "Check the owner's Supabase ID."))?;
+        if let Some((id, address)) =
+            sqlx::query_as::<_, (Uuid, String)>("SELECT org_id,address FROM team_settings LIMIT 1")
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(crate::db::DbError::from)?
+        {
+            // The original installer may since have transferred ownership. Never rebind it.
+            let installed=sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT FROM audit_events a JOIN users u ON u.id=team_author(a.actor)
+                    WHERE a.action='team.create' AND a.org_id=$1 AND a.outcome='success' AND u.supabase_user_id=$2)")
+                .bind(OrgId::from_uuid(id).to_string()).bind(sub)
+                .fetch_one(&mut *tx).await.map_err(crate::db::DbError::from)?;
+            if address != b.address || !installed {
+                return Err(SeamError::new(
+                    "team",
+                    "Check the original team address and installer account before upgrading.",
+                ));
+            }
+            return Ok(());
+        }
         let org = OrgId::new();
         let mut key = [0u8; 32];
         getrandom::fill(&mut key)
@@ -190,10 +204,10 @@ impl StartupStep for FirstBoot {
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(api::join,api::manage,api::overview,desktop::connect,install::install,projects::import),
+#[openapi(paths(api::join,api::manage,api::overview,desktop::connect,desktop::workspace,install::install,projects::import),
 components(schemas(api::TeamJoin,api::TeamChange,api::TeamReply,api::TeamMember,api::TeamMachine,
 api::TeamOverview,api::TeamIdentity,crate::modules::usage::TeamUsage,crate::modules::usage::TeamWaiting,
-crate::modules::quotas::TeamLimits,desktop::TeamConnect,install::TeamInstall,projects::TeamProject,projects::TeamExperiment,projects::TeamRun)),
+crate::modules::quotas::TeamLimits,desktop::TeamConnect,desktop::TeamRequest,install::TeamInstall,projects::TeamProject,projects::TeamExperiment,projects::TeamRun)),
 tags((name="team",description="Team access, machines and GPU sharing.")))]
 struct Doc;
 impl ServerModule for TeamModule {
@@ -211,6 +225,10 @@ impl ServerModule for TeamModule {
             .route("/team/{org}/import", post(projects::import))
             .route("/team/{org}/overview", get(api::overview))
             .route("/team/desktop", post(desktop::connect))
+            .route(
+                "/team/workspace",
+                post(desktop::workspace).layer(axum::extract::DefaultBodyLimit::max(32 << 20)),
+            )
             .route("/team/install", post(install::install))
             .route_layer(axum::middleware::from_fn(
                 crate::modules::jobs::error::render,

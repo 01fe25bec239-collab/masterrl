@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, useNavigate, useRouterState } from '@tanstack/react-router';
 import { Button, PageHeader } from '@mrl/ui';
@@ -10,7 +10,7 @@ import { MachineSelect, control } from '../providers/shared';
 import { Failure, formValue } from '../models/registry-ui';
 import { TeamUsage } from '../usage/TeamUsage';
 import { Sharing, Transport, box } from './Sharing';
-import { setActive } from './active';
+import { activeAddress, switchWorkspace } from './active';
 
 declare module '@tanstack/react-router' {
   interface HistoryState {
@@ -142,20 +142,18 @@ function Workspace({ address, close }: { address: string; close: () => void }) {
   });
   const update = useMutation({
     mutationFn: (body: Schemas['TeamConnect']) => mrl().POST('/api/v1/team/desktop', { body }),
-    onSuccess: (r) => {
+    onSuccess: async (r, variables) => {
+      if (variables.change?.action === 'delete') {
+        if (activeAddress() === address) await switchWorkspace();
+        close();
+        await cache.resetQueries();
+        return;
+      }
       if (r.overview) cache.setQueryData(key, r);
     },
   });
   const identity = view.data?.identity;
   const overview = view.data?.overview;
-  useEffect(() => {
-    setActive(view.isError ? undefined : (identity ?? undefined));
-    void cache.invalidateQueries({ queryKey: ['workspaces'] });
-    return () => {
-      setActive();
-      void cache.invalidateQueries({ queryKey: ['workspaces', 'joined-team'] });
-    };
-  }, [cache, identity, view.isError]);
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -191,6 +189,22 @@ function Workspace({ address, close }: { address: string; close: () => void }) {
       {!view.isError && identity && overview && (
         <>
           <Queue data={overview} />
+          {overview.history.map((project) => (
+            <section key={project.source} className={box}>
+              <h2 className="font-semibold">Imported history for {project.name}</h2>
+              <ul>
+                {project.runs.map((run) => (
+                  <li key={run.id}>
+                    {project.experiments.find((e) => e.id === run.experiment)?.name} · {run.name} ·{' '}
+                    {run.status}
+                    {run.parent && (
+                      <> · From {project.runs.find((r) => r.id === run.parent)?.name}</>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
           <fieldset className="grid gap-4" disabled={update.isPending}>
             <legend className="sr-only">Team access</legend>
             <Sharing
@@ -206,6 +220,20 @@ function Workspace({ address, close }: { address: string; close: () => void }) {
               invite={update.data?.invite ?? ''}
             />
           </fieldset>
+          {identity.role === 'owner' && (
+            <Button
+              disabled={update.isPending}
+              onClick={() => {
+                if (window.confirm('Delete this team and remove access for everyone?'))
+                  update.mutate({
+                    address,
+                    change: { action: 'delete', revision: overview.revision },
+                  });
+              }}
+            >
+              Delete team
+            </Button>
+          )}
         </>
       )}
       {identity?.role === 'annotator' && <p>Your owner can assign feedback tasks to you.</p>}
@@ -215,12 +243,14 @@ function Workspace({ address, close }: { address: string; close: () => void }) {
 
 export default function TeamPage() {
   const params = useParams({ strict: false, select: (p: Record<string, string>) => p });
+  const token = params.payload && params.signature ? params.payload + '.' + params.signature : '';
+  return <TeamEntry key={token} token={token} />;
+}
+function TeamEntry({ token }: { token: string }) {
   const navigate = useNavigate();
-  const [link, setLink] = useState(() =>
-    params.payload && params.signature ? params.payload + '.' + params.signature : '',
-  );
+  const [link, setLink] = useState(token);
   const joined = useRouterState({ select: (s) => s.location.state.teamAddress });
-  const [address, setAddress] = useState(joined ?? '');
+  const [address, setAddress] = useState(token ? '' : (joined ?? activeAddress() ?? ''));
   const [entry, setEntry] = useState('');
   const me = useMe();
   const active = me.data?.sign_in === 'active';
@@ -230,12 +260,13 @@ export default function TeamPage() {
     queryFn: () => mrl().GET('/api/v1/sync/profile'),
   });
   const invite = parseInvite(link);
+  const cache = useQueryClient();
   const join = useMutation({
     mutationFn: (body: Schemas['TeamConnect']) => mrl().POST('/api/v1/team/desktop', { body }),
     onSuccess: (_, body) => {
       setLink('');
       setAddress(body.address);
-      void profile.refetch();
+      void cache.invalidateQueries({ queryKey: ['workspaces'] });
       void navigate({ to: '/team', replace: true, state: { teamAddress: body.address } });
     },
     gcTime: 0,

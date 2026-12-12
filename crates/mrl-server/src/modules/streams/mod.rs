@@ -192,6 +192,7 @@ impl Cursor {
 /// The authorized subscription.
 #[derive(Debug, Default, Clone)]
 struct Sub {
+    orgs: std::collections::HashSet<Uuid>,
     /// `run → job` for state topics.
     state_jobs: Vec<Uuid>,
     projects: Vec<Uuid>,
@@ -294,6 +295,7 @@ async fn authorize(
         match *topic {
             Topic::Run(run, what) => {
                 let row = find_run(&hub.db, run).await?.ok_or_else(|| refused(text))?;
+                sub.orgs.insert(row.org_id);
                 let res = scope::resource(
                     "run",
                     Some(RunId::from_uuid(run).to_string()),
@@ -321,6 +323,7 @@ async fn authorize(
                 };
                 let res = scope::resource("project", Some(id.to_string()), org, project);
                 allow(state, ctx, text, &["streams.subscribe", "runs.read"], &res).await?;
+                sub.orgs.insert(org);
                 sub.projects.push(project);
             }
             Topic::Alerts => {
@@ -332,6 +335,7 @@ async fn authorize(
                     project: None,
                 };
                 allow(state, ctx, text, &["streams.subscribe"], &res).await?;
+                sub.orgs.insert(org);
                 sub.alerts = Some(org);
             }
         }
@@ -397,6 +401,13 @@ async fn open(
         topics.push((t, topic));
     }
     let sub = authorize(&hub, &state, &ctx, &topics).await?;
+    use crate::modules::team::access::Membership;
+    let mut members = Vec::new();
+    for &org in &sub.orgs {
+        if let Some(member) = Membership::capture(&hub.db, &ctx.principal, Some(org)).await? {
+            members.push(member);
+        }
+    }
     let slot = hub.take_slot(&ctx.principal.id)?;
     let resume = headers
         .get("last-event-id")
@@ -436,11 +447,11 @@ async fn open(
     });
     let events = tokio_stream::wrappers::ReceiverStream::new(rx)
         .flat_map(futures_util::stream::iter)
-        .chain(futures_util::stream::once(end_rx).filter_map(|e| async { e.ok() }))
-        .map(move |e| {
-            let _ = &slot; // The body owns the connection slot until it closes.
-            Ok::<_, Infallible>(e)
-        });
+        .chain(futures_util::stream::once(end_rx).filter_map(|e| async { e.ok() }));
+    let events = Membership::guard(hub.db.clone(), members, events).map(move |e| {
+        let _ = &slot; // The body owns the connection slot until it closes.
+        Ok::<_, Infallible>(e)
+    });
     Ok(Sse::new(events).into_response())
 }
 

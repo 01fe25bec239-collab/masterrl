@@ -253,6 +253,8 @@ impl JobTransitions {
             return Err(JobsError::changed("job"));
         }
         Job::can_transition(row.job_state()?, JobEvent::Launch)?;
+        let resume_from_checkpoint =
+            crate::modules::policy::resume_checkpoint(tx, row, resume_from_checkpoint).await?;
         let epoch = row.epoch + 1;
         let attempt = sqlx::query_as::<_, AttemptRow>(concat!(
             "INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, \
@@ -564,6 +566,9 @@ impl JobTransitions {
                 t.owner.as_str().replace('_', " "),
                 event.event_type()
             )));
+        }
+        if t.to == JobState::Queued {
+            crate::modules::quotas::entering_queue(tx, row).await?;
         }
         let failure = change
             .failure

@@ -505,6 +505,12 @@ impl ArtifactStore {
         if method == TicketMethod::Put && is_immutable(&store, key) {
             return Err(immutable());
         }
+        if let Some(ticket) =
+            crate::modules::team::access::grant(self.db(), seams, ctx, key, method, max_size, None)
+                .await?
+        {
+            return Ok(ticket);
+        }
         let ticket = store
             .transfer_ticket(key, method, max_size, TICKET_TTL)
             .await?;
@@ -554,6 +560,19 @@ impl ArtifactStore {
         };
         if claims.expires_at <= claims.issued_at {
             return Err(StorageError::TicketExpired.into());
+        }
+        if let Some(ticket) = crate::modules::team::access::grant(
+            self.db(),
+            seams,
+            ctx,
+            &key,
+            claims.method,
+            max_size,
+            Some(expires_at),
+        )
+        .await?
+        {
+            return Ok(ticket);
         }
         let token = sign_ticket(signer, &claims)?;
         let expires_at = OffsetDateTime::from_unix_timestamp(claims.expires_at)

@@ -3157,6 +3157,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/team/workspace': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['team_workspace'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/transfer/{ticket}': {
     parameters: {
       query?: never;
@@ -9810,6 +9826,12 @@ export interface components {
     TeamChange:
       | {
           /** @enum {string} */
+          action: 'delete';
+          /** Format: int64 */
+          revision: number;
+        }
+      | {
+          /** @enum {string} */
           action: 'invite';
           /** Format: int32 */
           hours: number;
@@ -9906,6 +9928,7 @@ export interface components {
       role?: string | null;
     };
     TeamOverview: {
+      history: components['schemas']['TeamProject'][];
       machines: components['schemas']['TeamMachine'][];
       members: components['schemas']['TeamMember'][];
       personal: string[];
@@ -9926,6 +9949,18 @@ export interface components {
       identity?: components['schemas']['TeamIdentity'] | null;
       invite?: string | null;
       overview?: components['schemas']['TeamOverview'] | null;
+    };
+    /** @description A generated API request for a saved workspace. Only the Solo core sees the account token. */
+    TeamRequest: {
+      address: string;
+      binary?: boolean | null;
+      body?: string | null;
+      idempotency_key?: string | null;
+      if_match?: string | null;
+      last_event_id?: string | null;
+      method: string;
+      path: string;
+      range?: string | null;
     };
     TeamRun: {
       algorithm: string;
@@ -18457,6 +18492,35 @@ export interface operations {
       };
       /** @description Request a fresh invite */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  team_workspace: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TeamRequest'];
+      };
+    };
+    responses: {
+      /** @description Response from the selected team */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Server unreachable */
+      503: {
         headers: {
           [name: string]: unknown;
         };

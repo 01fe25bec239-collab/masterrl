@@ -6408,6 +6408,8 @@ class TeamMembership(TypedDict):
 
 
 class TeamOverview(TypedDict):
+    history: list[TeamProject]
+
     machines: list[TeamMachine]
 
     members: list[TeamMember]
@@ -6441,6 +6443,28 @@ class TeamReply(TypedDict):
     invite: NotRequired[str | None]
 
     overview: NotRequired[dict[str, Any]]
+
+
+class TeamRequest(TypedDict):
+    """A generated API request for a saved workspace. Only the Solo core sees the account token."""
+
+    address: str
+
+    binary: NotRequired[bool | None]
+
+    body: NotRequired[str | None]
+
+    idempotency_key: NotRequired[str | None]
+
+    if_match: NotRequired[str | None]
+
+    last_event_id: NotRequired[str | None]
+
+    method: str
+
+    path: str
+
+    range: NotRequired[str | None]
 
 
 class TeamRun(TypedDict):
@@ -7139,6 +7163,7 @@ __all__ = [
     "TeamOverview",
     "TeamProject",
     "TeamReply",
+    "TeamRequest",
     "TeamRun",
     "TeamUsage",
     "TeamWaiting",

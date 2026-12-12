@@ -6837,6 +6837,22 @@ paths:
                 $ref: '#/components/schemas/TeamIdentity'
         '422':
           description: Request a fresh invite
+  /api/v1/team/workspace:
+    post:
+      tags:
+      - team
+      operationId: team_workspace
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamRequest'
+        required: true
+      responses:
+        '200':
+          description: Response from the selected team
+        '503':
+          description: Server unreachable
   /api/v1/team/{org}/import:
     post:
       tags:
@@ -18821,6 +18837,18 @@ components:
       oneOf:
       - type: object
         required:
+        - revision
+        - action
+        properties:
+          action:
+            type: string
+            enum:
+            - delete
+          revision:
+            type: integer
+            format: int64
+      - type: object
+        required:
         - role
         - hours
         - action
@@ -19061,7 +19089,12 @@ components:
       - machines
       - queue
       - usage
+      - history
       properties:
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamProject'
         machines:
           type: array
           items:
@@ -19125,6 +19158,45 @@ components:
           oneOf:
           - $ref: '#/components/schemas/TeamOverview'
           - type: 'null'
+    TeamRequest:
+      type: object
+      description: A generated API request for a saved workspace. Only the Solo core sees the account token.
+      required:
+      - address
+      - path
+      - method
+      properties:
+        address:
+          type: string
+        binary:
+          type:
+          - boolean
+          - 'null'
+        body:
+          type:
+          - string
+          - 'null'
+        idempotency_key:
+          type:
+          - string
+          - 'null'
+        if_match:
+          type:
+          - string
+          - 'null'
+        last_event_id:
+          type:
+          - string
+          - 'null'
+        method:
+          type: string
+        path:
+          type: string
+        range:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
     TeamRun:
       type: object
       required:

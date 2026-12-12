@@ -30,6 +30,7 @@ jobs:
       - run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter desktop exec playwright install --with-deps chromium
+      - run: tests/e2e/team/upgrade.sh
       - name: Simulate two desktops and a team core twice
         run: |
           for attempt in 1 2; do

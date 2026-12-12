@@ -1967,6 +1967,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "team_workspace": Operation(
+        "POST",
+        "/api/v1/team/workspace",
+        (),
+        (),
+        (),
+        True,
+    ),
     "test_ai_provider": Operation(
         "POST",
         "/api/v1/providers/{p}:test",

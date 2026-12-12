@@ -181,6 +181,7 @@ pub(super) async fn connect(
         return Err(offline());
     }
     save(&db, &state, &ctx, owner, &account, &identity).await?;
+    let deleting = matches!(b.change, Some(TeamChange::Delete { .. }));
     let mut reply = if let Some(change) = b.change {
         send(
             client.post(format!("{base}/{org}/manage")).json(&change),
@@ -197,9 +198,146 @@ pub(super) async fn connect(
     } else {
         TeamReply::default()
     };
+    if deleting {
+        let mut tx = db.begin().await?;
+        sqlx::query("UPDATE setup_profiles SET profile=jsonb_set(profile,'{team_memberships}',coalesce((SELECT jsonb_agg(v) FROM jsonb_array_elements(profile->'team_memberships') v WHERE v->>'address'<>$2),'[]')),updated_at=now() WHERE user_id=$1")
+            .bind(owner.as_uuid()).bind(&identity.address).execute(&mut *tx).await?;
+        api::audit(&mut tx, &state, &ctx, "team.forget", &identity.org).await?;
+        tx.commit().await?;
+        return Ok(Json(reply));
+    }
     if identity.role != "annotator" && reply.invite.is_none() {
         reply.overview = Some(send(client.get(format!("{base}/{org}/overview")), &account).await?);
     }
     reply.identity = Some(identity);
     Ok(Json(reply))
+}
+
+/// A generated API request for a saved workspace. Only the Solo core sees the account token.
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TeamRequest {
+    address: String,
+    path: String,
+    method: String,
+    body: Option<String>,
+    binary: Option<bool>,
+    idempotency_key: Option<String>,
+    last_event_id: Option<String>,
+    if_match: Option<String>,
+    range: Option<String>,
+}
+
+#[utoipa::path(post,path="/team/workspace",operation_id="team_workspace",tag="team",request_body=TeamRequest,
+    responses((status=200,description="Response from the selected team"),(status=503,description="Server unreachable")))]
+pub(super) async fn workspace(
+    State(state): State<AppState>,
+    Extension(db): Extension<Db>,
+    Caller(ctx): Caller,
+    Json(req): Json<TeamRequest>,
+) -> Result<axum::response::Response, JobsError> {
+    use axum::http::{header, Method};
+    let (owner, account) = access(&db, &state, &ctx).await?;
+    let invalid = || bad("Choose a saved team and a valid workspace request.");
+    if !super::origin(&req.address)
+        || !state.config.team.trusted_cores.contains(&req.address)
+        || !req.path.starts_with("/api/v1/")
+    {
+        return Err(invalid());
+    }
+    let url = url::Url::parse(&format!("{}{}", req.address, req.path)).map_err(|_| invalid())?;
+    if url.origin().ascii_serialization() != req.address
+        || url.fragment().is_some()
+        || !url.path().starts_with("/api/v1/")
+        || matches!(
+            url.path().split('/').nth(3),
+            Some("auth" | "sync" | "desktop" | "team" | "admin")
+        )
+    {
+        return Err(invalid());
+    }
+    let method = req.method.parse::<Method>().map_err(|_| invalid())?;
+    if !matches!(
+        method,
+        Method::GET | Method::POST | Method::PATCH | Method::PUT | Method::DELETE
+    ) {
+        return Err(invalid());
+    }
+    let saved=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM setup_profiles WHERE user_id=$1 AND profile->'team_memberships' @> jsonb_build_array(jsonb_build_object('address',$2::text)))")
+        .bind(owner.as_uuid()).bind(&req.address).fetch_one(db.pool()).await?;
+    if !saved {
+        return Err(forbidden());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| offline())?;
+    let mut out = client
+        .request(method, url)
+        .bearer_auth(account.token.expose());
+    for (key, value) in [
+        ("idempotency-key", req.idempotency_key),
+        ("last-event-id", req.last_event_id),
+        ("if-match", req.if_match),
+        ("range", req.range),
+    ] {
+        if let Some(v) = value {
+            out = out.header(key, v);
+        }
+    }
+    if let Some(body) = req.body {
+        out = if req.binary == Some(true) {
+            use base64::Engine;
+            out.header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(body)
+                        .map_err(|_| invalid())?,
+                )
+        } else {
+            out.header(header::CONTENT_TYPE, "application/json")
+                .body(body)
+        };
+    }
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60), out.send())
+        .await
+        .map_err(|_| offline())?
+        .map_err(|_| offline())?;
+    if response.status().is_redirection() {
+        return Err(offline());
+    }
+    let mut reply = axum::response::Response::builder()
+        .status(response.status())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    for key in [
+        header::CONTENT_TYPE,
+        header::CONTENT_RANGE,
+        header::ETAG,
+        header::RETRY_AFTER,
+    ] {
+        if let Some(v) = response.headers().get(&key) {
+            if key == header::CONTENT_TYPE
+                && !matches!(
+                    v.to_str().unwrap_or_default().split(';').next(),
+                    Some(
+                        "application/json"
+                            | "application/problem+json"
+                            | "text/event-stream"
+                            | "application/octet-stream"
+                            | "text/plain"
+                    )
+                )
+            {
+                return Err(offline());
+            }
+            reply = reply.header(key, v);
+        }
+    }
+    let stream = futures_util::stream::try_unfold(response, |mut r| async move {
+        Ok::<_, reqwest::Error>(r.chunk().await?.map(|bytes| (bytes, r)))
+    });
+    reply
+        .body(axum::body::Body::from_stream(stream))
+        .map_err(|_| offline())
 }
