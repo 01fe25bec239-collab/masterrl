@@ -554,7 +554,7 @@ pub(crate) async fn plan(
         )));
     }
     if let Some(run) = job.run_id.filter(|_| {
-        plan.launch.barrier
+        (plan.launch.barrier && plan.launch.engine_name != "trl-distributed")
             || plan
                 .launch
                 .roles
@@ -996,10 +996,47 @@ pub(crate) async fn ensure_launched(
             return end_unstarted(core, attempt, FailureClass::NodeLost, why.into()).await;
         }
     }
+    let gang = crate::modules::gang::requested(&job.resource_request);
+    if gang {
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM trainer_gangs g WHERE g.attempt_id=$1 AND g.deadline>now()
+               AND jsonb_array_length(g.members)=$2
+               AND (SELECT count(DISTINCT p.node_id) FROM attempt_placements p
+                    WHERE p.attempt_id=g.attempt_id AND p.node_id=ANY($3) AND p.role='trainer')=$2)",
+        )
+        .bind(attempt.id)
+        .bind(holds.len() as i32)
+        .bind(holds.iter().filter(|h| h.state == "ACTIVE" && h.epoch == attempt.epoch)
+            .map(|h| h.node_id).collect::<Vec<_>>())
+        .fetch_one(core.db.pool()).await?;
+        if !valid {
+            let why = "A trainer lost its reservation or the group did not start in time.";
+            return end_unstarted(core, attempt, FailureClass::InfraTransient, why.into()).await;
+        }
+    }
     for res in &holds {
         ensure_node_launched(core, job, attempt, res, leader_for).await?;
     }
-    if let Some((trainer, rollout)) = group {
+    if gang {
+        let Some((mut tx, _, a)) = lock_launch(core, job, attempt).await? else {
+            return Ok(());
+        };
+        let audit = crate::modules::audit::PgAuditSink::new(core.db.clone());
+        if let crate::modules::gang::Barrier::Failed(why) =
+            crate::modules::gang::barrier(&mut tx, &core.sender, &audit, &a).await?
+        {
+            return super::control::end_pending_locked(
+                core,
+                tx,
+                a,
+                FailureClass::InfraTransient,
+                why.into(),
+                None,
+            )
+            .await;
+        }
+        tx.commit().await?;
+    } else if let Some((trainer, rollout)) = group {
         start_group(core, job, attempt, [rollout, trainer]).await?;
     }
     Ok(())
@@ -1102,6 +1139,10 @@ async fn ensure_node_launched(
             launch_new(core, job, attempt, res, lease).await
         }
         Some(row) if row.in_flight() && !row.past_deadline => Ok(()),
+        // The persisted group deadline bounds preparation across scheduler restarts.
+        Some(row) if row.accepted() && crate::modules::gang::requested(&job.resource_request) => {
+            Ok(())
+        }
         Some(row) if row.accepted() => {
             let wait = lease + Duration::from_secs(core.cfg.lease_grace_seconds);
             if row.age > wait.as_secs_f64() && leader_for > wait {

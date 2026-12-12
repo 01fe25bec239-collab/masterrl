@@ -17,7 +17,7 @@ spec:
           eval: [sft.messages.v1, sft.prompt_completion.v1]
         signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
         modelFamilies: [decoder, decoder-moe]
-      supports: { updateStrategies: [full, lora, qlora], parallelism: [single] }
+      supports: { updateStrategies: [full, lora, qlora], parallelism: [single, ddp, fsdp] }
       config:
         schema: config/sft.schema.json
         presets:

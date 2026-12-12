@@ -134,6 +134,9 @@ mod p39_providers;
 // <mrl:testkit P42> P42 `pub mod` lines go right below this line.
 // <mrl:testkit P43> P43 `pub mod` lines go right below this line.
 // <mrl:testkit P44> P44 `pub mod` lines go right below this line.
+#[cfg(test)]
+#[path = "../../mrl-server/src/modules/scheduler/gang/integration_tests.rs"]
+mod p44_distributed;
 // <mrl:testkit P45> P45 `pub mod` lines go right below this line.
 
 #[cfg(test)]

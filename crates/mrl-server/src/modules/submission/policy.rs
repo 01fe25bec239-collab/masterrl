@@ -192,6 +192,10 @@ pub async fn safety_at_submit(
     scope: &mut SubmitScope,
     config: Value,
 ) -> Result<Value, SeamError> {
+    if crate::modules::gang::gpu_group(&scope.resources) {
+        // The final engine placement is required before choosing a precision.
+        return Ok(config);
+    }
     let spec = scope_job(scope, config);
     let sha = estimates::inputs_sha256(&spec);
     let Some(row) = estimates::latest(db, spec.org_id, spec.project_id, &sha)
@@ -294,6 +298,9 @@ impl JobValidator for Guardian {
     }
 
     async fn validate(&self, spec: &JobSpec) -> Result<Check, SeamError> {
+        if crate::modules::gang::gpu_group(&spec.resources) {
+            return Ok(Check::Abstain);
+        }
         let sha = estimates::inputs_sha256(spec);
         let Some(row) = estimates::latest(&self.db, spec.org_id, spec.project_id, &sha)
             .await

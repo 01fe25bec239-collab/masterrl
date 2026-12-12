@@ -350,6 +350,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/checkpoints/{ckpt}:consolidate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Queue one conversion per final checkpoint, after the route authorizes checkpoints.write. */
+    post: operations['consolidate_checkpoint'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/checkpoints/{ckpt}:promote': {
     parameters: {
       query?: never;
@@ -10767,6 +10784,38 @@ export interface operations {
         content?: never;
       };
       /** @description Still in use (MRL-CONFLICT-230) or still being saved (MRL-STATE-230). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  consolidate_checkpoint: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Sharded checkpoint id. */
+        ckpt: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The model conversion job. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Job'];
+        };
+      };
+      /** @description Choose a verified sharded final checkpoint. */
       409: {
         headers: {
           [name: string]: unknown;

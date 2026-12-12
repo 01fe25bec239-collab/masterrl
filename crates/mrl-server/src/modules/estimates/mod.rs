@@ -163,7 +163,7 @@ pub struct EstimateRow {
     pub assumptions: Vec<String>,
 }
 
-fn row_to_estimate(r: &sqlx::postgres::PgRow) -> Result<EstimateRow, sqlx::Error> {
+pub(crate) fn row_to_estimate(r: &sqlx::postgres::PgRow) -> Result<EstimateRow, sqlx::Error> {
     let lo: Option<f64> = r.try_get("gpu_mem_lo_gib")?;
     let hi: Option<f64> = r.try_get("gpu_mem_hi_gib")?;
     let wlo: Option<f64> = r.try_get("wall_lo_seconds")?;

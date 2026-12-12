@@ -44,6 +44,10 @@
         {
           "kind": "GENERATE",
           "sandbox": "fetch"
+        },
+        {
+          "kind": "CONVERT",
+          "sandbox": "data_prep"
         }
       ],
       "runtime": {
