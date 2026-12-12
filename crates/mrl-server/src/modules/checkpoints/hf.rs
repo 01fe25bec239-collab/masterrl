@@ -208,6 +208,54 @@ impl ModelInventory {
         store: &Store,
         files: &[(String, String, i64)],
     ) -> Result<Option<Self>, JobsError> {
+        // Never derive an object key from an index. Resolve each name against
+        // the authenticated file list, then check the map against every header.
+        let index = files.iter().find(|(path, _, _)| path == INDEX);
+        let mut selected = HashMap::new();
+        if let Some((_, key, size)) = index {
+            let doc = read_doc(store, key, *size as u64, INDEX, false).await?;
+            let Some(map) = doc["weight_map"].as_object().filter(|m| !m.is_empty()) else {
+                return Ok(None);
+            };
+            for (name, part) in map {
+                let Some(part) = part.as_str().filter(|s| s.ends_with(".safetensors")) else {
+                    return Ok(None);
+                };
+                selected
+                    .entry(part.to_owned())
+                    .or_insert_with(std::collections::HashSet::new)
+                    .insert(name.clone());
+            }
+        } else {
+            selected.insert(MODEL.into(), std::collections::HashSet::new());
+        }
+        if index.is_some() && files.iter().any(|(path, _, _)| path == MODEL) {
+            return Ok(None);
+        }
+        let mut model = Self::default();
+        for (path, key, size) in files {
+            if path == "config.json" {
+                model.config = read_doc(store, key, *size as u64, path, false).await?;
+            } else if let Some(names) = selected.remove(path) {
+                let doc = read_doc(store, key, *size as u64, path, true).await?;
+                let Some(header) = doc.as_object() else {
+                    return Ok(None);
+                };
+                if (index.is_some()
+                    && (header.len() != names.len() || !header.keys().all(|k| names.contains(k))))
+                    || !model.add(header)
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(selected.is_empty().then_some(model))
+    }
+
+    async fn read_mlx(
+        store: &Store,
+        files: &[(String, String, i64)],
+    ) -> Result<Option<Self>, JobsError> {
         let mut model = Self::default();
         for (path, key, size) in files {
             let tensor = path != "config.json";
@@ -241,23 +289,8 @@ impl ModelInventory {
     }
 
     pub(crate) fn matches(mut self, mut candidate: Self) -> bool {
-        // Compare architectural settings, allowing Trainer metadata (dtype,
-        // cache settings and the Transformers version) to change on save.
-        let fields = [
-            "model_type",
-            "vocab_size",
-            "hidden_size",
-            "n_embd",
-            "d_model",
-            "intermediate_size",
-            "num_hidden_layers",
-            "n_layer",
-            "num_attention_heads",
-            "n_head",
-            "num_key_value_heads",
-            "head_dim",
-            "tie_word_embeddings",
-        ];
+        // Distributed saves carry the producing model's config unchanged. A
+        // list of known fields misses model-specific defaults and new options.
         self.config["model_type"]
             .as_str()
             .is_some_and(|name| !name.is_empty())
@@ -265,13 +298,7 @@ impl ModelInventory {
             && ["hidden_size", "n_embd", "d_model"]
                 .iter()
                 .any(|k| self.config[*k].as_u64().is_some_and(|n| n > 0))
-            && fields.iter().all(|key| {
-                self.config
-                    .get(*key)
-                    .is_none_or(|v| candidate.config[*key] == *v)
-            })
-            && (self.config["tie_word_embeddings"] == true)
-                == (candidate.config["tie_word_embeddings"] == true)
+            && self.config == candidate.config
             && self.normalize()
             && candidate.normalize()
             && !self.shapes.is_empty()
@@ -281,7 +308,7 @@ impl ModelInventory {
 
 impl MlxInput<'_> {
     async fn expected(&self, state: &Value) -> Result<Option<mlx::Expected>, JobsError> {
-        let Some(model) = ModelInventory::read(&self.store, &self.model).await? else {
+        let Some(model) = ModelInventory::read_mlx(&self.store, &self.model).await? else {
             return Ok(None);
         };
         Ok(mlx::Expected::new(state, &model.config, model.shapes))
@@ -408,7 +435,7 @@ impl Group {
             || weights.len() != self.world as usize + 1
             || !weights.iter().any(|w| w == INDEX)
             || scaler != files.files.contains_key("scaler.pt")
-            || (self.precision == "fp16" && !scaler)
+            || (self.precision != "auto" && scaler != (self.precision == "fp16"))
         {
             return vec![];
         }
@@ -579,6 +606,46 @@ mod tests {
         let projection = "model.layers.0.self_attn.q_proj.weight";
         let embedding = "model.embed_tokens.weight";
         let norm = "model.norm.weight";
+        // Registered source shards need not have the same naming scheme as Trainer saves.
+        let mut registered = vec![];
+        let mut original_map = json!({});
+        for (name, names) in [
+            (
+                "model-a.safetensors",
+                vec![embedding, norm, "lm_head.weight"],
+            ),
+            ("part-b.safetensors", vec![projection]),
+        ] {
+            let mut header = json!({});
+            let mut data = vec![];
+            for tensor in names {
+                original_map[tensor] = json!(name);
+                let at = data.len();
+                data.extend([0u8; 4]);
+                let dims = if tensor == norm {
+                    json!([1])
+                } else {
+                    json!([1, 1])
+                };
+                header[tensor] = json!({"dtype":"F32","shape":dims,"data_offsets":[at,at+4]});
+            }
+            let h = header.to_string();
+            registered.push((
+                name,
+                [&(h.len() as u64).to_le_bytes()[..], h.as_bytes(), &data].concat(),
+            ));
+        }
+        registered.push((
+            INDEX,
+            json!({"weight_map":original_map}).to_string().into_bytes(),
+        ));
+        registered.push(("config.json", config.to_string().into_bytes()));
+        let mut inputs = vec![];
+        for (name, data) in registered {
+            let key = store.keys().blob(&mrl_storage::sha256_hex(&data)).unwrap();
+            inputs.push((name.to_owned(), key.clone(), data.len() as i64));
+            store.put(&key, data.into()).await.unwrap();
+        }
         for (shape, valid) in [
             (json!(null), false),
             (json!([1]), false),
@@ -648,15 +715,10 @@ mod tests {
                 strategy: "ddp".into(),
                 precision: "auto".into(),
             };
-            let source = ModelInventory {
-                config: config.clone(),
-                shapes: HashMap::from([
-                    (projection.into(), json!([1, 1])),
-                    (norm.into(), json!([1])),
-                    (embedding.into(), json!([1, 1])),
-                    ("lm_head.weight".into(), json!([1, 1])),
-                ]),
-            };
+            let source = ModelInventory::read(&store, &inputs)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 !verified_files(&store, &row, &files, None, Some((group, source)))
                     .await
@@ -664,6 +726,29 @@ mod tests {
                     .is_empty(),
                 valid,
                 "{shape}"
+            );
+        }
+    }
+
+    #[test]
+    fn architectural_config_is_preserved_even_when_the_shapes_match() {
+        use serde_json::json;
+        let inventory = |config| ModelInventory {
+            config,
+            shapes: HashMap::from([("model.weight".into(), json!([1]))]),
+        };
+        let config = json!({"model_type":"llama","hidden_size":1,"vocab_size":1,
+            "attention_bias":false, "hidden_act":"silu"});
+        for (key, change) in [
+            ("attention_bias", json!(true)),
+            ("hidden_act", json!("unsupported")),
+            ("new_setting", json!(42)),
+        ] {
+            let mut candidate = config.clone();
+            candidate[key] = change;
+            assert!(
+                !inventory(config.clone()).matches(inventory(candidate)),
+                "{key}"
             );
         }
     }
@@ -768,6 +853,35 @@ mod tests {
             files: files.iter().map(|f| (f.path.as_str(), f)).collect(),
         };
         assert_eq!(group.proof(&indexed, &doc, &weights).len(), 12);
+        for strategy in ["ddp", "fsdp"] {
+            let mut saved = doc.clone();
+            saved["strategy"] = Value::from(strategy);
+            let mut entries = indexed.files.clone();
+            if strategy == "ddp" {
+                entries.remove("pytorch_model_fsdp.bin");
+                saved["files"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("pytorch_model_fsdp.bin");
+            }
+            let input = Files {
+                store: &store,
+                row: &row,
+                files: entries,
+            };
+            for precision in ["fp32", "bf16", "fp16", "auto"] {
+                let expected = Group {
+                    world: 2,
+                    strategy: strategy.into(),
+                    precision: precision.into(),
+                };
+                assert_eq!(
+                    !expected.proof(&input, &saved, &weights).is_empty(),
+                    matches!(precision, "fp16" | "auto"),
+                    "{strategy} {precision}"
+                );
+            }
+        }
         for key in doc["files"].as_object().unwrap().keys() {
             let mut damaged = doc.clone();
             damaged["files"][key]["extra"] = Value::from(1);

@@ -1321,6 +1321,11 @@ impl Runner {
     }
 
     async fn main_loop(&mut self, mut control: mpsc::Receiver<Control>) -> Option<ExitDecision> {
+        let mut reconnect = self.rendezvous.as_ref().and_then(|_| {
+            crate::session::Link::of(&self.sh.ctx)
+                .ok()
+                .map(|link| link.control_hello.subscribe())
+        });
         let mut stall_tick = tokio::time::interval(Duration::from_secs(1));
         self.last_seen = Instant::now();
         let far = || Instant::now() + Duration::from_secs(365 * 24 * 3600);
@@ -1374,6 +1379,14 @@ impl Runner {
                         self.self_fenced = true;
                         self.abort_transfers().await;
                         self.stop_all().await;
+                    }
+                    if let Some(hello) = &mut reconnect {
+                        if hello.has_changed().unwrap_or(false) {
+                            hello.mark_unchanged();
+                            if self.rec.phase == AttemptPhase::Prepared as i32 && !self.self_fenced {
+                                self.status(None).await;
+                            }
+                        }
                     }
                     self.retry_commits().await;
                     if !self.stalled

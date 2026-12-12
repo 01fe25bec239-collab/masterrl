@@ -41,6 +41,30 @@ fn unsuitable() -> JobsError {
     )
 }
 
+// A full rehash proves the bytes survived, not that the source is complete.
+// Recheck P23's distributed proof on both sides of a queued conversion.
+async fn proven_source<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    org: Uuid,
+    project: Uuid,
+    checkpoint: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT FROM checkpoints c JOIN runs r ON r.id=c.run_id
+         JOIN trainer_gangs g ON g.attempt_id=c.attempt_id
+         WHERE c.id=$1 AND c.org_id=$2 AND r.org_id=$2 AND r.project_id=$3
+           AND c.is_final AND c.layout='hf-trainer-v1' AND c.kind='full_resume'
+           AND ",
+        service::resumable!(),
+        ")"
+    ))
+    .bind(checkpoint)
+    .bind(org)
+    .bind(project)
+    .fetch_one(executor)
+    .await
+}
+
 /// Queue one conversion per final checkpoint, after the route authorizes checkpoints.write.
 #[utoipa::path(post, path = "/checkpoints/{ckpt}:consolidate", operation_id = "consolidate_checkpoint", tag = "checkpoints",
     params(("ckpt" = String, Path, description = "Sharded checkpoint id.")),
@@ -76,7 +100,10 @@ pub async fn consolidate(
     let current = service::lock_row(&mut tx, row.id)
         .await?
         .ok_or_else(unsuitable)?;
-    if valid.is_none() || !service::same_committed_files(&current, &snapshot) {
+    if valid.is_none()
+        || !service::same_committed_files(&current, &snapshot)
+        || !proven_source(&mut *tx, org, project, row.id).await?
+    {
         return Err(unsuitable());
     }
     crate::modules::safety::check_checkpoint_in(&mut *tx, row.id).await?;
@@ -220,8 +247,7 @@ async fn verified_model(
     let candidate = service::ModelInventory::read(store, &blobs)
         .await
         .map_err(|e| SeamError::new("consolidate", e.to_string()))?;
-    // Consolidation copies the source config verbatim, unlike Trainer saves.
-    Ok(candidate.is_some_and(|c| source.config == c.config && source.matches(c)))
+    Ok(candidate.is_some_and(|c| source.matches(c)))
 }
 
 #[async_trait::async_trait]
@@ -238,6 +264,23 @@ impl CompletionVerifier for ConvertedModel {
                 .is_none_or(|s| s["kind"] != "consolidate")
         {
             return Ok(Verification::Abstain);
+        }
+        let source = job
+            .subject_ref
+            .as_ref()
+            .and_then(|s| s["checkpoint_id"].as_str())
+            .and_then(|id| id.parse::<CheckpointId>().ok());
+        let proven = match source {
+            Some(id) => proven_source(self.0.pool(), job.org_id, job.project_id, id.as_uuid())
+                .await
+                .map_err(|e| SeamError::new("consolidate", e.to_string()))?,
+            None => false,
+        };
+        if !proven {
+            return Ok(Verification::Failed(Rejection::failure(
+                FailureCode::class_only(FailureClass::VerificationFailed),
+                "The source checkpoint did not pass verification. Choose a verified checkpoint.",
+            )));
         }
         let output = builtin::outputs(&self.0, job.org_id, job.id)
             .await
@@ -264,8 +307,9 @@ impl CompletionVerifier for ConvertedModel {
                 .into_iter()
                 .filter_map(|f| {
                     let name = f.local_path.strip_prefix("checkpoint/")?;
-                    (name == "config.json" || name.ends_with(".safetensors"))
-                        .then(|| (name.to_owned(), f.key, f.size as i64))
+                    (matches!(name, "config.json" | "model.safetensors.index.json")
+                        || name.ends_with(".safetensors"))
+                    .then(|| (name.to_owned(), f.key, f.size as i64))
                 })
                 .collect();
             match service::ModelInventory::read(&store, &inputs)

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -11,7 +12,32 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "e2e" / "m1"))
 from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]
+from safetensors.numpy import load_file, save_file
 from stack import BIN, Stack, db_id, fresh_work, log  # pyright: ignore[reportMissingImports]
+
+
+class IndexedStack(Stack):
+    """Seed the normal tiny model with one projection outside the model-* naming pattern."""
+
+    def cli_env(self) -> dict[str, str]:
+        env = super().cli_env()
+        target = self.work / "export" / "indexed-llama"
+        if not target.exists():
+            shutil.copytree(env["MRL_SEED_MODEL_DIR"], target)
+            model = load_file(target / "model.safetensors")
+            size = sum(tensor.nbytes for tensor in model.values())
+            projection = "model.layers.0.self_attn.q_proj.weight"
+            other = {projection: model.pop(projection)}
+            save_file(model, target / "model-a.safetensors", metadata={"format": "pt"})
+            save_file(other, target / "part-b.safetensors", metadata={"format": "pt"})
+            mapping = dict.fromkeys(model, "model-a.safetensors")
+            mapping[projection] = "part-b.safetensors"
+            (target / "model.safetensors.index.json").write_text(
+                json.dumps({"metadata": {"total_size": size}, "weight_map": mapping})
+            )
+            (target / "model.safetensors").unlink()
+        env["MRL_SEED_MODEL_DIR"] = str(target)
+        return env
 
 
 def join(stack: Stack, peer: Stack) -> None:
@@ -96,7 +122,7 @@ def verify(stack: Stack, peer: Stack, run: str, step: int) -> str:
               AND (SELECT count(*) FROM agent_commands WHERE attempt_id=g.attempt_id
                   AND kind='StartAttempt' AND state='COMPLETED' AND result->>'accepted'='true')=2
               AND (SELECT count(*) FROM scheduler_attempt_reports WHERE attempt_id=g.attempt_id
-                  AND prepared AND trainer_completed)=2
+                  AND NOT prepared AND prepared_session IS NULL AND trainer_completed)=2
               AND (SELECT count(*) FROM resource_reservations WHERE attempt_id=g.attempt_id
                   AND state='RELEASED')=2
            FROM trainer_gangs g WHERE attempt_id=:'attempt'""",
@@ -154,8 +180,60 @@ def verify_pause(stack: Stack, path: str, sub: dict) -> None:
     log("rank zero saved and paused the gang")
 
 
+def check_consolidation(stack: Stack, final: str) -> None:
+    path = f"/checkpoints/{final}:consolidate"
+    # A legacy proof can be invalidated while a conversion is already queued.
+    stack.sql(
+        """CREATE TABLE saved_proof AS SELECT id,hf_resume_files FROM checkpoints WHERE id=:'id';
+           CREATE FUNCTION invalidate_proof() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN UPDATE checkpoints SET hf_resume_files='{}'
+                 WHERE id IN (SELECT id FROM saved_proof);
+           RETURN NEW; END $$;
+           CREATE TRIGGER clear_proof AFTER INSERT ON builtin_jobs FOR EACH ROW
+           WHEN (NEW.task='consolidate') EXECUTE FUNCTION invalidate_proof();""",
+        id=db_id(final),
+    )
+    old = stack.api("POST", path, key=str(uuid.uuid4()))["id"]
+
+    def finished():
+        job = stack.api("GET", f"/jobs/{old}")
+        return job["state"] if job["state"] in ("FAILED", "COMPLETED") else None
+
+    outcome = stack.wait(finished, 180, "conversion with a revoked proof")
+    rejected, _ = stack.call("POST", path, key=str(uuid.uuid4()))
+    stack.sql(
+        """DROP TRIGGER clear_proof ON builtin_jobs;
+           UPDATE checkpoints c SET hf_resume_files=s.hf_resume_files FROM saved_proof s
+           WHERE c.id=s.id;"""
+    )
+    assert (outcome, rejected) == ("FAILED", 409), (outcome, rejected)
+    conversion = stack.api("POST", path, key=str(uuid.uuid4()))
+    stack.wait_job(conversion["id"], 180)
+
+
+def reconnect_prepared(stack: Stack, path: str, sub: dict) -> str:
+    # Keep the start transaction from committing until the TCP connection drops.
+    stack.sql(
+        "ALTER TABLE agent_commands ADD CONSTRAINT hold_start CHECK (kind<>'StartAttempt')"
+        " NOT VALID;"
+    )
+    run = stack.api("POST", path, sub, key=str(uuid.uuid4()))["id"]
+    query = """SELECT count(*) FROM scheduler_attempt_reports s JOIN compute_nodes n
+               ON n.id=s.node_id JOIN trainer_gangs g ON g.attempt_id=s.attempt_id
+               WHERE g.released_at IS NULL AND n.session_holder IS NOT NULL
+                 AND s.prepared AND s.prepared_session=n.session_epoch"""
+    stack.wait(lambda: stack.sql(query) == "2", 180, "both trainers prepared")
+    stack.sql("CREATE TABLE first_sessions AS SELECT id, session_epoch FROM compute_nodes;")
+    assert stack.grpc_link is not None
+    stack.grpc_link.drop(2)
+    query += " AND n.session_epoch > (SELECT session_epoch FROM first_sessions WHERE id=n.id)"
+    stack.wait(lambda: stack.sql(query) == "2", 40, "fresh PREPARED after CONTROL reconnect")
+    stack.sql("ALTER TABLE agent_commands DROP CONSTRAINT hold_start;")
+    return run
+
+
 def main() -> None:
-    stack = Stack(
+    stack = IndexedStack(
         own_storage=True, work=fresh_work("p44"), db_name=f"mrl_p44_{uuid.uuid4().hex[:8]}"
     )
     peer = Stack(
@@ -195,11 +273,9 @@ def main() -> None:
         assert "Link Doctor" in str(checked["issues"]), checked["issues"]
         link(stack, peer)
         path = f"/projects/{project}/runs"
-        run = stack.api("POST", path, sub, key=str(uuid.uuid4()))["id"]
-        log(f"submitted {run}")
+        run = reconnect_prepared(stack, path, sub)
         final = verify(stack, peer, run, 2)
-        conversion = stack.api("POST", f"/checkpoints/{final}:consolidate", key=str(uuid.uuid4()))
-        stack.wait_job(conversion["id"], 180)
+        check_consolidation(stack, final)
         child = stack.api(
             "POST",
             f"/runs/{run}:branch",

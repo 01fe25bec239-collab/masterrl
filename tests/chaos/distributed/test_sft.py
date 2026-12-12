@@ -234,6 +234,14 @@ def test_mixed_precision_state_is_verified_before_seal_and_resume(tmp_path, stra
         (root / "optimizer.bin").write_bytes(b"optimizer")
     else:
         (root / "optimizer.pt").write_bytes(b"optimizer")
+    for expected in [False, True]:
+        mismatch = tmp_path / str(expected)
+        shutil.copytree(root, mismatch)
+        if expected:
+            (mismatch / "scaler.pt").unlink()
+        with pytest.raises(ValueError, match="precision"):
+            seal(mismatch, 2, 5, strategy, fp16=expected)
+        assert not (mismatch / "shards.json").exists()
     wrong = tmp_path / "wrong"
     shutil.copytree(root, wrong)
     seal(root, 2, 5, strategy, fp16=True)
@@ -241,7 +249,7 @@ def test_mixed_precision_state_is_verified_before_seal_and_resume(tmp_path, stra
     materialize(root, out, resume=(2, strategy))
     assert (out / "scaler.pt").read_bytes() == b"trainer state"
     with pytest.raises(ValueError, match="step"):
-        seal(wrong, 2, 6, strategy)
+        seal(wrong, 2, 6, strategy, fp16=True)
     assert not (wrong / "shards.json").exists()
     descriptor = root / "shards.json"
     original = descriptor.read_bytes()

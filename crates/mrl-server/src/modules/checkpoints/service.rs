@@ -1598,10 +1598,12 @@ impl CheckpointService {
                   WHERE r.id = $1 AND r.org_id = $2 AND v.state = 'READY'
                     AND v.kind = 'full_weights' AND v.quantization IS NULL
                     AND (f.path = 'config.json' OR
-                        (f.path LIKE 'model%.safetensors' AND f.path NOT LIKE '%/%'))",
+                         ($3 AND (f.path = 'model.safetensors.index.json' OR f.path LIKE '%.safetensors')) OR
+                         (NOT $3 AND f.path LIKE 'model%.safetensors' AND f.path NOT LIKE '%/%'))",
         )
         .bind(row.run_id)
         .bind(row.org_id)
+        .bind(group.is_some())
         .fetch_all(executor)
         .await?;
         let source = self.org_store(&storage_org(row.org_id)).await?;

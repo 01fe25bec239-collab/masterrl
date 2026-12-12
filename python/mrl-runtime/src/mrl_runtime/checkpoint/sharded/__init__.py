@@ -90,17 +90,23 @@ def _file_info(path: Path) -> dict[str, Any]:
     return {"size": _regular(path).stat().st_size, "sha256": sha256_file(path)}
 
 
+def _check_scaler(scaler: bool, fp16: bool | None) -> None:
+    if fp16 is not None and fp16 != scaler:
+        raise ValueError("The gradient scaler must match the training precision.")
+
+
 def seal(root: Path, world: int, step: int, strategy: str, *, fp16: bool = False) -> None:
     """Split a single HF weight file. Publish the index last, or raise before staging."""
     if not 2 <= world <= MAX_RANKS or step < 1 or strategy not in ("ddp", "fsdp"):
         raise ValueError("Invalid distributed training topology or step.")
     if root.is_symlink() or (root / INDEX).exists():
         raise ValueError("A checkpoint must be sealed in a new training folder.")
+    scaler = (root / "scaler.pt").exists()
+    _check_scaler(scaler, fp16)
     # Keep P23's standard Trainer names in the durable manifest.
     _regular(root / "rng_state_0.pth").rename(root / "rng_state.pth")
     if strategy == "fsdp":
         _regular(root / "optimizer.bin").rename(root / "optimizer.pt")
-    scaler = fp16 or (root / "scaler.pt").exists()
     state = _state(world, strategy, scaler)
     files = {name: _file_info(root / name) for name in state}
     files.update({name: _file_info(root / name) for name in AUX if (root / name).exists()})
@@ -224,8 +230,7 @@ def materialize(
     if resume is not None:
         if resume != (world, doc["strategy"]):
             raise ValueError("Resume with the original number of machines and strategy.")
-        if fp16 is not None and fp16 != doc["scaler"]:
-            raise ValueError("Resume with the original precision so the gradient scaler matches.")
+        _check_scaler(doc["scaler"], fp16)
         names += _state(world, resume[1], doc["scaler"])
     if destination.exists() or destination.is_symlink():
         raise ValueError("Restore the checkpoint into an empty location.")

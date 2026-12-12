@@ -377,6 +377,8 @@ pub struct Link {
     /// Kinds a service will register a handler for (announced before any service starts).
     expected: RwLock<std::collections::HashSet<&'static str>>,
     registered: Notify,
+    /// Each successful CONTROL hello requires fresh distributed barrier readiness.
+    pub(crate) control_hello: tokio::sync::watch::Sender<()>,
     leases: broadcast::Sender<LeaseGrant>,
     reconcile: broadcast::Sender<ReconcileResult>,
     running: Mutex<Vec<AttemptRef>>,
@@ -487,6 +489,7 @@ impl Link {
             handlers: RwLock::default(),
             expected: RwLock::default(),
             registered: Notify::new(),
+            control_hello: tokio::sync::watch::channel(()).0,
             leases: broadcast::channel(64).0,
             reconcile: broadcast::channel(16).0,
             running: Mutex::default(),
@@ -1215,6 +1218,7 @@ async fn control_lane(
         .lock()
         .map_err(|_| LinkError::Protocol("spool lock poisoned".into()))?
         .resume_from(resume)?;
+    l.link.control_hello.send_replace(());
     let mut last = resume - 1;
     let ctx = l.ctx.clone();
     let inventory = tokio::task::spawn_blocking(move || {

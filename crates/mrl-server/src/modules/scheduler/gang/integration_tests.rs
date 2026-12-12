@@ -850,7 +850,29 @@ async fn reconnect_needs_a_fresh_prepared_report_from_the_live_session() {
             .await
             .unwrap();
     }
-    assert_eq!(lab.advance(&a, true).await, Barrier::Released);
+    assert_eq!(lab.advance(&a, false).await, Barrier::Released);
+    lanes
+        .control_sink("attempt_status")
+        .unwrap()
+        .deliver(LaneItem {
+            node_id: node,
+            session_epoch: 2,
+            lane: LaneKind::Control,
+            stream: Lane::Control,
+            seq: 4,
+            dropped_before: 0,
+            message: AgentMessage {
+                body: Some(Body::AttemptStatus(AttemptStatus {
+                    attempt: Some(attempt_ref(&a)),
+                    phase: AttemptPhase::Stopping as i32,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(lab.advance(&a, true).await, Barrier::Waiting);
 }
 
 async fn writer_lab() -> (Lab, AttemptRow) {

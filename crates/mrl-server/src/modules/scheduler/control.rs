@@ -211,8 +211,9 @@ pub(crate) async fn on_status(
         "INSERT INTO scheduler_attempt_reports (attempt_id, node_id, seq, prepared, prepared_session)
          VALUES ($1, $2, $3, $4, CASE WHEN $4 THEN $5::bigint END)
          ON CONFLICT (attempt_id, node_id) DO UPDATE SET seq = EXCLUDED.seq,
-           prepared_session = COALESCE(EXCLUDED.prepared_session, scheduler_attempt_reports.prepared_session),
-           prepared = scheduler_attempt_reports.prepared OR EXCLUDED.prepared
+           prepared_session = EXCLUDED.prepared_session,
+           prepared = EXCLUDED.prepared OR (scheduler_attempt_reports.prepared AND NOT EXISTS
+             (SELECT FROM trainer_gangs WHERE attempt_id=$1))
            WHERE scheduler_attempt_reports.seq < EXCLUDED.seq
          RETURNING 1",
     )

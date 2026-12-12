@@ -372,6 +372,7 @@ impl World {
                     CapabilityValidator::with_records(d.clone(), fixture.records()),
                 )),
                 Arc::new(Guardian::new(d.clone(), settings)),
+                Arc::new(mrl_server::modules::gang::Preflight(d.clone())),
             ],
             vec![Arc::new(ProbeVerifier)],
             vec![
@@ -1534,6 +1535,39 @@ async fn submit(w: &World, body: Value, key: &str) -> (Value, Value, Option<Uuid
             .await
             .unwrap();
     (r.json(), resolved, estimate)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn tight_gpu_gang_submits_the_exact_configuration_that_was_measured() {
+    let w = World::start(60).await;
+    let a = w.machine(4, Answer::Estimate(3.8, 3.8)).await;
+    let b = w.machine(4, Answer::Estimate(3.8, 3.8)).await;
+    w.validate(sft(&w.fixture, &[a.node])).await;
+    sqlx::query(
+        "INSERT INTO link_checks(id,org_id,project_id,node_a,node_b,address,port,state,job_a,
+         side_a,side_b,result,created_by,finished_at)
+         SELECT $1,p.org_id,$2,$3,$4,'10.0.0.1',29500,'DONE',j.id,$5,$6,$7,'test',now()
+         FROM compute_pools p CROSS JOIN jobs j WHERE p.id=$8 LIMIT 1",
+    )
+    .bind(Uuid::now_v7()).bind(w.project.as_uuid()).bind(a.node).bind(b.node)
+    .bind(json!({"role":"listen","connected":true,"peer":"10.0.0.2","local_ip":"10.0.0.1","interface":"eth0"}))
+    .bind(json!({"role":"connect","connected":true,"interface":"eth0"}))
+    .bind(json!({"ready":true,"method":"tcp"})).bind(w.pool)
+    .execute(w.pool()).await.unwrap();
+    let mut body = sft(&w.fixture, &[a.node, b.node]);
+    body["config"] = json!({"preset":"sft-full","common":{"parallelism":"ddp","update":{"strategy":"full"}},
+        "engine":{"per_device_train_batch_size":2}});
+    body["resources"]["roles"][0]["replicas"] = json!(2);
+    body["resources"]["roles"][0]["gpu"]["min_vram_bytes"] = json!(1);
+    let v = w.validate(body.clone()).await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["preflight"]["verdict"], "tight", "{v}");
+    let (run, resolved, estimate) = submit(&w, body, "tight-group").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    assert_eq!(resolved, v["resolved_config"]);
+    assert!(estimate.is_some());
+    assert_eq!(resolved["engine"]["per_device_train_batch_size"], 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

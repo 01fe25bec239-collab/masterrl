@@ -3,6 +3,7 @@
 # pyright: reportMissingImports=false
 
 import os
+import shutil
 import socket
 from collections.abc import Iterator
 from dataclasses import replace
@@ -224,6 +225,11 @@ class DistributedSft(TrlSftEngine):
                 if isinstance(event, CheckpointReady):
                     _collect_rng(event.path, rank, world, device)
                     if rank == 0:
+                        # Trainer reserializes defaults and runtime metadata. Keep the original
+                        # model config so the server can verify every architecture setting.
+                        shutil.copyfile(
+                            ctx.staged_paths["model"] / "config.json", event.path / "config.json"
+                        )
                         seal(event.path, world, event.step, self.strategy, fp16=trainer.args.fp16)
                         yield event
                     dist.barrier()
