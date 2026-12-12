@@ -6827,10 +6827,9 @@ components:
       description: An optional fence for the save-and-stop flow.
       properties:
         checkpoint_id:
-          type:
-          - string
-          - 'null'
+          type: string
           description: The committed checkpoint from the attempt to stop.
+      additionalProperties: false
     CapabilityItem:
       type: object
       description: One method of one engine version.

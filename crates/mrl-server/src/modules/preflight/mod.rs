@@ -304,12 +304,24 @@ pub async fn machines(
     org: Uuid,
     node: Option<Uuid>,
 ) -> Result<Vec<MachineFacts>, sqlx::Error> {
+    Ok(inventory(db, org, node)
+        .await?
+        .into_iter()
+        .map(|(facts, _)| facts)
+        .collect())
+}
+
+// Pair the preflight and engine views by row, so ranking cannot mix nodes or snapshots.
+pub(crate) async fn inventory(
+    db: &Db,
+    org: Uuid,
+    node: Option<Uuid>,
+) -> Result<Vec<(MachineFacts, mrl_domain::capability::matcher::Machine)>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT n.id, n.hostname, n.inventory,
-                coalesce(array_agg(g.vendor ORDER BY g.index_on_node)
-                         FILTER (WHERE g.id IS NOT NULL), '{}') AS vendors,
-                coalesce(array_agg(g.vram_total_bytes ORDER BY g.index_on_node)
-                         FILTER (WHERE g.id IS NOT NULL), '{}') AS vram
+                coalesce(jsonb_agg(jsonb_build_object('vendor', g.vendor, 'memory', g.vram_total_bytes,
+                         'index', g.index_on_node) ORDER BY g.index_on_node)
+                         FILTER (WHERE g.id IS NOT NULL), '[]') AS devices
            FROM compute_nodes n JOIN compute_pools p ON p.id = n.pool_id
            LEFT JOIN gpu_devices g ON g.node_id = n.id AND g.present AND g.health = 'OK'
                 AND g.parent_device_id IS NULL
@@ -328,15 +340,23 @@ pub async fn machines(
         .map(|r| {
             let inv: Option<Value> = r.try_get("inventory")?;
             let inv = inv.unwrap_or(Value::Null);
-            let vendors: Vec<String> = r.try_get("vendors")?;
-            let vram: Vec<i64> = r.try_get("vram")?;
-            Ok(MachineFacts {
+            let devices: Value = r.try_get("devices")?;
+            let facts = MachineFacts {
                 node_id: r.try_get("id")?,
                 hostname: r.try_get("hostname")?,
-                gpus: vendors.into_iter().zip(vram).collect(),
+                gpus: devices
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| Some((d["vendor"].as_str()?.to_owned(), d["memory"].as_i64()?)))
+                    .collect(),
                 ram_bytes: inv["ram_bytes"].as_u64().filter(|b| *b > 0),
                 unified_bytes: inv["unified_memory_bytes"].as_u64().filter(|b| *b > 0),
-            })
+            };
+            Ok((
+                facts,
+                crate::modules::engines::store::machine_from_inventory(&inv, &devices),
+            ))
         })
         .collect()
 }

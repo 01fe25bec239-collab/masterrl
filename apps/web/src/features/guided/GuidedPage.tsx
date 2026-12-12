@@ -135,12 +135,10 @@ function Guide() {
                 <Button onClick={() => void query.refetch()}>Check again</Button>
               </div>
             )}
-            {((options[0] && !options[0].submission) || changing) && (
-              <details>
-                <summary>Choose a starting model</summary>
-                <ModelStep draft={draft} onChange={onChange} level="beginner" />
-              </details>
-            )}
+            <details>
+              <summary>Choose a starting model</summary>
+              <ModelStep fullWeightsOnly draft={draft} onChange={onChange} level="beginner" />
+            </details>
             {(changing ? options : options.slice(0, 1)).map((plan, index) => (
               <article className="grid gap-2 rounded border border-border p-4" key={index}>
                 <h3 className="font-semibold">{plan.title}</h3>

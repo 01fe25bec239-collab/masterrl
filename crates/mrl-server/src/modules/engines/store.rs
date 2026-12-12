@@ -305,8 +305,14 @@ pub async fn machines(
 
 pub(super) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, EnginesError> {
     let inventory: Option<Value> = row.try_get("inventory")?;
-    let inventory = inventory.unwrap_or_default();
     let devices: Value = row.try_get("devices")?;
+    Ok(machine_from_inventory(
+        &inventory.unwrap_or_default(),
+        &devices,
+    ))
+}
+
+pub(crate) fn machine_from_inventory(inventory: &Value, devices: &Value) -> Machine {
     let text = |key| {
         inventory
             .get(key)
@@ -320,7 +326,7 @@ pub(super) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, E
         "PLATFORM_MACOS" if inventory["apple_silicon"] == true => Some(Platform::AppleSilicon),
         _ => None,
     };
-    Ok(Machine {
+    Machine {
         platform,
         arch: text("arch").to_owned(),
         devices: devices
@@ -348,7 +354,7 @@ pub(super) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, E
                 })
             })
             .collect(),
-    })
+    }
 }
 
 /// A version's status, version counter and probe results, locked for update.

@@ -135,6 +135,16 @@ async fn hidden_and_denied_plan_and_control_actions() {
     };
     let own = seed_run_in(&core.db, run(org, id), json!({})).await;
     let hidden = seed_run_in(&core.db, run(foreign, foreign_project), json!({})).await;
+    for payload in [None, Some(json!({}))] {
+        let plain = seed_run_in(&core.db, run(org, id), json!({})).await;
+        let path = format!("/api/v1/runs/{}:cancel", RunId::from_uuid(plain.run));
+        let response = core.call(Method::POST, &path, &auth, payload).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert!(matches!(
+            response.json()["state"].as_str(),
+            Some("CANCELLING" | "CANCELLED")
+        ));
+    }
     for (who, run, expected) in [
         (&auth, hidden.run, 404),
         (&reader, own.run, 403),
@@ -268,6 +278,16 @@ async fn shared_controls_use_verified_checkpoints_and_effective_retention() {
             Some(json!({"checkpoint_id": id})),
         )
     };
+    for invalid in [
+        json!({"checkpointId": old}),
+        json!({"checkpoint_id": null}),
+        json!({"checkpoint_id": "bad"}),
+        json!({"checkpoint_id": current, "extra": true}),
+        json!([]),
+    ] {
+        let response = core.call(Method::POST, &path, &auth, Some(invalid)).await;
+        assert_eq!(response.status, 400, "{}", response.text());
+    }
     let stale = stop(old).await;
     assert_eq!(stale.status, 409, "{}", stale.text());
     let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
@@ -287,4 +307,73 @@ async fn shared_controls_use_verified_checkpoints_and_effective_retention() {
         .unwrap();
     let removed = stop(current).await;
     assert_eq!(removed.status, 409, "{}", removed.text());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn ranking_cannot_borrow_another_machines_runtime_or_launch_a_probe() {
+    let sb = MockSupabase::start().await;
+    let core = CoreServer::start(Mode::Team, &sb, TestDb::new().await, Arc::default()).await;
+    let (org, prj) = project(&core, "mixed").await;
+    let auth = member(&core, &sb, org, Role::Owner).await;
+    core.db.seed(&format!(
+        r#"INSERT INTO compute_pools (id, org_id, name) VALUES ('{pool}', '{o}', 'Mixed');
+           INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status, inventory) VALUES
+             ('{a}', '{pool}', 'A', 'STATIC', 'ONLINE', '{{"ram_bytes":17179869184,"platform":"PLATFORM_WINDOWS","arch":"x86_64"}}'),
+             ('{b}', '{pool}', 'B', 'STATIC', 'ONLINE', '{{"ram_bytes":17179869184,"platform":"PLATFORM_LINUX","arch":"x86_64","gpus":[{{"index":0,"compute_capability":"8.0"}}]}}');
+           INSERT INTO gpu_devices (id, node_id, vendor, device_uuid, index_on_node, model, arch, vram_total_bytes)
+             SELECT gen_random_uuid(), id, 'nvidia', 'GPU-test', 0, 'test', 'sm80', 25769803776
+             FROM compute_nodes WHERE pool_id = '{pool}';
+           UPDATE engine_versions SET status = 'ENABLED',
+             probe_results = '{{"cpu":{{"status":"ENABLED"}},"nvidia":{{"status":"ENABLED"}}}}'
+             WHERE engine_id IN (SELECT id FROM training_engines WHERE name = 'trl');
+           INSERT INTO models (id, org_id, project_id, name, created_by) VALUES ('{m}', '{o}', '{p}', 'Tiny', 'seed');
+           INSERT INTO model_versions (id, org_id, project_id, model_id, seq, kind, source_kind, source_ref,
+             state, family, param_count, chat_template_sha256, weights_sha256, license_sha256, created_by)
+             VALUES (gen_random_uuid(), '{o}', '{p}', '{m}', 1, 'full_weights', 'upload', '{{}}', 'READY',
+                     'decoder', 1000000, {hash}, {hash}, {hash}, 'seed');
+           INSERT INTO license_acknowledgements (org_id, project_id, model_id, user_id, license_text_sha256)
+             VALUES ('{o}', '{p}', '{m}', 'seed', {hash});
+           INSERT INTO datasets (id, org_id, project_id, name, created_by)
+             VALUES ('{d}', '{o}', '{p}', 'Guided sample chat', 'seed');
+           INSERT INTO dataset_versions (id, org_id, dataset_id, seq, schema_id, state, source_kind,
+             row_count, content_sha256, ready_at, created_by)
+             VALUES (gen_random_uuid(), '{o}', '{d}', 1, 'sft.messages.v1', 'READY', 'upload', 40, {hash}, now(), 'seed');"#,
+        o = org.as_uuid(), p = prj.as_uuid(), pool = Uuid::now_v7(), a = Uuid::now_v7(), b = Uuid::now_v7(),
+        m = Uuid::now_v7(), d = Uuid::now_v7(), hash = "decode(repeat('ab', 32), 'hex')",
+    )).await;
+    let res = core
+        .call(Method::POST, "/api/v1/guided/plan", &auth, Some(body(prj)))
+        .await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    let answer = res.json();
+    let plans = answer["plans"].as_array().unwrap();
+    let trl = |name: &str| {
+        plans
+            .iter()
+            .filter(|p| {
+                p["machine"] == name && p["engine"].as_str().is_some_and(|s| s.starts_with("trl@"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let windows = trl("A");
+    assert_eq!(windows.len(), 2, "{answer}");
+    for plan in windows {
+        assert!(plan["submission"].is_null(), "{answer}");
+        assert_eq!(plan["verdict"], "does_not_fit");
+    }
+    for count in [0, 1] {
+        assert!(
+            trl("B")
+                .iter()
+                .any(|plan| plan["submission"]["resources"]["roles"][0]["gpu_count"] == count),
+            "{answer}"
+        );
+    }
+    let probes: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE subject_ref->>'kind' = 'run_probe'")
+            .fetch_one(core.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(probes, 0);
 }

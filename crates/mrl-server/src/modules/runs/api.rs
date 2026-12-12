@@ -1092,10 +1092,19 @@ pub async fn get(
 
 /// An optional fence for the save-and-stop flow.
 #[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CancelRunRequest {
     /// The committed checkpoint from the attempt to stop.
-    #[schema(value_type = Option<String>)]
+    #[schema(value_type = String, required = false)]
+    #[serde(default, deserialize_with = "checkpoint_fence")]
     pub checkpoint_id: Option<CheckpointId>,
+}
+
+// Only omission means an unconditional stop. An explicit null is not a fence.
+fn checkpoint_fence<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<CheckpointId>, D::Error> {
+    CheckpointId::deserialize(de).map(Some)
 }
 
 /// `POST /runs/{run}:cancel` (axum sees `/runs/{run}` with the action in the segment).
@@ -1133,13 +1142,18 @@ pub async fn action(
     let checkpoint = if body.is_empty() {
         None
     } else {
+        let invalid = || {
+            ApiError::new(
+                ErrorCode::BadBody,
+                "Send a valid checkpoint_id or leave the stop settings empty.",
+            )
+        };
+        // Serde also accepts positional arrays for structs, including [].
+        if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(invalid().into());
+        }
         serde_json::from_slice::<CancelRunRequest>(&body)
-            .map_err(|_| {
-                ApiError::new(
-                    ErrorCode::BadBody,
-                    "Send a checkpoint ID or leave the stop settings empty.",
-                )
-            })?
+            .map_err(|_| invalid())?
             .checkpoint_id
     };
     crate::modules::jobs::api::cancel_with_checkpoint(&state, &db, &ctx, &job, checkpoint).await?;

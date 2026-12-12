@@ -3,12 +3,16 @@ import { useQuery } from '@tanstack/react-query';
 import { Button, SchemaForm, YamlEditor, type JsonSchema, type JsonObject } from '@mrl/ui';
 import { mrl } from '../../app/session';
 import { Failure } from '../models/registry-ui';
-import { object, text } from './draft';
+import { explicitStrategy, object, text } from './draft';
 import { ProjectPicker } from './Pickers';
 import { RunCheck, StartRun, useTrainingDraft } from './TrainingDraft';
 import type { WizardStepProps } from './wizard-steps.registry';
 
-export function ModelStep({ draft, onChange }: WizardStepProps) {
+export function ModelStep({
+  draft,
+  onChange,
+  fullWeightsOnly,
+}: WizardStepProps & { fullWeightsOnly?: boolean }) {
   const { project } = useTrainingDraft();
   const selected = text(draft.base_model_version_id);
   const parent = text(draft.model);
@@ -20,6 +24,7 @@ export function ModelStep({ draft, onChange }: WizardStepProps) {
   return (
     <ProjectPicker
       kind="model"
+      fullWeightsOnly={fullWeightsOnly}
       project={project}
       parent={parent || version.data?.model_id || ''}
       value={selected}
@@ -48,6 +53,7 @@ export function DatasetStep({ draft, onChange }: WizardStepProps) {
 }
 
 export function MethodStep({ draft, onChange }: WizardStepProps) {
+  const { strategy, schema } = useTrainingDraft();
   const engines = useQuery({
     queryKey: ['training engines'],
     queryFn: () => mrl().GET('/api/v1/engines'),
@@ -94,7 +100,7 @@ export function MethodStep({ draft, onChange }: WizardStepProps) {
       <label>
         How to update the model{' '}
         <select
-          value={text(object(common.update).strategy) || 'full'}
+          value={strategy || (schema.data ? 'full' : '')}
           onChange={(e) => {
             const strategy = e.target.value;
             onChange({
@@ -110,6 +116,7 @@ export function MethodStep({ draft, onChange }: WizardStepProps) {
             });
           }}
         >
+          {!strategy && !schema.data && <option value="">Use method default</option>}
           <option value="full">Change all weights</option>
           <option value="lora">Train a small adapter (LoRA)</option>
           <option value="qlora">Train with less memory (QLoRA)</option>
@@ -134,11 +141,21 @@ export function MachineStep({ draft, onChange }: WizardStepProps) {
   };
   const node = text(Array.isArray(trainer.node_ids) ? trainer.node_ids[0] : undefined);
   const set = (next: typeof trainer) => {
+    const gpu = { ...object(next.gpu) };
+    if (
+      text(Array.isArray(next.node_ids) ? next.node_ids[0] : undefined) !== node ||
+      !next.gpu_count ||
+      !trainer.gpu_count
+    ) {
+      delete gpu.vendor;
+      delete gpu.platform;
+      delete gpu.min_vram_bytes;
+    }
     onChange({
       ...draft,
       resources: {
         ...resources,
-        roles: [...roles.filter((role) => object(role).role !== 'trainer'), next],
+        roles: [...roles.filter((role) => object(role).role !== 'trainer'), { ...next, gpu }],
       },
     });
   };
@@ -231,18 +248,9 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
   const config = object(draft.config);
   const common = object(config.common);
   const engine = text(common.engine);
-  const algo = text(draft.algorithm_id);
+  const { schema, strategy } = useTrainingDraft();
   const [yaml, setYaml] = useState(false);
   const [formLevel, setFormLevel] = useState(level);
-  const schema = useQuery({
-    queryKey: ['training schema', algo, engine],
-    enabled: !!algo,
-    queryFn: () =>
-      mrl().GET('/api/v1/algorithms/{algo}/schema', {
-        path: { algo },
-        query: { engine_version: engine || undefined },
-      }),
-  });
   const raw = schema.data?.config_schema as JsonSchema | undefined;
   const shape = raw && withHints(raw);
   const fields = Object.keys(shape?.properties ?? {});
@@ -250,6 +258,13 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
   const value = exposesCommon
     ? Object.fromEntries(Object.entries(config).filter(([key]) => fields.includes(key)))
     : object(config.engine);
+
+  if (exposesCommon && strategy) {
+    const fields: JsonObject = { ...common, update: { ...object(common.update), strategy } };
+    // Only expose one editable spelling in YAML. Accept old drafts and pasted legacy YAML.
+    delete fields.update_strategy;
+    value.common = fields;
+  }
 
   function saveSettings(settings: JsonObject) {
     if (!exposesCommon) {
@@ -259,8 +274,15 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
     const next = Object.fromEntries(
       Object.entries(config).filter(([key]) => !fields.includes(key)),
     );
-    const updated = object(settings.common);
-    const strategy = text(object(updated.update).strategy);
+    const updated = { ...object(settings.common) };
+    const selected = explicitStrategy(updated);
+    if (!explicitStrategy(common) && selected === strategy) {
+      const update = { ...object(updated.update) };
+      delete update.strategy;
+      if (Object.keys(update).length) updated.update = update;
+      else delete updated.update;
+      delete updated.update_strategy;
+    }
     onChange({
       ...draft,
       config: {
@@ -269,7 +291,7 @@ export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
         common: {
           ...updated,
           ...(engine ? { engine } : {}),
-          ...(strategy ? { update_strategy: strategy } : {}),
+          ...(explicitStrategy(updated) ? { update_strategy: selected } : {}),
         },
       },
     });

@@ -490,7 +490,7 @@ class CallbackRequest(TypedDict):
 class CancelRunRequest(TypedDict):
     """An optional fence for the save-and-stop flow."""
 
-    checkpoint_id: NotRequired[str | None]
+    checkpoint_id: NotRequired[str]
     """The committed checkpoint from the attempt to stop."""
 
 

@@ -3264,7 +3264,7 @@ export interface components {
     /** @description An optional fence for the save-and-stop flow. */
     CancelRunRequest: {
       /** @description The committed checkpoint from the attempt to stop. */
-      checkpoint_id?: string | null;
+      checkpoint_id?: string;
     };
     /** @description One method of one engine version. */
     CapabilityItem: {

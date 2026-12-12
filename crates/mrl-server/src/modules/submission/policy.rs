@@ -132,9 +132,17 @@ async fn judge(
     settings: &SubmissionConfig,
     spec: &JobSpec,
     row: &EstimateRow,
+    candidate: Option<&preflight::MachineFacts>,
 ) -> Result<(RunPreflight, Value), sqlx::Error> {
     let estimate = RunEstimate::of(row);
-    let all = preflight::machines(db, spec.org_id, None).await?;
+    let inventory;
+    let all = match candidate {
+        Some(machine) => std::slice::from_ref(machine),
+        None => {
+            inventory = preflight::machines(db, spec.org_id, None).await?;
+            &inventory
+        }
+    };
     let found = methods(
         db,
         Some(&spec.algorithm_id),
@@ -151,7 +159,7 @@ async fn judge(
         supports_qlora: method.is_some_and(|m| m.supports_qlora()),
         probe_steps: settings.probe_steps,
     };
-    Ok(preflight::decide(&input, &all, &settings.headroom))
+    Ok(preflight::decide(&input, all, &settings.headroom))
 }
 
 /// The job as submit's resolvers see it.
@@ -193,7 +201,7 @@ pub async fn safety_at_submit(
         return Ok(spec.resolved);
     };
     scope.estimate_id = Some(row.id);
-    let (p, adjusted) = judge(db, settings, &spec, &row).await.map_err(seam)?;
+    let (p, adjusted) = judge(db, settings, &spec, &row, None).await.map_err(seam)?;
     // Only a run some machine can hold is narrowed; the Guardian refuses one none can.
     if let (Verdict::Fits | Verdict::Tight, Some(range)) =
         (p.verdict, RunEstimate::of(&row).per_gpu_memory_gib)
@@ -258,6 +266,7 @@ pub fn require_vram(resources: &mut ResourceRequest, expected_gib: f64) {
 
 /// Submit-time preflight from the newest estimate of the same inputs.
 pub struct Guardian {
+    candidate: Option<preflight::MachineFacts>,
     db: Db,
     settings: SubmissionConfig,
 }
@@ -265,7 +274,16 @@ pub struct Guardian {
 impl Guardian {
     /// Reads estimates and machines from `db`, with `settings`' headroom.
     pub fn new(db: Db, settings: SubmissionConfig) -> Self {
-        Self { db, settings }
+        Self {
+            db,
+            settings,
+            candidate: None,
+        }
+    }
+
+    pub(crate) fn with_candidate(mut self, candidate: Option<&preflight::MachineFacts>) -> Self {
+        self.candidate = candidate.cloned();
+        self
     }
 }
 
@@ -284,9 +302,15 @@ impl JobValidator for Guardian {
             // No estimate: `unknown`, the run starts in probe mode.
             return Ok(Check::Abstain);
         };
-        let (p, _) = judge(&self.db, &self.settings, spec, &row)
-            .await
-            .map_err(seam)?;
+        let (p, _) = judge(
+            &self.db,
+            &self.settings,
+            spec,
+            &row,
+            self.candidate.as_ref(),
+        )
+        .await
+        .map_err(seam)?;
         if p.verdict != Verdict::DoesNotFit {
             return Ok(Check::Abstain);
         }

@@ -200,7 +200,7 @@ async fn plan(
     })?;
     let dataset = dataset(&ctx.db, (org, project), body.data).await?;
     let model = model(&ctx.db, (org, project), body.base_model_version_id).await?;
-    let machines = preflight::machines(&ctx.db, org, None).await?;
+    let machines = preflight::inventory(&ctx.db, org, None).await?;
     let mut plans = Vec::new();
 
     for recipe_id in goal
@@ -230,7 +230,18 @@ async fn plan(
             plans.push(item);
             continue;
         }
-        for machine in &machines {
+        for (machine, runtime) in &machines {
+            let capability = ctx.capability.on_machine(runtime);
+            let candidate = Ctx {
+                chains: ctx.chains.for_candidate(
+                    &ctx.db,
+                    &state.config,
+                    capability.clone(),
+                    machine,
+                ),
+                capability: Arc::new(capability),
+                ..ctx.clone()
+            };
             let hardware = hardware_options(machine);
             let mut found = false;
             for (family, gib, vendor) in hardware {
@@ -299,11 +310,11 @@ async fn plan(
                         })?;
                         let checked = check_for_ranking(
                             &state,
-                            &ctx,
+                            &candidate,
                             &req,
                             (org, project),
                             &submission,
-                            &machines,
+                            std::slice::from_ref(machine),
                         )
                         .await?;
                         if let Some(wall) = checked.estimate.wall_seconds {

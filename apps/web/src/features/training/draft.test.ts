@@ -75,3 +75,37 @@ describe('training draft', () => {
     expect(tabs[0]).toBe('overview');
   });
 });
+
+it('applies a same-engine recommendation and keeps old overrides only on Keep', () => {
+  const draft = {
+    algorithm_id: 'sft',
+    base_model_version_id: '',
+    config: {
+      common: { engine: 'trl@1', update: { strategy: 'full', lora: { r: 4 } } },
+      engine: { learning_rate: 1, stale: true },
+      preset: 'previous',
+    },
+  };
+  const plan = {
+    algorithm_id: 'sft',
+    base_model_version_id: 'mv_selected',
+    config: {
+      common: { engine: 'trl@1', update: { strategy: 'lora' } },
+      engine: { learning_rate: 0.01 },
+      preset: 'suggested',
+    },
+  };
+  expect(applyGuidedPlan(draft, plan, false)).toMatchObject(plan);
+  expect(applyGuidedPlan(draft, plan, false).config).toEqual(plan.config);
+  expect(applyGuidedPlan(draft, plan, true)).toMatchObject({
+    ...draft,
+    base_model_version_id: 'mv_selected',
+  });
+  expect(
+    applyGuidedPlan(
+      { ...draft, base_model_version_id: 'mv_chosen' },
+      { ...plan, base_model_version_id: '' },
+      false,
+    ).base_model_version_id,
+  ).toBe('mv_chosen');
+});
