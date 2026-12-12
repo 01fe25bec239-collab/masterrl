@@ -605,7 +605,15 @@ async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
         )
         .await;
     e.label_all(&strict, &ann[0], prefer_x).await;
-    e.label_all(&strict, &ann[1], left()).await;
+    // Disagree on one item regardless of which side displays x. Two rows remain exportable.
+    e.label_all(&strict, &ann[1], |item| {
+        if item["prompt"] == "a" {
+            json!({"choice": "tie"})
+        } else {
+            prefer_x(item)
+        }
+    })
+    .await;
     let export = format!("/api/v1/feedback/tasks/{strict}:export");
     let (s, v) = e
         .call(
@@ -634,17 +642,14 @@ async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
             Some(json!({"dataset_id": ds, "override_gate": true})),
         )
         .await;
-    assert!(
-        s == 202 || (s == 422 && v["code"] == "MRL-VAL-391"),
-        "{s} {v}"
-    );
+    assert_eq!(s, 202, "{v}");
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action = 'feedback.export.override'",
     )
     .fetch_one(e.core.db.pool())
     .await
     .unwrap();
-    assert_eq!(audited, i64::from(s == 202));
+    assert_eq!(audited, 1);
 }
 
 #[tokio::test]
