@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use mrl_domain::capability::codes::CapabilityRejection as Cap;
 use mrl_domain::capability::manifest::HardwareClass;
 use mrl_domain::capability::matcher::{
-    self, Engine, HardwareRequest, Lookup, Problem, Request, Wanted,
+    self, Engine, HardwareRequest, Lookup, Placement, Problem, Request, Wanted,
 };
 use mrl_domain::ids::{DatasetVersionId, ModelVersionId};
 use mrl_domain::resources::{GpuVendor, ResourceRequest, WorkloadRole};
@@ -151,13 +151,24 @@ impl CapabilityValidator {
     /// Candidates are the live versions declaring `spec.algorithm_id`, narrowed by
     /// `config.common.engine` (`name` or `name@version`).
     pub async fn pick(&self, spec: &JobSpec) -> Result<Pick, EnginesError> {
+        self.pick_for_placement(spec, None, &mut Placement::new())
+            .await
+    }
+
+    async fn pick_for_placement(
+        &self,
+        spec: &JobSpec,
+        pin: Option<Uuid>,
+        placement: &mut Placement,
+    ) -> Result<Pick, EnginesError> {
         let choice = engine_choice(&spec.resolved);
         if let Some(problems) = malformed(&spec.resolved) {
             return Ok(Pick::Rejected(vec![rejection(problems)]));
         }
-        let mut candidates = store::candidates(
+        let mut candidates = store::candidates_for_version(
             &self.db,
             choice.is_none().then_some(spec.algorithm_id.as_str()),
+            pin,
         )
         .await?;
         if let Some((name, version)) = &choice {
@@ -273,7 +284,7 @@ impl CapabilityValidator {
         };
         let mut best: Option<Vec<Problem>> = None;
         for c in &candidates {
-            let mut problems = matcher::check(
+            let matched = matcher::check_with_placement(
                 Engine {
                     manifest: &c.manifest,
                     schemas: &c.schemas,
@@ -281,11 +292,18 @@ impl CapabilityValidator {
                 },
                 &req,
             );
-            problems.extend(check_rollout_runtime(
-                &c.name,
-                &c.raw_manifest,
-                req.rollout_mode(),
-            ));
+            let runtime = check_rollout_runtime(&c.name, &c.raw_manifest, req.rollout_mode());
+            let mut problems = match (matched, runtime) {
+                (Ok(eligible), None) => {
+                    *placement = eligible;
+                    return Ok(Pick::Engine(c.id));
+                }
+                (Ok(_), Some(problem)) => vec![problem],
+                (Err(mut problems), runtime) => {
+                    problems.extend(runtime);
+                    problems
+                }
+            };
             if choice.is_some() {
                 for problem in &mut problems {
                     if problem.code == Cap::NoEngineForMethod.code()
@@ -294,9 +312,6 @@ impl CapabilityValidator {
                         problem.path = Some("/config/common/engine".into());
                     }
                 }
-            }
-            if problems.is_empty() {
-                return Ok(Pick::Engine(c.id));
             }
             if best.as_ref().is_none_or(|b| problems.len() < b.len()) {
                 best = Some(problems);
@@ -332,12 +347,39 @@ impl JobValidator for CapabilityValidator {
     }
 
     async fn validate(&self, spec: &JobSpec) -> Result<Verdict, SeamError> {
+        self.validate_for_placement(spec, &mut Placement::new())
+            .await
+    }
+
+    async fn pinned_placement(
+        &self,
+        spec: &JobSpec,
+        engine: Uuid,
+    ) -> Result<Option<Placement>, SeamError> {
+        let mut placement = Placement::new();
+        let picked = self
+            .pick_for_placement(spec, Some(engine), &mut placement)
+            .await?;
+        Ok(matches!(picked, Pick::Engine(id) if id == engine).then_some(placement))
+    }
+
+    async fn validate_for_placement(
+        &self,
+        spec: &JobSpec,
+        placement: &mut Placement,
+    ) -> Result<Verdict, SeamError> {
         // The chosen engine version is recorded on the run (`runs.engine_version_id`).
-        Ok(match self.pick(spec).await.map_err(SeamError::from)? {
-            Pick::NoEngine => Verdict::Abstain,
-            Pick::Engine(id) => Verdict::AcceptEngine(id),
-            Pick::Rejected(r) => Verdict::Reject(r),
-        })
+        Ok(
+            match self
+                .pick_for_placement(spec, None, placement)
+                .await
+                .map_err(SeamError::from)?
+            {
+                Pick::NoEngine => Verdict::Abstain,
+                Pick::Engine(id) => Verdict::AcceptEngine(id),
+                Pick::Rejected(r) => Verdict::Reject(r),
+            },
+        )
     }
 }
 

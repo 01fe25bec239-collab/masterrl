@@ -290,6 +290,7 @@ struct World {
     ingest: Ingest,
     checkpoint_access: Arc<Mutex<Decision>>,
     deny_replay: Arc<Mutex<bool>>,
+    store: Arc<mrl_server::modules::artifacts::ArtifactStore>,
     _objects: tempfile::TempDir,
 }
 
@@ -344,6 +345,7 @@ impl World {
             Mode::Solo,
             objects.path().join("scratch"),
         );
+        let store = artifacts.store();
         let transfer = Transfer::new(artifacts.store(), artifacts.secrets(), secrets.clone());
         let ingest = Ingest::new(
             db.db().clone(),
@@ -443,6 +445,7 @@ impl World {
             ingest,
             checkpoint_access,
             deny_replay,
+            store,
             _objects: objects,
         };
         let r = w
@@ -508,6 +511,10 @@ impl World {
             mig: None,
             experimental: false,
         });
+        self.connect_agent(agent, answer).await
+    }
+
+    async fn connect_agent(&self, agent: TestAgent, answer: Answer) -> Machine {
         let r = self
             .call(
                 Method::POST,
@@ -1810,4 +1817,472 @@ async fn validate_and_submit_agree_on_body_rules_and_hidden_inputs() {
         assert_eq!(checked.json()["code"], submitted.json()["code"]);
     }
     assert_eq!(w.count("SELECT count(*) FROM runs").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn resolved_qlora_preserves_legacy_intent_and_refuses_conflicts() {
+    let w = World::start(60).await;
+    let gpu = w.machine(24, Answer::Silent).await;
+    let mut body = sft(&w.fixture, &[gpu.node]);
+    body["config"] = json!({"common": {"engine":"trl", "update_strategy":"qlora",
+        "update": {"lora": {"r": 4}}}});
+    let mut cpu = body.clone();
+    cpu["resources"]["roles"][0]["gpu_count"] = json!(0);
+    let (run, config, _) = submit(&w, cpu, "cpu").await;
+    assert_eq!(config["common"]["update"]["strategy"], "qlora", "{config}");
+    assert_eq!(run["state"], "REJECTED", "{run}");
+    assert_eq!(run["state_reason"]["code"], "MRL-CAP-018", "{run}");
+
+    body["config"]["preset"] = json!("sft-lora-beginner");
+    let (run, config, _) = submit(&w, body.clone(), "gpu").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    assert_eq!(config["common"]["update"]["strategy"], "qlora");
+    assert_eq!(config["common"]["update"]["lora"]["r"], 4);
+    let submitted: Value =
+        sqlx::query_scalar("SELECT submitted FROM run_configs WHERE run_id = $1")
+            .bind(
+                RunId::from_str(run["id"].as_str().unwrap())
+                    .unwrap()
+                    .as_uuid(),
+            )
+            .fetch_one(w.pool())
+            .await
+            .unwrap();
+    assert_eq!(submitted, body);
+
+    body["config"]["common"]["update"]["strategy"] = json!("qlora");
+    let (run, matching, _) = submit(&w, body.clone(), "matching").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    assert_eq!(matching, config);
+
+    body["config"]["common"]["update"]["strategy"] = json!("lora");
+    let v = w.validate(body.clone()).await;
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["issues"][0]["path"], "/config/common/update_strategy");
+    let r = w
+        .call_with(
+            Method::POST,
+            &format!("/api/v1/projects/{}/runs", w.project),
+            body,
+            &[("idempotency-key", "conflict")],
+        )
+        .await;
+    assert_eq!(r.status, 422, "{}", r.text());
+}
+
+// Reuse the SFT schema to test Mac presets independently of the adapter bundle.
+async fn register_mlx(w: &World, version: &str) {
+    let mut bundle: Value = serde_json::from_str(TRL).unwrap();
+    bundle["manifest"]["metadata"]["name"] = json!("mlx");
+    bundle["manifest"]["metadata"]["version"] = json!(version);
+    let spec = &mut bundle["manifest"]["spec"];
+    spec["runtime"]["environments"][2]["accelerator"]["runtime"] = json!("mlx");
+    spec["capabilities"]["quantizedTraining"] = json!(["mlx-4bit"]);
+    spec["constraints"] = json!([]);
+    let sft = spec["algorithms"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|algorithm| algorithm["id"] == "sft")
+        .unwrap();
+    sft["config"]["presets"] = json!([
+        {"id":"mlx-16gb", "title":"16 GB", "tier":"beginner",
+         "patch":{"common":{"update":{"strategy":"qlora"}}}},
+        {"id":"mlx-24gb", "title":"24 GB", "tier":"beginner",
+         "patch":{"common":{"update":{"strategy":"lora"}}}}
+    ]);
+    if version == "0.1.2" {
+        sft["config"]["presets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"mlx-legacy","title":"Legacy","tier":"beginner",
+                "patch":{"common":{"update":{"strategy":"lora"}}}}));
+    }
+    let bundle = Bundle::parse(&bundle.to_string()).unwrap();
+    mrl_server::modules::engines::store::register(w.db.db(), &[&bundle], false)
+        .await
+        .unwrap();
+    w.db.seed(
+        r#"UPDATE engine_versions SET status = 'ENABLED',
+        probe_results = '{"nvidia":{"status":"ENABLED"},"apple":{"status":"ENABLED"}}'
+        WHERE engine_id = (SELECT id FROM training_engines WHERE name = 'mlx')"#,
+    )
+    .await;
+}
+
+async fn mac_machine(w: &World) -> Machine {
+    let mac = w.machine(24, Answer::Estimate(1.0, 2.0)).await;
+    w.db.seed(&format!(r#"
+        UPDATE compute_nodes SET inventory = inventory ||
+            '{{"platform":"PLATFORM_MACOS","apple_silicon":true,"arch":"aarch64","ram_bytes":34359738368}}' WHERE id = '{0}';
+        UPDATE gpu_devices SET vendor = 'apple' WHERE node_id = '{0}';
+    "#, mac.node)).await;
+    mac
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn resolved_qlora_checks_pins_and_places_only_on_the_matching_machine() {
+    let w = World::start(60).await;
+    let cuda = w.machine(24, Answer::Reject).await;
+    let mac = mac_machine(&w).await;
+    register_mlx(&w, "0.1.2").await;
+    // A smaller RAM remainder makes packing prefer the incompatible NVIDIA machine.
+    w.db.seed(&format!(
+        r#"UPDATE compute_nodes SET inventory = inventory ||
+        '{{"ram_bytes":4294967296}}' WHERE id = '{}'"#,
+        cuda.node
+    ))
+    .await;
+    let mut body = sft(&w.fixture, &[]);
+    body["config"] = json!({"preset":"mlx-16gb","common":{"engine":"mlx"}});
+    body["resources"]["roles"][0]["gpu"] = json!({});
+    let check = w.validate(body.clone()).await;
+    assert_eq!(check["checked"], "l1", "{check}");
+    assert_eq!(mac.script.probes.lock().unwrap().len(), 1);
+    assert!(cuda.script.probes.lock().unwrap().is_empty());
+    let (run, _, _) = submit(&w, body.clone(), "mixed").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    let run_id = RunId::from_str(run["id"].as_str().unwrap())
+        .unwrap()
+        .as_uuid();
+    let placed = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT p.node_id FROM jobs j JOIN job_attempts a ON a.job_id = j.id
+          JOIN attempt_placements p ON p.attempt_id = a.id WHERE j.run_id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(w.pool())
+        .await
+        .unwrap()
+    };
+    until("the trainer is placed", || async {
+        placed().await.is_some()
+    })
+    .await;
+    assert_eq!(placed().await, Some(mac.node));
+
+    body["resources"]["roles"][0]["node_ids"] = json!([NodeId::from_uuid(cuda.node)]);
+    let check = w.validate(body.clone()).await;
+    assert_eq!(check["ok"], false, "{check}");
+    assert_eq!(check["checked"], "l0");
+    let (run, _, _) = submit(&w, body, "wrong-pin").await;
+    assert_eq!(run["state"], "REJECTED", "{run}");
+    assert_eq!(run["state_reason"]["code"], "MRL-CAP-018", "{run}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn upgraded_engine_prefers_newest_compatible_registration_and_respects_pins() {
+    let w = World::start(60).await;
+    let mac = mac_machine(&w).await;
+    register_mlx(&w, "0.1.2").await;
+    register_mlx(&w, "0.1.3").await;
+    let mut body = sft(&w.fixture, &[mac.node]);
+    body["resources"]["roles"][0]["gpu"] = json!({"vendor":"apple"});
+    for (key, config, expected) in [
+        ("plain", json!({"common":{"engine":"mlx"}}), "mlx@0.1.3"),
+        ("small", json!({"preset":"mlx-16gb"}), "mlx@0.1.3"),
+        ("legacy", json!({"preset":"mlx-legacy"}), "mlx@0.1.2"),
+        (
+            "large",
+            json!({"preset":"mlx-24gb","common":{"engine":"mlx"}}),
+            "mlx@0.1.3",
+        ),
+        (
+            "pinned",
+            json!({"preset":"mlx-16gb","common":{"engine":"mlx@0.1.2"}}),
+            "mlx@0.1.2",
+        ),
+    ] {
+        body["config"] = config;
+        let (run, resolved, _) = submit(&w, body.clone(), key).await;
+        assert_ne!(run["state"], "REJECTED", "{run}");
+        assert_eq!(resolved["common"]["engine"], expected, "{key}");
+    }
+    // The newer version is enabled elsewhere but cannot run on this Mac.
+    w.db.seed(
+        r#"UPDATE engine_versions SET probe_results = '{"nvidia":{"status":"ENABLED"}}'
+        WHERE version = '0.1.3'"#,
+    )
+    .await;
+    body["config"] = json!({"preset":"mlx-16gb","common":{"engine":"mlx"}});
+    let (run, resolved, _) = submit(&w, body, "fallback").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    assert_eq!(resolved["common"]["engine"], "mlx@0.1.2");
+}
+
+fn mlx_request(w: &World, preset: &str, pins: &[Uuid]) -> Value {
+    let mut body = sft(&w.fixture, pins);
+    body["config"] = json!({"preset":preset});
+    body["resources"]["roles"][0]["gpu"] = json!({});
+    body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn placement_survives_a_refused_estimate_on_revalidation() {
+    let w = World::start(60).await;
+    register_mlx(&w, "0.1.2").await;
+    let cuda = w.machine(24, Answer::Reject).await;
+    let mac = mac_machine(&w).await;
+    w.db.seed(&format!(
+        r#"UPDATE compute_nodes SET inventory = inventory ||
+        '{{"ram_bytes":4294967296}}' WHERE id = '{}'"#,
+        cuda.node
+    ))
+    .await;
+    *mac.script.answer.lock().unwrap() = Answer::Estimate(50.0, 60.0);
+    let body = mlx_request(&w, "mlx-16gb", &[]);
+    let first = w.validate(body.clone()).await;
+    assert!(codes(&first).contains(&"MRL-CAP-280".to_owned()), "{first}");
+    *mac.script.answer.lock().unwrap() = Answer::Estimate(1.0, 2.0);
+    let second = w.validate(body).await;
+    assert!(cuda.script.probes.lock().unwrap().is_empty(), "{second}");
+    assert_eq!(mac.script.probes.lock().unwrap().len(), 2);
+    assert_eq!(second["ok"], true, "{second}");
+}
+
+async fn wait_for_trainer(w: &World, run: RunId, attempt: i32) -> (Uuid, Value) {
+    let placement = || async {
+        sqlx::query_as::<_, (Uuid, Value)>(
+            "SELECT r.node_id, r.placement FROM jobs j JOIN job_attempts a ON a.job_id = j.id
+             JOIN resource_reservations r ON r.attempt_id = a.id
+             WHERE j.run_id = $1 AND a.attempt_no = $2 AND a.state = 'RUNNING'",
+        )
+        .bind(run.as_uuid())
+        .bind(attempt)
+        .fetch_optional(w.pool())
+        .await
+        .unwrap()
+    };
+    until("the trainer to start", || async {
+        placement().await.is_some()
+    })
+    .await;
+    placement()
+        .await
+        .expect("trainer should fit the current inventory")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn placement_refreshes_after_lease_loss_on_a_new_machine() {
+    let w = World::start(60).await;
+    register_mlx(&w, "0.1.2").await;
+    let a = mac_machine(&w).await;
+    let (run, resolved, _) = submit(&w, mlx_request(&w, "mlx-16gb", &[]), "retry").await;
+    assert_eq!(resolved["common"]["engine"], "mlx@0.1.2");
+    let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
+    assert_eq!(wait_for_trainer(&w, id, 1).await.0, a.node);
+    let cuda = w.machine(24, Answer::Reject).await;
+    let b = mac_machine(&w).await;
+    register_mlx(&w, "0.1.3").await;
+    // Only the pinned version can use this Mac. Packing would prefer the CUDA node.
+    w.db.seed(&format!(
+        r#"UPDATE engine_versions SET probe_results = '{{"nvidia":{{"status":"ENABLED"}}}}'
+        WHERE version = '0.1.3';
+        UPDATE compute_nodes SET inventory = inventory || '{{"ram_bytes":4294967296}}'
+        WHERE id = '{}'"#,
+        cuda.node
+    ))
+    .await;
+    a._running.stop().await;
+    until("the first attempt loses its lease", || async {
+        w.count("SELECT count(*) FROM job_attempts WHERE state = 'LOST'")
+            .await
+            == 1
+    })
+    .await;
+    w.db.seed("UPDATE jobs SET next_eligible_at = now() WHERE state = 'RETRY_WAIT'")
+        .await;
+    assert_eq!(wait_for_trainer(&w, id, 2).await.0, b.node);
+    let stored: (Value, Uuid) = sqlx::query_as(
+        "SELECT c.resolved, r.engine_version_id FROM runs r JOIN run_configs c ON c.run_id = r.id
+         WHERE r.id = $1",
+    )
+    .bind(id.as_uuid())
+    .fetch_one(w.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored.0, resolved);
+    assert_eq!(stored.1.to_string(), run["engine_version_id"]);
+    assert!(cuda.script.running.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn placement_refreshes_devices_without_relaxing_a_node_pin() {
+    let w = World::start(60).await;
+    register_mlx(&w, "0.1.2").await;
+    let a = w
+        .connect_agent(TestAgent::new(2, |_| {}), Answer::Reject)
+        .await;
+    w.db.seed(&format!(r#"UPDATE compute_pools SET flags = '{{paused}}' WHERE id = '{}';
+        UPDATE compute_nodes SET inventory = inventory ||
+          '{{"platform":"PLATFORM_MACOS","apple_silicon":true,"arch":"aarch64"}}' WHERE id = '{node}';
+        UPDATE gpu_devices SET vendor = 'apple' WHERE node_id = '{node}' AND index_on_node = 0"#,
+        w.pool, node = a.node)).await;
+    let (run, _, _) = submit(&w, mlx_request(&w, "mlx-16gb", &[a.node]), "devices").await;
+    let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
+    let _other = mac_machine(&w).await;
+    // Simulate an existing queued job with the old snapshot format. GPU 0
+    // no longer qualifies. The other Mac packs better but is outside the pin.
+    let old_device: Uuid =
+        sqlx::query_scalar("SELECT id FROM gpu_devices WHERE node_id = $1 AND index_on_node = 0")
+            .bind(a.node)
+            .fetch_one(w.pool())
+            .await
+            .unwrap();
+    sqlx::query(
+        "UPDATE jobs SET resource_request = jsonb_set(resource_request, '{engine_placement}', $2)
+                 WHERE run_id = $1",
+    )
+    .bind(id.as_uuid())
+    .bind(json!({"trainer":{"nodes":[NodeId::from_uuid(a.node)],
+            "devices":[mrl_domain::ids::GpuId::from_uuid(old_device)]}}))
+    .execute(w.pool())
+    .await
+    .unwrap();
+    w.db.seed(&format!(
+        "UPDATE gpu_devices SET vendor = CASE WHEN index_on_node = 1 THEN 'apple' ELSE 'nvidia' END
+         WHERE node_id = '{}';
+         UPDATE compute_pools SET flags = '{{}}' WHERE id = '{}'",
+        a.node, w.pool
+    ))
+    .await;
+    assert_eq!(
+        wait_for_trainer(&w, id, 1).await,
+        (a.node, json!({"trainer":[1]}))
+    );
+}
+
+// In-place resume uses the registered model, dataset and license checks.
+async fn seed_resume_inputs(w: &World) {
+    w.db.seed(&format!(
+        "INSERT INTO organizations (id, slug, name, kind) VALUES ('{o}', 'p24', 'P24', 'team');
+         INSERT INTO workspaces (id, org_id, slug, name) VALUES ('{ws}', '{o}', 'p24', 'P24');
+         INSERT INTO projects (id, org_id, workspace_id, slug, name)
+         VALUES ('{p}', '{o}', '{ws}', 'p24', 'P24');
+         INSERT INTO models (id, org_id, project_id, name, created_by)
+         VALUES ('{m}', '{o}', '{p}', 'tiny', 'seed');
+         INSERT INTO model_versions (id, org_id, project_id, model_id, seq, kind, source_kind,
+           source_ref, state, family, chat_template_sha256, license_sha256, weights_sha256, created_by)
+         VALUES ('{mv}', '{o}', '{p}', '{m}', 1, 'full_weights', 'upload', '{{}}', 'READY',
+           'decoder', decode(repeat('ab', 32), 'hex'), decode(repeat('ab', 32), 'hex'),
+           decode(repeat('cd', 32), 'hex'), 'seed');
+         INSERT INTO license_acknowledgements (org_id, project_id, model_id, user_id, license_text_sha256)
+         VALUES ('{o}', '{p}', '{m}', 'seed', decode(repeat('ab', 32), 'hex'));
+         INSERT INTO datasets (id, org_id, project_id, name, created_by)
+         VALUES ('{d}', '{o}', '{p}', 'tiny', 'seed');
+         INSERT INTO dataset_versions (id, org_id, dataset_id, seq, schema_id, state, source_kind,
+           content_sha256, ready_at, row_count, created_by)
+         VALUES ('{dv}', '{o}', '{d}', 1, 'sft.messages.v1', 'READY', 'upload',
+           decode(repeat('11', 32), 'hex'), now(), 3, 'seed');",
+        o = Uuid::nil(), ws = Uuid::now_v7(), p = w.project.as_uuid(), m = Uuid::now_v7(), d = Uuid::now_v7(),
+        mv = w.fixture.model.as_uuid(), dv = w.fixture.dataset.as_uuid()
+    )).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
+    let w = World::start(60).await;
+    seed_resume_inputs(&w).await;
+    register_mlx(&w, "0.1.2").await;
+    let a = mac_machine(&w).await;
+    w.db.seed(&format!(
+        "UPDATE compute_pools SET flags = '{{paused}}' WHERE id = '{}'",
+        w.pool
+    ))
+    .await;
+    let mut paused = Vec::new();
+    for (key, preset, clear_common) in [
+        ("small", "mlx-16gb", false),
+        ("large", "mlx-24gb", false),
+        ("null-common", "mlx-16gb", true),
+    ] {
+        let mut body = mlx_request(&w, preset, &[]);
+        if clear_common {
+            body["config"]["common"] = Value::Null;
+        }
+        let (run, resolved, _) = submit(&w, body, key).await;
+        assert_eq!(resolved["common"]["engine"], "mlx@0.1.2");
+        if clear_common {
+            assert_eq!(resolved["common"]["update"]["strategy"], "lora");
+        }
+        let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
+        let ckpt = Uuid::now_v7();
+        let path = format!("orgs/local/checkpoints/{ckpt}/file");
+        w.store
+            .org_store("local")
+            .await
+            .unwrap()
+            .put(&path, "checkpoint".into())
+            .await
+            .unwrap();
+        w.db.seed(&format!(
+            "UPDATE jobs SET state = 'PAUSED', epoch = 1 WHERE run_id = '{r}';
+             INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, ended_at)
+             SELECT '{attempt}', org_id, id, 1, 1, 'EXITED_OK', now() FROM jobs WHERE run_id = '{r}';
+             INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,
+               attempt_epoch, global_step, kind, layout, state, committed_at)
+             SELECT '{ckpt}', org_id, 'local', run_id, id, '{attempt}', 1, 10, 'full_resume',
+               'hf-trainer-v1', 'COMMITTED', now() FROM jobs WHERE run_id = '{r}';
+             INSERT INTO checkpoint_files (checkpoint_id, org_id, path, role, object_key, sha256, size_bytes)
+             VALUES ('{ckpt}', '{o}', 'file', 'weights', '{path}', decode('{hash}', 'hex'), 10);
+             UPDATE runs SET latest_committed_checkpoint_id = '{ckpt}' WHERE id = '{r}';",
+            r = id.as_uuid(), attempt = Uuid::now_v7(), o = Uuid::nil(),
+            hash = mrl_storage::sha256_hex(b"checkpoint")
+        )).await;
+        paused.push((id, run, resolved));
+    }
+    register_mlx(&w, "0.1.3").await;
+    let b = mac_machine(&w).await;
+    a._running.stop().await;
+    until("the original Mac to go offline", || async {
+        w.count("SELECT count(*) FROM compute_nodes WHERE status = 'OFFLINE'")
+            .await
+            == 1
+    })
+    .await;
+    for (id, run, resolved) in &paused {
+        let r = w
+            .call(
+                Method::POST,
+                &format!("/api/v1/runs/{id}:resume"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        assert_eq!(r.json()["id"], run["id"]);
+        assert_eq!(r.json()["engine_version_id"], run["engine_version_id"]);
+        let stored: Value =
+            sqlx::query_scalar("SELECT resolved FROM run_configs WHERE run_id = $1")
+                .bind(id.as_uuid())
+                .fetch_one(w.pool())
+                .await
+                .unwrap();
+        assert_eq!(stored, *resolved);
+    }
+    let child = w
+        .call(
+            Method::POST,
+            &format!("/api/v1/runs/{}:branch", paused[0].0),
+            json!({}),
+        )
+        .await;
+    assert_eq!(child.status, 200, "{}", child.text());
+    let newest: Uuid = sqlx::query_scalar("SELECT id FROM engine_versions WHERE version = '0.1.3'")
+        .fetch_one(w.pool())
+        .await
+        .unwrap();
+    assert_eq!(child.json()["engine_version_id"], newest.to_string());
+    w.db.seed(&format!(
+        "UPDATE compute_pools SET flags = '{{}}' WHERE id = '{}'",
+        w.pool
+    ))
+    .await;
+    assert_eq!(wait_for_trainer(&w, paused[0].0, 2).await.0, b.node);
 }

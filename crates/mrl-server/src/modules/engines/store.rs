@@ -6,6 +6,7 @@ use crate::db::{Db, Tx};
 use crate::modules::events::{NewEvent, OutboxWriter};
 use mrl_domain::capability::manifest::{Bundle, BundleKind, EngineManifest, HardwareClass};
 use mrl_domain::capability::matcher::{Device, Machine};
+use mrl_domain::ids::{GpuId, NodeId};
 use mrl_domain::resources::Platform;
 use mrl_domain::state::{EngineVersion, EngineVersionEvent, EngineVersionState, StateMachine};
 use serde::Deserialize;
@@ -244,6 +245,14 @@ pub fn enabled_classes(probe_results: &Value) -> BTreeSet<HardwareClass> {
 /// Live training-engine versions that declare `algorithm` (any method when `None`), oldest
 /// engine name first.
 pub async fn candidates(db: &Db, algorithm: Option<&str>) -> Result<Vec<Candidate>, EnginesError> {
+    candidates_for_version(db, algorithm, None).await
+}
+
+pub(super) async fn candidates_for_version(
+    db: &Db,
+    algorithm: Option<&str>,
+    version: Option<Uuid>,
+) -> Result<Vec<Candidate>, EnginesError> {
     // Live: listed engines whose version is PROBING or ENABLED.
     let rows = sqlx::query(
         "SELECT ev.id, te.name, ev.version, ev.manifest, ev.schemas, ev.probe_results
@@ -251,9 +260,11 @@ pub async fn candidates(db: &Db, algorithm: Option<&str>) -> Result<Vec<Candidat
          WHERE te.listed AND ev.status IN ('PROBING', 'ENABLED') AND te.kind = 'engine'
            AND ($1::text IS NULL OR EXISTS (SELECT 1 FROM algorithm_definitions ad
                  WHERE ad.engine_version_id = ev.id AND ad.algorithm_id = $1))
+           AND ($2::uuid IS NULL OR ev.id = $2)
          ORDER BY te.name, ev.id",
     )
     .bind(algorithm)
+    .bind(version)
     .fetch_all(db.pool())
     .await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -291,10 +302,10 @@ pub async fn machines(
     pool: Option<Uuid>,
 ) -> Result<Vec<Machine>, EnginesError> {
     let rows = sqlx::query(
-        "SELECT n.inventory, COALESCE((
-          SELECT jsonb_agg(jsonb_build_object('vendor', g.vendor, 'memory', g.vram_total_bytes,
+        "SELECT n.id, n.inventory, COALESCE((
+          SELECT jsonb_agg(jsonb_build_object('id', g.id, 'vendor', g.vendor, 'memory', g.vram_total_bytes,
                     'index', g.index_on_node))
-          FROM gpu_devices g WHERE g.node_id = n.id AND g.present AND g.health = 'OK'
+          FROM gpu_devices g WHERE g.node_id = n.id AND g.present AND g.health = 'OK' AND g.parent_device_id IS NULL
         ), '[]') AS devices
         FROM compute_nodes n JOIN compute_pools p ON p.id = n.pool_id
         WHERE n.status IN ('ONLINE', 'DEGRADED') AND (p.org_id IS NULL OR p.org_id = $1)
@@ -325,6 +336,7 @@ pub(super) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, E
         _ => None,
     };
     Ok(Machine {
+        node_id: NodeId::from_uuid(row.try_get("id")?),
         platform,
         arch: text("arch").to_owned(),
         devices: devices
@@ -345,6 +357,7 @@ pub(super) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, E
                         .map(str::to_owned)
                 };
                 Some(Device {
+                    id: GpuId::from_uuid(gpu["id"].as_str()?.parse().ok()?),
                     class,
                     memory: gpu["memory"].as_u64()?,
                     compute_capability: fact("compute_capability"),

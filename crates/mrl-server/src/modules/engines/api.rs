@@ -560,27 +560,20 @@ async fn get_capabilities(
                 model_signals: BTreeMap::new(),
                 rollout: false,
             };
-            let problems = matcher::check(
-                Engine {
-                    manifest: &cand.manifest,
-                    schemas: &cand.schemas,
-                    enabled: &cand.enabled,
-                },
-                &req,
-            );
             let engine = Engine {
                 manifest: &cand.manifest,
                 schemas: &cand.schemas,
                 enabled: &cand.enabled,
             };
-            let cuda = matcher::offers_qlora(engine, &req);
+            let problems = matcher::check(engine, &req);
+            let qlora = matcher::offers_qlora(engine, &req);
             let updates: Vec<String> = algo
                 .supports
                 .update_strategies
                 .as_ref()
                 .unwrap_or(&caps.update_strategies)
                 .iter()
-                .filter(|u| cuda || u.as_str() != "qlora")
+                .filter(|u| u.as_str() != "qlora" || qlora)
                 .cloned()
                 .collect();
             items.push(CapabilityItem {

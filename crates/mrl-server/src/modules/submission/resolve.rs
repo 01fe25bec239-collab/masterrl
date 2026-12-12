@@ -17,6 +17,7 @@ use crate::modules::jobs::{
 };
 use crate::seams::SeamError;
 use async_trait::async_trait;
+use mrl_domain::capability::matcher;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -104,10 +105,18 @@ fn fill(root: &Value, schema: &Value, value: &mut Value, depth: u32) {
 /// whole config (with `common` and `engine` properties, like TRL's) or the engine block.
 pub fn layer(submitted: &Value, preset: Option<&Value>, schema: Option<&Value>) -> Value {
     let mut out = json!({});
-    if let Some(p) = preset {
-        merge_patch(&mut out, p);
+    for patch in preset.into_iter().chain([submitted]) {
+        merge_patch(&mut out, patch);
+        // Canonicalize each layer separately so a submitted alias overrides a preset too.
+        if let Some(common) = out.get_mut("common").and_then(Value::as_object_mut) {
+            if let Some(strategy) = common.remove("update_strategy") {
+                let update = common.entry("update").or_insert_with(|| json!({}));
+                if let Some(fields) = update.as_object_mut() {
+                    fields.insert("strategy".into(), strategy);
+                }
+            }
+        }
     }
-    merge_patch(&mut out, submitted);
     let Some(s) = schema else {
         return out;
     };
@@ -185,9 +194,15 @@ impl Method {
     }
 }
 
+/// The existing engine used when resolving an in-place resume.
+pub(crate) const RESUME_ENGINE_NOTE: &str = "presets.resume_engine";
+
 /// `common.engine` as `(name, version)`, when it is a usable string.
 pub fn engine_choice(config: &Value) -> Option<(String, Option<String>)> {
-    let s = config.pointer("/common/engine")?.as_str()?;
+    parse_engine_ref(config.pointer("/common/engine")?.as_str()?)
+}
+
+fn parse_engine_ref(s: &str) -> Option<(String, Option<String>)> {
     match s.split_once('@') {
         Some((n, v)) if !n.is_empty() && !v.is_empty() => Some((n.to_owned(), Some(v.to_owned()))),
         Some(_) => None,
@@ -197,7 +212,8 @@ pub fn engine_choice(config: &Value) -> Option<(String, Option<String>)> {
 }
 
 /// Live methods (listed engine, version PROBING or ENABLED), narrowed by method, engine and
-/// preset, in the capability check's order (engine name, then registration).
+/// preset. Keep engine-name order. Within each engine prefer the newest enabled
+/// registration, as the algorithm schema endpoint does.
 pub async fn methods(
     db: &Db,
     algorithm: Option<&str>,
@@ -215,7 +231,7 @@ pub async fn methods(
             AND ($2::text IS NULL OR te.name = $2)
             AND ($3::text IS NULL OR ev.version = $3)
             AND ($4::text IS NULL OR ad.presets @> jsonb_build_array(jsonb_build_object('id', $4::text)))
-          ORDER BY te.name, ev.id, ad.algorithm_id",
+          ORDER BY te.name, ev.status = 'ENABLED' DESC, ev.id DESC, ad.algorithm_id",
     )
     .bind(algorithm)
     .bind(engine.map(|e| e.0.as_str()))
@@ -262,14 +278,14 @@ fn invalid(path: &str, message: String) -> ResolveError {
 }
 
 /// Resolves `config` for `algorithm`. Without the method the preset names it; with neither,
-/// the config is kept as submitted. When the config names no engine and several offer the
-/// method, `pick` (P24's check, with the job `pick.1` as submitted) chooses the one the run
-/// would get; otherwise the first in P24's order.
+/// the config is kept as submitted. With several candidates, try each resolved config
+/// in registration preference order and keep the first compatible one.
 pub async fn resolve(
     db: &Db,
     algorithm: Option<&str>,
     config: &Value,
     pick: Option<(&CapabilityValidator, &JobSpec)>,
+    engine_pin: Option<&str>,
 ) -> Result<Resolved, ResolveError> {
     let kept = |c: &Value| Resolved {
         config: c.clone(),
@@ -280,6 +296,15 @@ pub async fn resolve(
         // The schema check rejects it.
         return Ok(kept(config));
     };
+    if let Some(problem) = matcher::strategy_conflict(config) {
+        let code = problem.code.to_string();
+        return Err(ResolveError::Invalid(vec![FieldError {
+            path: problem.path.unwrap_or_default(),
+            hint: hint_for(&code),
+            code,
+            message: problem.message,
+        }]));
+    }
     let preset = match obj.get("preset") {
         None => None,
         Some(Value::String(p)) if (1..=100).contains(&p.chars().count()) => Some(p.clone()),
@@ -297,7 +322,9 @@ pub async fn resolve(
     if algorithm.is_none() && preset.is_none() {
         return Ok(kept(&submitted));
     }
-    let choice = engine_choice(&submitted);
+    let choice = engine_pin
+        .and_then(parse_engine_ref)
+        .or_else(|| engine_choice(&submitted));
     if submitted.pointer("/common/engine").is_some() && choice.is_none() {
         // Malformed: the capability check names the field.
         return Ok(kept(&submitted));
@@ -415,6 +442,7 @@ impl SubmissionResolver for Presets {
             Some(&scope.algorithm_id),
             &resolved,
             Some((&self.capability, &job)),
+            scope.notes.get(RESUME_ENGINE_NOTE).and_then(Value::as_str),
         )
         .await?;
         // A resume the engine can't do is refused before the run is queued (MRL-CAP-281).

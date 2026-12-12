@@ -237,6 +237,8 @@ pub struct EngineMetadata {
 pub struct EngineSpec {
     /// Executable environments.
     pub runtime: Runtime,
+    /// Environment references by process role.
+    pub runtimes: Vec<RuntimeRef>,
     /// Engine-wide capabilities.
     pub capabilities: Capabilities,
     /// Training methods.
@@ -259,6 +261,15 @@ pub struct EngineSpec {
 pub struct Runtime {
     /// Environments.
     pub environments: Vec<Environment>,
+}
+
+/// A process role's reference to an environment.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RuntimeRef {
+    /// Process role, such as `trainer`.
+    pub role: String,
+    /// Environment id.
+    pub runtime_ref: String,
 }
 
 /// `spec.runtime.environments[]`.
@@ -323,7 +334,7 @@ pub struct Capabilities {
     pub update_strategies: Vec<String>,
     /// `bf16`, `fp16`, `fp32`.
     pub precision: Vec<String>,
-    /// `bnb-4bit`, `bnb-8bit`.
+    /// `bnb-4bit`, `bnb-8bit`, `mlx-4bit`.
     #[serde(default)]
     pub quantized_training: Vec<String>,
     /// `single`, `ddp`, …
