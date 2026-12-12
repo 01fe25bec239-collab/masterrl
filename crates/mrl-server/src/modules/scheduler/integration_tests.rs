@@ -3211,3 +3211,41 @@ async fn a_staged_item_without_an_expiry_is_not_treated_as_expired() {
     assert_eq!(w.commands(attempt, "LaunchAttempt").await.len(), 1);
     w.invariants().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn unrequested_exits_on_reconcile_show_the_preemption_reason() {
+    for kind in [ExitKind::Cancelled, ExitKind::Paused] {
+        let w = World::start(false).await;
+        let a = w.agent(1).await;
+        let job = w.queue(1).await;
+        let attempt = w.running(job).await;
+        let r = a.script.launches()[0].attempt.clone().unwrap();
+        a.script
+            .link
+            .send_control(Msg::Reconcile(ReconcileReport {
+                attempts: vec![status(&r, AttemptPhase::Exited, kind, None)],
+                deployments: vec![],
+                commands_through: 0,
+            }))
+            .unwrap();
+        w.wait_attempt(attempt, "EXITED_ERROR").await;
+        let row = sqlx::query_as::<_, mrl_server::modules::jobs::AttemptRow>(
+            "SELECT * FROM job_attempts WHERE id = $1",
+        )
+        .bind(attempt)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+        let view = row.view();
+        assert_eq!(view.failure_class.as_deref(), Some("PREEMPTED"));
+        assert_eq!(view.failure_sub_code.as_deref(), Some(kind.as_str_name()));
+        let report = row.exit_report.unwrap();
+        assert_eq!(report["exit_kind"], kind.as_str_name());
+        assert_eq!(report["failure"]["class"], "FAILURE_CLASS_PREEMPTED");
+        assert!(report["failure"]["message"]
+            .as_str()
+            .is_some_and(|msg| !msg.is_empty()));
+        w.invariants().await;
+    }
+}
