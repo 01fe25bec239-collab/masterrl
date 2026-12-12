@@ -370,6 +370,11 @@ impl Chains {
             // <mrl:job-validators P38> P38 validators go right below this line.
             // <mrl:job-validators P39> P39 validators go right below this line.
             // <mrl:job-validators P40> P40 validators go right below this line.
+            // <mrl:job-validators P41> P41 validators go right below this line.
+            // <mrl:job-validators P42> P42 validators go right below this line.
+            // <mrl:job-validators P43> P43 validators go right below this line.
+            // <mrl:job-validators P44> P44 validators go right below this line.
+            // <mrl:job-validators P45> P45 validators go right below this line.
         ]
     }
 
@@ -446,6 +451,11 @@ impl Chains {
                     db.clone(),
                 )),
                 // <mrl:completion-verifiers P40> P40 verifiers go right below this line.
+                // <mrl:completion-verifiers P41> P41 verifiers go right below this line.
+                // <mrl:completion-verifiers P42> P42 verifiers go right below this line.
+                // <mrl:completion-verifiers P43> P43 verifiers go right below this line.
+                // <mrl:completion-verifiers P44> P44 verifiers go right below this line.
+                // <mrl:completion-verifiers P45> P45 verifiers go right below this line.
             ],
             vec![
                 // <mrl:submission-resolvers P29> P29 resolvers go right below this line.
@@ -467,6 +477,11 @@ impl Chains {
                 // <mrl:submission-resolvers P38> P38 resolvers go right below this line.
                 // <mrl:submission-resolvers P39> P39 resolvers go right below this line.
                 // <mrl:submission-resolvers P40> P40 resolvers go right below this line.
+                // <mrl:submission-resolvers P41> P41 resolvers go right below this line.
+                // <mrl:submission-resolvers P42> P42 resolvers go right below this line.
+                // <mrl:submission-resolvers P43> P43 resolvers go right below this line.
+                // <mrl:submission-resolvers P44> P44 resolvers go right below this line.
+                // <mrl:submission-resolvers P45> P45 resolvers go right below this line.
                 // <mrl:submission-resolvers> Resolvers go right below this line.
                 Arc::new(crate::modules::submission::resolve::Presets::new(
                     db.clone(),

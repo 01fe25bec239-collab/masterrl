@@ -21,6 +21,8 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
                 max: cfg.scheduler.max_queued_per_project,
             }),
             // <mrl:admission-policies> Admission policies go right below this line.
+            // <mrl:admission-policies P43> P43 policies go right below this line.
+            // <mrl:admission-policies P44> P44 policies go right below this line.
         ],
         vec![
             Arc::new(SingleNodePacking),
@@ -36,6 +38,11 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             // <mrl:placement-strategies P38> P38 entries go right below this line.
             // <mrl:placement-strategies P39> P39 entries go right below this line.
             // <mrl:placement-strategies P40> P40 entries go right below this line.
+            // <mrl:placement-strategies P41> P41 entries go right below this line.
+            // <mrl:placement-strategies P42> P42 entries go right below this line.
+            // <mrl:placement-strategies P43> P43 entries go right below this line.
+            // <mrl:placement-strategies P44> P44 entries go right below this line.
+            // <mrl:placement-strategies P45> P45 entries go right below this line.
         ],
         vec![
             Arc::new(RunConfigSpec::new(db.clone())),
@@ -86,6 +93,11 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
                 db.clone(),
             )),
             // <mrl:launch-contributors P40> P40 launch contributors go right below this line.
+            // <mrl:launch-contributors P41> P41 launch contributors go right below this line.
+            // <mrl:launch-contributors P42> P42 launch contributors go right below this line.
+            // <mrl:launch-contributors P43> P43 launch contributors go right below this line.
+            // <mrl:launch-contributors P44> P44 launch contributors go right below this line.
+            // <mrl:launch-contributors P45> P45 launch contributors go right below this line.
         ],
         vec![
             // <mrl:pause-support> Engines that can pause go right below this line.
@@ -96,6 +108,7 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
         vec![
             Arc::new(LocalAgentPool::new(db.clone())),
             // <mrl:compute-providers> Compute providers go right below this line.
+            // <mrl:compute-providers P44> P44 providers go right below this line.
         ],
     )
 }

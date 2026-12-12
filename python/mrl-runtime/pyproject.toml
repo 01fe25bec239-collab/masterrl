@@ -32,6 +32,11 @@ dependencies = [
     # <mrl:deps P38> P38 dependencies go right below this line.
     # <mrl:deps P39> P39 dependencies go right below this line.
     # <mrl:deps P40> P40 dependencies go right below this line.
+    # <mrl:deps P41> P41 dependencies go right below this line.
+    # <mrl:deps P42> P42 dependencies go right below this line.
+    # <mrl:deps P43> P43 dependencies go right below this line.
+    # <mrl:deps P44> P44 dependencies go right below this line.
+    # <mrl:deps P45> P45 dependencies go right below this line.
 ]
 
 [project.scripts]
@@ -74,6 +79,11 @@ link_check = "mrl_runtime.builtin.link_check:LINK_CHECK"
 judge_label = "mrl_runtime.providers.tasks.judge_label:JUDGE_LABEL"
 generate = "mrl_runtime.providers.tasks.generate:GENERATE"
 # <mrl:builtin-tasks P40> P40 tasks go right below this line.
+# <mrl:builtin-tasks P41> P41 tasks go right below this line.
+# <mrl:builtin-tasks P42> P42 tasks go right below this line.
+# <mrl:builtin-tasks P43> P43 tasks go right below this line.
+# <mrl:builtin-tasks P44> P44 tasks go right below this line.
+# <mrl:builtin-tasks P45> P45 tasks go right below this line.
 
 [dependency-groups]
 dev = ["hypothesis==6.170.14"]

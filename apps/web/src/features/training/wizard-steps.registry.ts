@@ -87,4 +87,7 @@ export const wizardSteps: readonly WizardStepEntry[] = [
     order: 60,
     load: () => import('../safety/SafetyStep'),
   },
+  // <mrl:entries P41> P41 entries go right below this line.
+  // <mrl:entries P42> P42 entries go right below this line.
+  // <mrl:entries P44> P44 entries go right below this line.
 ];

@@ -148,4 +148,9 @@ export const navRegistry: readonly NavEntry[] = [
     load: () => import('../features/feedback/FeedbackPage'),
   },
   // <mrl:entries P40> P40 entries go right below this line.
+  // <mrl:entries P41> P41 entries go right below this line.
+  // <mrl:entries P42> P42 entries go right below this line.
+  // <mrl:entries P43> P43 entries go right below this line.
+  // <mrl:entries P44> P44 entries go right below this line.
+  // <mrl:entries P45> P45 entries go right below this line.
 ];

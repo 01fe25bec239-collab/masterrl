@@ -48,4 +48,6 @@ export const machinePanels: readonly MachinePanel[] = [
   // <mrl:entries P37> P37 entries go right below this line.
   { id: 'guardian', title: 'Guardian', order: 60, load: () => import('../guardian/GuardianPanel') },
   // <mrl:entries P40> P40 entries go right below this line.
+  // <mrl:entries P44> P44 entries go right below this line.
+  // <mrl:entries P45> P45 entries go right below this line.
 ];

@@ -57,6 +57,11 @@ pub fn consumers_with_audit(db: &Db, audit: Arc<dyn AuditSink>) -> Vec<Arc<dyn E
         // <mrl:consumers P39> P39 consumers go right below this line.
         Arc::new(crate::modules::feedback::label::LabelingEnded),
         // <mrl:consumers P40> P40 consumers go right below this line.
+        // <mrl:consumers P41> P41 consumers go right below this line.
+        // <mrl:consumers P42> P42 consumers go right below this line.
+        // <mrl:consumers P43> P43 consumers go right below this line.
+        // <mrl:consumers P44> P44 consumers go right below this line.
+        // <mrl:consumers P45> P45 consumers go right below this line.
         // </mrl:consumers>
     ]
 }
@@ -197,6 +202,11 @@ pub fn modules_with_audit(
             config,
         )),
         // <mrl:register P40> P40 modules go right below this line.
+        // <mrl:register P41> P41 modules go right below this line.
+        // <mrl:register P42> P42 modules go right below this line.
+        // <mrl:register P43> P43 modules go right below this line.
+        // <mrl:register P44> P44 modules go right below this line.
+        // <mrl:register P45> P45 modules go right below this line.
         // </mrl:register>
     ]
 }

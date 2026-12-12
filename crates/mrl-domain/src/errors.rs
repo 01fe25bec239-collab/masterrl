@@ -1153,6 +1153,11 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         code(ErrorFamily::Cap, 402),
         "This run needs more memory than the Mac can give it.",
     ),
+    // <mrl:errors P41> rows for P41 go right below this line.
+    // <mrl:errors P42> rows for P42 go right below this line.
+    // <mrl:errors P43> rows for P43 go right below this line.
+    // <mrl:errors P44> rows for P44 go right below this line.
+    // <mrl:errors P45> rows for P45 go right below this line.
 ];
 
 /// Every code with its title: the registry plus every capability rejection.

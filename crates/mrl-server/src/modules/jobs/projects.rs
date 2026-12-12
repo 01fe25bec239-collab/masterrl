@@ -196,6 +196,11 @@ impl RehomeLocalRows {
             "UPDATE provider_notice_acks SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
             "UPDATE provider_uses SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
             // <mrl:rehome P40> P40 statements go right below this line.
+            // <mrl:rehome P41> P41 statements go right below this line.
+            // <mrl:rehome P42> P42 statements go right below this line.
+            // <mrl:rehome P43> P43 statements go right below this line.
+            // <mrl:rehome P44> P44 statements go right below this line.
+            // <mrl:rehome P45> P45 statements go right below this line.
         ] {
             sqlx::query(sql)
                 .bind(org)

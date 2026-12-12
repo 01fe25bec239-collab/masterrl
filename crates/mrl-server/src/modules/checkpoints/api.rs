@@ -328,6 +328,11 @@ pub async fn action(
     // <mrl:checkpoint-actions P38> P38 actions go right below this line.
     // <mrl:checkpoint-actions P39> P39 actions go right below this line.
     // <mrl:checkpoint-actions P40> P40 actions go right below this line.
+    // <mrl:checkpoint-actions P41> P41 actions go right below this line.
+    // <mrl:checkpoint-actions P42> P42 actions go right below this line.
+    // <mrl:checkpoint-actions P43> P43 actions go right below this line.
+    // <mrl:checkpoint-actions P44> P44 actions go right below this line.
+    // <mrl:checkpoint-actions P45> P45 actions go right below this line.
     let Some(ckpt) = segment.strip_suffix(":verify") else {
         return Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into());
     };

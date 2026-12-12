@@ -1190,6 +1190,11 @@ async fn every_route_answers_by_role_in_team_mode() {
         ))
         .await;
     // <mrl:roles-seed P40> P40 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P41> P41 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P42> P42 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P43> P43 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P44> P44 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P45> P45 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
         &core.db,
         crate::p22_telemetry::Seeded {
@@ -2456,6 +2461,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         // <mrl:roles-routes P40> P40 role-table rows go right below this line.
+        // <mrl:roles-routes P41> P41 role-table rows go right below this line.
+        // <mrl:roles-routes P42> P42 role-table rows go right below this line.
+        // <mrl:roles-routes P43> P43 role-table rows go right below this line.
+        // <mrl:roles-routes P44> P44 role-table rows go right below this line.
+        // <mrl:roles-routes P45> P45 role-table rows go right below this line.
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
     let key_for = |method: &Method, path: &str| -> &'static [(&'static str, &'static str)] {
@@ -2634,6 +2644,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             }
             ("POST", p) if p.starts_with("/api/v1/feedback/") => &[200],
             // <mrl:roles-expected P40> P40 expected-status arms go right below this line.
+            // <mrl:roles-expected P41> P41 expected-status arms go right below this line.
+            // <mrl:roles-expected P42> P42 expected-status arms go right below this line.
+            // <mrl:roles-expected P43> P43 expected-status arms go right below this line.
+            // <mrl:roles-expected P44> P44 expected-status arms go right below this line.
+            // <mrl:roles-expected P45> P45 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],
             ("DELETE", "/api/v1/auth/session") => &[204],
             ("DELETE", p) if p.starts_with("/api/v1/auth/tokens/") => &[404],
