@@ -1,0 +1,177 @@
+"""Two real mrl-worker processes on loopback, with the worker-protocol test agent."""
+
+# pyright: reportMissingImports=false
+
+import asyncio
+import os
+import socket
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("mrl_adapter_trl")
+from transformers import AutoModelForCausalLM
+
+from mrl_adapter_trl.launch import environment
+from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
+from mrl_runtime.adapter import Allocation
+from mrl_runtime.builtin.consolidate import CONSOLIDATE
+from mrl_runtime.builtin.tasks import TaskContext
+from mrl_runtime.checkpoint.sharded import materialize
+from mrl_runtime.testkit.agent import AgentScript, FakeAgent
+
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
+
+
+class Member(FakeAgent):
+    def __init__(self, script, rank, port):
+        super().__init__(script, use_uds=False)
+        self.rank = rank
+        self.port = port
+
+    def _prepare_msg(self):
+        msg = super()._prepare_msg()
+        msg.prepare.allocation.CopyFrom(
+            pb.Allocation(
+                world_size=2,
+                node_rank=self.rank,
+                role_endpoints={"master_addr": "127.0.0.1", "master_port": str(self.port)},
+            )
+        )
+        return msg
+
+
+async def train(root: Path, resume=None, *, kill=False):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    spec = {
+        "algorithm": "sft",
+        "run_id": "run_00000000000000000000000001",
+        "base_model_sha256": "a" * 64,
+        "common": {"seed": 71, "parallelism": "ddp", "update": {"strategy": "full"}},
+        "engine": {
+            "max_steps": 20 if kill else 2,
+            "per_device_train_batch_size": 1,
+            "gradient_accumulation_steps": 1,
+            "max_length": 64,
+            "save_steps": 20 if kill else 1,
+            "logging_steps": 1,
+            "samples_every": 0,
+        },
+    }
+    paths = {
+        "model": str(FIXTURES / "models/.cache/tiny-llama"),
+        "train": str(FIXTURES / "datasets/sft.messages.v1.jsonl"),
+    }
+    if resume:
+        paths["resume_from"] = str(resume)
+        spec["resume_from_checkpoint_id"] = resume.name
+    agents = []
+    workers = []
+    try:
+        for rank in range(2):
+            staging = root / str(rank)
+            staging.mkdir(parents=True)
+            agent = Member(AgentScript(spec, staging, paths, auto_start=False), rank, port)
+            agents.append(agent)
+            await agent.start()
+            workers.append(
+                await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-m",
+                    "mrl_runtime.harness.main",
+                    "--engine",
+                    "trl-distributed",
+                    "--attempt-id",
+                    "att_00000000000000000000000001",
+                    "--socket",
+                    agent.target,
+                    "--no-capture",
+                    *([] if rank == 0 else ["--secondary"]),
+                    cwd=staging,
+                    env={
+                        **os.environ,
+                        "MRL_WORKER_NONCE": "distributed-test",
+                        "OMP_NUM_THREADS": "1",
+                        "TOKENIZERS_PARALLELISM": "false",
+                        "HF_HUB_OFFLINE": "1",
+                    },
+                )
+            )
+        for agent in agents:
+            ready = await agent.wait_for(lambda m: m.HasField("prepared"), timeout=60)
+            assert ready.prepared.ok, ready
+        assert all(not agent.of("progress") for agent in agents)
+        for agent in agents:
+            await agent.send(pb.AgentMessage(start=pb.Start()))
+        if kill:
+            await agents[0].wait_for(lambda m: m.HasField("progress"), timeout=45)
+            workers[1].kill()
+        codes = await asyncio.gather(*(p.wait() for p in workers))
+        if kill:
+            assert all(codes)
+            assert agents[0].exit_report.kind == pb.EXIT_KIND_FAILED
+            assert not agents[0].commits
+            return {}
+        assert codes == [0, 0], [a.exit_report for a in agents]
+        assert not agents[1].commits
+        assert not agents[1].of("metrics")
+        assert agents[0].exit_report.final_step == 2
+        assert agents[0].exit_report.final_metrics["train/loss"] > 0
+        return {
+            step: folder
+            for state, step, folder in agents[0].commits.values()
+            if state == pb.COMMIT_STATE_COMMITTED
+        }
+    finally:
+        for proc in workers:
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+        for agent in agents:
+            await agent.close()
+
+
+def test_peer_lost_during_training_fails_the_attempt(tmp_path):
+    asyncio.run(asyncio.wait_for(train(tmp_path / "failed", kill=True), 95))
+
+
+def test_workers_resume_and_consolidate(tmp_path):
+    first = asyncio.run(asyncio.wait_for(train(tmp_path / "first"), 125))
+    assert set(first) == {1, 2}
+    second = asyncio.run(asyncio.wait_for(train(tmp_path / "resume", first[1]), 125))
+    assert set(second) == {2}
+    for root in (first[2], second[2]):
+        out = root.parent / "outputs"
+        ctx = TaskContext({}, {"checkpoint": root}, out, lambda: False)
+        assert not CONSOLIDATE.validate(ctx.inputs, ctx.staged_paths)
+        assert list(CONSOLIDATE.run(ctx))
+        model = AutoModelForCausalLM.from_pretrained(out / "model", local_files_only=True)
+        assert model.config.model_type == "llama"
+    assert (first[2].parent / "outputs/model/model.safetensors").read_bytes() == (
+        second[2].parent / "outputs/model/model.safetensors"
+    ).read_bytes()
+    with pytest.raises(ValueError, match="original"):
+        materialize(first[1], tmp_path / "changed", resume=(3, "ddp"))
+    shard = first[1] / "model-00002-of-00002.safetensors"
+    shard.write_bytes(bytes(shard.stat().st_size))
+    with pytest.raises(ValueError, match="hash"):
+        materialize(first[1], tmp_path / "corrupt")
+    assert not (tmp_path / "corrupt").exists()
+
+
+def test_link_options_reject_process_injection_and_invalid_ranks():
+    route = {"master_addr": "127.0.0.1", "master_port": "29500", "interface": "lo,eth0"}
+    with pytest.raises(ValueError, match="interface"):
+        environment(Allocation((0,), 2, 0, route), "ddp")
+    with pytest.raises(ValueError, match="rank"):
+        environment(Allocation((), 2, 2, route), "ddp")
+    with pytest.raises(ValueError, match="NVIDIA"):
+        environment(Allocation((), 2, 0, route), "fsdp")
+    route["interface"] = socket.if_nameindex()[0][1]
+    env = environment(Allocation((0,), 2, 1, route), "fsdp")
+    assert env["NCCL_SOCKET_IFNAME"] == "=" + route["interface"]
+    assert env["ACCELERATE_USE_FSDP"] == "true"
+    assert env["NCCL_IB_DISABLE"] == "1"
