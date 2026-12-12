@@ -108,12 +108,15 @@ struct Extra {
 impl Demand {
     /// From a stored `resources` request. `None`: the request can't be read.
     pub fn from_request(v: &serde_json::Value) -> Option<Self> {
+        Self::with_placement(v, EnginePlacement::new())
+    }
+
+    pub(super) fn with_placement(
+        v: &serde_json::Value,
+        mut placement: EnginePlacement,
+    ) -> Option<Self> {
         let req: ResourceRequest = serde_json::from_value(v.clone()).ok()?;
         req.validate().ok()?;
-        let mut placement: EnginePlacement = match v.get("engine_placement") {
-            Some(value) => serde_json::from_value(value.clone()).ok()?,
-            None => EnginePlacement::new(),
-        };
         let extra: Option<Extra> = serde_json::from_value(v.clone()).ok();
         let extra = extra.map(|e| e.roles).unwrap_or_default();
         let roles = req

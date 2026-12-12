@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use mrl_domain::capability::matcher::Placement;
 use mrl_domain::failure::{FailureClass, FailureCode};
 use mrl_domain::resources::ResourceRequest;
+use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -48,6 +49,45 @@ pub struct JobSpec {
     pub resources: ResourceRequest,
     /// Longest allowed run time.
     pub max_runtime_seconds: Option<i64>,
+}
+
+impl JobSpec {
+    /// The immutable inputs and engine pin for an existing run, including legacy jobs
+    /// whose resource request contains a snapshot of the submit-time inventory.
+    pub(crate) async fn stored(
+        db: &Db,
+        org: Uuid,
+        run: Uuid,
+    ) -> Result<(Self, Option<Uuid>), JobsError> {
+        let row = sqlx::query(
+            "SELECT r.project_id, r.algorithm_id, r.engine_version_id, r.base_model_version_id,
+                    r.reward_version_id, c.resolved, c.dataset_version_ids, j.resource_request,
+                    j.max_runtime_seconds, j.kind
+             FROM runs r JOIN run_configs c ON c.run_id = r.id AND c.org_id = r.org_id
+             JOIN jobs j ON j.run_id = r.id AND j.org_id = r.org_id
+             WHERE r.id = $1 AND r.org_id = $2",
+        )
+        .bind(run)
+        .bind(org)
+        .fetch_optional(db.pool())
+        .await?
+        .ok_or_else(|| JobsError::not_found("run config"))?;
+        let spec = Self {
+            org_id: org,
+            project_id: row.try_get("project_id")?,
+            kind: row.try_get("kind")?,
+            algorithm_id: row.try_get("algorithm_id")?,
+            base_model_version_id: row.try_get("base_model_version_id")?,
+            reward_version_id: row.try_get("reward_version_id")?,
+            dataset_version_ids: row.try_get("dataset_version_ids")?,
+            resolved: row.try_get("resolved")?,
+            resources: serde_json::from_value(row.try_get("resource_request")?).map_err(|e| {
+                JobsError::illegal(format!("The run's resource request can't be read: {e}."))
+            })?,
+            max_runtime_seconds: row.try_get("max_runtime_seconds")?,
+        };
+        Ok((spec, row.try_get("engine_version_id")?))
+    }
 }
 
 /// A validator's answer.
@@ -78,6 +118,15 @@ pub trait JobValidator: Send + Sync {
         _placement: &mut Placement,
     ) -> Result<Verdict, SeamError> {
         self.validate(spec).await
+    }
+
+    /// Refresh only runtime eligibility for a queued run. Submit policies do not run again.
+    async fn pinned_placement(
+        &self,
+        _spec: &JobSpec,
+        _engine: Uuid,
+    ) -> Result<Option<Placement>, SeamError> {
+        Ok(None)
     }
 }
 
@@ -446,8 +495,24 @@ impl Chains {
         Ok(if problems.is_empty() {
             (Validation::Accepted(engine), placement)
         } else {
-            (Validation::Rejected(problems), Placement::new())
+            // A dry run replaces a stale preflight verdict with a fresh probe. Keep
+            // the engine's limits on where that probe may run.
+            (Validation::Rejected(problems), placement)
         })
+    }
+
+    /// No match means the pinned run must wait for compatible inventory.
+    pub(crate) async fn pinned_placement(
+        &self,
+        spec: &JobSpec,
+        engine: Uuid,
+    ) -> Result<Option<Placement>, SeamError> {
+        for validator in self.validators.iter() {
+            if let Some(placement) = validator.pinned_placement(spec, engine).await? {
+                return Ok(Some(placement));
+            }
+        }
+        Ok(None)
     }
 
     /// Runs every verifier: any failure fails, else any retry retries, else one verification completes.

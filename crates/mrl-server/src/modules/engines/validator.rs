@@ -151,21 +151,24 @@ impl CapabilityValidator {
     /// Candidates are the live versions declaring `spec.algorithm_id`, narrowed by
     /// `config.common.engine` (`name` or `name@version`).
     pub async fn pick(&self, spec: &JobSpec) -> Result<Pick, EnginesError> {
-        self.pick_for_placement(spec, &mut Placement::new()).await
+        self.pick_for_placement(spec, None, &mut Placement::new())
+            .await
     }
 
     async fn pick_for_placement(
         &self,
         spec: &JobSpec,
+        pin: Option<Uuid>,
         placement: &mut Placement,
     ) -> Result<Pick, EnginesError> {
         let choice = engine_choice(&spec.resolved);
         if let Some(problems) = malformed(&spec.resolved) {
             return Ok(Pick::Rejected(vec![rejection(problems)]));
         }
-        let mut candidates = store::candidates(
+        let mut candidates = store::candidates_for_version(
             &self.db,
             choice.is_none().then_some(spec.algorithm_id.as_str()),
+            pin,
         )
         .await?;
         if let Some((name, version)) = &choice {
@@ -313,6 +316,18 @@ impl JobValidator for CapabilityValidator {
             .await
     }
 
+    async fn pinned_placement(
+        &self,
+        spec: &JobSpec,
+        engine: Uuid,
+    ) -> Result<Option<Placement>, SeamError> {
+        let mut placement = Placement::new();
+        let picked = self
+            .pick_for_placement(spec, Some(engine), &mut placement)
+            .await?;
+        Ok(matches!(picked, Pick::Engine(id) if id == engine).then_some(placement))
+    }
+
     async fn validate_for_placement(
         &self,
         spec: &JobSpec,
@@ -321,7 +336,7 @@ impl JobValidator for CapabilityValidator {
         // The chosen engine version is recorded on the run (`runs.engine_version_id`).
         Ok(
             match self
-                .pick_for_placement(spec, placement)
+                .pick_for_placement(spec, None, placement)
                 .await
                 .map_err(SeamError::from)?
             {

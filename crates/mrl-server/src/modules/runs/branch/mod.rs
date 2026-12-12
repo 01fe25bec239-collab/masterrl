@@ -538,7 +538,19 @@ async fn resume_in_place(
     sub.parent_run_id = Some(RunId::from_uuid(row.id));
     sub.parent_checkpoint_id = Some(CheckpointId::from_uuid(checkpoint));
     api::check_inputs(state, db, ctx, (row.org_id, row.project_id), &sub).await?;
-    let spec = spec(db, row).await?;
+    let (spec, pin) = JobSpec::stored(db, row.org_id, row.id).await?;
+    // Resolve the submitted preset against its original version. A child run
+    // still starts from the unmodified submission and can choose a newer version.
+    if let Some(engine) = spec
+        .resolved
+        .pointer("/common/engine")
+        .and_then(Value::as_str)
+    {
+        crate::modules::submission::resolve::merge_patch(
+            &mut sub.config,
+            &json!({"common": {"engine": engine}}),
+        );
+    }
     let mut scope = SubmitScope {
         org_id: row.org_id,
         project_id: row.project_id,
@@ -557,7 +569,8 @@ async fn resume_in_place(
         .resolve(&mut scope, &sub.config)
         .await
         .map_err(resolve_error)?;
-    if let Validation::Rejected(problems) = chains.validate(&spec).await? {
+    let validation = chains.validate(&spec).await?;
+    if let Validation::Rejected(problems) = validation {
         let first = problems.first();
         let code = first
             .and_then(|p| DomainCode::from_str(&p.code).ok())
@@ -574,7 +587,8 @@ async fn resume_in_place(
             format!("The run can't resume: {detail}"),
         ));
     }
-    if resolved != spec.resolved
+    if pin.is_some() && validation != Validation::Accepted(pin)
+        || resolved != spec.resolved
         || scope.resources != spec.resources
         || scope.reward_version_id != spec.reward_version_id
     {
@@ -658,35 +672,6 @@ async fn resume_in_place(
     .await?;
     tx.commit().await?;
     answer(db, row.id, false).await
-}
-
-/// The job as the validators saw it at submit: the run's stored config and resources.
-async fn spec(db: &Db, row: &RunRow) -> Result<JobSpec, JobsError> {
-    type Stored = (Value, Vec<Uuid>, Value, Option<i64>, String);
-    let (resolved, datasets, resources, max_runtime, kind): Stored = sqlx::query_as(
-        "SELECT c.resolved, c.dataset_version_ids, j.resource_request, j.max_runtime_seconds, j.kind \
-           FROM run_configs c JOIN jobs j ON j.run_id = c.run_id \
-          WHERE c.run_id = $1 AND c.org_id = $2",
-    )
-    .bind(row.id)
-    .bind(row.org_id)
-    .fetch_optional(db.pool())
-    .await?
-    .ok_or_else(|| JobsError::not_found("run config"))?;
-    Ok(JobSpec {
-        org_id: row.org_id,
-        project_id: row.project_id,
-        kind,
-        algorithm_id: row.algorithm_id.clone(),
-        base_model_version_id: row.base_model_version_id,
-        reward_version_id: row.reward_version_id,
-        dataset_version_ids: datasets,
-        resolved,
-        resources: serde_json::from_value(resources).map_err(|e| {
-            JobsError::illegal(format!("The run's resource request can't be read: {e}."))
-        })?,
-        max_runtime_seconds: max_runtime,
-    })
 }
 
 fn resolve_error(error: ResolveError) -> JobsError {

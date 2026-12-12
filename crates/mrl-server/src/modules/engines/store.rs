@@ -242,6 +242,14 @@ pub fn enabled_classes(probe_results: &Value) -> BTreeSet<HardwareClass> {
 /// Live training-engine versions that declare `algorithm` (any method when `None`), oldest
 /// engine name first.
 pub async fn candidates(db: &Db, algorithm: Option<&str>) -> Result<Vec<Candidate>, EnginesError> {
+    candidates_for_version(db, algorithm, None).await
+}
+
+pub(super) async fn candidates_for_version(
+    db: &Db,
+    algorithm: Option<&str>,
+    version: Option<Uuid>,
+) -> Result<Vec<Candidate>, EnginesError> {
     // Live: listed engines whose version is PROBING or ENABLED.
     let rows = sqlx::query(
         "SELECT ev.id, te.name, ev.version, ev.manifest, ev.schemas, ev.probe_results
@@ -249,9 +257,11 @@ pub async fn candidates(db: &Db, algorithm: Option<&str>) -> Result<Vec<Candidat
          WHERE te.listed AND ev.status IN ('PROBING', 'ENABLED') AND te.kind = 'engine'
            AND ($1::text IS NULL OR EXISTS (SELECT 1 FROM algorithm_definitions ad
                  WHERE ad.engine_version_id = ev.id AND ad.algorithm_id = $1))
+           AND ($2::uuid IS NULL OR ev.id = $2)
          ORDER BY te.name, ev.id",
     )
     .bind(algorithm)
+    .bind(version)
     .fetch_all(db.pool())
     .await?;
     let mut out = Vec::with_capacity(rows.len());
