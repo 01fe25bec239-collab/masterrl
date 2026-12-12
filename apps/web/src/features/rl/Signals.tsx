@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
@@ -49,6 +50,15 @@ export default function Signals({ draft, onChange }: WizardStepProps) {
     rewards.isSuccess &&
     !rewards.isFetching;
   const guided = object(draft.guided);
+  // A persisted draft may refer to a retired policy or dataset.
+  const invalid =
+    dataset.isError ||
+    rewards.isError ||
+    (dataset.isSuccess && !acceptsDataset(dsv, dataset.data)) ||
+    (rewards.isSuccess && !rewards.hasNextPage && !active);
+  useEffect(() => {
+    if (invalid && guided.signals) onChange({ ...draft, guided: { ...guided, signals: null } });
+  }, [invalid, guided, draft, onChange]);
   const choose = (id: string) => {
     onChange({
       ...draft,

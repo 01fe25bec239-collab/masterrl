@@ -163,18 +163,19 @@ async function samples(
 ): Promise<SampleWindow> {
   let cursor = previous?.cursor;
   const seen = new Set<string>();
-  const rows = previous?.rows.slice() ?? [];
+  const rows = previous?.cursor ? previous.rows.slice() : [];
   for (;;) {
     const page = await mrl().GET('/api/v1/runs/{run}/samples', {
       path: { run },
       query: { limit: '500', cursor },
       signal,
     });
-    rows.push(...page.items);
+    for (const item of page.items) rows.push(item);
     if (!page.next_cursor) {
-      const recent = groupSamples(rows)
-        .flatMap((g) => g.rows)
-        .slice(0, 500);
+      const unique = new Map(
+        rows.map((row) => [JSON.stringify([row.attempt_id, row.batch_id, row.sample_id]), row]),
+      );
+      const recent = [...unique.values()].slice(-500);
       return { cursor, rows: recent };
     }
     if (seen.has(page.next_cursor)) throw new Error('The answer cursor did not advance.');
@@ -193,7 +194,7 @@ function Samples({ runId: run }: RunTabProps) {
     refetchInterval: interval,
     gcTime: 0,
   });
-  const groups = groupSamples(query.data?.rows ?? []);
+  const groups = groupSamples(query.isError ? [] : (query.data?.rows ?? []));
   const values = groups.flatMap((group) =>
     group.rows.flatMap((row) => (row.reward_total == null ? [] : [row.reward_total])),
   );

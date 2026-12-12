@@ -97,7 +97,6 @@ export default function Studio() {
 }
 
 function Policy({ project, rwd }: { project: string; rwd: string }) {
-  const [selection, select] = useState('');
   const definition = useQuery({
     queryKey: ['rewards', project, rwd],
     staleTime: 0,
@@ -112,11 +111,39 @@ function Policy({ project, rwd }: { project: string; rwd: string }) {
     queryKey: ['reward components'],
     queryFn: () => mrl().GET('/api/v1/reward-components'),
   });
-  const record = definition.data;
-  const rwdv = selection || record?.versions[0]?.id || '';
+  return (
+    <>
+      <PageHeader
+        title={definition.data?.name ?? 'Reward policy'}
+        description={definition.data?.description}
+        actions={
+          <a className={linkClass} href="#/rewards">
+            All policies
+          </a>
+        }
+      />
+      <Failure error={definition.error ?? catalog.error} />
+      {(definition.isLoading || catalog.isLoading) && <p role="status">Loading the editor…</p>}
+      {definition.data && catalog.data && (
+        <Versions record={definition.data} catalog={catalog.data.items} />
+      )}
+    </>
+  );
+}
+
+// A refetch after a concurrent save must not silently move the editor to someone else's version.
+function Versions({
+  record,
+  catalog,
+}: {
+  record: Schemas['RewardDefinition'];
+  catalog: Schemas['RewardComponentInfo'][];
+}) {
+  const { project_id: project, id: rwd } = record;
+  const [rwdv, select] = useState(record.versions[0]?.id ?? '');
   const version = useQuery({
     queryKey: ['reward version', rwdv, project, rwd],
-    enabled: !!record && !!rwdv,
+    enabled: !!rwdv,
     staleTime: 0,
     queryFn: async ({ signal }) => {
       const data = await mrl().GET('/api/v1/reward-versions/{rwdv}', { path: { rwdv }, signal });
@@ -126,23 +153,14 @@ function Policy({ project, rwd }: { project: string; rwd: string }) {
     },
   });
   const current = version.data;
-  const ready = record && catalog.data && (!rwdv || current);
   return (
     <>
-      <PageHeader
-        title={record?.name ?? 'Reward policy'}
-        description={record?.description}
-        actions={
-          <a className={linkClass} href="#/rewards">
-            All policies
-          </a>
-        }
-      />
-      <Failure error={definition.error ?? catalog.error ?? version.error} />
-      {(definition.isLoading || version.isLoading || catalog.isLoading) && (
-        <p role="status">Loading the editor…</p>
+      <Failure error={version.error} />
+      {version.isLoading && <p role="status">Loading the version…</p>}
+      {version.isError && (
+        <Button onClick={() => void version.refetch()}>Retry loading the version</Button>
       )}
-      {record && current && (
+      {current && (
         <div className="flex flex-wrap items-end gap-4">
           <label>
             Policy version
@@ -163,11 +181,11 @@ function Policy({ project, rwd }: { project: string; rwd: string }) {
           <span className="break-all">{current.id}</span>
         </div>
       )}
-      {ready && (
+      {(!rwdv || current) && (
         <Editor
           key={rwdv}
           definition={record}
-          catalog={catalog.data.items}
+          catalog={catalog}
           saved={editPolicy(record.name, current)}
           version={current}
           select={select}

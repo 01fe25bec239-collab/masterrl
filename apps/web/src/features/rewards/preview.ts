@@ -70,11 +70,12 @@ export async function readRows(art: string, signal: AbortSignal) {
 
 /** Show a single exact bin for constant scores. Avoid overflowing a numeric range. */
 export function distribution(values: number[]) {
-  const distinct = [...new Set(values.filter(Number.isFinite))].sort((a, b) => a - b);
+  const finite = values.filter(Number.isFinite);
+  const distinct = [...new Set(finite)].sort((a, b) => a - b);
   const min = distinct[0],
     max = distinct.at(-1);
   if (min === undefined || max === undefined) return [];
-  if (min === max) return [{ start: min, end: min, count: values.length }];
+  if (min === max) return [{ start: min, end: min, count: finite.length }];
   if (!Number.isFinite(max - min) || !((max - min) / 12)) return [];
-  return binValues(values, 12);
+  return binValues(finite, 12);
 }

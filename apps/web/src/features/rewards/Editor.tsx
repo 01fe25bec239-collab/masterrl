@@ -243,8 +243,9 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
         <section className={panel}>
           <h2 className="text-xl font-semibold">Scoring rules</h2>
           <p>
-            Each weight multiplies its component score. New policies add these scores together.
-            Saving changes creates a separate version.
+            Each weight multiplies its component score. New policies add these scores together. New
+            policies stop the batch if a score fails or times out. Saving changes creates a separate
+            version.
           </p>
           {items.map((item, i) => {
             const widget = widgetFor(item.use);

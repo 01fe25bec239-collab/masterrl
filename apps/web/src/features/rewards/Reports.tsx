@@ -134,7 +134,8 @@ function Summary({ report }: { report: Report }) {
       )}
       {report.mode === 'preview' && (
         <p>
-          {Number(summary.samples)} samples · Saved mean {score(object(summary.total).mean)}
+          {Number(summary.samples)} samples · Saved mean {score(object(summary.total).mean)}{' '}
+          {text(object(summary.learnability).message)}
         </p>
       )}
       {report.mode === 'compare' && (
@@ -184,7 +185,7 @@ export function Reports({ version, versions, dirty, ...scores }: Props) {
     staleTime: 0,
   });
   const list = reports.data?.pages.flatMap((p) => p.items) ?? [];
-  const latest = list.find((r) => r.mode === 'preview' && r.state === 'READY');
+  const latest = list.find((r) => r.mode === 'preview' && r.version_id === rwdv);
   const settled = JSON.stringify(list.filter((r) => r.state !== 'PENDING').map((r) => r.job_id));
   useEffect(() => {
     void query.invalidateQueries({ queryKey: ['reward version', rwdv] });
@@ -367,7 +368,9 @@ export function Reports({ version, versions, dirty, ...scores }: Props) {
       </fieldset>
       <Failure error={run.error ?? reports.error} />
       {list.some((r) => r.state === 'PENDING') && <p role="status">Checking in the sandbox…</p>}
-      {latest?.artifact_id && <Preview art={latest.artifact_id} {...scores} />}
+      {latest?.state === 'READY' && latest.artifact_id && (
+        <Preview art={latest.artifact_id} {...scores} />
+      )}
       {list.map((report) => (
         <article key={report.job_id} className="grid min-w-0 gap-2 border-t border-border pt-3">
           <h3 className="font-medium">
