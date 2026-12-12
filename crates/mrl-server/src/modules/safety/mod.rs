@@ -320,6 +320,7 @@ struct Batch {
     run_id: Uuid,
     org_id: Uuid,
     attempt_id: Uuid,
+    attempt_no: i32,
     epoch: i64,
     job_id: Uuid,
     action: String,
@@ -339,6 +340,15 @@ impl Batch {
             .and_then(Value::as_u64)
             .map(|n| n as f64)
     }
+}
+
+enum Evidence {
+    Delivery(Vec<(String, i64)>),
+    LateBaseline(i64),
+}
+
+fn baseline_step(step: &i64) -> bool {
+    *step == 0 || (10..=50).contains(step)
 }
 
 impl Watch {
@@ -364,7 +374,7 @@ impl Watch {
     async fn evaluate(&self, id: i64) -> Result<(), JobsError> {
         let mut tx = self.0.begin().await?;
         let Some(batch) = sqlx::query_as::<_, Batch>(
-            "SELECT b.run_id, j.org_id, b.attempt_id, a.epoch, j.id AS job_id,
+            "SELECT b.run_id, j.org_id, b.attempt_id, a.attempt_no, a.epoch, j.id AS job_id,
                     COALESCE(s.action, 'default') AS action, COALESCE(s.options, '{}') AS options, c.resolved,
                     EXISTS (SELECT FROM runs r JOIN engine_versions e ON e.id = r.engine_version_id
                             JOIN training_engines t ON t.id = e.engine_id
@@ -392,7 +402,8 @@ impl Watch {
         // until the current attempt can act, or a later transition fences it out.
         let was_current =
             job.current_attempt_id == Some(batch.attempt_id) && job.epoch == batch.epoch;
-        if was_current && matches!(job.job_state()?, JobState::Allocating | JobState::Preparing) {
+        let starting = matches!(job.job_state()?, JobState::Allocating | JobState::Preparing);
+        if was_current && starting {
             return Ok(());
         }
         if sqlx::query("INSERT INTO safety_metric_receipts VALUES ($1) ON CONFLICT DO NOTHING")
@@ -418,6 +429,7 @@ impl Watch {
         .bind(&names)
         .fetch_all(&mut *tx)
         .await?;
+        let baseline_changed = steps.iter().any(baseline_step);
         let nonfinite: Vec<(String, i64)> =
             sqlx::query_as("SELECT metric, step FROM safety_nonfinite WHERE batch_id=$1")
                 .bind(id)
@@ -432,11 +444,66 @@ impl Watch {
             tx.commit().await?;
             return Ok(());
         }
+        let job = self
+            .evaluate_attempt(
+                &mut tx,
+                &batch,
+                job,
+                &names,
+                &steps,
+                Evidence::Delivery(nonfinite),
+            )
+            .await?;
+        // A retry may already have receipted all its steps before this baseline
+        // arrived. Keep both evaluations under the job lock and the same receipt.
+        if !was_current && !starting && baseline_changed {
+            if let Some((attempt_id, attempt_no, epoch)) = sqlx::query_as(
+                "SELECT id, attempt_no, epoch FROM job_attempts
+                 WHERE id=$1 AND job_id=$2 AND org_id=$3 AND epoch=$4 AND attempt_no > $5",
+            )
+            .bind(job.current_attempt_id)
+            .bind(job.id)
+            .bind(job.org_id)
+            .bind(job.epoch)
+            .bind(batch.attempt_no)
+            .fetch_optional(&mut *tx)
+            .await?
+            {
+                let winner = Batch {
+                    attempt_id,
+                    attempt_no,
+                    epoch,
+                    ..batch
+                };
+                self.evaluate_attempt(
+                    &mut tx,
+                    &winner,
+                    job,
+                    &names,
+                    &steps,
+                    Evidence::LateBaseline(id),
+                )
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn evaluate_attempt(
+        &self,
+        tx: &mut Tx,
+        batch: &Batch,
+        mut job: JobRow,
+        names: &[&str],
+        steps: &[i64],
+        evidence: Evidence,
+    ) -> Result<JobRow, JobsError> {
+        let was_current =
+            job.current_attempt_id == Some(batch.attempt_id) && job.epoch == batch.epoch;
         // A late input can change later evaluations that already used its window.
-        let baseline_changed = steps
-            .iter()
-            .any(|step| *step == 0 || (10..=50).contains(step));
-        let rows: Vec<(String, i64, f64, bool)> = sqlx::query_as(
+        let baseline_changed = steps.iter().any(baseline_step);
+        let rows: Vec<(String, i64, f64, Option<i64>)> = sqlx::query_as(
             "WITH current_points AS (
                SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
                FROM metric_series s JOIN metric_points p ON p.series_id = s.id
@@ -446,22 +513,23 @@ impl Watch {
                    WHERE p.step BETWEEN changed.step - 300 AND changed.step + 300))
                ORDER BY s.name, p.step, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
              ), baseline_points AS (
-               SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
+               SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value, p.batch_id
                FROM metric_series s JOIN metric_points p ON p.series_id = s.id
                JOIN job_attempts a ON a.id = $3 AND p.attempt_no <= a.attempt_no
                JOIN job_attempts source ON source.id = p.attempt_id AND source.job_id = a.job_id
                  AND source.attempt_no = p.attempt_no
                WHERE s.run_id = $1 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL AND s.split IN ('', 'train')
-                 AND s.name = ANY($2) AND (p.step BETWEEN 10 AND 50 OR
+                 AND ((p.step BETWEEN 10 AND 50 AND s.name IN
+                      ('train/loss', 'rl/entropy', 'rl/reward/mean', 'rl/completion/mean_tokens')) OR
                      (s.name = 'rl/sampling/probe_logp_diff_mean_v0' AND p.step = 0 AND p.declared
                       AND EXISTS (SELECT FROM rollout_attempt_policy r
                                   WHERE r.attempt_id = p.attempt_id AND r.run_id = $1 AND r.base = 0)))
                ORDER BY s.name, p.step, p.attempt_no DESC, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
              )
-             SELECT name, step, value, false FROM current_points
-             UNION ALL SELECT name, step, value, true FROM baseline_points",
-        ).bind(batch.run_id).bind(&names).bind(batch.attempt_id).bind(&steps).bind(baseline_changed)
-            .fetch_all(&mut *tx).await?;
+             SELECT name, step, value, NULL FROM current_points
+             UNION ALL SELECT name, step, value, batch_id FROM baseline_points",
+        ).bind(batch.run_id).bind(names).bind(batch.attempt_id).bind(steps).bind(baseline_changed)
+            .fetch_all(&mut **tx).await?;
         let mut history = History {
             max_grad_norm: batch
                 .resolved
@@ -470,14 +538,24 @@ impl Watch {
             max_policy_lag: batch.policy_lag_limit(),
             ..History::default()
         };
+        let mut affected = std::collections::HashSet::new();
         for (name, step, value, baseline) in rows {
-            let series = if baseline {
+            let series = if let Some(source) = baseline {
+                // Only the winning reading can change this attempt's baseline.
+                if matches!(evidence, Evidence::LateBaseline(id) if id == source) {
+                    affected.insert(name.clone());
+                }
                 &mut history.baselines
             } else {
                 &mut history.series
             };
             series.entry(name).or_default().insert(step, value);
         }
+        let nonfinite = match evidence {
+            Evidence::Delivery(points) => points,
+            Evidence::LateBaseline(_) if affected.is_empty() => return Ok(job),
+            Evidence::LateBaseline(_) => Vec::new(),
+        };
         for (name, step) in nonfinite {
             history
                 .series
@@ -501,7 +579,7 @@ impl Watch {
             )
             .bind(batch.run_id)
             .bind(batch.attempt_id)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await?
             .into_iter()
             .map(|(id, step, level, clears, clear_after)| {
@@ -519,13 +597,16 @@ impl Watch {
         } else {
             HashMap::new()
         };
-        let mut job = job;
+        let detectors: Vec<_> = registry::DETECTORS
+            .iter()
+            .filter(|d| affected.is_empty() || d.inputs.iter().any(|name| affected.contains(*name)))
+            .collect();
         for step in evaluation_steps {
             let window = history.at(step);
-            for detector in registry::DETECTORS {
+            for detector in &detectors {
                 if let Some(finding) = (detector.test)(&window).filter(|f| f.step == step) {
                     job = self
-                        .apply(&mut tx, &batch, job, detector, finding, &mut monitors)
+                        .apply(tx, batch, job, detector, finding, &mut monitors)
                         .await?;
                 }
             }
@@ -541,11 +622,10 @@ impl Watch {
                          clear_count = EXCLUDED.clear_count, clear_after = EXCLUDED.clear_after",
                 ).bind(batch.run_id).bind(id).bind(batch.attempt_id).bind(monitor.step)
                     .bind(monitor.level).bind(monitor.clears).bind(monitor.clear_after)
-                    .execute(&mut *tx).await?;
+                    .execute(&mut **tx).await?;
             }
         }
-        tx.commit().await?;
-        Ok(())
+        Ok(job)
     }
 
     async fn apply(

@@ -321,6 +321,124 @@ async fn p37_retry_uses_declared_readings_and_latest_recomputed_baseline() {
     w.srv.shutdown().await.unwrap();
 }
 
+async fn resume_at_50(
+    db: &TestDb,
+    old: &crate::p22_telemetry::Seeded,
+) -> crate::p22_telemetry::Seeded {
+    p37_guardian::opt_in_to_rollback(db, old.run).await;
+    let clean = p37_guardian::checkpoint(db, old, 50).await;
+    let retry = crate::p22_telemetry::next_attempt(db, old).await;
+    db.seed(&format!(
+        "UPDATE job_attempts SET resume_from_checkpoint_id='{clean}' WHERE id='{attempt}';
+         UPDATE jobs SET current_attempt_id='{attempt}', epoch=2 WHERE id='{job}';",
+        attempt = retry.attempt,
+        job = retry.job,
+    ))
+    .await;
+    retry
+}
+
+async fn assert_retry_hold(db: &TestDb, retry: &crate::p22_telemetry::Seeded) {
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT FROM jobs j JOIN job_attempts a ON a.id=j.current_attempt_id
+            JOIN safety_holds h ON h.attempt_id=a.id
+            JOIN safety_rollbacks r ON r.attempt_id=a.id AND r.checkpoint_id=a.resume_from_checkpoint_id
+            JOIN safety_findings f ON f.attempt_id=a.id AND f.detector='D-DV-01'
+            WHERE a.id=$1 AND j.state='CANCELLING' AND j.failure_class='SAFETY_HALT'
+              AND h.first_suspect_step=51 AND f.step=53)",
+    ).bind(retry.attempt).fetch_one(db.pool()).await.unwrap();
+    assert!(held);
+    assert_eq!(db.count("safety_action_events").await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_resumed_loss_rechecks_receipted_steps_on_late_baseline() {
+    use crate::p22_telemetry::{points, send_metrics};
+    let (w, old) = watched_run().await;
+    let retry = resume_at_50(&w.db, &old).await;
+    send_metrics(&w, &retry, 3, points("train/loss", 53..54, |_| 200.0)).await;
+    send_metrics(&w, &retry, 2, points("train/loss", 51..53, |_| 200.0)).await;
+    received(&w.db, 2).await;
+    let mut untrusted = points("train/loss", 10..11, |_| 1.0);
+    untrusted[0].undeclared = true;
+    send_metrics(&w, &old, 4, untrusted).await;
+    received(&w.db, 3).await;
+    assert_eq!(w.db.count("safety_action_events").await, 0);
+    let baseline = points("train/loss", 10..51, |_| 1.0);
+    send_metrics(&w, &old, 1, baseline.clone()).await;
+    received(&w.db, 4).await;
+    assert_retry_hold(&w.db, &retry).await;
+    // Replay the delivery, then deliver the same evidence under a fresh sequence.
+    send_metrics(&w, &old, 1, baseline.clone()).await;
+    send_metrics(&w, &old, 5, baseline).await;
+    received(&w.db, 5).await;
+    assert_retry_hold(&w.db, &retry).await;
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_resumed_loss_keeps_known_legacy_declarations_after_upgrade() {
+    use crate::p22_telemetry::{fast_live, points, send_metrics, World};
+    use mrl_server::{db::migrate, Mode};
+    let db = TestDb::empty().await;
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        migrate::migrator()
+            .iter()
+            .filter(|m| m.version <= 37005)
+            .cloned()
+            .collect(),
+    );
+    migrate::apply_with(db.db(), &previous).await.unwrap();
+    let w = World::with_db(db, Mode::Solo, fast_live()).await;
+    let old = p37_guardian::running(&w.db).await;
+    let mut legacy = points("train/loss", 10..51, |_| 1.0);
+    let mut unknown = points("rl/entropy", 10..11, |_| 0.01);
+    unknown[0].undeclared = true;
+    legacy.extend(unknown);
+    legacy.extend(points("rl/sampling/probe_logp_diff_mean_v0", 0..1, |_| {
+        0.001
+    }));
+    legacy.extend(points("rl/entropy", 11..12, |_| 0.2));
+    send_metrics(&w, &old, 1, legacy).await;
+    // A mixed series has both an ambiguous legacy reading and an explicitly
+    // declared one. A series declaration alone cannot authenticate a probe.
+    w.db.seed(
+        "UPDATE metric_points p SET declared=NULL FROM metric_series s
+         WHERE s.id=p.series_id AND NOT (s.name='rl/entropy' AND p.step=11);
+         INSERT INTO safety_metric_receipts SELECT id FROM metric_batches",
+    )
+    .await;
+    assert!(migrate::apply(w.db.db()).await.unwrap().contains(&37006));
+    let trusted: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT s.name, count(*) FROM metric_points p JOIN metric_series s ON s.id=p.series_id
+         WHERE p.declared GROUP BY s.name ORDER BY s.name",
+    )
+    .fetch_all(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        trusted,
+        [("rl/entropy".into(), 1), ("train/loss".into(), 41)]
+    );
+    SafetyModule::with_observers(
+        w.db.db().clone(),
+        &w.observers,
+        Arc::new(PgAuditSink::new(w.db.db().clone())),
+    );
+    let retry = resume_at_50(&w.db, &old).await;
+    let mut outlier = points("train/loss", 51..52, |_| 1.0);
+    outlier[0].undeclared = true;
+    send_metrics(&w, &retry, 2, outlier).await;
+    received(&w.db, 2).await;
+    send_metrics(&w, &retry, 3, points("train/loss", 51..54, |_| 200.0)).await;
+    received(&w.db, 3).await;
+    assert_retry_hold(&w.db, &retry).await;
+    w.srv.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn p37_early_nonfinite_waits_for_running_before_rollback() {

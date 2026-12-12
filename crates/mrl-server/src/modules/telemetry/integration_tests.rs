@@ -103,7 +103,10 @@ impl World {
 
     /// A server in `mode` with `live` settings.
     pub async fn start(mode: Mode, live: LiveConfig) -> Self {
-        let db = TestDb::new().await;
+        Self::with_db(TestDb::new().await, mode, live).await
+    }
+
+    pub(crate) async fn with_db(db: TestDb, mode: Mode, live: LiveConfig) -> Self {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let store = ArtifactsModule::with_backend(
             db.db().clone(),
