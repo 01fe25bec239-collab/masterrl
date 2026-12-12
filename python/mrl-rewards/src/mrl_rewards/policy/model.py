@@ -67,6 +67,7 @@ class ComponentConfig:
     range: tuple[float, float] | None
     when: Expr | None
     timeout_ms: int | None
+    primary: bool = False
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,7 @@ def _component(c: dict[str, JSONValue]) -> ComponentConfig:
         range=rng,
         when=None if when is None else parse(str(when), roots=("sample",)),
         timeout_ms=timeout,
+        primary=c.get("primary") is True,
     )
 
 
