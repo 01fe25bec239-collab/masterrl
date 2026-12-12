@@ -13,6 +13,7 @@ from mrl_adapter_trl.config import CommonBlock
 from mrl_adapter_trl.failures import AdapterError, ConfigError, DatasetError
 from mrl_adapter_trl.preference.config import (
     METHODS,
+    PRECOMPUTE,
     Settings,
     dataset_schema,
     excluded,
@@ -87,6 +88,24 @@ def _inspect(
         raise ConfigError(
             "MRL-VAL-003", f"Set max_length to {model.context_length} tokens or fewer."
         )
+    targets = common.update.lora.target_modules
+    if common.update.strategy != "full" and isinstance(targets, list):
+        modules = {
+            t.name.removesuffix(".weight")
+            for t in model.tensors
+            if len(t.shape) == 2 and t.name.endswith(".weight")
+        }
+        if model.shape.tie_word_embeddings:
+            modules.add("lm_head")
+        for target in targets:
+            if target == "lm_head" and cfg.algorithm in PRECOMPUTE | {"reward_model"}:
+                raise ConfigError(
+                    "MRL-VAL-003", f"Remove lm_head from target_modules for {cfg.algorithm}."
+                )
+            if not any(name == target or name.endswith(f".{target}") for name in modules):
+                raise ConfigError(
+                    "MRL-VAL-003", f"No layer matches {target}. Choose a model layer or all-linear."
+                )
     return model
 
 

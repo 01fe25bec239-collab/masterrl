@@ -3,6 +3,7 @@
 # pyright: reportMissingImports=false
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,7 @@ from mrl_adapter_trl.preference.data import columns, tokenizer_for
 from mrl_adapter_trl.preference.training import memory
 from mrl_runtime.adapter import HardwareProfile, ResolvedConfig, TargetDevice, ValidationRequest
 from mrl_runtime.metrics import MetricsMapper
-from mrl_runtime.model import inspect_model
+from mrl_runtime.model import TensorInfo, inspect_model
 
 
 def cfg(method, engine, common=None):
@@ -173,3 +174,28 @@ def test_chat_template_rejection_is_a_dataset_issue(model_dir):
     row = {"prompt": [{"role": "user", "content": "p"}], "chosen": "a", "rejected": "b"}
     with pytest.raises(DatasetError, match="could not render"):
         columns(row, "dpo", tokenizer)
+
+
+def test_reward_model_has_scalar_logits(model_dir):
+    model = inspect_model(model_dir)
+    wide = replace(model, shape=replace(model.shape, vocab_size=152064))
+    hw = HardwareProfile(target=TargetDevice("cuda", "Laptop", 4.0, True))
+    common, settings = config.parse(cfg("reward_model", {}))
+    assert (
+        memory("reward_model", model, common, settings, hw).gpu_mem_gib
+        == memory("reward_model", wide, common, settings, hw).gpu_mem_gib
+    )
+
+
+@pytest.mark.parametrize("method", ["orpo", "cpo", "simpo"])
+def test_fp16_qlora_counts_upcast_weights(model_dir, method):
+    model = inspect_model(model_dir)
+    embedding = TensorInfo("model.embed_tokens.weight", "F16", (152064, 3584))
+    model = replace(model, tensors=(*model.tensors, embedding))
+    common, settings = config.parse(cfg(method, {}, {"update": {"strategy": "qlora"}}))
+
+    def peak(bf16):
+        hw = HardwareProfile(target=TargetDevice("cuda", "Laptop", 4.0, bf16))
+        return memory(method, model, common, settings, hw).gpu_mem_gib[1]
+
+    assert peak(False) > peak(True)

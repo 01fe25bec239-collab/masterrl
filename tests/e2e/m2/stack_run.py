@@ -11,6 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m1"))
 from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]
 from stack import TRL, Stack, StackError, db_id, fresh_work, log, sha256_file  # pyright: ignore[reportMissingImports]
 
+TRL_VERSION = next(
+    line.split(":", 1)[1].strip()
+    for line in (TRL / "src/mrl_adapter_trl/mrl-engine.yaml").read_text("utf-8").splitlines()
+    if line.startswith("  version:")
+)
+
 
 def prompt_dataset(stack: Stack, project: str) -> str:
     data = b'{"prompt":"1+1?","reference":"2"}\n{"prompt":"2+2?","reference":"4"}\n'
@@ -108,7 +114,8 @@ def install_mock_rollout(stack: Stack) -> None:
                 '{spec,runtimes}', (ev.manifest #> '{spec,runtimes}')
                   || '[{"role":"rollout","runtime_ref":"cpu-uv"}]'::jsonb)
            FROM training_engines te
-           WHERE te.id=ev.engine_id AND te.name='trl' AND ev.version='0.2.1'"""
+           WHERE te.id=ev.engine_id AND te.name='trl' AND ev.version=:'version'""",
+        version=TRL_VERSION,
     )
     digest = sha256_file(TRL / "uv.lock")
     envs = stack.work / "agent-state" / "envs"
@@ -202,7 +209,7 @@ def main() -> None:
             reward_version_id=reward,
             config={
                 "common": {
-                    "engine": "trl@0.2.1",
+                    "engine": f"trl@{TRL_VERSION}",
                     "seed": 173,
                     "update": {"strategy": "full"},
                 },

@@ -4,12 +4,14 @@
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from mrl_adapter_trl.common import Device, Flags, make_bridge
 from mrl_adapter_trl.config import CommonBlock
 from mrl_adapter_trl.failures import DatasetError
 from mrl_adapter_trl.preference.config import METHODS, REFERENCE, Settings, excluded, trainer_types
+from mrl_adapter_trl.rl import _resume_learning_rate
 from mrl_adapter_trl.sft import OPTIMIZERS, _device_for, _metric_sources, _weight_dtype
 from mrl_runtime.adapter import HardwareProfile, JobContext, ResourceEstimate
 from mrl_runtime.estimate import DeviceSpec, Headroom, Topology, TrainConfig, estimate
@@ -38,12 +40,19 @@ def memory(
     dtype = _weight_dtype(precision(common, device), strategy)
     separate = method in REFERENCE and not settings.precompute_ref_log_probs
     targets = common.update.lora.target_modules
+    if method == "reward_model":
+        # The classification head emits one score, independent of the embedding vocabulary.
+        model = replace(model, shape=replace(model.shape, vocab_size=1))
     config = TrainConfig(
         method=strategy,
         seq_len=settings.max_length,
         micro_batch=settings.per_device_train_batch_size * (1 if method == "kto" else 2),
         weight_dtype=dtype,
         activation_dtype=dtype,
+        # These trainers upcast the unquantized weights during k-bit preparation.
+        qlora_fp32_non_quantized=strategy == "qlora"
+        and dtype == "float16"
+        and method in {"orpo", "cpo", "simpo"},
         optimizer=OPTIMIZERS[settings.optim],
         grad_checkpointing=settings.gradient_checkpointing,
         lora_rank=common.update.lora.r,
@@ -67,7 +76,7 @@ def memory(
     )
 
 
-def reward_function(client: RewardClient, tokenizer: Any) -> Callable[..., list[float]]:
+def reward_function(client: RewardClient, eos_token_ids: set[int]) -> Callable[..., list[float]]:
     """OnlineDPO orders both halves by prompt. Keep each pair in one reward group."""
 
     def rank(
@@ -84,18 +93,19 @@ def reward_function(client: RewardClient, tokenizer: Any) -> Callable[..., list[
         ):
             target = columns["reference"][i]
             if tests := columns["verifier_tests"][i]:
-                target = {**(target or {}), "verifier": {"tests": tests}}
-            stopped = tokenizer.eos_token_id in ids
+                target = {
+                    **(target if isinstance(target, dict) else {"answer": target}),
+                    "verifier": {"tests": tests},
+                }
+            stop = next((n for n, token in enumerate(ids, 1) if token in eos_token_ids), None)
             samples.append(
                 Sample(
                     prompt,
                     text,
                     group_id=str(i % half),
                     reference=target,
-                    completion_token_count=ids.index(tokenizer.eos_token_id) + 1
-                    if stopped
-                    else len(ids),
-                    finish_reason="stop" if stopped else "length",
+                    completion_token_count=stop or len(ids),
+                    finish_reason="stop" if stop else "length",
                 )
             )
         scores = []
@@ -154,8 +164,9 @@ def build(  # noqa: PLR0913
             bnb_4bit_compute_dtype=kwargs["dtype"],
             llm_int8_skip_modules=["score"] if method == "reward_model" else None,
         )
+    eos_token_ids: set[int] = set()
     if client is not None:
-        extra["reward_funcs"] = reward_function(client, tokenizer)
+        extra["reward_funcs"] = reward_function(client, eos_token_ids)
     if "eval" in data:
         extra["eval_dataset"] = Dataset.from_list(data["eval"])
     options = settings.model_dump(exclude=excluded(method))
@@ -188,6 +199,8 @@ def build(  # noqa: PLR0913
         train_dataset=Dataset.from_list(data["train"]),
         **extra,
     )
+    if client is not None:
+        eos_token_ids.update(trainer.eos_token_ids)
     if not len(trainer.train_dataset):
         raise DatasetError("MRL-DATA-001", "No usable examples fit the context limit.")
     bridge = make_bridge(
@@ -198,6 +211,7 @@ def build(  # noqa: PLR0913
         sampler=None,
         samples_every=0,
     )
+    bridge.on_train_begin = _resume_learning_rate
     trainer.remove_callback(PrinterCallback)
     trainer.add_callback(bridge)
     return trainer, bridge

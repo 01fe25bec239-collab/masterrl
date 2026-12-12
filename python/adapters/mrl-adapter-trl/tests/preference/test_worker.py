@@ -5,8 +5,11 @@
 import asyncio
 import json
 import math
+import shutil
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,7 +17,7 @@ from mrl_adapter_trl.common import Device
 from mrl_adapter_trl.preference import STATE, TrlEngine
 from mrl_adapter_trl.preference.config import METHODS, PRECOMPUTE
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
-from mrl_runtime.adapter import load_engine, resolve_engine
+from mrl_runtime.adapter import JobContext, ResolvedConfig, load_engine, resolve_engine
 from mrl_runtime.harness.worker import Harness, HarnessOptions
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
 from mrl_runtime.testkit.runner import AttemptResult, job_spec, run_in_process, run_subprocess
@@ -177,7 +180,10 @@ def test_committed_pause_resume_and_bad_state(tmp_path, model_dir, method, strat
     options = {"precompute_ref_log_probs": True} if method == "dpo" else {}
 
     def job(name):
-        return script(tmp_path / name, model_dir, method, steps=10, strategy=strategy, **options)
+        # Let the agent deliver the pause while the trainer waits for the step-2 commit.
+        return script(
+            tmp_path / name, model_dir, method, steps=10, save_steps=2, strategy=strategy, **options
+        )
 
     full = run(job("full"))
     completed(full, 10)
@@ -185,19 +191,18 @@ def test_committed_pause_resume_and_bad_state(tmp_path, model_dir, method, strat
     first = run(job("first"), control=at_step(pause))
     assert first.exit_report is not None
     assert first.exit_report.kind == pb.EXIT_KIND_PAUSED, first.exit_report
-    [(cid, step, folder)] = first.committed()
+    cid, step, folder = first.committed()[-1]
     assert 2 <= step < 10
     resumed = job("resumed")
     resumed.staged_paths = {**resumed.staged_paths, "resume_from": str(folder)}
     resumed.job_spec = {**resumed.job_spec, "resume_from_checkpoint_id": cid}
     second = run(resumed)
-    last = completed(second, 10)
-    assert (
-        json.loads((last / "checkpoint-manifest.json").read_text(encoding="utf-8"))[
-            "parent_checkpoint_id"
-        ]
-        == cid
-    )
+    completed(second, 10)
+    parent = cid
+    for child, _, path in second.committed():
+        manifest = json.loads((path / "checkpoint-manifest.json").read_text(encoding="utf-8"))
+        assert manifest["parent_checkpoint_id"] == parent
+        parent = child
     assert dict(second.series("train/loss")) == pytest.approx(
         {i: v for i, v in full.series("train/loss") if i > step}, abs=1e-4
     )
@@ -256,3 +261,176 @@ def check_score(model_dir, adapter, merged):
     expected = model.eval()(inputs).logits
     assert expected.shape == (1, 1)
     torch.testing.assert_close(Classifier.from_pretrained(merged).eval()(inputs).logits, expected)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_branch_learning_rate(tmp_path, model_dir, monkeypatch, method):
+    def attempt(name, rate, checkpoint=None):
+        options = {}
+        if method == "online_dpo":
+            options["max_new_tokens"] = 4
+        job = script(
+            tmp_path / name, model_dir, method, steps=5, save_steps=2, learning_rate=rate, **options
+        )
+        if checkpoint:
+            cid, step, folder = checkpoint
+            assert step == 2
+            job.staged_paths = {**job.staged_paths, "resume_from": str(folder)}
+            job.job_spec = {**job.job_spec, "resume_from_checkpoint_id": cid}
+        if method == "online_dpo":
+            monkeypatch.setenv("MRL_WORKER_NONCE", "p42-test")
+            result = asyncio.run(online(job))
+        else:
+            result = run(job)
+        completed(result, 5)
+        return result
+
+    parent = attempt("parent", 0.001)
+    checkpoint = parent.committed()[0]
+    original = dict(parent.series("train/learning_rate"))
+    for name, rate in (("same", 0.001), ("reduced", 0.0001)):
+        branch = attempt(name, rate, checkpoint)
+        assert dict(branch.series("train/learning_rate")) == pytest.approx(
+            {step: value * rate / 0.001 for step, value in original.items() if step > 2}
+        )
+
+
+@pytest.mark.parametrize(
+    ("method", "target"),
+    [(method, "not_a_layer") for method in METHODS]
+    + [(method, "lm_head") for method in sorted(PRECOMPUTE)],
+)
+def test_dry_run_checks_lora_targets(tmp_path, model_dir, method, target):
+    job = script(tmp_path, model_dir, method)
+    job.dry_run = True
+    job.job_spec["common"]["update"]["lora"]["target_modules"] = ["q_proj", target]
+    if method == "online_dpo":
+        job.job_spec = {**job.job_spec, "reward": {}}
+    result = run(job)
+    assert result.prepared is not None
+    assert result.prepared.issues
+    issue = result.prepared.issues[0]
+    assert issue.code == "MRL-VAL-003"
+    assert target in issue.message
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_bad_tokenizer_returns_issue(tmp_path, model_dir, method):
+    model = shutil.copytree(model_dir, tmp_path / "bad")
+    (model / "tokenizer.json").write_text("{}", encoding="utf-8")
+    job = script(tmp_path, model, method)
+    job.dry_run = True
+    if method == "online_dpo":
+        job.job_spec = {**job.job_spec, "reward": {}}
+    result = run(job)
+    assert result.prepared is not None
+    assert result.prepared.issues
+    issue = result.prepared.issues[0]
+    assert issue.code == "MRL-MODEL-152"
+    assert "tokenizer" in issue.message
+
+
+@pytest.mark.parametrize("split", ["train", "eval"])
+@pytest.mark.parametrize("precompute", [False, True])
+def test_kto_rejects_singleton_batch(tmp_path, model_dir, split, precompute):
+    job = script(tmp_path, model_dir, "kto", precompute_ref_log_probs=precompute)
+    path = tmp_path / "odd.jsonl"
+    rows = Path(job.staged_paths["train"]).read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(rows[:3]) + "\n", encoding="utf-8")
+    job.staged_paths = {**job.staged_paths, split: str(path)}
+    job.dry_run = True
+    result = run(job)
+    assert result.prepared is not None
+    assert result.prepared.issues
+    issue = result.prepared.issues[0]
+    assert issue.code == "MRL-CAP-005"
+    assert split in issue.message
+
+
+def test_large_integer_margin_trains(tmp_path, model_dir):
+    job = script(tmp_path, model_dir, "reward_model", steps=1)
+    row = {"prompt": "Question", "chosen": "A", "rejected": "B", "margin": 10**20}
+    Path(job.staged_paths["train"]).write_text(json.dumps(row) + "\n", encoding="utf-8")
+    job.staged_paths = {**job.staged_paths, "eval": job.staged_paths["train"]}
+    completed(run(job), 1)
+
+
+def prepared_trainer(tmp_path, model, method, rows, **settings):
+    path = tmp_path / "rows.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    engine = TrlEngine()
+    engine.prepare(
+        Mock(
+            spec=JobContext,
+            config=ResolvedConfig(method, {}, settings, {}, {"reward": {}}),
+            staged_paths={"model": model, "train": path},
+            work_dir=tmp_path,
+            scratch_dir=tmp_path,
+            dry_run=False,
+            smoke_steps=0,
+            resume_from=None,
+        )
+    )
+    return engine._trainer
+
+
+@pytest.mark.parametrize("tests", ["example", None])
+def test_online_reward_inputs(tmp_path, model_dir, monkeypatch, tests):
+    model = shutil.copytree(model_dir, tmp_path / "model")
+    (model / "generation_config.json").write_text('{"eos_token_id":[2,1]}', encoding="utf-8")
+    client = Mock()
+    client.score.return_value = [SimpleNamespace(value=1.0), SimpleNamespace(value=0.0)]
+    monkeypatch.setattr("mrl_adapter_trl.preference._reward_client", lambda _: client)
+    row: dict[str, object] = {"prompt": "1+1?", "reference": "2"}
+    if tests:
+        row["verifier"] = {"tests": tests}
+    trainer = prepared_trainer(tmp_path, model, "online_dpo", [row], max_new_tokens=4)
+    sample = trainer.train_dataset[0]
+    trainer.reward_funcs[0](
+        prompts=[sample["prompt"]] * 2,
+        completions=["A", "B"],
+        completion_ids=[[11, 1, 0, 0], [12, 13, 14, 15]],
+        trainer_state=trainer.state,
+        reference=[sample["reference"]] * 2,
+        verifier_tests=[sample["verifier_tests"]] * 2,
+    )
+    first, second = client.score.call_args.args[0]
+    assert first.reference == ({"answer": "2", "verifier": {"tests": tests}} if tests else "2")
+    assert (first.completion_token_count, first.finish_reason) == (2, "stop")
+    assert (second.completion_token_count, second.finish_reason) == (4, "length")
+
+
+@pytest.mark.parametrize("method", [m for m in METHODS if m != "online_dpo"])
+@pytest.mark.parametrize(("limit", "auto"), [(17, False), (96, False), (17, True)])
+def test_chat_special_tokens(tmp_path, model_dir, method, limit, auto):
+    if auto:
+        from tokenizers import Tokenizer, processors  # noqa: PLC0415
+
+        model_dir = shutil.copytree(model_dir, tmp_path / "auto")
+        path = model_dir / "tokenizer_config.json"
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        metadata["bos_token"] = "<|im_start|>"
+        path.write_text(json.dumps(metadata), encoding="utf-8")
+        tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+        tokenizer.post_processor = processors.TemplateProcessing(
+            single="<|im_start|> $A <|im_end|>",
+            special_tokens=[("<|im_start|>", 1), ("<|im_end|>", 2)],
+        )
+        tokenizer.save(str(model_dir / "tokenizer.json"))
+    prompt = [{"role": "user", "content": "P"}]
+    if method == "kto":
+        rows = [{"prompt": prompt, "completion": a, "label": a == "A"} for a in ("A", "B")]
+    else:
+        rows = [{"prompt": prompt, "chosen": "A", "rejected": "B"}]
+    trainer = prepared_trainer(tmp_path, model_dir, method, rows, max_length=limit)
+    row = trainer.train_dataset[0]
+    if method in PRECOMPUTE:
+        ids = row["prompt_ids"] + row["completion_ids" if method == "kto" else "chosen_ids"]
+    elif method == "reward_model":
+        ids = row["chosen_ids"]
+    else:
+        ids = row["chosen_input_ids"]
+    assert ids.count(trainer.processing_class.eos_token_id) == 2
+    if auto:
+        assert ids.count(trainer.processing_class.bos_token_id) == 2
+    assert len(ids) <= limit
