@@ -104,6 +104,7 @@ pub async fn once(core: &Core, leader_for: Duration) {
         log("gap", Err(e));
         return;
     }
+    log("recovery", recoveries(core).await);
     log("retries", retries(core).await);
     log("leases", leases(core).await);
     log("launches", launches(core, leader_for).await);
@@ -192,6 +193,46 @@ async fn gap(core: &Core) -> Result<(), SchedError> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+// An ended current attempt with its job still active means fate was deferred.
+// Reuse the original failure and the same locked decision after a restart too.
+async fn recoveries(core: &Core) -> Result<(), SchedError> {
+    let pending: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT a.org_id, a.id FROM jobs j JOIN job_attempts a
+           ON a.id = j.current_attempt_id AND a.job_id = j.id AND a.org_id = j.org_id
+         WHERE j.kind = 'TRAIN' AND j.state IN ('PREPARING','RUNNING','PAUSING','FINALIZING')
+           AND a.state IN ('LOST','EXITED_ERROR','KILLED')
+           AND split_part(a.failure_class, '/', 1) = 'NODE_LOST'",
+    )
+    .fetch_all(core.db.pool())
+    .await?;
+    for (org, id) in pending {
+        log(
+            "recovery",
+            async {
+                let mut tx = core.db.begin().await?;
+                if let Some(a) = JobTransitions::lock_attempt(&mut tx, org, id).await? {
+                    let failure = a
+                        .failure_class
+                        .as_deref()
+                        .unwrap_or_default()
+                        .parse()
+                        .map_err(|_| SchedError::internal("invalid node loss code"))?;
+                    let message = a
+                        .exit_report
+                        .as_ref()
+                        .and_then(|r| r["failure"]["message"].as_str())
+                        .unwrap_or("Contact with the machine was lost.");
+                    control::fate(core, &mut tx, &a, failure, message).await?;
+                }
+                tx.commit().await?;
+                Ok(())
+            }
+            .await,
+        );
+    }
     Ok(())
 }
 
@@ -1159,7 +1200,13 @@ async fn hold_and_launch(
     // commits the attempt that references it: corrupting or cleaning it needs the row lock, and
     // cleanup keeps every checkpoint an attempt references.
     let resume = match placed.run_id {
-        Some(run) => resume_checkpoint(&mut tx, run, placed.org_id).await?,
+        Some(run) => {
+            let Resume::Ready(checkpoint) = resume_checkpoint(&mut tx, run, placed.org_id).await?
+            else {
+                return Ok(None);
+            };
+            checkpoint
+        }
         None => None,
     };
     let (job, attempt) = JobTransitions::launch(&mut tx, &placed, resume).await?;
@@ -1219,13 +1266,31 @@ async fn hold_and_launch(
     Ok(Some((job, attempt)))
 }
 
-/// The same locked, verified candidate for both recovery decisions and placement.
-pub(crate) async fn resume_checkpoint(
+/// Wait for backfill instead of treating an unverified save as a missing one.
+pub(super) enum Resume {
+    Pending,
+    Ready(Option<Uuid>),
+}
+
+pub(super) async fn resume_checkpoint(
     tx: &mut crate::Tx,
     run: Uuid,
     org: Uuid,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(concat!(
+) -> Result<Resume, sqlx::Error> {
+    // Check pending first: if backfill finishes between these reads, the
+    // candidate query sees its result. The opposite order could miss both.
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM checkpoints c
+           JOIN runs r ON c.run_id = r.id OR c.id = r.parent_checkpoint_id
+         WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id
+           AND c.state = 'COMMITTED' AND c.layout = 'hf-trainer-v1'
+           AND c.kind <> 'weights_only' AND c.hf_resume_files IS NULL)",
+    )
+    .bind(run)
+    .bind(org)
+    .fetch_one(&mut **tx)
+    .await?;
+    let checkpoint = sqlx::query_scalar(concat!(
         "SELECT c.id FROM checkpoints c
                JOIN runs r ON c.run_id = r.id OR c.id = r.parent_checkpoint_id
              WHERE r.id = $1 AND r.org_id = $2 AND c.org_id = r.org_id AND ",
@@ -1237,5 +1302,10 @@ pub(crate) async fn resume_checkpoint(
     .bind(run)
     .bind(org)
     .fetch_optional(&mut **tx)
-    .await
+    .await?;
+    Ok(if pending && checkpoint.is_none() {
+        Resume::Pending
+    } else {
+        Resume::Ready(checkpoint)
+    })
 }

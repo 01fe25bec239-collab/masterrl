@@ -73,7 +73,17 @@ macro_rules! has_training_state {
                   OR (c.layout = 'hf-trainer-v1' AND c.kind = CASE
                      WHEN rc.resolved #>> '{common,update,strategy}' = 'full' THEN 'full_resume'
                      ELSE 'adapter_only' END))
-             AND CASE WHEN c.layout = 'hf-trainer-v1' THEN
+             AND CASE WHEN c.layout = 'mlx-sft-v1' THEN
+               te.name = 'mlx' AND
+               (SELECT count(*) FILTER (WHERE (f.path,f.role) IN
+                  (('optimizer.safetensors','optimizer'),('trainer_state.json','trainer_state'))) = 2
+                  AND CASE WHEN rc.resolved #>> '{common,update,strategy}' = 'full'
+                    THEN c.kind = 'full_resume' AND bool_or(f.role = 'weights' AND
+                      f.path IN ('model.safetensors','model.safetensors.index.json'))
+                    ELSE c.kind = 'adapter_only' AND count(*) FILTER (WHERE f.role = 'adapter'
+                      AND f.path IN ('adapter_model.safetensors','adapter_config.json')) = 2 END
+                FROM checkpoint_files f WHERE f.checkpoint_id = c.id AND f.size_bytes > 0)
+             WHEN c.layout = 'hf-trainer-v1' THEN
                (SELECT count(*) FILTER (WHERE (f.path,f.role) IN
                   (('optimizer.pt','optimizer'),('scheduler.pt','scheduler'),
                    ('rng_state.pth','rng'),('trainer_state.json','trainer_state'))) = 4
@@ -1534,30 +1544,21 @@ impl CheckpointService {
             ckpt_cols!(),
             " FROM checkpoints WHERE state='COMMITTED' AND layout='hf-trainer-v1'
               AND kind <> 'weights_only' AND hf_resume_files IS NULL
-              ORDER BY committed_at DESC LIMIT 10"
+              ORDER BY hf_last_check NULLS FIRST, committed_at DESC, id LIMIT 10"
         ))
         .fetch_all(self.db.pool())
         .await?;
         for row in rows {
-            let mut verified = Vec::new();
-            if let Some(key) = &row.manifest_key {
-                let store = self.org_store(&row.storage_org).await?;
-                let files = self.files(row.id).await?;
-                if files.iter().any(|f| {
-                    f.role == "manifest"
-                        && f.object_key == *key
-                        && f.size_bytes as u64 <= MAX_MANIFEST_BYTES
-                }) && self.unchanged(&row).await?
-                {
-                    let engine = engine_for(self.db.pool(), row.run_id).await?;
-                    let bytes = store.get(key).await.map_err(storage)?;
-                    if manifest_problem(&row, &files, &bytes, engine.as_ref()).is_none() {
-                        verified = super::hf::verified_files(&store, &row, &files).await?;
-                    }
+            // Keep failures unchecked, behind rows that have not had a turn yet.
+            let verified = match self.verify_legacy_hf(&row).await {
+                Ok(files) => Some(files),
+                Err(e) => {
+                    tracing::warn!(checkpoint = %row.id, error = %e, "will retry checking legacy checkpoint");
+                    None
                 }
-            }
+            };
             sqlx::query(
-                "UPDATE checkpoints SET hf_resume_files=$2 WHERE id=$1
+                "UPDATE checkpoints SET hf_resume_files=$2, hf_last_check=now() WHERE id=$1
                 AND state='COMMITTED' AND state_version=$3 AND hf_resume_files IS NULL",
             )
             .bind(row.id)
@@ -1567,6 +1568,27 @@ impl CheckpointService {
             .await?;
         }
         Ok(())
+    }
+
+    async fn verify_legacy_hf(&self, row: &CheckpointRow) -> Result<Vec<String>, JobsError> {
+        let mut verified = Vec::new();
+        if let Some(key) = &row.manifest_key {
+            let store = self.org_store(&row.storage_org).await?;
+            let files = self.files(row.id).await?;
+            if files.iter().any(|f| {
+                f.role == "manifest"
+                    && f.object_key == *key
+                    && f.size_bytes as u64 <= MAX_MANIFEST_BYTES
+            }) && self.unchanged(row).await?
+            {
+                let engine = engine_for(self.db.pool(), row.run_id).await?;
+                let bytes = store.get(key).await.map_err(storage)?;
+                if manifest_problem(row, &files, &bytes, engine.as_ref()).is_none() {
+                    verified = super::hf::verified_files(&store, row, &files).await?;
+                }
+            }
+        }
+        Ok(verified)
     }
 
     /// Re-hashes COMMITTED checkpoints an attempt failed to stage with a checksum mismatch

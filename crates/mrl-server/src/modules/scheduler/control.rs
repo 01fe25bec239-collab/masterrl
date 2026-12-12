@@ -585,6 +585,9 @@ pub(crate) async fn fate(
     message: &str,
 ) -> Result<(), SchedError> {
     let mut row = lock_job(tx, attempt.org_id, attempt.job_id).await?;
+    if row.current_attempt_id != Some(attempt.id) {
+        return Ok(());
+    }
     if row.job_state()? == JobState::Pausing {
         // Lease loss has already bumped the job epoch. The PAUSING row still
         // belongs to the ending attempt. Keep the detector and original fence.
@@ -612,12 +615,17 @@ pub(crate) async fn fate(
         row.job_state()?,
         JobState::Preparing | JobState::Running | JobState::Finalizing
     ) {
-        if let Some(run) = row.run_id.filter(|_| {
-            row.kind == "TRAIN"
-                && failure.class() == FailureClass::NodeLost
-                && row.current_attempt_id == Some(attempt.id)
-        }) {
-            let checkpoint = super::tick::resume_checkpoint(tx, run, row.org_id).await?;
+        if let Some(run) = row
+            .run_id
+            .filter(|_| row.kind == "TRAIN" && failure.class() == FailureClass::NodeLost)
+        {
+            let super::tick::Resume::Ready(checkpoint) =
+                super::tick::resume_checkpoint(tx, run, row.org_id).await?
+            else {
+                // Commit the fence and release the holds now. The ended current
+                // attempt is the durable record for the scheduler's next pass.
+                return Ok(());
+            };
             for member in &core.pipeline.launch {
                 if let Some(why) = member
                     .before_recovery(tx, &row, attempt, failure, checkpoint)

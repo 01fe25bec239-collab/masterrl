@@ -83,7 +83,7 @@ impl Files<'_> {
         }
         if !self.files.contains_key(INDEX) {
             let weights = self.read(MODEL, "weights", true).await?;
-            return Ok(if weights.is_object() {
+            return Ok(if weights.as_object().is_some_and(has_base_weights) {
                 vec![MODEL.into()]
             } else {
                 vec![]
@@ -108,6 +108,7 @@ impl Files<'_> {
             }
         }
         let mut verified = vec![INDEX.into()];
+        let mut has_base = false;
         for (path, count) in shards {
             let weights = self.read(path, "weights", true).await?;
             let Some(header) = weights.as_object() else {
@@ -120,10 +121,23 @@ impl Files<'_> {
             {
                 return Ok(vec![]);
             }
+            has_base |= has_base_weights(header);
             verified.push(path.to_owned());
         }
-        Ok(verified)
+        Ok(if has_base { verified } else { vec![] })
     }
+}
+
+// PEFT tensors can be renamed or sharded like a full save. Check the tensor
+// names, including the optional adapter name in e.g. lora_A.default.weight.
+// At least one nonempty tensor across the entire save must be a base weight.
+fn has_base_weights(tensors: &serde_json::Map<String, Value>) -> bool {
+    tensors.iter().any(|(name, t)| {
+        t["data_offsets"][0] != t["data_offsets"][1]
+            && !name
+                .split('.')
+                .any(|part| part.starts_with("lora_") || part == "modules_to_save")
+    })
 }
 
 // Safetensors stores a contiguous payload. Shapes and byte offsets must account
@@ -212,5 +226,12 @@ pub(super) async fn verified_files(
     files: &[FileRow],
 ) -> Result<Vec<String>, JobsError> {
     let files = files.iter().map(|f| (file_path(row.id, f), f)).collect();
-    Files { store, row, files }.weights().await
+    let files = Files { store, row, files };
+    let state = files
+        .read("trainer_state.json", "trainer_state", false)
+        .await?;
+    if state["global_step"].as_i64() != Some(row.global_step) {
+        return Ok(vec![]);
+    }
+    files.weights().await
 }
