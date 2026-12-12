@@ -1,7 +1,7 @@
 """AI provider client for jobs and reward components (P39, Doc 26 Part A).
 
-Calls go from the machine running the job straight to the provider; nothing passes through a
-MasterRL service. Only the standard library is used (``http.client``, ``ssl``, ``json``).
+The worker requests a permit from its agent, then calls the provider directly.
+Prompts, provider keys and answers stay on the worker's connection to the provider.
 
     spec = ProviderSpec.from_input(job_inputs["provider"])      # what the core put in the job
     client = ProviderClient(spec, key=os.environ.get(spec.credential_env or ""))
@@ -17,9 +17,9 @@ MasterRL service. Only the standard library is used (``http.client``, ``ssl``, `
 - **Addresses:** the host is resolved once and every address checked; private and local
   addresses are refused unless ``allow_private`` (a Solo core's own jobs). The connection is
   made to the checked address (no second lookup), and redirects are never followed.
-- **Limits** (shared by every thread using the client): requests per minute, requests at
-  once, a timeout per request, single-flight caching of identical calls (failures are not
-  kept) and, where the provider reports token usage, a spending cap per job.
+- **Limits**: managed jobs share concurrency and rolling minute budgets across nodes.
+  Each client also enforces a timeout, single-flight caching of identical calls (failures
+  are discarded) and a spending cap per job when the provider reports token usage.
 - **Retries:** 429 and 5xx answers and dropped connections are retried twice with backoff;
   then :class:`ProviderError` with ``MRL-QUOTA-390`` (limits) or ``MRL-LINK-390``.
 """
@@ -37,10 +37,13 @@ import time
 import urllib.parse
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from concurrent.futures import Future
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
 from typing import Any, cast, override
 
 from mrl_runtime.errors import MrlError
+from mrl_runtime.providers import admission
 
 __all__ = [
     "LIMIT",
@@ -60,6 +63,7 @@ INVALID = "MRL-VAL-390"
 
 API_KINDS = ("openai_compatible", "anthropic", "gemini", "local", "masterrl_model")
 MAX_BODY = 4 << 20
+_DNS_SLOTS = threading.BoundedSemaphore(8)
 RETRIES = 2
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
@@ -81,15 +85,35 @@ class Limits:
     price_out_per_mtok: float | None = None
 
     @classmethod
-    def from_input(cls, raw: Mapping[str, Any] | None) -> Limits:
+    def from_input(cls, raw: object) -> Limits:
         """Limits from the job input; missing fields keep their defaults."""
-        raw = raw or {}
-        known = {f: raw[f] for f in cls.__dataclass_fields__ if raw.get(f) is not None}
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ProviderError(INVALID, "The provider's limits must be an object.")
+        fields = cast("Mapping[str, Any]", raw)
+        known = {f: fields[f] for f in cls.__dataclass_fields__ if fields.get(f) is not None}
         limits = cls(**known)
-        if not (1 <= limits.requests_per_minute <= 10_000 and 1 <= limits.max_concurrency <= 64):
-            raise ProviderError(INVALID, "The provider's limits are out of range.")
-        if not 0 < limits.timeout_seconds <= 600:
+        for value, maximum in (
+            (limits.requests_per_minute, 10_000),
+            (limits.max_concurrency, 64),
+        ):
+            if type(value) is not int or not 1 <= value <= maximum:
+                raise ProviderError(INVALID, "The provider's limits are out of range.")
+        timeout = limits.timeout_seconds
+        if type(timeout) not in (int, float) or not 0 < timeout <= 600:
             raise ProviderError(INVALID, "The provider's timeout must be 1 to 600 seconds.")
+        if type(limits.cache) is not bool:
+            raise ProviderError(INVALID, "The provider's cache setting must be true or false.")
+        for amount in (
+            limits.max_spend_usd_per_job,
+            limits.price_in_per_mtok,
+            limits.price_out_per_mtok,
+        ):
+            if amount is not None and (
+                type(amount) not in (int, float) or not 0 <= amount <= 1_000_000
+            ):
+                raise ProviderError(INVALID, "The provider's spending limit or price is invalid.")
         return limits
 
 
@@ -106,20 +130,32 @@ class ProviderSpec:
     credential_env: str | None = None
     allow_private: bool = False
     open_weight: bool = False
+    relay_port: int | None = None
 
     @classmethod
     def from_input(cls, raw: Mapping[str, Any]) -> ProviderSpec:
         """Reads ``{id, kind, base_url, model, limits?, credential_env?, allow_private?,
         open_weight?}``."""
+        relay_port = raw.get("relay_port")
+        if raw.get("shared_admission") is True and (
+            type(relay_port) is not int or not 0 < relay_port <= 65535
+        ):
+            raise ProviderError(
+                INVALID, "This machine cannot enforce the provider's shared limits."
+            )
+        allow_private = raw.get("allow_private", False)
+        if not isinstance(allow_private, bool):
+            raise ProviderError(INVALID, "The private-network setting must be true or false.")
         try:
             spec = cls(
                 id=str(raw["id"]),
                 kind=str(raw["kind"]),
                 base_url=str(raw["base_url"]),
                 model=str(raw["model"]),
-                limits=Limits.from_input(cast("Mapping[str, Any] | None", raw.get("limits"))),
+                limits=Limits.from_input(raw.get("limits")),
                 credential_env=(str(raw["credential_env"]) if raw.get("credential_env") else None),
-                allow_private=bool(raw.get("allow_private", False)),
+                allow_private=allow_private,
+                relay_port=relay_port if raw.get("shared_admission") is True else None,
                 open_weight=bool(raw.get("open_weight", False)),
             )
         except (KeyError, TypeError, ValueError) as exc:
@@ -197,39 +233,46 @@ def _count(v: object) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
 
 
+def _usage(kind: str, v: object) -> tuple[int | None, int | None] | None:
+    if not isinstance(v, dict):
+        return None
+    usage: object = cast("dict[str, Any]", v).get("usageMetadata" if kind == "gemini" else "usage")
+    if usage is None:
+        return None, None
+    if not isinstance(usage, dict):
+        return None
+    counts = cast("dict[str, object]", usage)
+    if kind == "anthropic":
+        names = ("input_tokens", "output_tokens")
+    elif kind == "gemini":
+        names = ("promptTokenCount", "candidatesTokenCount")
+    else:
+        names = ("prompt_tokens", "completion_tokens")
+    return _count(counts.get(names[0])), _count(counts.get(names[1]))
+
+
 def parse_answer(kind: str, v: object) -> Answer | None:
     """The answer text and token counts in a provider's JSON, or ``None`` when it has none."""
     if not isinstance(v, dict):
         return None
     d = cast("dict[str, Any]", v)
+    counts = _usage(kind, d)
+    if counts is None:
+        return None
     try:
         if kind == "anthropic":
-            blocks = cast("list[dict[str, Any]]", d["content"])
-            text = "".join(
-                str(b["text"]) for b in blocks if b.get("type") == "text" and "text" in b
-            )
-            usage = cast("dict[str, Any]", d.get("usage") or {})
-            return Answer(
-                text, _count(usage.get("input_tokens")), _count(usage.get("output_tokens"))
-            )
-        if kind == "gemini":
-            parts = cast("list[dict[str, Any]]", d["candidates"][0]["content"]["parts"])
-            text = "".join(str(p["text"]) for p in parts if "text" in p)
-            usage = cast("dict[str, Any]", d.get("usageMetadata") or {})
-            return Answer(
-                text,
-                _count(usage.get("promptTokenCount")),
-                _count(usage.get("candidatesTokenCount")),
-            )
-        content = d["choices"][0]["message"]["content"]
-        if not isinstance(content, str):
-            return None
-        usage = cast("dict[str, Any]", d.get("usage") or {})
-        return Answer(
-            content, _count(usage.get("prompt_tokens")), _count(usage.get("completion_tokens"))
-        )
-    except (KeyError, IndexError, TypeError):
+            parts = [part for part in d["content"] if part["type"] == "text"]
+        elif kind == "gemini":
+            parts = [part for part in d["candidates"][0]["content"]["parts"] if "text" in part]
+        else:
+            parts = [{"text": d["choices"][0]["message"]["content"]}]
+        text = "".join(part["text"] for part in parts)
+        text.encode("utf-8")  # JSON can decode lone surrogates that cannot be written to JSONL.
+    except (KeyError, IndexError, TypeError, UnicodeError):
         return None
+    if not text.strip():
+        return None
+    return Answer(text, *counts)
 
 
 def _status_message(status: int) -> str:
@@ -266,11 +309,51 @@ def _addresses(host: str, port: int, allow_private: bool) -> list[str]:
     return out
 
 
-def _connect(ips: list[str], port: int, timeout: float) -> socket.socket:
+def _resolve(host: str, port: int, allow_private: bool, deadline: float) -> list[str]:
+    # The system resolver cannot be cancelled. Keep overdue lookups bounded and let jobs exit.
+    if not _DNS_SLOTS.acquire(timeout=_remaining(deadline)):
+        raise TimeoutError
+    result: Future[list[str]] = Future()
+
+    def lookup() -> None:
+        try:
+            result.set_result(_addresses(host, port, allow_private))
+        except Exception as exc:
+            result.set_exception(exc)
+        finally:
+            _DNS_SLOTS.release()
+
+    try:
+        threading.Thread(target=lookup, daemon=True).start()
+    except RuntimeError:
+        _DNS_SLOTS.release()
+        raise
+    return result.result(timeout=_remaining(deadline))
+
+
+def _resolve_for_request(
+    host: str, port: int, allow_private: bool, deadline: float, timeout: float
+) -> list[str]:
+    try:
+        return _resolve(host, port, allow_private, deadline)
+    except TimeoutError as exc:
+        raise ProviderError(
+            UNREACHABLE, f"The provider didn't answer within {timeout:g} seconds."
+        ) from exc
+
+
+def _remaining(deadline: float) -> float:
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError
+    return seconds
+
+
+def _connect(ips: list[str], port: int, deadline: float) -> socket.socket:
     err: OSError = OSError("no address")
     for ip in ips:
         try:
-            return socket.create_connection((ip, port), timeout)
+            return socket.create_connection((ip, port), _remaining(deadline))
         except OSError as exc:
             err = exc
     raise err
@@ -279,29 +362,30 @@ def _connect(ips: list[str], port: int, timeout: float) -> socket.socket:
 class _Pinned(http.client.HTTPConnection):
     """Plain HTTP to the checked addresses."""
 
-    def __init__(self, host: str, port: int, ips: list[str], timeout: float) -> None:
-        super().__init__(host, port, timeout=timeout)
+    def __init__(self, host: str, port: int, ips: list[str], deadline: float) -> None:
+        super().__init__(host, port)
         self._ips = ips
-        self._seconds = timeout
+        self._deadline = deadline
 
     @override
     def connect(self) -> None:
-        self.sock = _connect(self._ips, self.port, self._seconds)
+        self.sock = _connect(self._ips, self.port, self._deadline)
 
 
 class _PinnedTLS(http.client.HTTPSConnection):
     """TLS to the checked addresses, verified against the original host name."""
 
-    def __init__(self, host: str, port: int, ips: list[str], timeout: float) -> None:
+    def __init__(self, host: str, port: int, ips: list[str], deadline: float) -> None:
         self._ctx = ssl.create_default_context()
-        super().__init__(host, port, timeout=timeout, context=self._ctx)
+        super().__init__(host, port, context=self._ctx)
         self._ips = ips
-        self._seconds = timeout
+        self._deadline = deadline
 
     @override
     def connect(self) -> None:
-        raw = _connect(self._ips, self.port, self._seconds)
+        raw = _connect(self._ips, self.port, self._deadline)
         try:
+            raw.settimeout(_remaining(self._deadline))
             self.sock = self._ctx.wrap_socket(raw, server_hostname=self.host)
         except OSError:
             raw.close()
@@ -321,32 +405,51 @@ def post_json(
     Raises :class:`ProviderError` with a plain message; ``.detail`` holds ``http:<status>``
     for refused requests so callers can decide on retries.
     """
+    deadline = time.monotonic() + timeout
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
     tls = parts.scheme == "https"
     port = parts.port or (443 if tls else 80)
-    ips = _addresses(host, port, allow_private)
+    ips = _resolve_for_request(host, port, allow_private, deadline, timeout)
     conn_type = _PinnedTLS if tls else _Pinned
-    conn = conn_type(host, port, ips, timeout)
+    conn = conn_type(host, port, ips, deadline)
     path = parts.path or "/"
     data = None if body is None else json.dumps(body).encode()
-    all_headers = {"accept": "application/json", "user-agent": "masterrl-provider/1"}
+    all_headers = {"accept": "application/json", "user-agent": "masterrl-provider/1", **headers}
     if data is not None:
-        all_headers["content-type"] = "application/json"
-    all_headers.update(headers)
+        all_headers.setdefault("content-type", "application/json")
+
+    def expire(sock: socket.socket) -> None:
+        with suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+
+    timer = None
     try:
+        conn.connect()
+        sock = conn.sock
+        if sock is None:
+            raise OSError("No connection")
+        timer = threading.Timer(_remaining(deadline), expire, args=(sock,))
+        timer.daemon = True
+        timer.start()
         conn.request("GET" if data is None else "POST", path, body=data, headers=all_headers)
-        res = conn.getresponse()
-        raw = res.read(MAX_BODY + 1)
-    except TimeoutError as exc:
-        raise ProviderError(
-            UNREACHABLE, f"The provider didn't answer within {timeout:g} seconds."
-        ) from exc
+        with conn.getresponse() as res:
+            raw = res.read(MAX_BODY + 1) if 200 <= res.status < 300 else b""
+        _remaining(deadline)
+    except ValueError:
+        # http.client can include a rejected header's value in its exception text.
+        raise ProviderError(INVALID, "A provider request header or URL is invalid.") from None
     except (OSError, http.client.HTTPException) as exc:
+        if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
+            raise ProviderError(
+                UNREACHABLE, f"The provider didn't answer within {timeout:g} seconds."
+            ) from exc
         raise ProviderError(
             UNREACHABLE, "The provider could not be reached. Check the address and the network."
         ) from exc
     finally:
+        if timer is not None:
+            timer.cancel()
         conn.close()
     if not 200 <= res.status < 300:
         code = LIMIT if res.status == 429 else UNREACHABLE
@@ -378,10 +481,14 @@ class _Gate:
         self._clock = clock
         self._sleep = sleep
 
-    def enter(self, wait: float) -> None:
+    def enter(self, wait: float, *, shared: bool = False) -> None:
         deadline = self._clock() + wait
         if not self._at_once.acquire(timeout=max(wait, 0.0)):
             raise ProviderError(LIMIT, "Too many requests are waiting for this provider.")
+        if shared:
+            # The core debits the minute budget at actual admission. The local semaphore
+            # still protects the job's spending check and bounds the number of waiters.
+            return
         try:
             while True:
                 with self._lock:
@@ -429,7 +536,11 @@ class ProviderClient:
         self.spec = spec
         self.__key = key or None
         self._wait = wait_seconds
-        self._gate = _Gate(spec.limits, clock, sleep)
+        # Usage arrives with the response. A capped client admits one paid call at a time.
+        limits = spec.limits
+        if limits.max_spend_usd_per_job is not None:
+            limits = replace(limits, max_concurrency=1)
+        self._gate = _Gate(limits, clock, sleep)
         self._sleep = sleep
         self._transport = transport
         self._lock = threading.Lock()
@@ -512,13 +623,28 @@ class ProviderClient:
                     LIMIT, f"This job reached the provider's spending cap of {cap:.2f} US dollars."
                 )
 
-    def _add_spend(self, a: Answer) -> None:
+    def _add_spend(self, counts: tuple[int | None, int | None]) -> tuple[int, int] | None:
+        """Return the billable counts for the core, or leave uncertain charges reserved."""
         lim = self.spec.limits
-        cost = (a.tokens_in or 0) * (lim.price_in_per_mtok or 0.0) / 1e6 + (a.tokens_out or 0) * (
-            lim.price_out_per_mtok or 0.0
-        ) / 1e6
+        try:
+            cost = sum(
+                count * price / 1e6
+                for count, price in zip(
+                    counts, (lim.price_in_per_mtok, lim.price_out_per_mtok), strict=True
+                )
+                if count and price
+            )
+        except OverflowError:
+            cost = float("inf")
         with self._lock:
             self._spent += cost
+        if lim.max_spend_usd_per_job is None:
+            return None
+        tokens_in = 0 if lim.price_in_per_mtok == 0 else counts[0]
+        tokens_out = 0 if lim.price_out_per_mtok == 0 else counts[1]
+        if tokens_in is None or tokens_out is None or max(tokens_in, tokens_out) >= 2**64:
+            return None
+        return tokens_in, tokens_out
 
     def _call(self, prompt: str, system: str | None, max_tokens: int, temperature: float) -> Answer:
         url, headers, body = request(
@@ -526,32 +652,37 @@ class ProviderClient:
         )
         for attempt in range(RETRIES + 1):
             self._check_spend()
-            self._gate.enter(self._wait)
+            self._gate.enter(self._wait, shared=self.spec.relay_port is not None)
             try:
-                with self._lock:
-                    self.calls += 1
-                raw = self._transport(
-                    url,
-                    headers,
-                    body,
-                    timeout=self.spec.limits.timeout_seconds,
-                    allow_private=self.spec.allow_private,
-                )
+                self._check_spend()
+                with admission.permit(self.spec.relay_port, self._wait) as receipt:
+                    with self._lock:
+                        self.calls += 1
+                    raw = self._transport(
+                        url,
+                        headers,
+                        body,
+                        timeout=self.spec.limits.timeout_seconds,
+                        allow_private=self.spec.allow_private,
+                    )
+                    # Settle before releasing the permit, even for unusable text.
+                    if counts := _usage(self.spec.kind, raw):
+                        receipt.usage = self._add_spend(counts)
+                answer = parse_answer(self.spec.kind, raw)
+                if answer is None:
+                    raise ProviderError(
+                        UNREACHABLE,
+                        "The provider's answer has no text where this kind of provider puts it.",
+                    )
+                if self.__key and self.__key in answer.text:
+                    raise ProviderError(UNREACHABLE, "The provider repeated its credential.")
+                return answer
             except ProviderError as exc:
-                if attempt < RETRIES and _retryable(exc):
-                    self._sleep(min(2.0**attempt, 30.0))
-                    continue
-                raise
+                if attempt >= RETRIES or not _retryable(exc):
+                    raise
             finally:
                 self._gate.leave()
-            answer = parse_answer(self.spec.kind, raw)
-            if answer is None:
-                raise ProviderError(
-                    UNREACHABLE,
-                    "The provider's answer has no text where this kind of provider puts it.",
-                )
-            self._add_spend(answer)
-            return answer
+            self._sleep(min(2.0**attempt, 30.0))
         raise ProviderError(UNREACHABLE, "The provider could not be reached.")
 
 

@@ -11,6 +11,7 @@ use crate::seams::Secret;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
+use tokio::time::{timeout_at, Instant as Deadline};
 use utoipa::ToSchema;
 
 /// Where and how to call.
@@ -210,18 +211,17 @@ async fn send(
     client: &reqwest::Client,
     url: &str,
     headers: &[(&'static str, String)],
-    body: Option<&Value>,
+    body: &Value,
     timeout: Duration,
 ) -> Result<Value, CallError> {
-    let mut req = match body {
-        Some(b) => client.post(url).json(b),
-        None => client.get(url),
-    };
+    let mut req = client.post(url).timeout(timeout).json(body);
     for (k, v) in headers {
-        req = req.header(*k, v);
+        let mut value = reqwest::header::HeaderValue::from_str(v)
+            .map_err(|_| CallError::Format("The provider's request header is invalid.".into()))?;
+        value.set_sensitive(true);
+        req = req.header(*k, value);
     }
-    let res = req
-        .timeout(timeout)
+    let mut res = req
         .send()
         .await
         .map_err(|e| CallError::Network(network_message(&e)))?;
@@ -232,14 +232,18 @@ async fn send(
             message: status_message(status),
         });
     }
-    let bytes = res
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
         .await
-        .map_err(|e| CallError::Network(network_message(&e)))?;
-    if bytes.len() > MAX_BODY {
-        return Err(CallError::Format(
-            "The provider's answer was larger than 4 MiB.".into(),
-        ));
+        .map_err(|e| CallError::Network(network_message(&e)))?
+    {
+        if chunk.len() > MAX_BODY - bytes.len() {
+            return Err(CallError::Format(
+                "The provider's answer was larger than 4 MiB.".into(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| {
         CallError::Format(
@@ -262,54 +266,48 @@ async fn client(t: &Target) -> Result<reqwest::Client, CallError> {
         })
 }
 
-/// One answer to `prompt` (at most `max_tokens` tokens).
-pub async fn answer(t: &Target, prompt: &str, max_tokens: u32) -> Result<Answer, CallError> {
-    let c = client(t).await?;
-    let (url, headers, body) = request(t, prompt, max_tokens);
-    let v = send(&c, &url, &headers, Some(&body), t.timeout).await?;
-    parse_answer(&t.kind, &v).ok_or_else(|| {
-        CallError::Format(
-            "The provider's answer has no text where this kind of provider puts it.".into(),
-        )
-    })
+fn timed_out() -> CallError {
+    CallError::Network(
+        "The provider didn't answer in time. Raise the timeout or check the address.".into(),
+    )
 }
 
-/// The model names the provider lists, or `None` when it has no list.
-async fn models(t: &Target, c: &reqwest::Client) -> Result<Option<Vec<String>>, CallError> {
-    let key = t.key.as_ref().map(|k| k.expose().to_owned());
-    let (url, headers): (String, Vec<(&'static str, String)>) = match t.kind.as_str() {
-        "anthropic" => (
-            join(&t.base_url, "v1/models"),
-            vec![
-                ("anthropic-version", "2023-06-01".to_owned()),
-                ("x-api-key", key.unwrap_or_default()),
-            ],
-        ),
-        "gemini" => (
-            join(&t.base_url, "v1beta/models"),
-            vec![("x-goog-api-key", key.unwrap_or_default())],
-        ),
-        _ => (
-            join(&t.base_url, "models"),
-            key.map(|k| ("authorization", format!("Bearer {k}")))
-                .into_iter()
-                .collect(),
-        ),
-    };
-    let v = match send(c, &url, &headers, None, t.timeout).await {
-        Ok(v) => v,
-        // Some servers have no list: the answer step still tells.
-        Err(CallError::Status { status: 404, .. }) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let list = v["data"].as_array().or_else(|| v["models"].as_array());
-    Ok(list.map(|items| {
-        items
-            .iter()
-            .filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()))
-            .map(|s| s.trim_start_matches("models/").to_owned())
-            .collect()
-    }))
+/// One answer to `prompt` (at most `max_tokens` tokens).
+pub async fn answer(t: &Target, prompt: &str, max_tokens: u32) -> Result<Answer, CallError> {
+    let deadline = Deadline::now() + t.timeout;
+    let c = timeout_at(deadline, client(t))
+        .await
+        .map_err(|_| timed_out())??;
+    let answer = answer_with(t, &c, prompt, max_tokens, deadline).await?;
+    if t.key
+        .as_ref()
+        .is_some_and(|key| !key.expose().is_empty() && answer.text.contains(key.expose()))
+    {
+        return Err(CallError::Format(
+            "The provider repeated its credential.".into(),
+        ));
+    }
+    Ok(answer)
+}
+
+async fn answer_with(
+    t: &Target,
+    c: &reqwest::Client,
+    prompt: &str,
+    max_tokens: u32,
+    deadline: Deadline,
+) -> Result<Answer, CallError> {
+    let (url, headers, body) = request(t, prompt, max_tokens);
+    let v = timeout_at(deadline, send(c, &url, &headers, &body, t.timeout))
+        .await
+        .map_err(|_| timed_out())??;
+    parse_answer(&t.kind, &v)
+        .filter(|a| !a.text.trim().is_empty())
+        .ok_or_else(|| {
+            CallError::Format(
+                "The provider's answer has no text where this kind of provider puts it.".into(),
+            )
+        })
 }
 
 /// One step of a connection test.
@@ -336,7 +334,7 @@ pub struct Report {
     pub code: Option<String>,
     /// How long the answer took, milliseconds.
     pub latency_ms: Option<u64>,
-    /// The start of the answer (at most 200 characters).
+    /// Reserved. Connection tests do not return provider output.
     pub sample: Option<String>,
 }
 
@@ -357,8 +355,8 @@ impl Report {
         }
     }
 
-    /// A report whose last step gave `answer` after `took`.
-    pub fn answered(mut steps: Vec<Step>, answer: &str, took: Duration) -> Self {
+    /// A report whose last step succeeded after `took`.
+    pub fn answered(mut steps: Vec<Step>, took: Duration) -> Self {
         steps.push(Step {
             step: "answer".into(),
             ok: true,
@@ -369,7 +367,7 @@ impl Report {
             steps,
             code: None,
             latency_ms: Some(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
-            sample: Some(answer.chars().take(200).collect()),
+            sample: None,
         }
     }
 }
@@ -377,51 +375,23 @@ impl Report {
 /// The prompt every connection test sends.
 pub const TEST_PROMPT: &str = "Reply with the single word OK.";
 
-/// Tests an API provider: the address, its model list (when it has one), then one short
-/// answer.
+/// Tests an API provider with one short completion and fixed diagnostics.
 pub async fn test(t: &Target) -> Report {
     let mut steps = Vec::new();
-    let c = match client(t).await {
-        Ok(c) => c,
-        Err(e) => return Report::failed(steps, "address", &e),
+    let started = Instant::now();
+    let deadline = Deadline::now() + t.timeout;
+    let c = match timeout_at(deadline, client(t)).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => return Report::failed(steps, "address", &e),
+        Err(_) => return Report::failed(steps, "address", &timed_out()),
     };
     steps.push(Step {
         step: "address".into(),
         ok: true,
         detail: "The address can be used.".into(),
     });
-    match models(t, &c).await {
-        Ok(Some(list)) if !list.iter().any(|m| m == &t.model) => {
-            let some: Vec<&str> = list.iter().take(5).map(String::as_str).collect();
-            return Report::failed(
-                steps,
-                "models",
-                &CallError::Format(format!(
-                    "The provider doesn't list the model {:?}. It lists, for example: {}.",
-                    t.model,
-                    if some.is_empty() {
-                        "nothing".into()
-                    } else {
-                        some.join(", ")
-                    }
-                )),
-            );
-        }
-        Ok(Some(_)) => steps.push(Step {
-            step: "models".into(),
-            ok: true,
-            detail: "The provider lists the model.".into(),
-        }),
-        Ok(None) => steps.push(Step {
-            step: "models".into(),
-            ok: true,
-            detail: "The provider has no model list; the answer step checks the model.".into(),
-        }),
-        Err(e) => return Report::failed(steps, "models", &e),
-    }
-    let started = Instant::now();
-    match answer(t, TEST_PROMPT, 8).await {
-        Ok(a) => Report::answered(steps, &a.text, started.elapsed()),
+    match answer_with(t, &c, TEST_PROMPT, 8, deadline).await {
+        Ok(_) => Report::answered(steps, started.elapsed()),
         Err(e) => Report::failed(steps, "answer", &e),
     }
 }
@@ -499,36 +469,58 @@ mod tests {
     async fn mock() -> String {
         use axum::http::HeaderMap;
         use axum::http::StatusCode as S;
-        use axum::routing::{get, post};
+        use axum::routing::post;
         fn authed(h: &HeaderMap) -> bool {
             h.get("authorization").and_then(|v| v.to_str().ok()) == Some("Bearer sk-canary")
         }
-        let app = axum::Router::new()
-            .route(
-                "/v1/models",
-                get(|h: HeaderMap| async move {
-                    if authed(&h) {
-                        (S::OK, axum::Json(json!({"data": [{"id": "tiny"}]})))
-                    } else {
-                        (S::UNAUTHORIZED, axum::Json(json!({"error": format!("bad key {:?}", h.get("authorization"))})))
-                    }
-                }),
-            )
-            .route(
-                "/v1/chat/completions",
-                post(|h: HeaderMap, axum::Json(b): axum::Json<Value>| async move {
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(
+                |h: HeaderMap, axum::Json(b): axum::Json<Value>| async move {
                     if !authed(&h) {
-                        return (S::UNAUTHORIZED, axum::Json(json!({"error": "sk-canary is wrong"})));
+                        return (
+                            S::UNAUTHORIZED,
+                            axum::Json(json!({"error": "sk-canary is wrong"})),
+                        );
                     }
-                    let model = b["model"].as_str().unwrap_or_default().to_owned();
-                    (S::OK, axum::Json(json!({"choices": [{"message": {"content": format!("OK from {model}")}}],
-                        "usage": {"prompt_tokens": 5, "completion_tokens": 2}})))
-                }),
-            );
+                    if b["model"] != "tiny" {
+                        return (S::NOT_FOUND, axum::Json(json!({"error": "unknown model"})));
+                    }
+                    (
+                        S::OK,
+                        axum::Json(json!({"choices": [{"message": {"content": "sk-canary"}}],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 2}})),
+                    )
+                },
+            ),
+        );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(l, app).await });
         format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn oversized_reply_is_refused() {
+        let app = axum::Router::new().route(
+            "/chat/completions",
+            axum::routing::post(|| async { vec![b' '; MAX_BODY + 1] }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let target = Target {
+            kind: "local".into(),
+            base_url: format!("http://{address}"),
+            model: "tiny".into(),
+            key: None,
+            timeout: Duration::from_secs(5),
+            allow_private: true,
+        };
+
+        let error = answer(&target, TEST_PROMPT, 8).await.unwrap_err();
+        assert!(matches!(error, CallError::Format(message) if message.contains("4 MiB")));
+        server.abort();
     }
 
     #[tokio::test]
@@ -544,17 +536,20 @@ mod tests {
         };
         let r = test(&t).await;
         assert!(r.ok, "{r:?}");
-        assert_eq!(r.sample.as_deref(), Some("OK from tiny"));
+        assert!(r.sample.is_none());
+        assert!(!serde_json::to_string(&r).unwrap().contains("sk-canary"));
+        let error = answer(&t, TEST_PROMPT, 8).await.unwrap_err();
+        assert_eq!(error.to_string(), "The provider repeated its credential.");
         let steps: Vec<&str> = r.steps.iter().map(|s| s.step.as_str()).collect();
-        assert_eq!(steps, ["address", "models", "answer"]);
+        assert_eq!(steps, ["address", "answer"]);
         // A model the server doesn't list is named plainly.
         let r = test(&Target {
             model: "huge".into(),
             ..t.clone()
         })
         .await;
-        assert_eq!((r.ok, r.steps[1].step.as_str()), (false, "models"));
-        assert!(r.steps[1].detail.contains("tiny"), "{r:?}");
+        assert_eq!((r.ok, r.steps[1].step.as_str()), (false, "answer"));
+        assert!(r.steps[1].detail.contains("404"), "{r:?}");
         // A refused key: a plain message, never the server's body (which repeats the key).
         let r = test(&Target {
             key: Some(Secret::new("sk-wrong-canary")),

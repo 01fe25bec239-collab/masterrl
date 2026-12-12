@@ -349,6 +349,15 @@ impl Chains {
                 // <mrl:completion-verifiers P37> P37 verifiers go right below this line.
                 // <mrl:completion-verifiers P38> P38 verifiers go right below this line.
                 // <mrl:completion-verifiers P39> P39 verifiers go right below this line.
+                Arc::new(crate::modules::providers::verifier::ProviderResults::new(
+                    db, config,
+                )),
+                Arc::new(crate::modules::feedback::generate::GeneratedItems(
+                    db.clone(),
+                )),
+                Arc::new(crate::modules::feedback::label::JudgeLabels::new(
+                    db.clone(),
+                )),
                 // <mrl:completion-verifiers P40> P40 verifiers go right below this line.
             ],
             vec![

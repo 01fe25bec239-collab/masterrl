@@ -91,29 +91,57 @@ pub(super) async fn dataset_inputs(
         .collect())
 }
 
-pub(super) async fn eval_inputs(
-    db: &Db,
+pub(super) async fn eval_inputs<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     (org, project): (Uuid, Uuid),
     inputs: &mut Value,
     files: &mut Vec<InputFile>,
 ) -> Result<(), JobsError> {
-    let sets: Vec<(Uuid, String, Vec<u8>, i64)> = sqlx::query_as(
-        "SELECT v.id, f.object_key, f.sha256, f.size_bytes FROM datasets d
-         JOIN LATERAL (SELECT id FROM dataset_versions
+    // Keep exact hashes for every scoped evaluation version. A bounded prompt sample
+    // spans splits on new versions. Older/single-split versions have browse pages.
+    #[derive(sqlx::FromRow)]
+    struct EvalFile {
+        id: Uuid,
+        schema_id: String,
+        path: String,
+        object_key: String,
+        sha256: Vec<u8>,
+        size_bytes: i64,
+    }
+    let sets: Vec<EvalFile> = sqlx::query_as(
+        "SELECT v.id, v.schema_id, f.path, f.object_key, f.sha256, f.size_bytes FROM datasets d
+         JOIN LATERAL (SELECT id, schema_id FROM dataset_versions
            WHERE dataset_id=d.id AND org_id=d.org_id AND state='READY' ORDER BY seq DESC LIMIT 1) v ON true
-         JOIN dataset_files f ON f.dataset_version_id=v.id AND f.org_id=d.org_id
+         JOIN dataset_files f ON f.dataset_version_id=v.id AND f.org_id=d.org_id AND f.role='derived'
+           AND (f.path='content_hashes.txt' OR (f.size_bytes <= 4194304
+                AND f.path IN ('minhash.jsonl','browse/00000.jsonl','browse/00001.jsonl')))
          WHERE d.org_id=$1 AND d.project_id=$2 AND d.deleted_at IS NULL AND d.eval_set
-           AND f.path='content_hashes.txt' ORDER BY v.id",
-    ).bind(org).bind(project).fetch_all(db.pool()).await?;
-    for (i, (id, key, sha, size)) in sets.into_iter().enumerate() {
-        let role = format!("against_{i}");
-        inputs["against"][&role] = json!(DatasetVersionId::from_uuid(id));
+         ORDER BY v.id, CASE f.path WHEN 'content_hashes.txt' THEN 0 WHEN 'minhash.jsonl' THEN 1 ELSE 2 END, f.path",
+    ).bind(org).bind(project).fetch_all(executor).await?;
+    let mut current = None;
+    let mut index = 0;
+    let mut role = String::new();
+    let mut sample = false;
+    for f in sets {
+        if f.path == store::CONTENT_HASHES {
+            role = format!("against_{index}");
+            index += 1;
+            current = Some(f.id);
+            sample = false;
+            inputs["against"][&role] = json!(DatasetVersionId::from_uuid(f.id));
+        } else if current != Some(f.id) || sample {
+            continue;
+        } else {
+            sample = f.path == "minhash.jsonl";
+            inputs["eval_schemas"][&role] = json!(f.schema_id);
+        }
+        let path = f.path.strip_prefix("browse/").unwrap_or(&f.path);
         files.push(input(
             &role,
-            "content_hashes.txt",
-            key,
-            store::hex(&sha),
-            size as u64,
+            path,
+            f.object_key,
+            store::hex(&f.sha256),
+            f.size_bytes as u64,
         ));
     }
     Ok(())
@@ -188,6 +216,7 @@ struct Pending {
     project_id: Uuid,
     version_id: Uuid,
     schema_id: String,
+    minhash_threshold: Option<f64>,
     purpose: String,
     state: String,
     state_version: i64,
@@ -246,15 +275,22 @@ async fn inspect(svc: &Datasets, p: &Pending) -> Result<Option<Decision>, Output
                     "The import did not report a dataset snapshot.".into(),
                 ));
             }
-            let mut inputs = json!({"schema_id": p.schema_id});
+            let mut inputs = json!({"schema_id": p.schema_id,
+                "minhash_threshold": p.minhash_threshold.unwrap_or(0.85)});
             let mut files = files;
-            eval_inputs(&svc.db, (p.org_id, p.project_id), &mut inputs, &mut files)
-                .await
-                .map_err(|e| OutputsError::Transient(e.to_string()))?;
+            eval_inputs(
+                svc.db.pool(),
+                (p.org_id, p.project_id),
+                &mut inputs,
+                &mut files,
+            )
+            .await
+            .map_err(|e| OutputsError::Transient(e.to_string()))?;
             // Keep the pinned revision and checked inventory. The remote URL can carry credentials.
             let mut source = source;
             if let Some(doc) = source.as_object_mut() {
                 doc.remove("url");
+                doc.remove("minhash_threshold");
             }
             Decision::FollowUp {
                 source,
@@ -439,6 +475,8 @@ pub(super) async fn originals(
 pub(super) async fn check_pending(svc: &Datasets, mode: Mode) -> Result<(), JobsError> {
     let pending: Vec<Pending> = sqlx::query_as(
         "SELECT w.job_id, j.org_id, j.project_id, w.version_id, v.schema_id, w.purpose,
+                CASE WHEN w.purpose='fetch' AND jsonb_typeof(v.source_ref->'minhash_threshold')='number'
+                    THEN (v.source_ref->>'minhash_threshold')::float8 END AS minhash_threshold,
                 j.state, j.state_version, j.state_reason, j.created_by
          FROM dataset_work w JOIN jobs j ON j.id=w.job_id
          JOIN dataset_versions v ON v.id=w.version_id AND v.org_id=j.org_id

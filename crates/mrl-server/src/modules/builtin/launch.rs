@@ -67,6 +67,9 @@ impl LaunchContributor for BuiltinLaunch {
         })?;
         let sandbox = if super::gpu_link_check(&job.kind, &task, &inputs) {
             "link_benchmark"
+        } else if job.kind == "GENERATE" && job.run_id.is_some() {
+            // Local HF inference needs neither a provider connection nor credentials.
+            "data_prep"
         } else {
             sandbox
         };

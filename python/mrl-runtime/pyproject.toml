@@ -71,6 +71,8 @@ link_check = "mrl_runtime.builtin.link_check:LINK_CHECK"
 # <mrl:builtin-tasks P37> P37 tasks go right below this line.
 # <mrl:builtin-tasks P38> P38 tasks go right below this line.
 # <mrl:builtin-tasks P39> P39 tasks go right below this line.
+judge_label = "mrl_runtime.providers.tasks.judge_label:JUDGE_LABEL"
+generate = "mrl_runtime.providers.tasks.generate:GENERATE"
 # <mrl:builtin-tasks P40> P40 tasks go right below this line.
 
 [dependency-groups]

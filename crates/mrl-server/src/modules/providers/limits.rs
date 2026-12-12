@@ -2,8 +2,7 @@
 //! requests per minute and at once per provider ([`Gate`]), identical calls answered once
 //! ([`Cache`], single-flight: concurrent identical calls share one request) and a spending
 //! cap per job ([`Spend`]). Jobs on connected machines apply the same limits in the Python
-//! client (`mrl_runtime.providers`); one labelling or generation job per provider runs at a
-//! time, so these limits hold per provider.
+//! client and request admission for every HTTP attempt through the agent.
 
 use super::connect::{Answer, CallError};
 use super::spec::Limits;
@@ -12,20 +11,33 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OnceCell};
 use tokio::time::Instant;
 use uuid::Uuid;
 
 /// Requests per minute and at once for one provider.
 pub struct Gate {
-    per_minute: u32,
-    at_once: Arc<Semaphore>,
-    sent: Mutex<VecDeque<Instant>>,
-    limits: Limits,
+    state: Mutex<GateState>,
+    changed: Notify,
+}
+
+struct GateState {
+    per_minute: usize,
+    max_concurrency: usize,
+    in_flight: usize,
+    sent: VecDeque<Instant>,
+    revision: Option<i64>,
 }
 
 /// Holding one of the provider's request slots.
-pub struct Slot(#[allow(dead_code)] OwnedSemaphorePermit);
+pub struct Slot<'a>(&'a Gate);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.state().in_flight -= 1;
+        self.0.changed.notify_waiters();
+    }
+}
 
 static GATES: LazyLock<Mutex<HashMap<Uuid, Arc<Gate>>>> = LazyLock::new(Default::default);
 
@@ -33,65 +45,85 @@ impl Gate {
     /// A gate for `limits`.
     pub fn new(limits: &Limits) -> Self {
         Self {
-            per_minute: limits.requests_per_minute.max(1),
-            at_once: Arc::new(Semaphore::new(limits.max_concurrency.max(1) as usize)),
-            sent: Mutex::new(VecDeque::new()),
-            limits: limits.clone(),
+            state: Mutex::new(GateState {
+                per_minute: limits.requests_per_minute.max(1) as usize,
+                max_concurrency: limits.max_concurrency.max(1) as usize,
+                in_flight: 0,
+                sent: VecDeque::new(),
+                revision: None,
+            }),
+            changed: Notify::new(),
         }
     }
 
-    /// The process-wide gate of `provider` (a new one when its limits changed).
-    pub fn of(provider: Uuid, limits: &Limits) -> Arc<Self> {
-        let mut all = GATES
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let g = all
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Apply the latest settings without losing active requests or minute history.
+    pub fn of(provider: Uuid, limits: &Limits, revision: i64) -> Arc<Self> {
+        let gate = GATES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(provider)
-            .or_insert_with(|| Arc::new(Self::new(limits)));
-        if g.limits != *limits {
-            *g = Arc::new(Self::new(limits));
+            .or_insert_with(|| Arc::new(Self::new(limits)))
+            .clone();
+        {
+            let mut state = gate.state();
+            if state.revision.is_none_or(|old| old < revision) {
+                state.revision = Some(revision);
+                state.per_minute = limits.requests_per_minute.max(1) as usize;
+                state.max_concurrency = limits.max_concurrency.max(1) as usize;
+                gate.changed.notify_waiters();
+            }
         }
-        g.clone()
+        gate
     }
 
     /// Waits for a free slot and room in the last minute's budget, up to `wait`.
-    pub async fn acquire(&self, wait: Duration) -> Result<Slot, CallError> {
+    pub async fn acquire(&self, wait: Duration) -> Result<Slot<'_>, CallError> {
+        const MINUTE: Duration = Duration::from_secs(60);
         let deadline = Instant::now() + wait;
-        let busy = || {
-            CallError::Limit(format!(
-                "The provider's limit of {} requests per minute was reached.",
-                self.per_minute
-            ))
-        };
-        let permit = tokio::time::timeout(wait, self.at_once.clone().acquire_owned())
-            .await
-            .map_err(|_| busy())?
-            .map_err(|_| busy())?;
         loop {
-            let pause = {
-                let mut sent = self
-                    .sent
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = self.changed.notified();
+            let (wake_at, busy) = {
+                let mut state = self.state();
                 let now = Instant::now();
-                while sent
+                while state
+                    .sent
                     .front()
-                    .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60))
+                    .is_some_and(|t| now.duration_since(*t) >= MINUTE)
                 {
-                    sent.pop_front();
+                    state.sent.pop_front();
                 }
-                if sent.len() < self.per_minute as usize {
-                    sent.push_back(now);
-                    None
+                if state.sent.len() >= state.per_minute {
+                    let oldest = state.sent[state.sent.len() - state.per_minute];
+                    (
+                        deadline.min(oldest + MINUTE),
+                        CallError::Limit(format!(
+                            "The provider's limit of {} requests per minute was reached.",
+                            state.per_minute
+                        )),
+                    )
+                } else if state.in_flight >= state.max_concurrency {
+                    (
+                        deadline,
+                        CallError::Limit("Too many calls are using this provider.".into()),
+                    )
                 } else {
-                    sent.front()
-                        .map(|t| Duration::from_secs(60).saturating_sub(now.duration_since(*t)))
+                    state.sent.push_back(now);
+                    state.in_flight += 1;
+                    return Ok(Slot(self));
                 }
             };
-            match pause {
-                None => return Ok(Slot(permit)),
-                Some(p) if Instant::now() + p <= deadline => tokio::time::sleep(p).await,
-                Some(_) => return Err(busy()),
+            if Instant::now() >= deadline {
+                return Err(busy);
+            }
+            tokio::select! {
+                () = changed => {},
+                () = tokio::time::sleep_until(wake_at) => {},
             }
         }
     }
@@ -117,6 +149,27 @@ impl Cache {
             h.update(part);
         }
         crate::modules::datasets::store::hex(&h.finalize())
+    }
+
+    /// Only calls against the same command configuration and revision can share a result.
+    pub(crate) async fn command<F, Fut>(
+        &self,
+        provider: &super::api::Row,
+        prompt: &str,
+        tokens: u32,
+        call: F,
+    ) -> Result<Answer, CallError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Answer, CallError>>,
+    {
+        if !provider.limits.cache {
+            return call().await;
+        }
+        let model = serde_json::json!([provider.limits_revision, provider.model, provider.command])
+            .to_string();
+        let key = Self::key(provider.id, &model, prompt, tokens);
+        self.get_or_call(&key, call).await.map(|(answer, _)| answer)
     }
 
     /// The answer for `key`: from the cache, or from `call` (concurrent callers with the same
@@ -240,6 +293,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_cache_respects_opt_out_revision_and_argv() {
+        use super::super::api::Row;
+        use super::super::command::Runner;
+        let now = time::OffsetDateTime::now_utc();
+        let mut row = Row {
+            id: Uuid::now_v7(),
+            org_id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            name: "judge".into(),
+            display_name: None,
+            kind: "custom_command".into(),
+            server: None,
+            base_url: None,
+            model: "m".into(),
+            model_version_id: None,
+            secret_id: None,
+            open_weight: true,
+            terms_url: None,
+            limits: sqlx::types::Json(Limits::default()),
+            command: Some(sqlx::types::Json(
+                serde_json::from_value(serde_json::json!({"program":"/judge"})).unwrap(),
+            )),
+            created_by: "test".into(),
+            created_at: now,
+            updated_at: now,
+            limits_revision: 0,
+        };
+        let calls = AtomicUsize::new(0);
+        let call = || async {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            Ok(answer(&n.to_string()))
+        };
+        let cache = Cache::default();
+        for expected in ["0", "0"] {
+            assert_eq!(
+                cache.command(&row, "prompt", 8, call).await.unwrap().text,
+                expected
+            );
+        }
+        row.limits_revision += 1;
+        assert_eq!(
+            cache.command(&row, "prompt", 8, call).await.unwrap().text,
+            "1"
+        );
+        row.command.as_mut().unwrap().args.push("--new".into());
+        assert_eq!(
+            cache.command(&row, "prompt", 8, call).await.unwrap().text,
+            "2"
+        );
+        row.command.as_mut().unwrap().program = "/other".into();
+        assert_eq!(
+            cache.command(&row, "prompt", 8, call).await.unwrap().text,
+            "3"
+        );
+        row.limits.cache = false;
+        for expected in ["4", "5"] {
+            assert_eq!(
+                cache.command(&row, "prompt", 8, call).await.unwrap().text,
+                expected
+            );
+        }
+        let cmd = row.command.as_ref().unwrap();
+        assert_eq!(Runner::bounded_template(cmd, 1).timeout_seconds, 1);
+        assert_eq!(
+            Runner::bounded_template(cmd, 120).timeout_seconds,
+            cmd.timeout_seconds
+        );
+    }
+
+    #[tokio::test]
     async fn failed_calls_are_not_cached() {
         let cache = Cache::default();
         let r = cache
@@ -295,6 +418,27 @@ mod tests {
             refused.acquire(Duration::from_secs(1)).await,
             Err(CallError::Limit(_))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settings_edits_preserve_rate_and_active_slots() {
+        let id = Uuid::now_v7();
+        let before = 0;
+        let mut limits = Limits {
+            requests_per_minute: 2,
+            max_concurrency: 1,
+            ..Limits::default()
+        };
+        let original = Gate::of(id, &limits, before);
+        let active = original.acquire(Duration::ZERO).await.unwrap();
+        limits.cache = !limits.cache;
+        let updated = Gate::of(id, &limits, before + 1);
+        assert!(updated.acquire(Duration::ZERO).await.is_err());
+        drop(active);
+        drop(updated.acquire(Duration::ZERO).await.unwrap());
+        assert!(updated.acquire(Duration::ZERO).await.is_err());
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(updated.acquire(Duration::ZERO).await.is_ok());
     }
 
     #[test]

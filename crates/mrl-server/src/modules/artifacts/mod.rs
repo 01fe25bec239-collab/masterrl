@@ -331,6 +331,16 @@ impl ArtifactStore {
         // <mrl:lineage-lookups P37> P37 lookups go right below this line.
         // <mrl:lineage-lookups P38> P38 lookups go right below this line.
         // <mrl:lineage-lookups P39> P39 lookups go right below this line.
+        self.add_lineage_lookup(
+            "fbt",
+            Arc::new(crate::modules::feedback::api::LineageLookup(
+                self.db.clone(),
+            )),
+        );
+        self.add_lineage_lookup(
+            crate::modules::providers::PROVIDER_PREFIX,
+            Arc::new(crate::modules::providers::LineageLookup(self.db.clone())),
+        );
         // <mrl:lineage-lookups P40> P40 lookups go right below this line.
         self
     }

@@ -3,11 +3,17 @@ in headers, limits under concurrency, caching, spending caps, retries and plain 
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
+import secrets
+import socket
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, ClassVar
 
@@ -21,6 +27,7 @@ from mrl_runtime.providers import (
     ProviderClient,
     ProviderError,
     ProviderSpec,
+    admission,
     parse_answer,
     post_json,
 )
@@ -33,6 +40,7 @@ class _Mock(BaseHTTPRequestHandler):
     lock = threading.Lock()
     fail_next: ClassVar[list[int]] = []
     delay = 0.0
+    chunk_delay = 0.0
 
     def log_message(self, format: str, *args: object) -> None:
         del format, args
@@ -43,7 +51,13 @@ class _Mock(BaseHTTPRequestHandler):
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        if self.chunk_delay:
+            with suppress(OSError):
+                for byte in raw:
+                    self.wfile.write(bytes([byte]))
+                    time.sleep(self.chunk_delay)
+        else:
+            self.wfile.write(raw)
 
     def do_POST(self) -> None:
         n = int(self.headers.get("content-length", "0"))
@@ -91,6 +105,7 @@ def server() -> Iterator[str]:
     _Mock.seen.clear()
     _Mock.fail_next.clear()
     _Mock.delay = 0.0
+    _Mock.chunk_delay = 0.0
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Mock)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -306,3 +321,254 @@ def test_limits_are_checked() -> None:
     for bad in [{"requests_per_minute": 0}, {"max_concurrency": 65}, {"timeout_seconds": 0}]:
         with pytest.raises(ProviderError):
             Limits.from_input(bad)
+
+
+def test_timeout_counts_elapsed_time_while_reply_is_arriving(server: str) -> None:
+    _Mock.chunk_delay = 0.03
+    with pytest.raises(ProviderError, match="didn't answer within"):
+        post_json(
+            f"{server}/no-such-model/chat/completions",
+            {},
+            {"messages": [{"content": "hi"}]},
+            timeout=0.3,
+            allow_private=True,
+        )
+
+
+def test_priced_calls_wait_for_the_previous_usage(server: str) -> None:
+    _Mock.delay = 0.15
+    c = ProviderClient(
+        spec(server, "anthropic", max_spend_usd_per_job=1.0, price_in_per_mtok=1.0),
+        key=KEY,
+    )
+    start = threading.Barrier(2)
+
+    def complete(word: str) -> str:
+        start.wait(timeout=2)
+        try:
+            c.complete(word)
+        except ProviderError as exc:
+            return exc.code
+        return "ok"
+
+    with ThreadPoolExecutor(max_workers=2) as jobs:
+        assert sorted(jobs.map(complete, ["first", "second"])) == [LIMIT, "ok"]
+    assert c.spent_usd == pytest.approx(1.0)
+    assert len(_Mock.seen) == 1
+
+
+def test_non_object_usage_is_a_provider_error(server: str) -> None:
+    c = ProviderClient(
+        spec(server),
+        transport=lambda *args, **kwargs: {
+            "choices": [{"message": {"content": "answer"}}],
+            "usage": [1],
+        },
+    )
+    with pytest.raises(ProviderError):
+        c.complete("hi")
+    with pytest.raises(ProviderError, match="must be an object"):
+        ProviderSpec.from_input(
+            {"id": "p", "model": "m", "kind": "local", "base_url": server, "limits": [1]}
+        )
+
+
+def test_answer_repeating_the_credential_is_refused(server: str) -> None:
+    client = ProviderClient(spec(f"{server}/v1"), key=KEY)
+    with pytest.raises(ProviderError, match="repeated its credential") as error:
+        client.complete(KEY)
+    assert KEY not in str(error.value)
+
+
+def test_invalid_credential_has_no_raw_exception_text(server: str) -> None:
+    client = ProviderClient(spec(f"{server}/v1"), key=f"{KEY}\ninvalid")
+    with pytest.raises(ProviderError, match="request header or URL is invalid") as error:
+        client.complete("hi")
+    assert KEY not in str(error.value)
+    assert error.value.__suppress_context__
+    assert not _Mock.seen
+
+
+def test_deadline_includes_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    entered, finish = threading.Event(), threading.Event()
+
+    def resolve(*_args: Any, **_kwargs: Any) -> Any:
+        entered.set()
+        finish.wait(timeout=2)
+        raise socket.gaierror("test resolver")
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    try:
+        with pytest.raises(ProviderError, match="didn't answer within"):
+            post_json("https://provider.test/v1", {}, {}, timeout=0.2, allow_private=False)
+        assert entered.is_set()
+    finally:
+        finish.set()
+
+
+def test_private_network_setting_must_be_boolean(server: str) -> None:
+    raw = {"id": "p", "kind": "local", "model": "m", "base_url": server, "allow_private": "false"}
+    with pytest.raises(ProviderError, match="must be true or false"):
+        ProviderSpec.from_input(raw)
+
+
+@pytest.mark.parametrize(
+    ("kind", "reply"),
+    [
+        (
+            "openai_compatible",
+            {"choices": [{"message": {"content": ""}}], "usage": {"prompt_tokens": 1000000}},
+        ),
+        (
+            "local",
+            {"choices": [{"message": {"content": "\ud800"}}], "usage": {"prompt_tokens": 1000000}},
+        ),
+        ("anthropic", {"content": [None], "usage": {"input_tokens": 1000000}}),
+        ("gemini", {"candidates": [], "usageMetadata": {"candidatesTokenCount": 1000000}}),
+    ],
+)
+def test_unusable_answer_still_counts_toward_cap(kind: str, reply: dict[str, Any]) -> None:
+    client = ProviderClient(
+        spec(
+            "https://example.test",
+            kind,
+            max_spend_usd_per_job=1.0,
+            price_in_per_mtok=1.0,
+            price_out_per_mtok=1.0,
+        ),
+        transport=lambda *args, **kwargs: reply,
+    )
+    with pytest.raises(ProviderError) as first:
+        client.complete("one")
+    assert first.value.code == UNREACHABLE
+    assert client.spent_usd == 1.0
+    with pytest.raises(ProviderError) as second:
+        client.complete("two")
+    assert second.value.code == LIMIT
+    assert client.calls == 1
+
+
+def test_shared_admission_covers_retries_but_not_cache_hits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issued: list[tuple[bytes, bool]] = []
+
+    def exchange(
+        port: int, call: bytes, *, release: bool, usage: tuple[int, int] | None = None
+    ) -> int:
+        assert usage is None
+        assert port == 4321
+        issued.append((call, release))
+        return 204
+
+    def send(*args: object, **kwargs: object) -> object:
+        if len(issued) == 1:
+            raise ProviderError(UNREACHABLE, "failed", detail="http:503")
+        return {"choices": [{"message": {"content": "OK"}}]}
+
+    monkeypatch.setattr(admission, "_exchange", exchange)
+    raw = {
+        "id": "p",
+        "kind": "local",
+        "base_url": "https://example.test",
+        "model": "m",
+        "shared_admission": True,
+    }
+    with pytest.raises(ProviderError):
+        ProviderSpec.from_input(raw)
+    client = ProviderClient(
+        ProviderSpec.from_input({**raw, "relay_port": 4321}), transport=send, sleep=lambda _: None
+    )
+    assert client.complete("one").text == "OK"
+    assert client.complete("one").cached
+    assert [released for _, released in issued] == [False, True, False, True]
+    assert issued[0][0] == issued[1][0] != issued[2][0] == issued[3][0]
+
+    def deny(*args: object, **kwargs: object) -> int:
+        return 403
+
+    monkeypatch.setattr(admission, "_exchange", deny)
+    with pytest.raises(ProviderError):
+        client.complete("two")
+    assert client.calls == 2
+
+
+@pytest.mark.parametrize("capped", [False, True])
+def test_agent_channel_uses_only_attempt_scoped_admission(
+    monkeypatch: pytest.MonkeyPatch, *, capped: bool
+) -> None:
+    local = secrets.token_hex(16)
+    grant = secrets.token_hex(32)
+    monkeypatch.setenv("MRL_ATTEMPT_TOKEN", local)
+    monkeypatch.setenv("MRL_CREDENTIAL_PROVIDER_ADMISSION", grant)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        port = listener.getsockname()[1]
+        limits = Limits(
+            max_spend_usd_per_job=1.0 if capped else None,
+            price_in_per_mtok=1.0,
+            price_out_per_mtok=2.0,
+        )
+        client = ProviderClient(
+            ProviderSpec("p", "local", "https://example.test", "m", limits, relay_port=port),
+            key=KEY,
+            transport=lambda *args, **kwargs: {
+                "choices": [{"message": {"content": "OK"}}],
+                "usage": {"prompt_tokens": 1234, "completion_tokens": 17},
+            },
+            wait_seconds=0,
+        )
+        with ThreadPoolExecutor(max_workers=1) as jobs:
+            result = jobs.submit(client.complete, "hello")
+            calls: list[bytes] = []
+            for op in [0, 2 if capped else 1]:
+                with listener.accept()[0] as conn, conn.makefile("rb") as data:
+                    conn.settimeout(5)
+                    challenge = data.read(32)
+                    expected = hashlib.sha256(b"worker" + challenge + local.encode()).digest()
+                    assert hmac.compare_digest(data.read(32), expected)
+                    conn.sendall(hashlib.sha256(b"agent" + challenge + local.encode()).digest())
+                    assert data.read(1) == bytes([op])
+                    calls.append(data.read(32))
+                    assert hmac.compare_digest(data.read(64), grant.encode())
+                    if op == 2:
+                        assert int.from_bytes(data.read(8), "big") == 1234
+                        assert int.from_bytes(data.read(8), "big") == 17
+                    conn.sendall((204).to_bytes(2, "big"))
+            assert calls[0] == calls[1]
+            assert result.result().text == "OK"
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_capped_restart_cannot_repeat_a_paid_or_uncertain_request(
+    monkeypatch: pytest.MonkeyPatch, *, lost: bool
+) -> None:
+    permits: list[tuple[int, int] | None] = []
+    sent = 0
+
+    def exchange(
+        port: int, call: bytes, *, release: bool, usage: tuple[int, int] | None = None
+    ) -> int:
+        if release:
+            permits.append(usage)
+            return 204
+        return 402 if permits else 204
+
+    def send(*args: object, **kwargs: object) -> object:
+        nonlocal sent
+        sent += 1
+        if lost:
+            raise ProviderError(UNREACHABLE, "The provider could not be reached.")
+        # A billed but malformed response must settle before parsing fails.
+        return {"usage": {"prompt_tokens": 500_000, "completion_tokens": 250_000}}
+
+    monkeypatch.setattr(admission, "_exchange", exchange)
+    limits = Limits(max_spend_usd_per_job=1, price_in_per_mtok=1, price_out_per_mtok=2)
+    settings = ProviderSpec("p", "local", "https://example.test", "m", limits, relay_port=1234)
+    for retry in [False, True]:
+        client = ProviderClient(settings, transport=send, sleep=lambda _: None)
+        with pytest.raises(ProviderError) as err:
+            client.complete("one")
+        assert err.value.code == (LIMIT if lost or retry else UNREACHABLE)
+    assert sent == 1
+    assert permits == [None if lost else (500_000, 250_000)]

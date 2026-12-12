@@ -98,6 +98,28 @@ impl LaunchContributor for ModelInputs {
             }
             inputs = vec![(MODEL_INPUT, base), (ADAPTER_INPUT, &version)];
         }
+        let second = if job.kind == "GENERATE" {
+            spec["inputs"]["model_version_ids"]
+                .get(1)
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<ModelVersionId>().ok())
+        } else {
+            None
+        };
+        let second = if let Some(id) = second {
+            Some(
+                super::gates::ready_in(&self.db, job.org_id, job.project_id, id.as_uuid())
+                    .await
+                    .map_err(db)?
+                    .filter(super::store::VersionRow::code_approved)
+                    .ok_or_else(|| gone("The second generation model is no longer available."))?,
+            )
+        } else {
+            None
+        };
+        if let Some(v) = &second {
+            inputs.push(("model_b", v));
+        }
         let weights = base
             .as_ref()
             .unwrap_or(&version)

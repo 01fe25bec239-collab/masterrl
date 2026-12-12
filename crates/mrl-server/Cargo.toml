@@ -94,6 +94,7 @@ regex = "1.13"
 # <mrl:deps P37> P37 dependencies go right below this line.
 # <mrl:deps P38> P38 dependencies go right below this line.
 # <mrl:deps P39> P39 dependencies go right below this line.
+polars-parquet-format = "=0.1.0"
 # <mrl:deps P40> P40 dependencies go right below this line.
 
 [dev-dependencies]

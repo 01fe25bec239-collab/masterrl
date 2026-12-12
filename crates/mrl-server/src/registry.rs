@@ -48,6 +48,7 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
         // <mrl:consumers P37> P37 consumers go right below this line.
         // <mrl:consumers P38> P38 consumers go right below this line.
         // <mrl:consumers P39> P39 consumers go right below this line.
+        Arc::new(crate::modules::feedback::label::LabelingEnded),
         // <mrl:consumers P40> P40 consumers go right below this line.
         // </mrl:consumers>
     ]
@@ -161,6 +162,10 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
         // <mrl:register P37> P37 modules go right below this line.
         // <mrl:register P38> P38 modules go right below this line.
         // <mrl:register P39> P39 modules go right below this line.
+        Box::new(crate::modules::feedback::FeedbackModule::new(
+            db.clone(),
+            config,
+        )),
         Box::new(crate::modules::providers::ProvidersModule::new(
             db.clone(),
             config,
