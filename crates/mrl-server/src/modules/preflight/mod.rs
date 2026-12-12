@@ -319,7 +319,7 @@ pub(crate) async fn inventory(
 ) -> Result<Vec<(MachineFacts, mrl_domain::capability::matcher::Machine)>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT n.id, n.hostname, n.inventory,
-                coalesce(jsonb_agg(jsonb_build_object('vendor', g.vendor, 'memory', g.vram_total_bytes,
+                coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'vendor', g.vendor, 'memory', g.vram_total_bytes,
                          'index', g.index_on_node) ORDER BY g.index_on_node)
                          FILTER (WHERE g.id IS NOT NULL), '[]') AS devices
            FROM compute_nodes n JOIN compute_pools p ON p.id = n.pool_id
@@ -353,10 +353,7 @@ pub(crate) async fn inventory(
                 ram_bytes: inv["ram_bytes"].as_u64().filter(|b| *b > 0),
                 unified_bytes: inv["unified_memory_bytes"].as_u64().filter(|b| *b > 0),
             };
-            Ok((
-                facts,
-                crate::modules::engines::store::machine_from_inventory(&inv, &devices),
-            ))
+            Ok((facts, crate::modules::engines::store::machine_from_row(r)?))
         })
         .collect()
 }

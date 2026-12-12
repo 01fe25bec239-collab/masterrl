@@ -192,7 +192,7 @@ async fn check_with_inventory(
         config,
         method,
         preset,
-    } = match resolve::resolve(&ctx.db, Some(&sub.algorithm_id), &sub.config, picker).await {
+    } = match resolve::resolve(&ctx.db, Some(&sub.algorithm_id), &sub.config, picker, None).await {
         Ok(r) => r,
         Err(ResolveError::Invalid(fields)) => {
             let issues = fields
@@ -214,7 +214,8 @@ async fn check_with_inventory(
         Err(ResolveError::Seam(s)) => return Err(JobsError::Seam(s)),
     };
     spec.resolved = config.clone();
-    let engine = match ctx.chains.validate(&spec).await? {
+    let (validation, placement) = ctx.chains.validate_for_placement(&spec).await?;
+    let engine = match validation {
         Validation::Accepted(engine) => engine,
         Validation::Rejected(problems) => {
             // The submit-time preflight reads an older estimate; the one below decides.
@@ -266,10 +267,12 @@ async fn check_with_inventory(
         .iter()
         .map(|m| NodeId::from_uuid(m.node_id))
         .filter(|node| {
-            resources
-                .roles
-                .iter()
-                .all(|r| r.node_ids.is_empty() || r.node_ids.contains(node))
+            resources.roles.iter().all(|r| {
+                (r.node_ids.is_empty() || r.node_ids.contains(node))
+                    && placement
+                        .get(&r.role)
+                        .is_none_or(|fit| fit.nodes.contains(node))
+            })
         })
         .collect();
     match (&method, engine) {

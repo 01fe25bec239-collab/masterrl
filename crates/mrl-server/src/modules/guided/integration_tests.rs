@@ -5,7 +5,7 @@ use crate::pg::TestDb;
 use crate::supabase::core::{Auth, CoreServer};
 use crate::supabase::{MockSupabase, MockUser};
 use axum::http::Method;
-use mrl_domain::ids::{OrgId, ProjectId, RunId, UserId, WorkspaceId};
+use mrl_domain::ids::{GpuId, NodeId, OrgId, ProjectId, RunId, UserId, WorkspaceId};
 use mrl_domain::rbac::Role;
 use mrl_server::config::Mode;
 use mrl_server::modules::tenancy::{self, Scope};
@@ -316,6 +316,7 @@ async fn ranking_cannot_borrow_another_machines_runtime_or_launch_a_probe() {
     let core = CoreServer::start(Mode::Team, &sb, TestDb::new().await, Arc::default()).await;
     let (org, prj) = project(&core, "mixed").await;
     let auth = member(&core, &sb, org, Role::Owner).await;
+    let linux = NodeId::new();
     core.db.seed(&format!(
         r#"INSERT INTO compute_pools (id, org_id, name) VALUES ('{pool}', '{o}', 'Mixed');
            INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status, inventory) VALUES
@@ -339,7 +340,7 @@ async fn ranking_cannot_borrow_another_machines_runtime_or_launch_a_probe() {
            INSERT INTO dataset_versions (id, org_id, dataset_id, seq, schema_id, state, source_kind,
              row_count, content_sha256, ready_at, created_by)
              VALUES (gen_random_uuid(), '{o}', '{d}', 1, 'sft.messages.v1', 'READY', 'upload', 40, {hash}, now(), 'seed');"#,
-        o = org.as_uuid(), p = prj.as_uuid(), pool = Uuid::now_v7(), a = Uuid::now_v7(), b = Uuid::now_v7(),
+        o = org.as_uuid(), p = prj.as_uuid(), pool = Uuid::now_v7(), a = Uuid::now_v7(), b = linux.as_uuid(),
         m = Uuid::now_v7(), d = Uuid::now_v7(), hash = "decode(repeat('ab', 32), 'hex')",
     )).await;
     let res = core
@@ -376,4 +377,71 @@ async fn ranking_cannot_borrow_another_machines_runtime_or_launch_a_probe() {
             .await
             .unwrap();
     assert_eq!(probes, 0);
+
+    // Submit the exact GPU plan. Recheck its engine pin against current inventory.
+    let gpu_plan = trl("B")
+        .into_iter()
+        .find(|plan| plan["submission"]["resources"]["roles"][0]["gpu_count"] == 1)
+        .unwrap();
+    let submission = &gpu_plan["submission"];
+    assert_eq!(
+        submission["resources"]["roles"][0]["node_ids"],
+        json!([linux])
+    );
+    let response = core
+        .call_with(
+            Method::POST,
+            &format!("/api/v1/projects/{prj}/runs"),
+            &auth,
+            Some(submission.clone()),
+            &[("idempotency-key", "submit-guided-gpu")],
+        )
+        .await;
+    assert_eq!(response.status, 201, "{}", response.text());
+    let run = response.json();
+    assert_eq!(run["state"], "QUEUED", "{run}");
+    let run_id: RunId = run["id"].as_str().unwrap().parse().unwrap();
+    use mrl_domain::resources::WorkloadRole;
+    use mrl_server::modules::engines::CapabilityValidator;
+    use mrl_server::modules::jobs::{JobSpec, JobValidator};
+    use sqlx::Row;
+
+    let row = sqlx::query(
+        "SELECT r.engine_version_id, r.algorithm_id, r.base_model_version_id, c.dataset_version_ids,
+                c.resolved, j.resource_request
+         FROM runs r JOIN run_configs c ON c.run_id = r.id JOIN jobs j ON j.run_id = r.id
+         WHERE r.id = $1 AND r.org_id = $2",
+    )
+    .bind(run_id.as_uuid())
+    .bind(org.as_uuid())
+    .fetch_one(core.db.pool())
+    .await
+    .unwrap();
+    let resources: Value = row.get("resource_request");
+    assert_eq!(resources["roles"][0]["node_ids"], json!([linux]));
+    let spec = JobSpec {
+        org_id: org.as_uuid(),
+        project_id: prj.as_uuid(),
+        kind: "TRAIN".into(),
+        algorithm_id: row.get("algorithm_id"),
+        base_model_version_id: row.get("base_model_version_id"),
+        reward_version_id: None,
+        dataset_version_ids: row.get("dataset_version_ids"),
+        resolved: row.get("resolved"),
+        resources: serde_json::from_value(resources).unwrap(),
+        max_runtime_seconds: None,
+    };
+    let placement = CapabilityValidator::new(core.db.db().clone())
+        .pinned_placement(&spec, row.get("engine_version_id"))
+        .await
+        .unwrap()
+        .unwrap();
+    let gpu = sqlx::query_scalar("SELECT id FROM gpu_devices WHERE node_id = $1")
+        .bind(linux.as_uuid())
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    let trainer = &placement[&WorkloadRole::Trainer];
+    assert_eq!(trainer.nodes, [linux].into());
+    assert_eq!(trainer.devices, [GpuId::from_uuid(gpu)].into());
 }
