@@ -19,6 +19,7 @@
 
 pub mod api;
 pub mod cleanup;
+mod hf;
 pub mod resume;
 pub mod service;
 pub mod sink;

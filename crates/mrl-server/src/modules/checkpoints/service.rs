@@ -59,27 +59,35 @@ static KINDS: &[CommandKind] = &[
     CommandKind::CheckpointDecision,
 ];
 
-// Commit verifies checkpoint_files against the manifest and stores relative paths.
-// Match TRL's missing_resume_files, including sharded weights. Role hints alone
-// also match nested files and rng_state_mps.pth, which Trainer cannot substitute.
-// Other engines own their formats and need not use Trainer's filenames.
+// Always use the producing run (which may be a branch parent). A worker
+// cannot select the generic policy by changing the format on a TRL save.
 macro_rules! has_training_state {
     () => {
-        "(CASE WHEN c.layout = 'hf-trainer-v1' THEN
-            (SELECT count(*) FILTER (WHERE f.path IN
-                 ('optimizer.pt','scheduler.pt','rng_state.pth','trainer_state.json')) = 4
-               AND CASE c.kind
-                 WHEN 'full_resume' THEN count(*) FILTER (WHERE f.path IN
-                     ('model.safetensors','model.safetensors.index.json')) > 0
-                 WHEN 'adapter_only' THEN count(*) FILTER (WHERE f.path IN
-                     ('adapter_model.safetensors','adapter_config.json')) = 2
-                 ELSE false END
-             FROM checkpoint_files f
-             WHERE f.checkpoint_id = c.id AND f.role <> 'manifest' AND f.size_bytes > 0)
-          ELSE c.kind = 'full_resume' OR (c.kind = 'adapter_only' AND
-            (SELECT count(DISTINCT f.role) FROM checkpoint_files f WHERE f.checkpoint_id = c.id
-              AND f.role IN ('optimizer','scheduler','rng','trainer_state')) = 4)
-          END)"
+        "EXISTS (SELECT FROM runs src
+           LEFT JOIN engine_versions ev ON ev.id = src.engine_version_id
+           LEFT JOIN training_engines te ON te.id = ev.engine_id
+           LEFT JOIN run_configs rc ON rc.run_id = src.id
+           WHERE src.id = c.run_id
+             AND (src.engine_version_id IS NULL OR ev.manifest #>> '{spec,checkpoint,format}' = c.layout)
+             AND (COALESCE(te.name, split_part(rc.resolved #>> '{common,engine}', '@', 1), '') <> 'trl'
+                  OR (c.layout = 'hf-trainer-v1' AND c.kind = CASE
+                     WHEN rc.resolved #>> '{common,update,strategy}' = 'full' THEN 'full_resume'
+                     ELSE 'adapter_only' END))
+             AND CASE WHEN c.layout = 'hf-trainer-v1' THEN
+               (SELECT count(*) FILTER (WHERE (f.path,f.role) IN
+                  (('optimizer.pt','optimizer'),('scheduler.pt','scheduler'),
+                   ('rng_state.pth','rng'),('trainer_state.json','trainer_state'))) = 4
+                  AND c.hf_resume_files <@ array_agg(f.path) FILTER (WHERE f.role =
+                     CASE c.kind WHEN 'adapter_only' THEN 'adapter' ELSE 'weights' END)
+                  AND CASE c.kind
+                    WHEN 'full_resume' THEN c.hf_resume_files && ARRAY['model.safetensors','model.safetensors.index.json']
+                    WHEN 'adapter_only' THEN c.hf_resume_files @> ARRAY['adapter_model.safetensors','adapter_config.json']
+                    ELSE false END
+                FROM checkpoint_files f WHERE f.checkpoint_id = c.id AND f.size_bytes > 0)
+             ELSE c.kind = 'full_resume' OR (c.kind = 'adapter_only' AND
+               (SELECT count(DISTINCT f.role) FROM checkpoint_files f WHERE f.checkpoint_id = c.id
+                 AND f.role IN ('optimizer','scheduler','rng','trainer_state')) = 4)
+             END)"
     };
 }
 pub(crate) use has_training_state;
@@ -260,7 +268,7 @@ fn seam(what: &'static str, e: impl std::fmt::Display) -> JobsError {
     JobsError::Seam(SeamError::new(what, e.to_string()))
 }
 
-fn storage(e: StorageError) -> JobsError {
+pub(super) fn storage(e: StorageError) -> JobsError {
     seam("storage", e)
 }
 
@@ -882,7 +890,17 @@ impl CheckpointService {
         if !current {
             return Ok(None);
         }
-        let checked = self.head_check(&row, &files).await?;
+        let engine = engine_for(&mut *tx, row.run_id).await?;
+        let checked = self.head_check(&row, &files, engine.as_ref()).await?;
+        let hf_files = if matches!(checked, Head::Ok(_))
+            && row.layout == "hf-trainer-v1"
+            && row.kind != "weights_only"
+        {
+            let store = self.org_store(&row.storage_org).await?;
+            Some(super::hf::verified_files(&store, &row, &files).await?)
+        } else {
+            None
+        };
         let Some(job) = lock_job(&mut tx, row.job_id).await? else {
             return Ok(None);
         };
@@ -971,10 +989,11 @@ impl CheckpointService {
         }
         sqlx::query(
             "UPDATE checkpoints SET verification_level = 'manifest_head', committed_at = now(),
-               verified_at = now(), manifest_key = $2 WHERE id = $1",
+               verified_at = now(), manifest_key = $2, hf_resume_files = $3 WHERE id = $1",
         )
         .bind(id)
         .bind(manifest_key)
+        .bind(hf_files)
         .execute(&mut *tx)
         .await?;
         super::cleanup::queue_staging(&mut tx, &row).await?;
@@ -1000,7 +1019,12 @@ impl CheckpointService {
     }
 
     /// Checks the manifest and uploads verified copies to keys that have no PUT tickets.
-    async fn head_check(&self, row: &CheckpointRow, files: &[FileRow]) -> Result<Head, JobsError> {
+    async fn head_check(
+        &self,
+        row: &CheckpointRow,
+        files: &[FileRow],
+        engine: Option<&Engine>,
+    ) -> Result<Head, JobsError> {
         let store = self.org_store(&row.storage_org).await?;
         let mut missing = Vec::new();
         for f in files {
@@ -1042,7 +1066,7 @@ impl CheckpointService {
                 "the stored manifest does not match its digest".into(),
             ));
         }
-        if let Some(why) = manifest_problem(row, files, &bytes) {
+        if let Some(why) = manifest_problem(row, files, &bytes, engine) {
             return Ok(Head::Bad(why));
         }
 
@@ -1498,6 +1522,51 @@ impl CheckpointService {
         log("finalize", super::verifier::finalize(self, chains).await);
         log("cadence", self.time_based_cadence().await);
         log("suspects", self.recheck_suspects().await);
+        log("legacy HF saves", self.check_legacy_hf().await);
+    }
+
+    // Pre-upgrade saves need the same proof as new ones. Until checked, they
+    // cannot displace another save and cleanup keeps them. Final flags may
+    // have changed since publication, but the manifest and files must agree.
+    async fn check_legacy_hf(&self) -> Result<(), JobsError> {
+        let rows = sqlx::query_as::<_, CheckpointRow>(concat!(
+            "SELECT ",
+            ckpt_cols!(),
+            " FROM checkpoints WHERE state='COMMITTED' AND layout='hf-trainer-v1'
+              AND kind <> 'weights_only' AND hf_resume_files IS NULL
+              ORDER BY committed_at DESC LIMIT 10"
+        ))
+        .fetch_all(self.db.pool())
+        .await?;
+        for row in rows {
+            let mut verified = Vec::new();
+            if let Some(key) = &row.manifest_key {
+                let store = self.org_store(&row.storage_org).await?;
+                let files = self.files(row.id).await?;
+                if files.iter().any(|f| {
+                    f.role == "manifest"
+                        && f.object_key == *key
+                        && f.size_bytes as u64 <= MAX_MANIFEST_BYTES
+                }) && self.unchanged(&row).await?
+                {
+                    let engine = engine_for(self.db.pool(), row.run_id).await?;
+                    let bytes = store.get(key).await.map_err(storage)?;
+                    if manifest_problem(&row, &files, &bytes, engine.as_ref()).is_none() {
+                        verified = super::hf::verified_files(&store, &row, &files).await?;
+                    }
+                }
+            }
+            sqlx::query(
+                "UPDATE checkpoints SET hf_resume_files=$2 WHERE id=$1
+                AND state='COMMITTED' AND state_version=$3 AND hf_resume_files IS NULL",
+            )
+            .bind(row.id)
+            .bind(verified)
+            .bind(row.state_version)
+            .execute(self.db.pool())
+            .await?;
+        }
+        Ok(())
     }
 
     /// Re-hashes COMMITTED checkpoints an attempt failed to stage with a checksum mismatch
@@ -1645,6 +1714,27 @@ impl CheckpointService {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct Engine {
+    name: String,
+    version: String,
+    format: String,
+}
+
+async fn engine_for<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    run: Uuid,
+) -> Result<Option<Engine>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT te.name, ev.version, ev.manifest #>> '{spec,checkpoint,format}' AS format
+         FROM runs r JOIN engine_versions ev ON ev.id = r.engine_version_id
+         JOIN training_engines te ON te.id = ev.engine_id WHERE r.id = $1",
+    )
+    .bind(run)
+    .fetch_optional(executor)
+    .await
+}
+
 /// What the storage check found.
 enum Head {
     /// Everything matches: the file, its published key and the published entity tag.
@@ -1666,7 +1756,12 @@ fn mismatch(path: &str) -> JobsError {
 /// Why the stored manifest (a `checkpoint-manifest/v1` document) can't stand for this
 /// checkpoint: it must name this checkpoint, step and final flag, and list exactly the other
 /// staged files with the same sizes and hashes.
-fn manifest_problem(row: &CheckpointRow, files: &[FileRow], bytes: &[u8]) -> Option<String> {
+fn manifest_problem(
+    row: &CheckpointRow,
+    files: &[FileRow],
+    bytes: &[u8],
+    engine: Option<&Engine>,
+) -> Option<String> {
     let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
         return Some("its manifest is not JSON".into());
     };
@@ -1678,9 +1773,16 @@ fn manifest_problem(row: &CheckpointRow, files: &[FileRow], bytes: &[u8]) -> Opt
         || doc["kind"] != row.kind
         || doc["format"] != row.layout
         || doc["step"].as_i64() != Some(row.global_step)
-        || doc["is_final"].as_bool() != Some(row.is_final)
+        || (row.is_open() && doc["is_final"].as_bool() != Some(row.is_final))
     {
         return Some("its manifest disagrees with the staged checkpoint identity".into());
+    }
+    if engine.is_some_and(|e| {
+        doc["engine"]["name"] != e.name
+            || doc["engine"]["adapter_version"] != e.version
+            || row.layout != e.format
+    }) {
+        return Some("its manifest does not match the run's engine and checkpoint format".into());
     }
     if doc["engine"]["name"].as_str().is_none_or(str::is_empty)
         || doc["engine"]["adapter_version"]
@@ -1740,7 +1842,7 @@ pub(crate) fn same_committed_files(current: &CheckpointRow, snapshot: &Checkpoin
         && current.manifest_sha256 == snapshot.manifest_sha256
 }
 
-fn file_path(id: Uuid, file: &FileRow) -> &str {
+pub(super) fn file_path(id: Uuid, file: &FileRow) -> &str {
     if file.staging_key.is_none() {
         let ckpt = CheckpointId::from_uuid(id).to_string();
         checkpoint_path(&ckpt, &file.path).unwrap_or(&file.path)

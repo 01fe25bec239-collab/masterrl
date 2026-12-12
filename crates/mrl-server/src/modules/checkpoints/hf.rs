@@ -1,0 +1,216 @@
+//! Check the immutable, hash-verified copies. Never load tensor data or deserialize pickle.
+use super::service::{file_path, published_key, storage, CheckpointRow, FileRow};
+use crate::modules::jobs::JobsError;
+use mrl_storage::Store;
+use serde_json::Value;
+use std::collections::HashMap;
+
+const INDEX: &str = "model.safetensors.index.json";
+const MODEL: &str = "model.safetensors";
+const ADAPTER: &str = "adapter_model.safetensors";
+const CONFIG: &str = "adapter_config.json";
+const MAX_JSON: u64 = 16 << 20;
+
+struct Files<'a> {
+    store: &'a Store,
+    row: &'a CheckpointRow,
+    files: HashMap<&'a str, &'a FileRow>,
+}
+
+impl Files<'_> {
+    // The index may only refer to an exact, declared file of the right role.
+    // Never turn a worker-provided shard name into a storage key.
+    async fn read(&self, name: &str, role: &str, tensor: bool) -> Result<Value, JobsError> {
+        let Some(f) = self
+            .files
+            .get(name)
+            .filter(|f| f.role == role && f.size_bytes > 0)
+        else {
+            return Ok(Value::Null);
+        };
+        let key = if self.row.is_open() {
+            published_key(self.store, self.row, f)?
+        } else {
+            f.object_key.clone()
+        };
+        let size = f.size_bytes as u64;
+        let range = if tensor {
+            if size <= 8 || !name.ends_with(".safetensors") {
+                return Ok(Value::Null);
+            }
+            let bytes = self.store.get_range(&key, 0..8).await.map_err(storage)?;
+            let Ok(prefix) = bytes.as_ref().try_into() else {
+                return Ok(Value::Null);
+            };
+            let len = u64::from_le_bytes(prefix);
+            if len == 0 || len > MAX_JSON || 8 + len >= size {
+                return Ok(Value::Null);
+            }
+            8..8 + len
+        } else if size <= MAX_JSON {
+            0..size
+        } else {
+            return Ok(Value::Null);
+        };
+        let data_len = size - range.end;
+        let bytes = self.store.get_range(&key, range).await.map_err(storage)?;
+        let mut doc: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        if tensor {
+            let Some(header) = doc.as_object_mut() else {
+                return Ok(Value::Null);
+            };
+            if header.remove("__metadata__").is_some_and(|m| {
+                !m.as_object()
+                    .is_some_and(|fields| fields.values().all(Value::is_string))
+            }) {
+                return Ok(Value::Null);
+            }
+            if !valid_tensors(header, data_len) {
+                return Ok(Value::Null);
+            }
+        }
+        Ok(doc)
+    }
+
+    async fn weights(&self) -> Result<Vec<String>, JobsError> {
+        if self.row.kind == "adapter_only" {
+            let config = self.read(CONFIG, "adapter", false).await?;
+            let weights = self.read(ADAPTER, "adapter", true).await?;
+            if lora(&config, &weights) {
+                return Ok(vec![CONFIG.into(), ADAPTER.into()]);
+            }
+            return Ok(vec![]);
+        }
+        if !self.files.contains_key(INDEX) {
+            let weights = self.read(MODEL, "weights", true).await?;
+            return Ok(if weights.is_object() {
+                vec![MODEL.into()]
+            } else {
+                vec![]
+            });
+        }
+        // Trainer can prefer the single file over a valid index.
+        if self.files.contains_key(MODEL) {
+            return Ok(vec![]);
+        }
+        let index = self.read(INDEX, "weights", false).await?;
+        let Some(map) = index["weight_map"].as_object().filter(|m| !m.is_empty()) else {
+            return Ok(vec![]);
+        };
+        let mut shards = HashMap::new();
+        for (name, path) in map {
+            let Some(path) = path.as_str() else {
+                return Ok(vec![]);
+            };
+            *shards.entry(path).or_insert(0usize) += 1;
+            if name.is_empty() || path == ADAPTER {
+                return Ok(vec![]);
+            }
+        }
+        let mut verified = vec![INDEX.into()];
+        for (path, count) in shards {
+            let weights = self.read(path, "weights", true).await?;
+            let Some(header) = weights.as_object() else {
+                return Ok(vec![]);
+            };
+            if header.len() != count
+                || header
+                    .keys()
+                    .any(|name| map.get(name).and_then(Value::as_str) != Some(path))
+            {
+                return Ok(vec![]);
+            }
+            verified.push(path.to_owned());
+        }
+        Ok(verified)
+    }
+}
+
+// Safetensors stores a contiguous payload. Shapes and byte offsets must account
+// for the entire file, including the last tensor (a truncated shard is unusable).
+fn valid_tensors(header: &serde_json::Map<String, Value>, size: u64) -> bool {
+    let mut ranges = Vec::new();
+    for (name, t) in header {
+        let width: u64 = match t["dtype"].as_str() {
+            Some("F64" | "I64" | "U64") => 8,
+            Some("F32" | "I32" | "U32") => 4,
+            Some("F16" | "BF16" | "I16" | "U16") => 2,
+            Some("BOOL" | "I8" | "U8" | "F8_E4M3" | "F8_E5M2") => 1,
+            _ => return false,
+        };
+        let Some(shape) = t["shape"].as_array() else {
+            return false;
+        };
+        let Some([start, end]) = t["data_offsets"].as_array().map(Vec::as_slice) else {
+            return false;
+        };
+        let (Some(start), Some(end)) = (start.as_u64(), end.as_u64()) else {
+            return false;
+        };
+        let len = shape
+            .iter()
+            .try_fold(width, |n, dim| n.checked_mul(dim.as_u64()?));
+        if name.is_empty() || len.is_none() || end.checked_sub(start) != len {
+            return false;
+        }
+        ranges.push((start, end));
+    }
+    ranges.sort_unstable();
+    let mut next = 0;
+    for (start, end) in ranges {
+        if start != next {
+            return false;
+        }
+        next = end;
+    }
+    next == size
+}
+
+fn lora(config: &Value, weights: &Value) -> bool {
+    let Some(rank) = config["r"].as_u64().filter(|r| *r > 0) else {
+        return false;
+    };
+    let Some(header) = weights.as_object() else {
+        return false;
+    };
+    if config["peft_type"] != "LORA" || !config["lora_alpha"].is_number() {
+        return false;
+    }
+    let mut pairs = 0;
+    for (name, t) in header {
+        for (a, b) in [
+            (".lora_A.weight", ".lora_B.weight"),
+            (".lora_embedding_A", ".lora_embedding_B"),
+        ] {
+            if let Some(module) = name.strip_suffix(a) {
+                let other = &weights[format!("{module}{b}")];
+                if t["shape"][0] != rank
+                    || other["shape"][1] != rank
+                    || ![t, other].iter().all(|v| {
+                        matches!(v["dtype"].as_str(), Some("F32" | "F16" | "BF16" | "F64"))
+                            && v["shape"]
+                                .as_array()
+                                .is_some_and(|s| s.len() == 2 && s.iter().all(|d| d != 0))
+                    })
+                {
+                    return false;
+                }
+                pairs += 1;
+            } else if let Some(module) = name.strip_suffix(b) {
+                if !header.contains_key(&format!("{module}{a}")) {
+                    return false;
+                }
+            }
+        }
+    }
+    pairs > 0
+}
+
+pub(super) async fn verified_files(
+    store: &Store,
+    row: &CheckpointRow,
+    files: &[FileRow],
+) -> Result<Vec<String>, JobsError> {
+    let files = files.iter().map(|f| (file_path(row.id, f), f)).collect();
+    Files { store, row, files }.weights().await
+}

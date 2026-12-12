@@ -101,14 +101,20 @@ pub(crate) async fn in_use(
     tx: &mut Tx,
     row: &CheckpointRow,
 ) -> Result<Option<&'static str>, JobsError> {
-    let (latest, fin): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
-        "SELECT latest_committed_checkpoint_id, final_checkpoint_id FROM runs WHERE id = $1",
+    let (latest, fin, unchecked): (Option<Uuid>, Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT r.latest_committed_checkpoint_id, r.final_checkpoint_id,
+            c.state='COMMITTED' AND c.layout='hf-trainer-v1'
+            AND c.kind <> 'weights_only' AND c.hf_resume_files IS NULL
+         FROM runs r JOIN checkpoints c ON c.run_id=r.id WHERE c.id=$1",
     )
-    .bind(row.run_id)
+    .bind(row.id)
     .fetch_one(&mut **tx)
     .await?;
     if fin == Some(row.id) || row.is_final {
         return Ok(Some("it is the run's final checkpoint"));
+    }
+    if unchecked {
+        return Ok(Some("its training files are still being checked"));
     }
     if latest == Some(row.id)
         || CheckpointService::latest_resumable(&mut **tx, row.run_id).await? == Some(row.id)

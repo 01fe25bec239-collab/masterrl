@@ -92,6 +92,13 @@ struct FakeEngine {
     decisions: Mutex<Vec<(String, i32)>>,
 }
 
+struct Save<'a> {
+    engine: &'a str,
+    format: &'a str,
+    adapter: bool,
+    files: Vec<(&'a str, &'a str, Vec<u8>)>,
+}
+
 impl FakeEngine {
     fn set(&self, f: Fault) {
         *self.fault.lock().unwrap() = f;
@@ -123,22 +130,44 @@ impl FakeEngine {
         metrics: &[(&str, f64)],
         commit_first: bool,
     ) -> (Uuid, String) {
+        self.stage_files(
+            step,
+            is_final,
+            metrics,
+            commit_first,
+            Save {
+                engine: "fake",
+                format: "fake-v1",
+                adapter: false,
+                files: vec![
+                    (
+                        "weights.bin",
+                        "weights",
+                        format!("weights-{step}").into_bytes(),
+                    ),
+                    (
+                        "optimizer.pt",
+                        "optimizer",
+                        format!("adam-{step}").into_bytes(),
+                    ),
+                ],
+            },
+        )
+    }
+
+    fn stage_files(
+        &self,
+        step: u64,
+        is_final: bool,
+        metrics: &[(&str, f64)],
+        commit_first: bool,
+        save: Save<'_>,
+    ) -> (Uuid, String) {
         let id = CheckpointId::new();
         let dir = format!("checkpoints/{id}");
         std::fs::create_dir_all(self.staging.join(&dir)).unwrap();
         let mut files = Vec::new();
-        for (name, role, bytes) in [
-            (
-                "weights.bin",
-                "weights",
-                format!("weights-{step}").into_bytes(),
-            ),
-            (
-                "optimizer.pt",
-                "optimizer",
-                format!("adam-{step}").into_bytes(),
-            ),
-        ] {
+        for (name, role, bytes) in save.files {
             let path = format!("{dir}/{name}");
             std::fs::write(self.staging.join(&path), &bytes).unwrap();
             files.push(FileEntry {
@@ -157,16 +186,19 @@ impl FakeEngine {
             .unwrap()
             .attempt_id
             .clone();
-        let manifest = json!({
+        let mut manifest = json!({
             "schema_version": "checkpoint-manifest/v1", "checkpoint_id": id.to_string(),
-            "run_id": run, "attempt_id": attempt, "step": step, "kind": "full_resume",
-            "format": "fake-v1", "engine": {"name": "fake", "adapter_version": "1.0.0"},
+            "run_id": run, "attempt_id": attempt, "step": step, "kind": if save.adapter { "adapter_only" } else { "full_resume" },
+            "format": save.format, "engine": {"name": save.engine, "adapter_version": "0.1.0"},
             "base_model_sha256": sha256_hex(b"model"), "created_at": "2026-11-22T00:00:00Z",
             "is_final": is_final,
             "files": files.iter().map(|f| json!({"path": f.path.strip_prefix(&format!("{dir}/")).unwrap(), "size": f.size, "sha256": f.sha256, "role": f.role})).collect::<Vec<_>>(),
-        })
-        .to_string()
-        .into_bytes();
+        });
+        if save.adapter {
+            manifest["adapter"] =
+                json!({"method":"lora","rank":1,"alpha":2,"target_modules":["q_proj"]});
+        }
+        let manifest = manifest.to_string().into_bytes();
         let mpath = format!("{dir}/checkpoint-manifest.json");
         std::fs::write(self.staging.join(&mpath), &manifest).unwrap();
         let msha = sha256_hex(&manifest);
@@ -182,8 +214,12 @@ impl FakeEngine {
         self.relay(worker_message::Body::CheckpointStaged(CheckpointStaged {
             checkpoint_id: id.to_string(),
             step,
-            format: "fake-v1".into(),
-            kind: CheckpointKind::FullResume as i32,
+            format: save.format.into(),
+            kind: if save.adapter {
+                CheckpointKind::AdapterOnly
+            } else {
+                CheckpointKind::FullResume
+            } as i32,
             is_final,
             files,
             manifest_sha256: msha.clone(),
@@ -1951,81 +1987,236 @@ async fn p37_retention_preserves_the_latest_usable_training_state() {
     env.stop().await;
 }
 
+fn tensors(names: &[&str]) -> Vec<u8> {
+    let mut header = json!({"__metadata__":{"format":"pt"}});
+    for (i, name) in names.iter().enumerate() {
+        header[name] = json!({"dtype":"F32","shape":[1,1],"data_offsets":[4*i,4*i+4]});
+    }
+    let header = header.to_string();
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend(header.as_bytes());
+    bytes.resize(bytes.len() + 4 * names.len(), 0);
+    bytes
+}
+
+impl Env {
+    async fn trl_run(&self, strategy: &str) -> Uuid {
+        use mrl_server::modules::engines;
+        let (run, _) = self
+            .running_run(json!({
+                "common":{"update":{"strategy":strategy}},
+                "checkpoint":{"retention":{"keep_last_n":1}}
+            }))
+            .await;
+        let bundles = engines::embedded_bundles().unwrap();
+        let trl = bundles.iter().find(|b| b.name == "trl").unwrap();
+        engines::store::register(self.db.db(), &[trl], false)
+            .await
+            .unwrap();
+        self.db
+            .seed(&format!(
+                "UPDATE runs SET engine_version_id=(SELECT ev.id FROM engine_versions ev
+              JOIN training_engines te ON te.id=ev.engine_id WHERE te.name='trl') WHERE id='{run}'"
+            ))
+            .await;
+        run
+    }
+
+    async fn trainer_save(
+        &self,
+        step: u64,
+        adapter: bool,
+        mut files: Vec<(&str, &str, Vec<u8>)>,
+    ) -> Uuid {
+        files.extend([
+            ("optimizer.pt", "optimizer", vec![1]),
+            ("scheduler.pt", "scheduler", vec![1]),
+            ("rng_state.pth", "rng", vec![1]),
+            ("trainer_state.json", "trainer_state", b"{}".to_vec()),
+            ("training_args.bin", "weights", vec![1]),
+        ]);
+        let (id, sha) = self.engine.stage_files(
+            step,
+            false,
+            &[],
+            false,
+            Save {
+                engine: "trl",
+                format: "hf-trainer-v1",
+                adapter,
+                files,
+            },
+        );
+        self.engine.commit(id, &sha);
+        self.wait_state(id, "COMMITTED").await;
+        id
+    }
+
+    async fn kept(&self, run: Uuid, good: Uuid) {
+        cleanup::retention(&self.service).await.unwrap();
+        assert_eq!(self.state(good).await, "COMMITTED");
+        assert_eq!(self.service.resume_point(run).await.unwrap(), Some(good));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL"]
 async fn p37_incomplete_trainer_saves_cannot_displace_the_resume_point() {
     let env = Env::start().await;
-    let (run, _) = env
-        .running_run(json!({"checkpoint": {"retention": {"keep_last_n": 1}}}))
+    let run = env.trl_run("full").await;
+    let prior = env
+        .trainer_save(
+            1,
+            false,
+            vec![("model.safetensors", "weights", tensors(&["x"]))],
+        )
         .await;
-    let prior = env.engine.checkpoint(10, false, &[]);
-    env.wait_state(prior, "COMMITTED").await;
-    let latest = env.engine.checkpoint(20, false, &[]);
-    env.wait_state(latest, "COMMITTED").await;
-
-    // Give each required path a real, unchanged object. Selection reads the file
-    // list verified at commit. Keep all the roles even when a path is missing.
-    for id in [prior, latest] {
+    let a = "model-00001-of-00002.safetensors";
+    let b = "model-00002-of-00002.safetensors";
+    let index = (
+        "model.safetensors.index.json",
+        "weights",
+        json!({"weight_map":{"x":a,"y":b}}).to_string().into_bytes(),
+    );
+    let first = (a, "weights", tensors(&["x"]));
+    let second = (b, "weights", tensors(&["y"]));
+    let mut truncated = tensors(&["y"]);
+    truncated.pop();
+    for (i, files) in [
+        vec![index.clone()],
+        vec![index.clone(), first.clone()],
+        vec![index.clone(), first.clone(), (b, "weights", vec![])],
+        vec![
+            index.clone(),
+            first.clone(),
+            (b, "weights", b"garbage".to_vec()),
+        ],
+        vec![index.clone(), first.clone(), (b, "weights", truncated)],
+        vec![index.clone(), first.clone(), (b, "other", tensors(&["y"]))],
+        vec![
+            index.clone(),
+            first.clone(),
+            (b, "weights", tensors(&["unrelated"])),
+        ],
+        vec![
+            index.clone(),
+            first.clone(),
+            ("other.safetensors", "weights", tensors(&["y"])),
+        ],
+        vec![
+            (index.0, "weights", b"{}".to_vec()),
+            first.clone(),
+            second.clone(),
+        ],
+        vec![("model.safetensors", "weights", b"bad".to_vec())],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        env.trainer_save(i as u64 + 2, false, files).await;
+        env.kept(run, prior).await;
+    }
+    let latest = env
+        .trainer_save(20, false, vec![index, first, second])
+        .await;
+    for path in [
+        "optimizer.pt",
+        "scheduler.pt",
+        "rng_state.pth",
+        "trainer_state.json",
+        a,
+        b,
+        "model.safetensors.index.json",
+    ] {
+        assert_eq!(env.service.resume_point(run).await.unwrap(), Some(latest));
         env.db.seed(&format!(
-            "UPDATE checkpoints SET layout='hf-trainer-v1' WHERE id='{id}';
-             UPDATE checkpoint_files SET path='model.safetensors'
-               WHERE checkpoint_id='{id}' AND role='weights';
-             INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
-             SELECT checkpoint_id,org_id,name,state_role,object_key,sha256,size_bytes
-             FROM checkpoint_files CROSS JOIN (VALUES ('rng_state.pth','rng'),
-                ('scheduler.pt','scheduler'),('trainer_state.json','trainer_state')) s(name,state_role)
-             WHERE checkpoint_id='{id}' AND role='optimizer';"
+            "UPDATE checkpoint_files SET path='nested/{path}' WHERE checkpoint_id='{latest}' AND path='{path}'"
+        )).await;
+        env.kept(run, prior).await;
+        env.db.seed(&format!(
+            "UPDATE checkpoint_files SET path='{path}' WHERE checkpoint_id='{latest}' AND path='nested/{path}'"
         )).await;
     }
-    for adapter in [false, true] {
-        if adapter {
-            env.db.seed(&format!(
-                "UPDATE checkpoints SET kind='adapter_only' WHERE id='{latest}';
-                 UPDATE checkpoint_files SET path='adapter_model.safetensors',role='adapter'
-                   WHERE checkpoint_id='{latest}' AND role='weights';
-                 INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
-                 SELECT checkpoint_id,org_id,'adapter_config.json','adapter',object_key,sha256,size_bytes
-                 FROM checkpoint_files WHERE checkpoint_id='{latest}' AND role='adapter';"
-            )).await;
-        }
-        let required = if adapter {
-            &["adapter_model.safetensors", "adapter_config.json"][..]
-        } else {
-            &["model.safetensors"][..]
-        };
-        for path in [
-            "optimizer.pt",
-            "scheduler.pt",
-            "rng_state.pth",
-            "trainer_state.json",
-        ]
-        .iter()
-        .chain(required)
-        {
-            assert_eq!(env.service.resume_point(run).await.unwrap(), Some(latest));
-            env.db.seed(&format!(
-                "UPDATE checkpoint_files SET path='nested/{path}' WHERE checkpoint_id='{latest}' AND path='{path}'"
-            )).await;
-            cleanup::retention(&env.service).await.unwrap();
-            assert_eq!(env.state(prior).await, "COMMITTED", "missing {path}");
-            assert_eq!(
-                env.service.resume_point(run).await.unwrap(),
-                Some(prior),
-                "missing {path}"
-            );
-            env.db.seed(&format!(
-                "UPDATE checkpoint_files SET path='{path}' WHERE checkpoint_id='{latest}' AND path='nested/{path}'"
-            )).await;
-        }
-        if !adapter {
-            env.db
-                .seed(&format!(
-                    "UPDATE checkpoint_files SET path='model.safetensors.index.json'
-                 WHERE checkpoint_id='{latest}' AND role='weights'"
-                ))
-                .await;
-            assert_eq!(env.service.resume_point(run).await.unwrap(), Some(latest));
-        }
+    // On upgrade neither old save is eligible until the server reads its objects.
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET hf_resume_files=NULL WHERE run_id='{run}'"
+        ))
+        .await;
+    cleanup::retention(&env.service).await.unwrap();
+    assert_eq!(env.state(prior).await, "COMMITTED");
+    assert_eq!(env.service.resume_point(run).await.unwrap(), None);
+    env.service.tick(&env.chains).await;
+    env.kept(run, latest).await;
+    assert_eq!(env.state(prior).await, "TOMBSTONED");
+    for (engine, format) in [("trl", "fake-v1"), ("fake", "hf-trainer-v1")] {
+        let (spoof, sha) = env.engine.stage_files(
+            21,
+            false,
+            &[],
+            false,
+            Save {
+                engine,
+                format,
+                adapter: false,
+                files: vec![("model.safetensors", "weights", tensors(&["x"]))],
+            },
+        );
+        env.engine.commit(spoof, &sha);
+        env.wait_state(spoof, "CORRUPT").await;
+        assert_eq!(env.latest(run).await, Some(latest));
     }
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_trainer_requires_the_runs_adapter_and_valid_lora_weights() {
+    let env = Env::start().await;
+    let run = env.trl_run("lora").await;
+    let config = (
+        "adapter_config.json",
+        "adapter",
+        br#"{"peft_type":"LORA","r":1,"lora_alpha":2,"target_modules":["q_proj"]}"#.to_vec(),
+    );
+    let weights = (
+        "adapter_model.safetensors",
+        "adapter",
+        tensors(&["q_proj.lora_A.weight", "q_proj.lora_B.weight"]),
+    );
+    let prior = env
+        .trainer_save(1, true, vec![config.clone(), weights.clone()])
+        .await;
+    for (i, files) in [
+        vec![config.clone(), (weights.0, "adapter", b"bad".to_vec())],
+        vec![
+            config.clone(),
+            (weights.0, "adapter", tensors(&["q_proj.lora_A.weight"])),
+        ],
+        vec![(config.0, "adapter", b"{}".to_vec()), weights.clone()],
+        vec![config.clone(), (weights.0, "weights", weights.2.clone())],
+        vec![weights.clone()],
+        vec![config],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        env.trainer_save(i as u64 + 2, true, files).await;
+        env.kept(run, prior).await;
+    }
+    let wrong = env
+        .trainer_save(
+            20,
+            false,
+            vec![("model.safetensors", "weights", tensors(&["x"]))],
+        )
+        .await;
+    env.kept(run, prior).await;
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET layout='fake-v1' WHERE id='{wrong}'"
+        ))
+        .await;
+    env.kept(run, prior).await;
     env.stop().await;
 }
