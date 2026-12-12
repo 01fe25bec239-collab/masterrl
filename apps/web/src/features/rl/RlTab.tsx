@@ -53,23 +53,20 @@ function Chart({ metric }: { metric: Series }) {
     );
     return { store, last: points.at(-1), grouped: points.some((p) => p.n > 1) };
   }, [id, metric.points]);
-  const label = (metricLabel(metric.name) ?? metric.name) + (grouped ? ' (group averages)' : '');
+  const label = (metricLabel(metric.name) ?? metric.name) + (grouped ? ' (bucket averages)' : '');
   return (
     <div className="min-w-0">
       <TimeSeriesChart
         title={label}
         store={store}
-        xLabel={grouped ? axis + ' at group start' : axis}
+        xLabel={axis + ' at bucket start'}
         series={[{ id, label }]}
         height={180}
       />
       {last && (
         <p>
-          {metric.split} ·{' '}
-          {last.n > 1
-            ? 'Average of ' + String(last.n) + ' points from ' + axis.toLowerCase()
-            : axis}{' '}
-          {last.x} · {last.value.toPrecision(4)}
+          {metric.split} · {last.n > 1 && <>Average of {last.n} points · </>}
+          Bucket starting at {axis.toLowerCase()} {last.x} · {last.value.toPrecision(4)}
         </p>
       )}
     </div>

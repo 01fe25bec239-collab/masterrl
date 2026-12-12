@@ -1,5 +1,5 @@
 import { GuidedLink } from './GuidedLink';
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button, type JsonObject } from '@mrl/ui';
 import { ProblemError } from '@mrl/api-client';
@@ -146,6 +146,12 @@ interface Props {
   select: (id: string) => void;
 }
 
+function invalidField(group: HTMLFieldSetElement | null) {
+  return group?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    'input:invalid, textarea:invalid',
+  );
+}
+
 export function Editor({ definition, version, catalog, saved, select }: Props) {
   const project = definition.project_id;
   const [draft, set] = useState(saved);
@@ -164,12 +170,10 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
   const [invalid, setInvalid] = useState(false);
   const contentChanged = JSON.stringify({ ...saved, notes: draft.notes }) !== JSON.stringify(draft);
   const changed = invalid || contentChanged || saved.notes !== draft.notes;
-  function invalidField(removed?: Element | null) {
-    const fields = group.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-      'input:invalid, textarea:invalid',
-    );
-    return Array.from(fields ?? []).find((field) => !removed?.contains(field));
-  }
+  // Removing an invalid field does not fire a change event.
+  useLayoutEffect(() => {
+    if (invalid) setInvalid(!!invalidField(group.current));
+  }, [draft, invalid]);
   const judge = items.find((c) => c.use === judgeRef);
   const provider = text(judge?.params?.provider_id);
   const notice = useNotice(provider, 'judge_rewards');
@@ -246,7 +250,7 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
         disabled={save.isPending || action.isPending}
         ref={group}
         onChange={() => {
-          setInvalid(!!invalidField());
+          setInvalid(!!invalidField(group.current));
         }}
         className="grid min-w-0 gap-5"
       >
@@ -275,9 +279,7 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
                     {widget.title} · {item.id}
                   </h3>
                   <Button
-                    onClick={(event) => {
-                      if (invalid)
-                        setInvalid(!!invalidField(event.currentTarget.closest('article')));
+                    onClick={() => {
                       update(items.filter((_, j) => i !== j));
                     }}
                   >
@@ -371,7 +373,7 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
             variant="primary"
             disabled={blocked || invalid || !contentChanged || !items.length}
             onClick={() => {
-              const field = invalidField();
+              const field = invalidField(group.current);
               if (field) {
                 field.reportValidity();
                 return;

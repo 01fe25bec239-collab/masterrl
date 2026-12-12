@@ -40,7 +40,10 @@ const templates: Record<Goal['dataset_schema'], { schema: string; example: unkno
   },
   'prompt-with-answer': {
     schema: 'rl.prompt.v1',
-    example: { prompt: 'What is 2 + 3?', reference: '5' },
+    example: [
+      { prompt: 'What is 2 + 3?', reference: '5' },
+      { prompt: 'What is 3 + 4?', reference: '7' },
+    ],
   },
   prompts: {
     schema: 'distill.v1',
@@ -76,6 +79,8 @@ export function GuidedData({
   const source = text(guided.source) || 'existing';
   const template = templates[goal.dataset_schema];
   const [files, setFiles] = useState<Record<string, string> | null>(null);
+  const rows = Array.isArray(template.example) ? template.example : [template.example];
+  const examples = rows.map((row) => JSON.stringify(row)).join('\n');
   const edited = text(guided.template);
   const current = text(
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
@@ -111,13 +116,11 @@ export function GuidedData({
               await uploadFile(
                 project,
                 new File(
-                  [
-                    source === 'sample'
-                      ? sample
-                      : edited || JSON.stringify(template.example) + '\n',
-                  ],
+                  [source === 'sample' ? sample : edited || examples + '\n'],
                   source + '.jsonl',
-                  { type: 'application/json' },
+                  {
+                    type: 'application/json',
+                  },
                 ),
                 () => undefined,
               ),
@@ -190,11 +193,11 @@ export function GuidedData({
           )}
           {source === 'template' && (
             <label className="grid gap-2">
-              Replace this example with your own. Put one example on each line.
+              Replace the sample data with your own. Put one example on each line.
               <textarea
                 rows={6}
                 className="rounded border border-border bg-bg p-2 text-fg"
-                value={edited || JSON.stringify(template.example)}
+                value={edited || examples}
                 onChange={(e) => {
                   invalidate({ ...guided, template: e.target.value });
                 }}

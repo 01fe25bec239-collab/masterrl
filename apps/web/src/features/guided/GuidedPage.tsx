@@ -28,7 +28,7 @@ function processor(plan: Schemas['GuidedPlan']) {
 }
 
 function Guide() {
-  const { project, draft, onChange } = useTrainingDraft();
+  const { project, draft, onChange, checked } = useTrainingDraft();
   const [step, setStep] = useState(1);
   const [reward, setReward] = useState('');
   const [machinePlans, setMachinePlans] = useState<Schemas['GuidedPlan'][]>([]);
@@ -48,7 +48,7 @@ function Guide() {
   );
   const model = text(draft.base_model_version_id);
   const parentModel = text(draft.model);
-  const waitingForVersion = !!parentModel && !model;
+  const waitingForVersion = (needsReward || !!parentModel) && !model;
   const query = useQuery({
     queryKey: ['guided plans', project, goal?.id, dataset, parentModel, model],
     enabled: step === 3 && !!goal && !!dataset && !waitingForVersion,
@@ -63,10 +63,18 @@ function Guide() {
         },
       }),
   });
-  const options = waitingForVersion ? [] : (query.data?.plans ?? []);
   function settings(plan: Schemas['GuidedPlan']) {
     return needsReward ? recipeDraft(plan, model, dataset, reward) : plan.submission;
   }
+  const options = (waitingForVersion ? [] : (query.data?.plans ?? [])).map((plan) =>
+    needsReward && !plan.submission && settings(plan)
+      ? {
+          ...plan,
+          verdict: 'unknown' as const,
+          fix: 'The planner checked this machine without a reward. Check again with your selected version before starting.',
+        }
+      : plan,
+  );
   function choose(plan: Schemas['GuidedPlan'], keepSettings: boolean) {
     const candidate = settings(plan);
     if (waitingForVersion || !candidate) return;
@@ -146,7 +154,7 @@ function Guide() {
                 <Button onClick={() => void query.refetch()}>Check again</Button>
               </div>
             )}
-            <details>
+            <details open={needsReward || undefined}>
               <summary>Choose a starting model</summary>
               <ModelStep
                 fullWeightsOnly
@@ -192,12 +200,6 @@ function Guide() {
                   <a className="text-accent underline" href="#/machines">
                     Connect a machine
                   </a>
-                )}
-                {needsReward && !plan.submission && settings(plan) && (
-                  <p>
-                    The planner checked this machine without a reward. Check again with your
-                    selected version before starting.
-                  </p>
                 )}
                 {settings(plan) && (
                   <div>
@@ -267,20 +269,24 @@ function Guide() {
         )}
         {step === 4 && (
           <>
-            <p>
-              These recommendations use the suggested settings. Check your current settings below
-              before starting.
-            </p>
-            <ul className="grid gap-2">
-              {machinePlans.map((plan, index) => (
-                <li key={index}>
-                  <strong>
-                    {verdictWords[plan.verdict]} · {plan.machine}
-                  </strong>
-                  <p>{plan.fix}</p>
-                </li>
-              ))}
-            </ul>
+            {(!needsReward || !checked) && (
+              <>
+                <p>
+                  These recommendations use the suggested settings. Check your current settings
+                  below before starting.
+                </p>
+                <ul className="grid gap-2">
+                  {machinePlans.map((plan, index) => (
+                    <li key={index}>
+                      <strong>
+                        {verdictWords[plan.verdict]} · {plan.machine}
+                      </strong>
+                      <p>{plan.fix}</p>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
             <RunCheck />
             <div>
               <Button

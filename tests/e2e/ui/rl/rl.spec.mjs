@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import {
   test as base,
@@ -104,7 +105,7 @@ async function start(page, core) {
   await expect.poll(() => core.streams.size).toBeGreaterThan(0);
   core.advance(2);
   await expect(page.getByText('Policy 2 · active')).toBeVisible();
-  await expect(page.getByText('train · Step 2 · 0.2000')).toBeVisible();
+  await expect(page.getByText('train · Bucket starting at step 2 · 0.2000')).toBeVisible();
   core.advance(3, true);
   await expect.poll(() => core.resumed).toContain('m.1.3');
   await expect(page.getByText('Batch 3 · Step 3')).toBeVisible();
@@ -123,13 +124,23 @@ test('publish a math policy, choose a Guided GRPO plan, follow scores and resume
   await select(page, 'Published reward version').selectOption('rwdv_1');
   await accessible(page);
   await button(page, 'Find a training plan').click();
-  await page.getByText('Choose a starting model').click();
+  await expect(page.getByText('Choose a ready model version to see plans.')).toBeVisible();
+  await expect(select(page, 'Model')).toBeVisible();
+  expect(core.requests.some((r) => r.path === '/guided/plan')).toBe(false);
   await model(page);
+  await expect(page.getByText(/without a reward/)).toBeVisible();
+  const refusal = page.getByText(/Won’t fit|This method needs a reward/);
+  await expect(refusal).toHaveCount(0);
   await button(page, 'Use this plan').click();
   expect(core.requests.find((r) => r.path === '/guided/plan').body.goal_id).toBe(
     'checkable-answers',
   );
+  await expect(page.getByText('Needs a check · Test machine')).toBeVisible();
   await validate(page);
+  await expect(page.getByText('These settings can start.')).toBeVisible();
+  await expect(refusal).toHaveCount(0);
+  await expect(page.getByText(/without a reward/)).toHaveCount(0);
+  await expect(page.getByText('Needs a check · Test machine')).toHaveCount(0);
   await button(page, 'Review and start').click();
   await start(page, core);
   expect(core.runs[0].config.engine).toMatchObject({
@@ -146,13 +157,35 @@ test('Studio keeps the selected profile batch size and verifier in Guided', asyn
   await published(page, core);
   await button(page, 'Get better at checkable answers').click();
   await model(page);
-  await data(page);
+  await select(page, 'Where are your examples?').selectOption('template');
+  const jsonl = await page
+    .getByRole('textbox', { name: /Put one example on each line/ })
+    .inputValue();
+  const rows = jsonl.split('\n').map((line) => JSON.parse(line));
+  await button(page, 'Prepare examples').click();
+  await button(page, 'Use these examples').click();
+  expect(core.requests.find((r) => r.path === '/uploads').body.sha256).toBe(
+    createHash('sha256')
+      .update(jsonl + '\n')
+      .digest('hex'),
+  );
+  await expect(page.getByText(/without a reward/)).toBeVisible();
+  await expect(page.getByText(/This method needs a reward/)).toHaveCount(0);
   await button(page, 'Apply GRPO plan').click();
   await validate(page);
-  expect(core.requests.find((r) => r.path.endsWith('runs:validate')).body).toMatchObject({
+  const checked = core.requests.find((r) => r.path.endsWith('runs:validate')).body;
+  expect(checked).toMatchObject({
     reward_version_id: 'rwdv_1',
     config: { engine: { num_generations: 4, per_device_train_batch_size: 8 } },
   });
+  const engine = checked.config.engine;
+  expect(rows.length).toBeGreaterThanOrEqual(
+    engine.per_device_train_batch_size / engine.num_generations,
+  );
+  expect(rows).toEqual([
+    { prompt: 'What is 2 + 3?', reference: '5' },
+    { prompt: 'What is 3 + 4?', reference: '7' },
+  ]);
 });
 
 test('Advanced GRPO checks the schema, accepts published rewards and shows validation warnings', async ({
@@ -323,44 +356,48 @@ test('a policy URL from another project cannot open an editor', async ({ page, c
   await accessible(page);
 });
 
-// A committed error is replayed under its original key. A corrected retry needs a fresh one.
-test('definitive refusals release the key for each type of reward request', async ({
+// Auth and an unclassified conflict can precede the idempotency lookup.
+async function retryRefusals(page, path, name, code) {
+  const keys = [];
+  const control = button(page, name);
+  const url = '**/api/v1' + path;
+  for (const problem of [{ status: 401 }, { status: 409 }, { status: 409, code }]) {
+    const refuse = (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      keys.push(route.request().headers()['idempotency-key']);
+      return route.fulfill({
+        status: problem.status,
+        contentType: 'application/problem+json',
+        json: { ...problem, type: 'about:blank', title: 'Check the current version.' },
+      });
+    };
+    await page.route(url, refuse);
+    const response = page.waitForResponse(
+      (r) => r.url().endsWith(path) && r.status() === problem.status,
+    );
+    await control.click();
+    await response;
+    await expect(page.getByRole('alert').first()).toBeVisible();
+    await page.unroute(url, refuse);
+  }
+  expect(keys[0]).toBeTruthy();
+  expect.soft(new Set(keys).size, name).toBe(1);
+  const next = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith(path));
+  await control.click();
+  expect.soft((await next).headers()['idempotency-key'], name).not.toBe(keys.at(-1));
+}
+
+test('only definitive refusals release the key for each type of reward request', async ({
   page,
   core,
 }) => {
-  async function retry(path, name) {
-    let key;
-    const url = '**/api/v1' + path;
-    await page.route(url, async (route) => {
-      if (route.request().method() !== 'POST') return route.continue();
-      key = route.request().headers()['idempotency-key'];
-      await route.fulfill({
-        status: 409,
-        contentType: 'application/problem+json',
-        json: {
-          status: 409,
-          code: 'MRL-STATE-291',
-          type: 'about:blank',
-          title: 'Check the current version.',
-          detail: 'Check the current version.',
-        },
-      });
-    });
-    const control = button(page, name);
-    await control.click();
-    await expect(page.getByRole('alert').first()).toBeVisible();
-    await page.unroute(url);
-    const next = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith(path));
-    await control.click();
-    expect(key).toBeTruthy();
-    expect.soft((await next).headers()['idempotency-key'], name).not.toBe(key);
-  }
+  const retry = (path, name, code = 'MRL-STATE-291') => retryRefusals(page, path, name, code);
   await page.goto('/#/rewards');
   await page.getByLabel('Policy name').fill('math-check');
-  await retry('/projects/prj_lab/rewards', 'Create policy');
+  await retry('/projects/prj_lab/rewards', 'Create policy', 'MRL-CONFLICT-290');
   await button(page, 'Add component').click();
   await retry('/rewards/rwd_math/versions', 'Save version');
-  await retry('/reward-versions/rwdv_1:test', 'Run tests');
+  await retry('/reward-versions/rwdv_1:test', 'Run tests', 'MRL-STATE-290');
   await expect(page.getByText('1 of 1 tests passed.')).toBeVisible();
   await page.getByLabel('Sample artifact ID').fill('art_examples');
   await retry('/reward-versions/rwdv_1:preview', 'Preview scores');
@@ -368,7 +405,7 @@ test('definitive refusals release the key for each type of reward request', asyn
   await retry('/reward-versions/rwdv_1:publish', 'Publish version');
   await page.getByLabel('Weight for math.verify').fill('2');
   await button(page, 'Save new version').click();
-  await retry('/reward-versions/rwdv_2:regression', 'Check for regressions');
+  await retry('/reward-versions/rwdv_2:regression', 'Check for regressions', 'MRL-STATE-292');
   await expect(page.getByText('New failures · Addition')).toBeVisible();
   await page.getByLabel('Sample artifact ID').fill('art_examples');
   await select(page, 'Compare with').selectOption('rwdv_1');
@@ -473,20 +510,7 @@ for (const discard of [false, true]) {
       );
       const started = Promise.withResolvers(),
         release = Promise.withResolvers();
-      const keys = [];
       await page.route('**/api/v1/artifacts', async (route) => {
-        keys.push(route.request().headers()['idempotency-key']);
-        if (!discard && keys.length === 1)
-          return route.fulfill({
-            status: 409,
-            contentType: 'application/problem+json',
-            json: {
-              status: 409,
-              code: 'MRL-STATE-291',
-              type: 'about:blank',
-              title: 'Registration refused.',
-            },
-          });
         started.resolve();
         await release.promise;
         await route.fulfill({ json: { id: 'art_new' } });
@@ -502,13 +526,9 @@ for (const discard of [false, true]) {
             buffer: Buffer.from('example'),
           })),
         );
-      await button(page, 'Upload files').click();
-      if (!discard) {
-        await expect(page.getByRole('alert').first()).toBeVisible();
-        await button(page, 'Upload files').click();
-      }
+      if (discard) await button(page, 'Upload files').click();
+      else await retryRefusals(page, '/artifacts', 'Upload files', 'MRL-CONFLICT-190');
       await started.promise;
-      expect(new Set(keys).size).toBe(discard ? 1 : 2);
       const weight = page.getByLabel('Weight for custom'),
         notes = page.getByLabel('Version notes'),
         prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
@@ -530,6 +550,23 @@ for (const discard of [false, true]) {
     },
   );
 }
+
+test('removing an invalid test case restores checks and saving', async ({ page, core }) => {
+  await create(page, 'cases');
+  await button(page, 'Add component').click();
+  await button(page, 'Save version').click();
+  await expect(button(page, 'Run tests')).toBeEnabled();
+  await button(page, 'Add test case').click();
+  await page.getByText('Token count and component checks').last().click();
+  await page.getByLabel('Answer tokens').last().fill('-1');
+  await expect(button(page, 'Save new version')).toBeDisabled();
+  await button(page, 'Remove case 2').click();
+  await expect(button(page, 'Run tests')).toBeEnabled();
+  await expect(button(page, 'Discard edits')).toHaveCount(0);
+  await page.getByLabel('Weight for math.verify').fill('2');
+  await expect(button(page, 'Save new version')).toBeEnabled();
+  expect(core.versions).toHaveLength(1);
+});
 
 test('an invalid JSON schema blocks checks until the invalid field is removed', async ({
   page,

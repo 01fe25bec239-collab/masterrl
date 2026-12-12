@@ -155,7 +155,7 @@ function Guided({ version }: { version: string }) {
                     {!plan.submission && (
                       <p>
                         The initial plan was checked without a reward. Check again with this version
-                        before starting. {plan.fix}
+                        before starting.
                       </p>
                     )}
                     <p>

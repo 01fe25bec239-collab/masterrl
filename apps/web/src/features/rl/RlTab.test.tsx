@@ -9,14 +9,22 @@ vi.mock('../../app/session', () => ({ mrl: () => ({ GET: get }) }));
 vi.mock('../runs/live', () => ({ runKey: () => ['run'], useRunFeed: () => 'Live' }));
 vi.mock('@mrl/ui', async (original) => ({
   ...(await original<typeof import('@mrl/ui')>()),
-  TimeSeriesChart: ({ store, title }: { store: LiveMetricsStore; title: string }) => (
-    <div data-testid="chart">
+  TimeSeriesChart: ({
+    store,
+    title,
+    xLabel,
+  }: {
+    store: LiveMetricsStore;
+    title: string;
+    xLabel: string;
+  }) => (
+    <div data-testid="chart" data-axis={xLabel}>
       {title} · capacity {store.capacity}
     </div>
   ),
 }));
 
-function openTab(count = 1, n = 1) {
+function openTab(count = 1, points = [{ x: 1000, value: 0.5, n: 1 }]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const requests: string[][] = [];
   const series = Array.from({ length: count }, (_, i) => ({
@@ -48,7 +56,7 @@ function openTab(count = 1, n = 1) {
           run_id: 'r',
           series: ids.map((id) => ({
             ...series[Number(id) - 1],
-            points: [{ x: 1000, value: 0.5, n }],
+            points,
           })),
         };
       }
@@ -90,10 +98,21 @@ describe('RL snapshots', () => {
     openTab();
     expect((await screen.findByTestId('chart')).textContent).toBe('Component · c0 · capacity 1');
   });
+  it('labels sparse single points by bucket start even when the exact step is unknown', async () => {
+    // Steps 0 and 1001 fall into width-two buckets starting at 0 and 1000.
+    openTab(1, [
+      { x: 0, value: 0, n: 1 },
+      { x: 1000, value: 0.5, n: 1 },
+    ]);
+    expect((await screen.findByTestId('chart')).dataset.axis).toBe('Step at bucket start');
+    expect(screen.getByText('train · Bucket starting at step 1000 · 0.5000')).toBeDefined();
+  });
   it('labels a two-point average with its start and count', async () => {
-    openTab(1, 2);
+    openTab(1, [{ x: 1000, value: 0.5, n: 2 }]);
     await screen.findByTestId('chart');
-    expect(screen.getByText(/Average of 2 points from step 1000 · 0.5000/)).toBeDefined();
+    expect(
+      screen.getByText(/Average of 2 points · Bucket starting at step 1000 · 0.5000/),
+    ).toBeDefined();
     expect(screen.queryByText('train · Step 1000 · 0.5000')).toBeNull();
   });
   it('keeps reused sample IDs in different groups and removes replays across pages and refreshes', async () => {

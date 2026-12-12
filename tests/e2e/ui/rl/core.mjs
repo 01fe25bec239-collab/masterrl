@@ -189,8 +189,12 @@ export async function mockCore() {
       case '/models/mdl_a/versions':
         return list([{ id: 'mv_a', state: 'READY', seq: 1, kind: 'full_weights' }]);
       case '/projects/prj_lab/datasets':
+        if (req.method === 'POST') return send({ id: 'ds_a' });
         return list([{ id: 'ds_a', name: 'Math' }]);
+      case '/uploads':
+        return send({ ...body, id: 'up_template', state: 'COMPLETED', parts_received: [] });
       case '/datasets/ds_a/versions':
+        if (req.method === 'POST') return send({ id: 'dsv_a' });
         return list([
           { id: 'dsv_a', state: 'READY', seq: 1 },
           { id: 'dsv_bad', state: 'READY', seq: 2 },
