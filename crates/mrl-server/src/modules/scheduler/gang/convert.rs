@@ -194,52 +194,34 @@ pub struct ConvertedModel(
 async fn verified_model(
     store: &mrl_storage::Store,
     manifest: &serde_json::Value,
+    source: service::ModelInventory,
 ) -> Result<bool, SeamError> {
     if !model_files(manifest) {
         return Ok(false);
     }
+    let mut blobs = Vec::new();
     for f in manifest["files"].as_array().into_iter().flatten() {
-        let tensor = f["path"] == "model/model.safetensors";
-        if !tensor && f["path"] != "model/config.json" {
-            continue;
-        }
+        let name = match f["path"].as_str() {
+            Some("model/model.safetensors") => "model.safetensors",
+            Some("model/config.json") => "config.json",
+            _ => continue,
+        };
         let Some(hash) = f["sha256"].as_str() else {
             return Ok(false);
         };
         let Ok(key) = store.keys().blob(hash) else {
             return Ok(false);
         };
-        let name = if tensor {
-            "model.safetensors"
-        } else {
-            "config.json"
+        let Some(size) = f["size"].as_i64() else {
+            return Ok(false);
         };
-        let doc = service::read_doc(
-            store,
-            &key,
-            f["size"].as_u64().unwrap_or_default(),
-            name,
-            tensor,
-        )
+        blobs.push((name.to_owned(), key, size));
+    }
+    let candidate = service::ModelInventory::read(store, &blobs)
         .await
         .map_err(|e| SeamError::new("consolidate", e.to_string()))?;
-        if tensor {
-            if !doc.as_object().is_some_and(service::has_base_weights) {
-                return Ok(false);
-            }
-        } else if !doc["model_type"].as_str().is_some_and(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
-        }) || !doc["vocab_size"].as_u64().is_some_and(|n| n > 0)
-            || !["hidden_size", "n_embd", "d_model"]
-                .iter()
-                .any(|k| doc[*k].as_u64().is_some_and(|n| n > 0))
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    // Consolidation copies the source config verbatim, unlike Trainer saves.
+    Ok(candidate.is_some_and(|c| source.config == c.config && source.matches(c)))
 }
 
 #[async_trait::async_trait]
@@ -266,7 +248,33 @@ impl CompletionVerifier for ConvertedModel {
                 .org_store(&service::storage_org(job.org_id))
                 .await
                 .map_err(|e| SeamError::new("consolidate", e.to_string()))?;
-            verified_model(&store, &o.manifest).await?
+            // Only use the source keys pinned when the server queued this conversion.
+            let pinned: sqlx::types::Json<Vec<InputFile>> = sqlx::query_scalar(
+                "SELECT b.files FROM builtin_jobs b JOIN jobs j ON j.id=b.job_id
+                 WHERE b.job_id=$1 AND j.org_id=$2 AND j.project_id=$3 AND b.task='consolidate'",
+            )
+            .bind(job.id)
+            .bind(job.org_id)
+            .bind(job.project_id)
+            .fetch_one(self.0.pool())
+            .await
+            .map_err(|e| SeamError::new("consolidate", e.to_string()))?;
+            let inputs: Vec<_> = pinned
+                .0
+                .into_iter()
+                .filter_map(|f| {
+                    let name = f.local_path.strip_prefix("checkpoint/")?;
+                    (name == "config.json" || name.ends_with(".safetensors"))
+                        .then(|| (name.to_owned(), f.key, f.size as i64))
+                })
+                .collect();
+            match service::ModelInventory::read(&store, &inputs)
+                .await
+                .map_err(|e| SeamError::new("consolidate", e.to_string()))?
+            {
+                Some(source) => verified_model(&store, &o.manifest, source).await?,
+                None => false,
+            }
         } else {
             false
         };
@@ -295,11 +303,13 @@ mod tests {
         .unwrap();
         let header = br#"{"model.weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
         let weights = [&(header.len() as u64).to_le_bytes()[..], header, &[0; 4]].concat();
-        let config = br#"{"model_type":"llama","vocab_size":4,"hidden_size":2}"#;
+        let config = br#"{"model_type":"llama","vocab_size":384,"hidden_size":2}"#;
+        let wrong = br#"{"model_type":"llama","vocab_size":385,"hidden_size":2}"#;
         for (tensor, model, valid) in [
             (b"123456789".as_slice(), config.as_slice(), false),
             (weights.as_slice(), b"x".as_slice(), false),
             (weights.as_slice(), config.as_slice(), true),
+            (weights.as_slice(), wrong.as_slice(), false),
         ] {
             let mut files = vec![];
             for (path, role, bytes) in [
@@ -314,9 +324,19 @@ mod tests {
                 files.push(json!({"path":format!("model/{path}"),"size":bytes.len(),"role":role,"sha256":sha}));
             }
             assert_eq!(
-                verified_model(&store, &json!({"kind":"model","files":files}))
-                    .await
-                    .unwrap(),
+                verified_model(
+                    &store,
+                    &json!({"kind":"model","files":files}),
+                    service::ModelInventory {
+                        config: serde_json::from_slice(config).unwrap(),
+                        shapes: std::collections::HashMap::from([(
+                            "model.weight".into(),
+                            json!([1])
+                        )])
+                    }
+                )
+                .await
+                .unwrap(),
                 valid
             );
         }

@@ -4,7 +4,7 @@
 //! Job and attempt locks precede run and checkpoint row locks. The publisher uses a
 //! checkpoint advisory lock while it copies checked objects, then rechecks the row locks.
 
-pub(crate) use super::hf::{has_base_weights, read_doc};
+pub(crate) use super::hf::ModelInventory;
 use super::CheckpointsConfig;
 use crate::db::{Db, DbError, Tx};
 use crate::modules::artifacts::{ArtifactStore, LOCAL_ORG};
@@ -918,7 +918,7 @@ impl CheckpointService {
         {
             let store = self.org_store(&row.storage_org).await?;
             Some(
-                self.resume_files(&mut *tx, &store, &row, &files, engine.as_ref())
+                self.resume_files(&mut tx, &store, &row, &files, engine.as_ref())
                     .await?,
             )
         } else {
@@ -1567,20 +1567,31 @@ impl CheckpointService {
 
     // Use only the producing run's immutable model blobs. A checkpoint's own
     // config, index and manifest cannot establish which tensors should exist.
-    async fn resume_files<'e>(
+    async fn resume_files(
         &self,
-        executor: impl sqlx::PgExecutor<'e>,
+        executor: &mut sqlx::PgConnection,
         store: &Store,
         row: &CheckpointRow,
         files: &[FileRow],
         engine: Option<&Engine>,
     ) -> Result<Vec<String>, JobsError> {
-        let (mlx, group) = if row.layout == "mlx-sft-v1" {
-            let Some(resolved) = engine.and_then(|e| e.mlx_config.as_ref()) else {
-                return Ok(vec![]);
-            };
-            let model = sqlx::query_as(
-                "SELECT f.path, f.object_key, f.size_bytes
+        let group = sqlx::query_as(
+            "SELECT jsonb_array_length(g.members) AS world,
+                 COALESCE(rc.resolved #>> '{common,parallelism}','') AS strategy,
+                 COALESCE(rc.resolved #>> '{common,precision}','auto') AS precision
+               FROM trainer_gangs g LEFT JOIN run_configs rc ON rc.run_id=$2 AND rc.org_id=$3
+               WHERE g.attempt_id=$1",
+        )
+        .bind(row.attempt_id)
+        .bind(row.run_id)
+        .bind(row.org_id)
+        .fetch_optional(&mut *executor)
+        .await?;
+        if group.is_none() && row.layout != "mlx-sft-v1" {
+            return super::hf::verified_files(store, row, files, None, None).await;
+        }
+        let model: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT f.path, f.object_key, f.size_bytes
                    FROM runs r JOIN model_versions v ON v.id = r.base_model_version_id
                      AND v.project_id = r.project_id AND v.org_id = r.org_id
                    JOIN model_files f ON f.model_version_id = v.id AND f.org_id = v.org_id
@@ -1588,35 +1599,28 @@ impl CheckpointService {
                     AND v.kind = 'full_weights' AND v.quantization IS NULL
                     AND (f.path = 'config.json' OR
                         (f.path LIKE 'model%.safetensors' AND f.path NOT LIKE '%/%'))",
-            )
-            .bind(row.run_id)
-            .bind(row.org_id)
-            .fetch_all(executor)
-            .await?;
-            (
-                Some(super::hf::MlxInput {
-                    resolved,
-                    store: self.org_store(&storage_org(row.org_id)).await?,
-                    model,
-                }),
-                None,
-            )
-        } else {
-            let group = sqlx::query_as(
-                "SELECT jsonb_array_length(g.members) AS world,
-                 COALESCE(rc.resolved #>> '{common,parallelism}','') AS strategy,
-                 COALESCE(rc.resolved #>> '{common,precision}','auto') AS precision
-               FROM trainer_gangs g LEFT JOIN run_configs rc ON rc.run_id=$2 AND rc.org_id=$3
-               WHERE g.attempt_id=$1",
-            )
-            .bind(row.attempt_id)
-            .bind(row.run_id)
-            .bind(row.org_id)
-            .fetch_optional(executor)
-            .await?;
-            (None, group)
+        )
+        .bind(row.run_id)
+        .bind(row.org_id)
+        .fetch_all(executor)
+        .await?;
+        let source = self.org_store(&storage_org(row.org_id)).await?;
+        if let Some(group) = group {
+            let Some(expected) = ModelInventory::read(&source, &model).await? else {
+                return Ok(vec![]);
+            };
+            return super::hf::verified_files(store, row, files, None, Some((group, expected)))
+                .await;
+        }
+        let Some(resolved) = engine.and_then(|e| e.mlx_config.as_ref()) else {
+            return Ok(vec![]);
         };
-        super::hf::verified_files(store, row, files, mlx, group).await
+        let input = super::hf::MlxInput {
+            resolved,
+            store: source,
+            model,
+        };
+        super::hf::verified_files(store, row, files, Some(input), None).await
     }
 
     // Pre-upgrade saves need the same proof as new ones. Until checked, they
@@ -1669,7 +1673,13 @@ impl CheckpointService {
                 let bytes = store.get(key).await.map_err(storage)?;
                 if manifest_problem(row, &files, &bytes, engine.as_ref()).is_none() {
                     verified = self
-                        .resume_files(self.db.pool(), &store, row, &files, engine.as_ref())
+                        .resume_files(
+                            &mut *self.db.pool().acquire().await?,
+                            &store,
+                            row,
+                            &files,
+                            engine.as_ref(),
+                        )
                         .await?;
                 }
             }

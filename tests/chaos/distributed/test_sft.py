@@ -4,6 +4,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import socket
@@ -15,9 +16,9 @@ import pytest
 pytest.importorskip("mrl_adapter_trl")
 from transformers import AutoModelForCausalLM
 
-from mrl_adapter_trl.launch import environment
+from mrl_adapter_trl.launch import DistributedSft, environment
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
-from mrl_runtime.adapter import Allocation
+from mrl_runtime.adapter import Allocation, JobContext, ResolvedConfig
 from mrl_runtime.builtin.engine import discover_tasks
 from mrl_runtime.builtin.tasks import TaskContext
 from mrl_runtime.checkpoint.sharded import materialize, seal
@@ -242,6 +243,47 @@ def test_mixed_precision_state_is_verified_before_seal_and_resume(tmp_path, stra
     with pytest.raises(ValueError, match="step"):
         seal(wrong, 2, 6, strategy)
     assert not (wrong / "shards.json").exists()
+    descriptor = root / "shards.json"
+    original = descriptor.read_bytes()
+    for name in ("model.safetensors.index.json", "optimizer.pt"):
+        changed = json.loads(original)
+        changed["files"][name]["extra"] = 1
+        descriptor.write_text(json.dumps(changed))
+        with pytest.raises(ValueError, match="descriptor"):
+            materialize(root, tmp_path / "extra")
+    descriptor.write_bytes(original)
+    route = {
+        "master_addr": "127.0.0.1",
+        "master_port": "29500",
+        "interface": socket.if_nameindex()[0][1],
+        "fencing_epoch": "1",
+    }
+    ctx = JobContext(
+        run_id="run",
+        role_id="trainer",
+        primary=True,
+        staged_paths={},
+        staging_dir=tmp_path,
+        work_dir=tmp_path,
+        dry_run=False,
+        smoke_steps=0,
+        reward_socket="",
+        logger=logging.getLogger(__name__),
+        config=ResolvedConfig(
+            "sft",
+            {"parallelism": strategy, "precision": "fp32", "update": {"strategy": "full"}},
+            {"max_steps": 6},
+            {},
+            {},
+        ),
+        allocation=Allocation((0,), 2, 0, route),
+        attempt_id="attempt",
+        resume_from=root,
+        scratch_dir=tmp_path,
+    )
+    with pytest.raises(ValueError, match="precision"):
+        DistributedSft().prepare(ctx)
+    assert not (tmp_path / "trainer-resume").exists()
     (root / "scaler.pt").write_bytes(b"damaged")
     with pytest.raises(ValueError, match="hash"):
         materialize(root, tmp_path / "bad", resume=(2, strategy))

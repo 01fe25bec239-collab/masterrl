@@ -37,7 +37,11 @@ impl Files<'_> {
         read_doc(self.store, &key, f.size_bytes as u64, name, tensor).await
     }
 
-    async fn weights(&self, mlx: Option<&mlx::Expected>) -> Result<Vec<String>, JobsError> {
+    async fn weights(
+        &self,
+        mlx: Option<&mlx::Expected>,
+        mut inventory: Option<&mut ModelInventory>,
+    ) -> Result<Vec<String>, JobsError> {
         if self.row.kind == "adapter_only" {
             let config = self.read(CONFIG, "adapter", false).await?;
             let weights = self.read(ADAPTER, "adapter", true).await?;
@@ -109,6 +113,9 @@ impl Files<'_> {
                 return Ok(vec![]);
             };
             if header.len() != count
+                || inventory
+                    .as_deref_mut()
+                    .is_some_and(|model| !model.add(header))
                 || mlx.is_some_and(|m| !m.matches(header))
                 || header
                     .keys()
@@ -180,27 +187,104 @@ pub(super) struct MlxInput<'a> {
     pub model: Vec<(String, String, i64)>,
 }
 
-impl MlxInput<'_> {
-    async fn expected(&self, state: &Value) -> Result<Option<mlx::Expected>, JobsError> {
-        let mut config = Value::Null;
-        let mut shapes = HashMap::new();
-        for (path, key, size) in &self.model {
+/// Names and shapes from authenticated safetensors headers. Trainer can
+/// change the dtype and shard layout, but cannot omit a parameter.
+#[derive(Default)]
+pub(crate) struct ModelInventory {
+    pub(crate) config: Value,
+    pub(crate) shapes: HashMap<String, Value>,
+}
+
+impl ModelInventory {
+    fn add(&mut self, header: &serde_json::Map<String, Value>) -> bool {
+        header.iter().all(|(name, t)| {
+            self.shapes
+                .insert(name.clone(), t["shape"].clone())
+                .is_none()
+        })
+    }
+
+    pub(crate) async fn read(
+        store: &Store,
+        files: &[(String, String, i64)],
+    ) -> Result<Option<Self>, JobsError> {
+        let mut model = Self::default();
+        for (path, key, size) in files {
             let tensor = path != "config.json";
-            let doc = read_doc(&self.store, key, *size as u64, path, tensor).await?;
+            let doc = read_doc(store, key, *size as u64, path, tensor).await?;
             if !tensor {
-                config = doc;
-                continue;
-            }
-            let Some(header) = doc.as_object() else {
+                model.config = doc;
+            } else if !doc.as_object().is_some_and(|h| model.add(h)) {
                 return Ok(None);
-            };
-            for (name, t) in header {
-                if shapes.insert(name.clone(), t["shape"].clone()).is_some() {
-                    return Ok(None);
-                }
             }
         }
-        Ok(mlx::Expected::new(state, &config, shapes))
+        Ok(Some(model))
+    }
+
+    // HF may save a tied output projection only once, under the input embedding.
+    // Never excuse an absent projection on an untied model or a shape mismatch.
+    fn normalize(&mut self) -> bool {
+        if self.config["tie_word_embeddings"] == true {
+            if let Some(head) = self.shapes.remove("lm_head.weight") {
+                return [
+                    "model.embed_tokens.weight",
+                    "transformer.wte.weight",
+                    "model.decoder.embed_tokens.weight",
+                    "transformer.word_embeddings.weight",
+                    "gpt_neox.embed_in.weight",
+                ]
+                .iter()
+                .any(|name| self.shapes.get(*name) == Some(&head));
+            }
+        }
+        true
+    }
+
+    pub(crate) fn matches(mut self, mut candidate: Self) -> bool {
+        // Compare architectural settings, allowing Trainer metadata (dtype,
+        // cache settings and the Transformers version) to change on save.
+        let fields = [
+            "model_type",
+            "vocab_size",
+            "hidden_size",
+            "n_embd",
+            "d_model",
+            "intermediate_size",
+            "num_hidden_layers",
+            "n_layer",
+            "num_attention_heads",
+            "n_head",
+            "num_key_value_heads",
+            "head_dim",
+            "tie_word_embeddings",
+        ];
+        self.config["model_type"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+            && self.config["vocab_size"].as_u64().is_some_and(|v| v > 0)
+            && ["hidden_size", "n_embd", "d_model"]
+                .iter()
+                .any(|k| self.config[*k].as_u64().is_some_and(|n| n > 0))
+            && fields.iter().all(|key| {
+                self.config
+                    .get(*key)
+                    .is_none_or(|v| candidate.config[*key] == *v)
+            })
+            && (self.config["tie_word_embeddings"] == true)
+                == (candidate.config["tie_word_embeddings"] == true)
+            && self.normalize()
+            && candidate.normalize()
+            && !self.shapes.is_empty()
+            && self.shapes == candidate.shapes
+    }
+}
+
+impl MlxInput<'_> {
+    async fn expected(&self, state: &Value) -> Result<Option<mlx::Expected>, JobsError> {
+        let Some(model) = ModelInventory::read(&self.store, &self.model).await? else {
+            return Ok(None);
+        };
+        Ok(mlx::Expected::new(state, &model.config, model.shapes))
     }
 }
 
@@ -371,7 +455,8 @@ impl Group {
             let Some(f) = files.files.get(name.as_str()) else {
                 return vec![];
             };
-            if f.size_bytes <= 0
+            if !info.as_object().is_some_and(|entry| entry.len() == 2)
+                || f.size_bytes <= 0
                 || info["size"] != f.size_bytes
                 || info["sha256"] != super::service::hex(&f.sha256)
             {
@@ -389,7 +474,7 @@ pub(super) async fn verified_files(
     row: &CheckpointRow,
     files: &[FileRow],
     mlx: Option<MlxInput<'_>>,
-    group: Option<Group>,
+    group: Option<(Group, ModelInventory)>,
 ) -> Result<Vec<String>, JobsError> {
     let files = files.iter().map(|f| (file_path(row.id, f), f)).collect();
     let files = Files { store, row, files };
@@ -411,10 +496,13 @@ pub(super) async fn verified_files(
         if !expected.valid_optimizer(&optimizer) {
             return Ok(vec![]);
         }
-        files.weights(Some(&expected)).await
+        files.weights(Some(&expected), None).await
     } else if state["global_step"].as_i64() == Some(row.global_step) {
-        let weights = files.weights(None).await?;
-        if let Some(group) = group {
+        let mut observed = ModelInventory::default();
+        let weights = files
+            .weights(None, group.as_ref().map(|_| &mut observed))
+            .await?;
+        if let Some((group, source)) = group {
             if files
                 .files
                 .get("shards.json")
@@ -423,8 +511,8 @@ pub(super) async fn verified_files(
                 return Ok(vec![]);
             }
             let doc = files.read("shards.json", "other", false).await?;
-            let config = files.read("config.json", "config", false).await?;
-            if !config.is_object() {
+            observed.config = files.read("config.json", "config", false).await?;
+            if !source.matches(observed) {
                 return Ok(vec![]);
             }
             return Ok(group.proof(&files, &doc, &weights));
@@ -441,17 +529,9 @@ mod tests {
     use time::OffsetDateTime;
     use uuid::Uuid;
 
-    #[tokio::test]
-    async fn ordinary_trainer_weights_are_not_a_distributed_resume_proof() {
-        let root = tempfile::tempdir().unwrap();
-        let store = mrl_storage::Backend::connect(&mrl_storage::BackendConfig::Local {
-            root: root.path().into(),
-        })
-        .unwrap()
-        .org("local")
-        .unwrap();
+    fn test_row() -> CheckpointRow {
         let id = Uuid::now_v7();
-        let row = CheckpointRow {
+        CheckpointRow {
             id,
             org_id: id,
             job_id: id,
@@ -480,7 +560,124 @@ mod tests {
             created_at: OffsetDateTime::now_utc(),
             committed_at: None,
             verified_at: None,
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn a_consistent_index_cannot_drop_a_projection_or_change_its_shape() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let store = mrl_storage::Backend::connect(&mrl_storage::BackendConfig::Local {
+            root: root.path().into(),
+        })
+        .unwrap()
+        .org("local")
+        .unwrap();
+        let row = test_row();
+        let config =
+            json!({"model_type":"llama","hidden_size":1,"vocab_size":1,"tie_word_embeddings":true});
+        let projection = "model.layers.0.self_attn.q_proj.weight";
+        let embedding = "model.embed_tokens.weight";
+        let norm = "model.norm.weight";
+        for (shape, valid) in [
+            (json!(null), false),
+            (json!([1]), false),
+            (json!([1, 1]), true),
+        ] {
+            let mut uploads = vec![
+                ("config.json", "config", config.to_string().into_bytes()),
+                (
+                    "trainer_state.json",
+                    "trainer_state",
+                    br#"{"global_step":2}"#.to_vec(),
+                ),
+                ("optimizer.pt", "optimizer", vec![1]),
+                ("scheduler.pt", "scheduler", vec![1]),
+                ("rng_state.pth", "rng", vec![1]),
+                ("rng_state_1.pth", "rng", vec![1]),
+            ];
+            let mut map = json!({});
+            for (path, name, dims) in [
+                ("model-00001-of-00002.safetensors", embedding, json!([1, 1])),
+                ("model-00002-of-00002.safetensors", norm, json!([1])),
+            ] {
+                map[name] = json!(path);
+                let mut header = json!({name:{"dtype":"F32","shape":dims,"data_offsets":[0,4]}});
+                let mut data = vec![0; 4];
+                if name == norm && !shape.is_null() {
+                    map[projection] = json!(path);
+                    header[projection] = json!({"dtype":"F32","shape":shape,"data_offsets":[4,8]});
+                    data.resize(8, 0);
+                }
+                let h = header.to_string();
+                uploads.push((
+                    path,
+                    "weights",
+                    [&(h.len() as u64).to_le_bytes()[..], h.as_bytes(), &data].concat(),
+                ));
+            }
+            uploads.push((
+                INDEX,
+                "weights",
+                json!({"weight_map":map}).to_string().into_bytes(),
+            ));
+            let mut doc = json!({"format":"mrl-sharded-sft/v1","step":2,"strategy":"ddp","world_size":2,"scaler":false,"files":{}});
+            for (name, _, data) in &uploads {
+                doc["files"][*name] =
+                    json!({"sha256":mrl_storage::sha256_hex(data),"size":data.len()});
+            }
+            uploads.push(("shards.json", "other", doc.to_string().into_bytes()));
+            let mut files = vec![];
+            for (name, role, data) in uploads {
+                let sha = mrl_storage::sha256_hex(&data);
+                let key = store.keys().blob(&sha).unwrap();
+                let size = data.len() as i64;
+                store.put(&key, data.into()).await.unwrap();
+                files.push(FileRow {
+                    path: name.into(),
+                    role: role.into(),
+                    object_key: key,
+                    staging_key: None,
+                    sha256: super::super::service::sha_bytes(&sha).unwrap(),
+                    size_bytes: size,
+                    storage_checksum: None,
+                });
+            }
+            let group = Group {
+                world: 2,
+                strategy: "ddp".into(),
+                precision: "auto".into(),
+            };
+            let source = ModelInventory {
+                config: config.clone(),
+                shapes: HashMap::from([
+                    (projection.into(), json!([1, 1])),
+                    (norm.into(), json!([1])),
+                    (embedding.into(), json!([1, 1])),
+                    ("lm_head.weight".into(), json!([1, 1])),
+                ]),
+            };
+            assert_eq!(
+                !verified_files(&store, &row, &files, None, Some((group, source)))
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                valid,
+                "{shape}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_trainer_weights_are_not_a_distributed_resume_proof() {
+        let root = tempfile::tempdir().unwrap();
+        let store = mrl_storage::Backend::connect(&mrl_storage::BackendConfig::Local {
+            root: root.path().into(),
+        })
+        .unwrap()
+        .org("local")
+        .unwrap();
+        let row = test_row();
         let mut files = vec![];
         let header = br#"{"model.weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
         let weights = [&(header.len() as u64).to_le_bytes()[..], header, &[0; 4]].concat();
@@ -515,10 +712,16 @@ mod tests {
             strategy: "ddp".into(),
             precision: "auto".into(),
         };
-        assert!(verified_files(&store, &row, &files, None, Some(group))
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(verified_files(
+            &store,
+            &row,
+            &files,
+            None,
+            Some((group, ModelInventory::default()))
+        )
+        .await
+        .unwrap()
+        .is_empty());
 
         let group = Group {
             world: 2,
@@ -567,6 +770,12 @@ mod tests {
         assert_eq!(group.proof(&indexed, &doc, &weights).len(), 12);
         for key in doc["files"].as_object().unwrap().keys() {
             let mut damaged = doc.clone();
+            damaged["files"][key]["extra"] = Value::from(1);
+            assert!(
+                group.proof(&indexed, &damaged, &weights).is_empty(),
+                "{key}"
+            );
+            damaged = doc.clone();
             damaged["files"][key]["sha256"] = Value::from("ab".repeat(32));
             assert!(
                 group.proof(&indexed, &damaged, &weights).is_empty(),

@@ -11,9 +11,10 @@ from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 
+from mrl_adapter_trl.common import detect_device
 from mrl_adapter_trl.failures import ConfigError
 from mrl_adapter_trl.rl import installed_manifest
-from mrl_adapter_trl.sft import TrlSftEngine
+from mrl_adapter_trl.sft import TrlSftEngine, _precision
 from mrl_runtime.adapter import (
     Allocation,
     CheckpointReady,
@@ -133,6 +134,9 @@ class DistributedSft(TrlSftEngine):
             raise ValueError("The training group needs an attempt and a fencing epoch.")
         self.group = f"{ctx.attempt_id}/{epoch}"
         self.timeout = 600 if ctx.allocation.role_endpoints.get("wifi") == "true" else 180
+        settings, issues = self._settings(ctx.config)
+        if settings is None:
+            raise ConfigError(INVALID, issues[0].message)
         self.resume = None
         if ctx.resume_from:
             self.resume = ctx.scratch_dir / "trainer-resume"
@@ -140,10 +144,8 @@ class DistributedSft(TrlSftEngine):
                 ctx.resume_from,
                 self.resume,
                 resume=(ctx.allocation.world_size, self.strategy),
+                fp16=_precision(settings, detect_device()) == "fp16",
             )
-        settings, issues = self._settings(ctx.config)
-        if settings is None:
-            raise ConfigError(INVALID, issues[0].message)
         e = settings.engine
         return PreparedJob(
             effective_config={

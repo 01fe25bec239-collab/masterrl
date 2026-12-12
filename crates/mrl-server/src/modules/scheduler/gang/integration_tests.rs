@@ -60,8 +60,8 @@ impl Lab {
         let ids = [Uuid::now_v7(), Uuid::now_v7()];
         for (i, n) in ids.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory)
-             VALUES ($1,$2,'test','STATIC','ONLINE',$3)",
+                "INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory,session_holder,session_epoch)
+             VALUES ($1,$2,'test','STATIC','ONLINE',$3,'core',1)",
             )
             .bind(n)
             .bind(pool.id)
@@ -96,6 +96,54 @@ impl Lab {
         }
     }
     async fn queue(&self) -> Uuid {
+        let job = self.unestimated().await;
+        if self.request["roles"][0]["gpu_count"] == 1 {
+            self.pin_estimate(job, &json!({}), vec![0u8; 32], 3.0).await;
+        }
+        job
+    }
+
+    async fn pin_estimate(&self, job: Uuid, resolved: &Value, inputs: Vec<u8>, gib: f64) {
+        let db = self.db.db();
+        let bundle = mrl_domain::capability::manifest::Bundle::parse(include_str!(
+            "../../../../engines/first_party/trl.json"
+        ))
+        .unwrap();
+        mrl_server::modules::engines::store::register(db, &[&bundle], false)
+            .await
+            .unwrap();
+        let estimate = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO resource_estimates(id,org_id,project_id,job_id,inputs_sha256,
+            engine_version_id,algorithm_id,calibration_key,estimator_version,probe_spec,state,
+            ok,gpu_mem_lo_gib,gpu_mem_hi_gib,deadline)
+            SELECT $1,$2,$3,$4,$5,id,'sft','test','test',$6,'READY',true,$7,$7,now()
+            FROM engine_versions LIMIT 1",
+        )
+        .bind(estimate)
+        .bind(self.org)
+        .bind(self.project)
+        .bind(job)
+        .bind(inputs)
+        .bind(json!({"resolved":resolved}))
+        .bind(gib)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO run_configs(run_id,org_id,submitted,resolved,resolved_sha256,
+            dataset_version_ids,seeds,estimate_id)
+            SELECT run_id,org_id,'{}',$2,$3,'{}','{}',$4 FROM jobs WHERE id=$1",
+        )
+        .bind(job)
+        .bind(resolved)
+        .bind(vec![0u8; 32])
+        .bind(estimate)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    async fn unestimated(&self) -> Uuid {
         let mut tx = self.db.db().begin().await.unwrap();
         let exp = Uuid::now_v7();
         let run = Uuid::now_v7();
@@ -240,8 +288,8 @@ impl Lab {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO scheduler_attempt_reports(attempt_id,node_id,seq,prepared)
-             VALUES ($1,$2,1,true)",
+            "INSERT INTO scheduler_attempt_reports(attempt_id,node_id,seq,prepared,prepared_session)
+             VALUES ($1,$2,1,true,1)",
         )
         .bind(a.id)
         .bind(n)
@@ -563,13 +611,6 @@ async fn estimated_memory_is_required_on_each_pinned_gpu_even_without_vendor() {
     lab.link().await;
     lab.request["roles"][0]["gpu"] = json!({"min_vram_bytes":1});
     let db = lab.db.db();
-    let bundle = mrl_domain::capability::manifest::Bundle::parse(include_str!(
-        "../../../../engines/first_party/trl.json"
-    ))
-    .unwrap();
-    mrl_server::modules::engines::store::register(db, &[&bundle], false)
-        .await
-        .unwrap();
     let spec = JobSpec {
         org_id: lab.org,
         project_id: lab.project,
@@ -582,13 +623,18 @@ async fn estimated_memory_is_required_on_each_pinned_gpu_even_without_vendor() {
         max_runtime_seconds: None,
         resolved: json!({"common":{"parallelism":"ddp","update":{"strategy":"full"}}}),
     };
-    let estimate = Uuid::now_v7();
-    sqlx::query("INSERT INTO resource_estimates(id,org_id,project_id,job_id,inputs_sha256,engine_version_id,algorithm_id,calibration_key,estimator_version,probe_spec,state,ok,gpu_mem_lo_gib,gpu_mem_hi_gib,deadline)
-      SELECT $1,$2,$3,$4,$5,id,'sft','test','test',$6,'READY',true,6,6,now() FROM engine_versions LIMIT 1")
-      .bind(estimate).bind(lab.org).bind(lab.project).bind(lab.queue().await).bind(estimates::inputs_sha256(&spec)).bind(json!({"resolved":spec.resolved})).execute(db.pool()).await.unwrap();
-    let job = lab.queue().await;
-    sqlx::query("INSERT INTO run_configs(run_id,org_id,submitted,resolved,resolved_sha256,dataset_version_ids,seeds,estimate_id) SELECT run_id,org_id,'{}',$2,$3,'{}','{}',$4 FROM jobs WHERE id=$1")
-    .bind(job).bind(&spec.resolved).bind(vec![0u8;32]).bind(estimate).execute(db.pool()).await.unwrap();
+    let job = lab.unestimated().await;
+    let result = gang::Preflight(db.clone()).validate(&spec).await.unwrap();
+    assert!(
+        matches!(result,Verdict::Reject(ref reasons) if reasons[0].message.contains("estimate")),
+        "{result:?}"
+    );
+    assert!(lab
+        .place(job, &lab.plan().await.unwrap(), true)
+        .await
+        .is_none());
+    lab.pin_estimate(job, &spec.resolved, estimates::inputs_sha256(&spec), 6.0)
+        .await;
     let result = gang::Preflight(db.clone()).validate(&spec).await.unwrap();
     assert!(
         matches!(result,Verdict::Reject(ref reasons) if reasons[0].message.contains("smallest")),
@@ -736,4 +782,250 @@ impl Lab {
             Transfer::from_config(db, &cfg),
         )
     }
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn reconnect_needs_a_fresh_prepared_report_from_the_live_session() {
+    let lab = Lab::new().await;
+    lab.link().await;
+    let a = lab
+        .place(lab.queue().await, &lab.plan().await.unwrap(), true)
+        .await
+        .unwrap();
+    let node = lab.ids[0];
+    lab.prepare(&a, node).await;
+    sqlx::query("UPDATE compute_nodes SET session_holder=NULL WHERE id=$1")
+        .bind(node)
+        .execute(lab.db.pool())
+        .await
+        .unwrap();
+    lab.prepare(&a, lab.ids[1]).await;
+    assert_eq!(lab.advance(&a, true).await, Barrier::Waiting);
+    sqlx::query("UPDATE compute_nodes SET session_holder='next', session_epoch=2 WHERE id=$1")
+        .bind(node)
+        .execute(lab.db.pool())
+        .await
+        .unwrap();
+    let lanes = LaneRouter::new();
+    let _module = lab.scheduler(&lanes);
+    for session_epoch in [1, 2] {
+        assert_eq!(lab.advance(&a, true).await, Barrier::Waiting);
+        assert_eq!(
+            lab.count("SELECT count(*) FROM agent_commands WHERE kind='StartAttempt'")
+                .await,
+            0
+        );
+        let status = AttemptStatus {
+            attempt: Some(attempt_ref(&a)),
+            phase: AttemptPhase::Prepared as i32,
+            ..Default::default()
+        };
+        let (sink, body) = if session_epoch == 1 {
+            ("attempt_status", Body::AttemptStatus(status))
+        } else {
+            (
+                "reconcile",
+                Body::Reconcile(mrl_proto::agent::v1::ReconcileReport {
+                    attempts: vec![status],
+                    ..Default::default()
+                }),
+            )
+        };
+        lanes
+            .control_sink(sink)
+            .unwrap()
+            .deliver(LaneItem {
+                node_id: node,
+                session_epoch,
+                lane: LaneKind::Control,
+                stream: Lane::Control,
+                seq: session_epoch as u64 + 1,
+                dropped_before: 0,
+                message: AgentMessage {
+                    body: Some(body),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(lab.advance(&a, true).await, Barrier::Released);
+}
+
+async fn writer_lab() -> (Lab, AttemptRow) {
+    // controls sort the node ids, while checkpoint lookup prefers the newest launch.
+    // Make both defaults choose the secondary unless the writer is explicitly selected.
+    let mut lab = Lab::new().await;
+    lab.ids.sort_by(|a, b| b.cmp(a));
+    lab.request["roles"][0]["node_ids"] = json!(lab.ids.map(NodeId::from_uuid));
+    lab.request["roles"][0]["gpu_count"] = json!(0);
+    lab.request["roles"][0]["gpu"] = json!({});
+    lab.link().await;
+    let a = lab
+        .place(lab.queue().await, &lab.plan().await.unwrap(), true)
+        .await
+        .unwrap();
+    for n in lab.ids {
+        lab.prepare(&a, n).await;
+    }
+    assert_eq!(lab.advance(&a, true).await, Barrier::Released);
+    lab.db
+        .seed("UPDATE agent_commands SET sent_at=now(),state='SENT' WHERE kind='StartAttempt'")
+        .await;
+    let lanes = LaneRouter::new();
+    let _scheduler = lab.scheduler(&lanes);
+    for node in lab.ids {
+        lanes
+            .control_sink("attempt_status")
+            .unwrap()
+            .deliver(LaneItem {
+                node_id: node,
+                session_epoch: 1,
+                lane: LaneKind::Control,
+                stream: Lane::Control,
+                seq: 2,
+                dropped_before: 0,
+                message: AgentMessage {
+                    body: Some(Body::AttemptStatus(AttemptStatus {
+                        attempt: Some(attempt_ref(&a)),
+                        phase: AttemptPhase::Running as i32,
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+    }
+    (lab, a)
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn only_the_writer_can_stage_commit_or_receive_scheduled_and_emergency_saves() {
+    use mrl_domain::ids::CheckpointId;
+    use mrl_proto::worker::v1::{CheckpointCommitRequest, CheckpointKind, CheckpointStaged};
+    use mrl_server::modules::{
+        artifacts::ArtifactsModule,
+        checkpoints::{CheckpointsModule, EmergencyOutcome},
+    };
+    let (lab, a) = writer_lab().await;
+    let db = lab.db.db();
+    let dirs = tempfile::tempdir().unwrap();
+    let store = ArtifactsModule::with_backend(
+        db.clone(),
+        mrl_storage::BackendConfig::Local {
+            root: dirs.path().join("objects"),
+        },
+        mrl_server::config::Mode::Solo,
+        dirs.path().join("scratch"),
+    )
+    .store();
+    let chains = Chains::new(vec![], vec![], vec![]);
+    let svc = CheckpointsModule::with_parts(
+        db.clone(),
+        store,
+        Arc::new(crate::seams::InMemorySecretStore::default()),
+        &NodesModule::from_config(db.clone(), &mrl_server::Config::default()).gateway(),
+        &LaneRouter::new(),
+        Default::default(),
+        chains.clone(),
+    )
+    .service();
+    lab.db.seed("UPDATE job_attempts SET started_at=now()-interval '1 hour',created_at=now()-interval '1 hour'").await;
+    svc.tick(&chains).await;
+    assert_eq!(
+        svc.emergency_checkpoint(a.job_id, "guard", Duration::from_millis(100))
+            .await
+            .unwrap(),
+        EmergencyOutcome::TimedOut
+    );
+    let saves: Vec<Uuid> =
+        sqlx::query_scalar("SELECT node_id FROM agent_commands WHERE kind='CheckpointAttempt'")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    let id = CheckpointId::new().to_string();
+    let digest = "ab".repeat(32);
+    let at = attempt_ref(&a);
+    svc.on_commit_request(
+        lab.ids[1],
+        &at,
+        &CheckpointCommitRequest {
+            checkpoint_id: id.clone(),
+            manifest_sha256: digest.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let early = lab.db.count("checkpoint_early_commits").await;
+    svc.on_staged(
+        lab.ids[1],
+        &at,
+        &CheckpointStaged {
+            checkpoint_id: id,
+            kind: CheckpointKind::FullResume as i32,
+            format: "hf-trainer-v1".into(),
+            step: 1,
+            manifest_sha256: digest,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (saves, early, lab.db.count("checkpoints").await),
+        (vec![lab.ids[0]; 2], 0, 0)
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn safety_fallback_asks_the_writer_even_when_the_peer_sorts_first() {
+    use crate::agent::gateway::{fast_config, server_config};
+    use mrl_server::config::Mode;
+    let (lab, a) = writer_lab().await;
+    let mut tx = lab.db.db().begin().await.unwrap();
+    let row = JobTransitions::lock(&mut tx, lab.org, a.job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    JobTransitions::apply(
+        &mut tx,
+        &row,
+        JobEvent::RequestPause,
+        Owner::Jobs,
+        JobChange {
+            reason: Some(json!({"source":"SAFETY","checkpoint":"save"})),
+            failure: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let server = crate::server::TestServer::start(
+        server_config(fast_config(), Mode::Solo, 0),
+        crate::seams::build(crate::seams::solo(crate::server::TEST_SECRET), Mode::Solo),
+        vec![Box::new(lab.scheduler(&LaneRouter::new()))],
+    )
+    .await
+    .unwrap();
+    for _ in 0..80 {
+        if lab
+            .count("SELECT count(*) FROM agent_commands WHERE kind='CheckpointAttempt'")
+            .await
+            > 0
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    server.shutdown().await.unwrap();
+    let saves: Vec<Uuid> =
+        sqlx::query_scalar("SELECT node_id FROM agent_commands WHERE kind='CheckpointAttempt'")
+            .fetch_all(lab.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(saves, vec![lab.ids[0]]);
 }

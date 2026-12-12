@@ -175,16 +175,17 @@ def _validate(doc: dict[str, Any]) -> None:
         raise ValueError("The checkpoint file list is incomplete or unsafe.")
     for raw in files.values():
         if not isinstance(raw, dict):
-            raise ValueError("Invalid checkpoint size or hash.")
+            raise ValueError("Invalid checkpoint file descriptor.")
         info = cast(dict[str, Any], raw)
         if (
-            type(info.get("size")) is not int
-            or info["size"] <= 0
+            info.keys() != {"size", "sha256"}
+            or type(info.get("size")) is not int
+            or not 0 < info["size"] < 1 << 63
             or not isinstance(info.get("sha256"), str)
             or len(info["sha256"]) != 64
             or any(c not in "0123456789abcdef" for c in info["sha256"])
         ):
-            raise ValueError("Invalid checkpoint size or hash.")
+            raise ValueError("Invalid checkpoint file descriptor.")
 
 
 def _join(root: Path, tmp: Path, files: dict[str, Any], world: int) -> None:
@@ -207,7 +208,11 @@ def _join(root: Path, tmp: Path, files: dict[str, Any], world: int) -> None:
 
 
 def materialize(
-    root: Path, destination: Path, *, resume: tuple[int, str] | None = None
+    root: Path,
+    destination: Path,
+    *,
+    resume: tuple[int, str] | None = None,
+    fp16: bool | None = None,
 ) -> list[str]:
     """Atomically restore a private trainer folder or a weights-only Transformers model."""
     doc = _read(root)
@@ -219,7 +224,9 @@ def materialize(
     if resume is not None:
         if resume != (world, doc["strategy"]):
             raise ValueError("Resume with the original number of machines and strategy.")
-        names += _state(world, resume[1], "scaler.pt" in files)
+        if fp16 is not None and fp16 != doc["scaler"]:
+            raise ValueError("Resume with the original precision so the gradient scaler matches.")
+        names += _state(world, resume[1], doc["scaler"])
     if destination.exists() or destination.is_symlink():
         raise ValueError("Restore the checkpoint into an empty location.")
     destination.parent.mkdir(parents=True, exist_ok=True)

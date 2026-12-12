@@ -80,8 +80,12 @@ impl LaneSink for ControlSink {
         // dropped, so one bad message never blocks the machine's CONTROL lane.
         for _ in 0..5 {
             let r = match &item.message.body {
-                Some(Body::AttemptStatus(s)) => on_status(core, item.node_id, seq, s).await,
-                Some(Body::Reconcile(r)) => on_reconcile(core, item.node_id, seq, r).await,
+                Some(Body::AttemptStatus(s)) => {
+                    on_status(core, item.node_id, item.session_epoch, seq, s).await
+                }
+                Some(Body::Reconcile(r)) => {
+                    on_reconcile(core, item.node_id, item.session_epoch, seq, r).await
+                }
                 _ => Ok(()),
             };
             match r {
@@ -144,6 +148,7 @@ async fn whose(core: &Core, attempt: Uuid, node: Uuid) -> Result<Option<(Uuid, b
 pub(crate) async fn on_status(
     core: &Core,
     node: Uuid,
+    session: i64,
     seq: i64,
     s: &AttemptStatus,
 ) -> Result<(), SchedError> {
@@ -203,8 +208,10 @@ pub(crate) async fn on_status(
         return Ok(());
     }
     let fresh: Option<i32> = sqlx::query_scalar(
-        "INSERT INTO scheduler_attempt_reports (attempt_id, node_id, seq, prepared) VALUES ($1, $2, $3, $4)
+        "INSERT INTO scheduler_attempt_reports (attempt_id, node_id, seq, prepared, prepared_session)
+         VALUES ($1, $2, $3, $4, CASE WHEN $4 THEN $5::bigint END)
          ON CONFLICT (attempt_id, node_id) DO UPDATE SET seq = EXCLUDED.seq,
+           prepared_session = COALESCE(EXCLUDED.prepared_session, scheduler_attempt_reports.prepared_session),
            prepared = scheduler_attempt_reports.prepared OR EXCLUDED.prepared
            WHERE scheduler_attempt_reports.seq < EXCLUDED.seq
          RETURNING 1",
@@ -213,6 +220,7 @@ pub(crate) async fn on_status(
     .bind(node)
     .bind(seq)
     .bind(s.phase == AttemptPhase::Prepared as i32)
+    .bind(session)
     .fetch_optional(&mut *tx)
     .await?;
     if fresh.is_none() {
@@ -980,6 +988,7 @@ pub(super) async fn end_before_launch(
 pub(crate) async fn on_reconcile(
     core: &Core,
     node: Uuid,
+    session: i64,
     seq: i64,
     report: &ReconcileReport,
 ) -> Result<(), SchedError> {
@@ -1004,7 +1013,7 @@ pub(crate) async fn on_reconcile(
                 running.insert(id.as_uuid());
             }
         }
-        on_status(core, node, seq, s).await?;
+        on_status(core, node, session, seq, s).await?;
     }
     // Live here, not in the report, and nothing newer heard: the machine lost it.
     let missing: Vec<(Uuid, Uuid)> = sqlx::query_as(

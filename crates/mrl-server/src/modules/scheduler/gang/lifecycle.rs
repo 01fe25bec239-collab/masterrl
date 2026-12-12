@@ -132,7 +132,10 @@ async fn fit_locked(
     } else {
         None
     };
-    let floor = super::plan::floor(role.min_vram_bytes.unwrap_or_default(), estimate.as_ref());
+    let range = estimate
+        .as_ref()
+        .and_then(|e| crate::modules::estimates::RunEstimate::of(e).per_gpu_memory_gib);
+    let floor = super::plan::floor(role.min_vram_bytes.unwrap_or_default(), range);
     let rows: Vec<(Uuid,Option<serde_json::Value>)>=sqlx::query_as(
         "SELECT r.node_id,n.inventory FROM resource_reservations r JOIN compute_nodes n
          ON n.id=r.node_id AND n.pool_id=r.pool_id
@@ -158,7 +161,11 @@ async fn fit_locked(
                  AND d.health='OK' AND d.present AND d.mig_profile IS NULL AND d.parent_device_id IS NULL
                  FOR UPDATE OF d,h")
                 .bind(a.id).bind(node).fetch_optional(&mut **tx).await?;
-            if chosen.is_none_or(|v| u64::try_from(v).unwrap_or_default() < floor) {
+            if floor.is_none()
+                || chosen.is_none_or(|v| {
+                    u64::try_from(v).unwrap_or_default() < floor.unwrap_or_default()
+                })
+            {
                 return Ok(false);
             }
         }
@@ -332,6 +339,20 @@ pub async fn barrier(
         return Ok(Barrier::Failed(
             "One of the trainers is no longer available.",
         ));
+    }
+    // fit_locked holds every node row against a CONTROL disconnect or takeover.
+    // A delayed PREPARED report from an earlier session cannot reopen the gate.
+    let connected: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM scheduler_attempt_reports s JOIN compute_nodes n ON n.id=s.node_id
+         WHERE s.attempt_id=$1 AND n.id=ANY($2) AND n.session_holder IS NOT NULL
+           AND s.prepared_session=n.session_epoch",
+    )
+    .bind(a.id)
+    .bind(&ids)
+    .fetch_one(&mut **tx)
+    .await?;
+    if connected != ids.len() as i64 {
+        return Ok(Barrier::Waiting);
     }
     for node in ids {
         let reference = attempt_ref(a);

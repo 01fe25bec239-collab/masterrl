@@ -383,6 +383,7 @@ async fn check_with_inventory(
         }
         _ => {}
     }
+    let all = crate::modules::gang::after_probe(&resources, &estimate, all, &mut issues);
     // The Guardian preflight.
     let input = PreflightInput {
         resources: &resources,

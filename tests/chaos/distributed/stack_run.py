@@ -198,6 +198,8 @@ def main() -> None:
         run = stack.api("POST", path, sub, key=str(uuid.uuid4()))["id"]
         log(f"submitted {run}")
         final = verify(stack, peer, run, 2)
+        conversion = stack.api("POST", f"/checkpoints/{final}:consolidate", key=str(uuid.uuid4()))
+        stack.wait_job(conversion["id"], 180)
         child = stack.api(
             "POST",
             f"/runs/{run}:branch",
