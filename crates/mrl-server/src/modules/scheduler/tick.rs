@@ -24,7 +24,7 @@ use super::{codes, pools, Core, SchedError, WAKE_CHANNEL};
 use crate::db::LeaderElection;
 use crate::modules::compute::NodeCapacity;
 use crate::modules::doctor::link::MeasuredLink;
-use crate::modules::jobs::{JobChange, JobRow, JobTransitions};
+use crate::modules::jobs::{JobChange, JobRow, JobSpec, JobTransitions};
 use crate::modules::nodes::commands::NewCommand;
 use mrl_domain::failure::FailureClass;
 use mrl_domain::ids::{AttemptId, JobId, NodeId};
@@ -875,7 +875,26 @@ async fn place_one(
     leader_for: Duration,
 ) -> Result<bool, SchedError> {
     let job = &q.job;
-    let Some(demand) = Demand::from_request(&job.resource_request) else {
+    // Every attempt (first, retry or manual resume) uses current inventory.
+    // Only runs with a recorded engine participate. Probes keep their own pins.
+    let mut placement = Default::default();
+    if let Some(run) = job.run_id {
+        let (spec, pin) = JobSpec::stored(&core.db, job.org_id, run).await?;
+        if let Some(engine) = pin {
+            let Some(current) = core.chains.pinned_placement(&spec, engine).await? else {
+                set_reason(
+                    core,
+                    job,
+                    &codes::WAITING_FOR_MACHINE.to_string(),
+                    "Waiting for a machine compatible with the run's engine and settings.",
+                )
+                .await?;
+                return Ok(false);
+            };
+            placement = current;
+        }
+    }
+    let Some(demand) = Demand::with_placement(&job.resource_request, placement) else {
         let msg = "The job's resource request can't be read, so it can't be placed. Submit it again with valid resources.";
         set_reason(core, job, &codes::NEVER_FITS.to_string(), msg).await?;
         return Ok(false);
