@@ -1122,15 +1122,7 @@ async fn imports_run_as_builtin_jobs_and_their_outputs_make_the_version_ready() 
     assert_eq!(r.status, 404, "{}", r.text());
 }
 
-/// Promote → merge → export: a checkpoint (fully re-hashed first, pickle files left out)
-/// becomes a version; a READY adapter merges into its base; the merged version exports, and
-/// every step leaves its lineage edge. A staged blob changed after the fact fails its check.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs PostgreSQL (just test-integration)"]
-async fn promote_merge_and_export_round_trip() {
-    let env = Env::start().await;
-    let (base, _) = env.ready("base", |_| {}).await;
-
+async fn seed_checkpoint(env: &Env, base: Uuid) -> (Uuid, Uuid, String) {
     // A run of the project with one COMMITTED checkpoint (never re-hashed yet).
     let (exp, run, job, attempt, ckpt) = (
         Uuid::now_v7(),
@@ -1183,6 +1175,63 @@ async fn promote_merge_and_export_round_trip() {
             n = Uuid::nil()
         ))
         .await;
+    (run, ckpt, prefix)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_merge_rechecks_the_adapter_checkpoint_at_settlement() {
+    let env = Env::start().await;
+    let (base, _) = env.ready("base", |_| {}).await;
+    let (_, ckpt, _) = seed_checkpoint(&env, base).await;
+    let id = mrl_domain::ids::CheckpointId::from_uuid(ckpt);
+    let adapter = env
+        .started(&format!("/checkpoints/{id}:promote"), json!({}))
+        .await;
+    let job = uuid_of(&adapter, "job_id");
+    env.register_outputs(job, &Outputs::tiny(|r| r["kind"] = json!("adapter")))
+        .await;
+    assert_eq!(env.verify(job).await, Verification::Verified);
+
+    let mv = uuid_of(&adapter, "id");
+    let merge = env.action(mv, "merge-adapter", json!({})).await;
+    assert_eq!(merge.status, 202, "{}", merge.text());
+    let job = uuid_of(&merge.json(), "job_id");
+    env.register_outputs(job, &Outputs::tiny(|_| {})).await;
+    let (outcome, write) = ModelOutputs::with(env.models.clone())
+        .prepare(&env.job_row(job).await)
+        .await
+        .unwrap();
+    assert_eq!(outcome, Verification::Verified);
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET safety_status='SUSPECT' WHERE id='{ckpt}'"
+        ))
+        .await;
+    let mut tx = env.db.db().begin().await.unwrap();
+    assert!(write.unwrap().commit(&mut tx).await.is_err());
+    tx.rollback().await.unwrap();
+    assert!(matches!(env.verify(job).await, Verification::Failed(_)));
+    let refused = env.get_version(uuid_of(&merge.json(), "id")).await;
+    assert_eq!(refused["state"], "INVALID");
+    assert_eq!(refused["invalid_reason"]["code"], "MRL-MODEL-377");
+
+    let blocked = env.action(mv, "merge-adapter", json!({})).await;
+    assert_eq!(blocked.status, 409, "{}", blocked.text());
+    assert_eq!(blocked.json()["code"], "MRL-MODEL-377");
+}
+
+/// Promote → merge → export: a checkpoint (fully re-hashed first, pickle files left out)
+/// becomes a version; a READY adapter merges into its base; the merged version exports, and
+/// every step leaves its lineage edge. A staged blob changed after the fact fails its check.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn promote_merge_and_export_round_trip() {
+    let env = Env::start().await;
+    let (base, _) = env.ready("base", |_| {}).await;
+
+    let (run, ckpt, prefix) = seed_checkpoint(&env, base).await;
+    let st = env.store.org_store("local").await.unwrap();
     let ckpt_id = mrl_domain::ids::CheckpointId::from_uuid(ckpt);
     let v = env
         .started(&format!("/checkpoints/{ckpt_id}:promote"), json!({}))

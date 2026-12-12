@@ -146,7 +146,10 @@ async fn world_with_config(run_config: Value) -> World {
         objects_store.put(&path, "checkpoint".into()).await.unwrap();
         core.db.seed(&format!(
             "INSERT INTO checkpoint_files (checkpoint_id, org_id, path, role, object_key, sha256, size_bytes)
-             VALUES ('{}', '{}', 'file', 'weights', '{}', decode('{}', 'hex'), 10);",
+             SELECT '{}', '{}', path, role, '{}', decode('{}', 'hex'), 10
+             FROM (VALUES ('model.safetensors','weights'), ('optimizer.pt','optimizer'),
+               ('scheduler.pt','scheduler'), ('rng_state.pth','rng'),
+               ('trainer_state.json','trainer_state')) f(path,role);",
             checkpoint.as_uuid(), org.as_uuid(), path, mrl_storage::sha256_hex(b"checkpoint"),
         )).await;
     }

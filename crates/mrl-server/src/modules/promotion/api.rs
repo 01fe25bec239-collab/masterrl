@@ -263,7 +263,7 @@ async fn lock_stage(tx: &mut Tx, id: Uuid, promoting: bool) -> Result<String, Ev
     let version = crate::modules::models::store::lock_version(tx, id)
         .await?
         .ok_or_else(|| JobsError::not_found("model version"))?;
-    if promoting && !crate::modules::models::gates::source_eligible(&mut **tx, &version).await? {
+    if promoting && !crate::modules::models::gates::source_eligible(tx, &version).await? {
         return Err(EvalsError::problem(
             crate::modules::safety::SUSPECT,
             StatusCode::CONFLICT,

@@ -59,12 +59,27 @@ static KINDS: &[CommandKind] = &[
     CommandKind::CheckpointDecision,
 ];
 
-// TRL LoRA saves adapter weights plus training state. Stripped adapters lack that state.
+// Commit verifies checkpoint_files against the manifest and stores relative paths.
+// Match TRL's missing_resume_files, including sharded weights. Role hints alone
+// also match nested files and rng_state_mps.pth, which Trainer cannot substitute.
+// Other engines own their formats and need not use Trainer's filenames.
 macro_rules! has_training_state {
     () => {
-        "(c.kind = 'full_resume' OR (c.kind = 'adapter_only' AND
-          (SELECT count(DISTINCT f.role) FROM checkpoint_files f WHERE f.checkpoint_id = c.id
-            AND f.role IN ('optimizer','scheduler','rng','trainer_state')) = 4))"
+        "(CASE WHEN c.layout = 'hf-trainer-v1' THEN
+            (SELECT count(*) FILTER (WHERE f.path IN
+                 ('optimizer.pt','scheduler.pt','rng_state.pth','trainer_state.json')) = 4
+               AND CASE c.kind
+                 WHEN 'full_resume' THEN count(*) FILTER (WHERE f.path IN
+                     ('model.safetensors','model.safetensors.index.json')) > 0
+                 WHEN 'adapter_only' THEN count(*) FILTER (WHERE f.path IN
+                     ('adapter_model.safetensors','adapter_config.json')) = 2
+                 ELSE false END
+             FROM checkpoint_files f
+             WHERE f.checkpoint_id = c.id AND f.role <> 'manifest' AND f.size_bytes > 0)
+          ELSE c.kind = 'full_resume' OR (c.kind = 'adapter_only' AND
+            (SELECT count(DISTINCT f.role) FROM checkpoint_files f WHERE f.checkpoint_id = c.id
+              AND f.role IN ('optimizer','scheduler','rng','trainer_state')) = 4)
+          END)"
     };
 }
 pub(crate) use has_training_state;

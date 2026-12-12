@@ -455,6 +455,22 @@ async fn start(
         }
         crate::modules::safety::check_checkpoint_in(&mut *tx, checkpoint).await?;
     }
+    // Like checkpoint promotion, lock the inputs before the destination model.
+    if job.source_kind == "merge"
+        && !super::gates::inputs_eligible(
+            &mut tx,
+            (org, project),
+            job.source_kind,
+            &job.source_ref,
+            job.base,
+        )
+        .await?
+    {
+        return Err(conflict(
+            crate::modules::safety::SUSPECT,
+            "The source checkpoint is no longer eligible. Choose an earlier committed checkpoint.",
+        ));
+    }
     let model =
         store::get_or_create_model(&mut tx, org, project, &job.model, &ctx.principal.id).await?;
     let mut v = store::insert_version(
