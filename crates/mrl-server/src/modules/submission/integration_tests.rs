@@ -1864,6 +1864,7 @@ async fn register_mlx(w: &World, version: &str) {
     bundle["manifest"]["metadata"]["name"] = json!("mlx");
     bundle["manifest"]["metadata"]["version"] = json!(version);
     let spec = &mut bundle["manifest"]["spec"];
+    spec["checkpoint"]["format"] = json!("mlx-sft-v1");
     spec["runtime"]["environments"][2]["accelerator"]["runtime"] = json!("mlx");
     spec["capabilities"]["quantizedTraining"] = json!(["mlx-4bit"]);
     spec["constraints"] = json!([]);
@@ -2169,6 +2170,8 @@ async fn seed_resume_inputs(w: &World) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
 async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
+    use crate::p23_checkpoints::tensors;
+
     let w = World::start(60).await;
     seed_resume_inputs(&w).await;
     register_mlx(&w, "0.1.2").await;
@@ -2195,28 +2198,76 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
         }
         let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
         let ckpt = Uuid::now_v7();
-        let path = format!("orgs/local/checkpoints/{ckpt}/file");
-        w.store
-            .org_store("local")
-            .await
-            .unwrap()
-            .put(&path, "checkpoint".into())
-            .await
-            .unwrap();
         w.db.seed(&format!(
             "UPDATE jobs SET state = 'PAUSED', epoch = 1 WHERE run_id = '{r}';
              INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, ended_at)
              SELECT '{attempt}', org_id, id, 1, 1, 'EXITED_OK', now() FROM jobs WHERE run_id = '{r}';
              INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,
                attempt_epoch, global_step, kind, layout, state, committed_at)
-             SELECT '{ckpt}', org_id, 'local', run_id, id, '{attempt}', 1, 10, 'full_resume',
-               'hf-trainer-v1', 'COMMITTED', now() FROM jobs WHERE run_id = '{r}';
-             INSERT INTO checkpoint_files (checkpoint_id, org_id, path, role, object_key, sha256, size_bytes)
-             VALUES ('{ckpt}', '{o}', 'file', 'weights', '{path}', decode('{hash}', 'hex'), 10);
+             SELECT '{ckpt}', org_id, 'local', run_id, id, '{attempt}', 1, 10, 'adapter_only',
+               'mlx-sft-v1', 'COMMITTED', now() FROM jobs WHERE run_id = '{r}';
              UPDATE runs SET latest_committed_checkpoint_id = '{ckpt}' WHERE id = '{r}';",
-            r = id.as_uuid(), attempt = Uuid::now_v7(), o = Uuid::nil(),
-            hash = mrl_storage::sha256_hex(b"checkpoint")
+            r = id.as_uuid(), attempt = Uuid::now_v7()
         )).await;
+        // P40 derives scheduling and randomness from the step. Both Mac
+        // presets use PEFT adapters with exactly these two state files.
+        let store = w.store.org_store("local").await.unwrap();
+        let state = json!({"format":"mlx-sft-v1","step":10,
+            "strategy":resolved["common"]["update"]["strategy"],"optimizer":"adamw"});
+        for (name, role, contents) in [
+            (
+                "adapter_model.safetensors",
+                "adapter",
+                tensors(&[
+                    "base_model.model.q_proj.lora_A.weight",
+                    "base_model.model.q_proj.lora_B.weight",
+                ]),
+            ),
+            (
+                "adapter_config.json",
+                "adapter",
+                br#"{"peft_type":"LORA","r":1,"lora_alpha":2,"target_modules":["q_proj"]}"#
+                    .to_vec(),
+            ),
+            (
+                "optimizer.safetensors",
+                "optimizer",
+                tensors(&["step", "learning_rate"]),
+            ),
+            (
+                "trainer_state.json",
+                "trainer_state",
+                state.to_string().into_bytes(),
+            ),
+        ] {
+            let path = format!("orgs/local/checkpoints/{ckpt}/{name}");
+            let hash = mrl_storage::sha256_hex(&contents);
+            let size = contents.len() as i64;
+            store.put(&path, contents.into()).await.unwrap();
+            sqlx::query(
+                "INSERT INTO checkpoint_files (checkpoint_id, org_id, path, role, object_key, sha256, size_bytes)
+                 VALUES ($1, $2, $3, $4, $5, decode($6, 'hex'), $7)"
+            )
+            .bind(ckpt).bind(Uuid::nil()).bind(name).bind(role).bind(path)
+            .bind(hash).bind(size)
+            .execute(w.pool()).await.unwrap();
+        }
+        if key == "small" {
+            w.db.seed(&format!(
+                "UPDATE checkpoint_files SET path='optimizer.pt' WHERE checkpoint_id='{ckpt}' AND role='optimizer'"
+            )).await;
+            let response = w
+                .call(
+                    Method::POST,
+                    &format!("/api/v1/runs/{id}:resume"),
+                    json!({}),
+                )
+                .await;
+            assert_eq!(response.status, 409, "{}", response.text());
+            w.db.seed(&format!(
+                "UPDATE checkpoint_files SET path='optimizer.safetensors' WHERE checkpoint_id='{ckpt}' AND role='optimizer'"
+            )).await;
+        }
         paused.push((id, run, resolved));
     }
     register_mlx(&w, "0.1.3").await;
@@ -2266,4 +2317,13 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
     ))
     .await;
     assert_eq!(wait_for_trainer(&w, paused[0].0, 2).await.0, b.node);
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT a.resume_from_checkpoint_id = r.latest_committed_checkpoint_id
+         FROM runs r JOIN jobs j ON j.run_id = r.id JOIN job_attempts a ON a.job_id = j.id
+         WHERE r.id = $1 AND a.attempt_no = 2"
+    )
+    .bind(paused[0].0.as_uuid())
+    .fetch_one(w.pool())
+    .await
+    .unwrap());
 }

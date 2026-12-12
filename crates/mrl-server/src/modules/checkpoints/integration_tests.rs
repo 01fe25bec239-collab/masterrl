@@ -357,6 +357,10 @@ fn fast_checkpoints() -> CheckpointsConfig {
 
 impl Env {
     async fn start() -> Self {
+        Self::with_scheduler(false).await
+    }
+
+    async fn with_scheduler(recovery: bool) -> Self {
         let db = TestDb::new().await;
         let dirs = tempfile::tempdir().unwrap();
         let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::default());
@@ -396,20 +400,27 @@ impl Env {
                 .audit_arc(audit.clone()),
             Mode::Solo,
         );
-        let server = TestServer::start(
-            cfg,
-            seams,
-            vec![
-                Box::new(nodes),
-                Box::new(artifacts),
-                Box::new(runs),
-                // The background passes are driven by the tests (see `fast_checkpoints`);
-                // the module still serves its routes and its sink.
-                Box::new(RoutesOnly(module)),
-            ],
-        )
-        .await
-        .unwrap_or_else(|e| panic!("server: {}", e.explain()));
+        let mut modules: Vec<Box<dyn ServerModule>> = vec![];
+        if recovery {
+            use mrl_server::modules::scheduler::{launch::Transfer, registry, SchedulerModule};
+            modules.push(Box::new(SchedulerModule::with_parts(
+                db.db().clone(),
+                cfg.scheduler.clone(),
+                &gw,
+                &lanes,
+                chains.clone(),
+                registry::pipeline(db.db(), &cfg, audit.clone()),
+                Transfer::new(store.clone(), artifacts.secrets(), secrets.clone()),
+            )));
+        }
+        modules.push(Box::new(nodes));
+        modules.push(Box::new(artifacts));
+        modules.push(Box::new(runs));
+        // Keep checkpoint passes manual so backfill can lag the scheduler.
+        modules.push(Box::new(RoutesOnly(module)));
+        let server = TestServer::start(cfg, seams, modules)
+            .await
+            .unwrap_or_else(|e| panic!("server: {}", e.explain()));
         let engine = Arc::new(FakeEngine {
             staging: dirs.path().join("staging"),
             api: server.api(),
@@ -1966,7 +1977,7 @@ async fn p37_retention_preserves_the_latest_usable_training_state() {
     assert_eq!(env.service.resume_point(run).await.unwrap(), Some(full));
     // A non-Trainer adapter can supply the four state roles under different names.
     env.db.seed(&format!(
-        "UPDATE checkpoints SET kind='adapter_only', layout='mlx-adapter-v1' WHERE id='{latest}';
+        "UPDATE checkpoints SET kind='adapter_only', layout='generic-adapter-v1' WHERE id='{latest}';
          UPDATE checkpoint_files SET role='adapter' WHERE checkpoint_id='{latest}' AND role='weights';"
     )).await;
     assert_eq!(env.service.resume_point(run).await.unwrap(), Some(full));
@@ -1987,7 +1998,7 @@ async fn p37_retention_preserves_the_latest_usable_training_state() {
     env.stop().await;
 }
 
-fn tensors(names: &[&str]) -> Vec<u8> {
+pub(super) fn tensors(names: &[&str]) -> Vec<u8> {
     let mut header = json!({"__metadata__":{"format":"pt"}});
     for (i, name) in names.iter().enumerate() {
         header[name] = json!({"dtype":"F32","shape":[1,1],"data_offsets":[4*i,4*i+4]});
@@ -2028,11 +2039,17 @@ impl Env {
         adapter: bool,
         mut files: Vec<(&str, &str, Vec<u8>)>,
     ) -> Uuid {
+        if !files.iter().any(|f| f.0 == "trainer_state.json") {
+            files.push((
+                "trainer_state.json",
+                "trainer_state",
+                json!({"global_step":step}).to_string().into_bytes(),
+            ));
+        }
         files.extend([
             ("optimizer.pt", "optimizer", vec![1]),
             ("scheduler.pt", "scheduler", vec![1]),
             ("rng_state.pth", "rng", vec![1]),
-            ("trainer_state.json", "trainer_state", b"{}".to_vec()),
             ("training_args.bin", "weights", vec![1]),
         ]);
         let (id, sha) = self.engine.stage_files(
@@ -2082,7 +2099,21 @@ async fn p37_incomplete_trainer_saves_cannot_displace_the_resume_point() {
     let second = (b, "weights", tensors(&["y"]));
     let mut truncated = tensors(&["y"]);
     truncated.pop();
+    let lora_a = "base_model.model.q_proj.lora_A.weight";
+    let lora_b = "base_model.model.q_proj.lora_B.weight";
     for (i, files) in [
+        vec![("model.safetensors", "weights", tensors(&[lora_a, lora_b]))],
+        vec![
+            (
+                index.0,
+                "weights",
+                json!({"weight_map":{(lora_a):a,(lora_b):b}})
+                    .to_string()
+                    .into_bytes(),
+            ),
+            (a, "weights", tensors(&[lora_a])),
+            (b, "weights", tensors(&[lora_b])),
+        ],
         vec![index.clone()],
         vec![index.clone(), first.clone()],
         vec![index.clone(), first.clone(), (b, "weights", vec![])],
@@ -2218,5 +2249,166 @@ async fn p37_trainer_requires_the_runs_adapter_and_valid_lora_weights() {
         ))
         .await;
     env.kept(run, prior).await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_trainer_step_must_match_on_commit_and_backfill() {
+    let env = Env::start().await;
+    let run = env.trl_run("full").await;
+    let model = ("model.safetensors", "weights", tensors(&["x"]));
+    let prior = env.trainer_save(1, false, vec![model.clone()]).await;
+    for (i, state) in [
+        "not json",
+        "{}",
+        r#"{"global_step":1}"#,
+        r#"{"global_step":"5"}"#,
+        r#"{"global_step":6.0}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bad = env
+            .trainer_save(
+                i as u64 + 2,
+                false,
+                vec![
+                    model.clone(),
+                    (
+                        "trainer_state.json",
+                        "trainer_state",
+                        state.as_bytes().to_vec(),
+                    ),
+                ],
+            )
+            .await;
+        env.kept(run, prior).await;
+        env.db
+            .seed(&format!(
+                "UPDATE checkpoints SET hf_resume_files=NULL WHERE id IN ('{prior}', '{bad}')"
+            ))
+            .await;
+        env.service.tick(&env.chains).await;
+        env.kept(run, prior).await;
+    }
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_node_loss_waits_for_legacy_verification_then_rechecks_recovery() {
+    use mrl_proto::agent::v1::{AttemptPhase, AttemptStatus};
+
+    let env = Env::with_scheduler(true).await;
+    // The test creates the running attempt itself. Only recovery should run.
+    env.db
+        .seed("UPDATE compute_pools SET flags = '{paused}'")
+        .await;
+    for valid in [true, false] {
+        let run = env.trl_run("full").await;
+        let mut files = vec![("model.safetensors", "weights", tensors(&["x"]))];
+        if !valid {
+            files.push(("trainer_state.json", "trainer_state", b"{}".to_vec()));
+        }
+        let save = env.trainer_save(10, false, files).await;
+        let job: Uuid = sqlx::query_scalar("SELECT job_id FROM checkpoints WHERE id=$1")
+            .bind(save)
+            .fetch_one(env.db.pool())
+            .await
+            .unwrap();
+        env.db.seed(&format!(
+            "INSERT INTO attempt_placements (attempt_id, node_id, org_id, node_rank, rank_lo, rank_hi)
+               SELECT attempt_id, '{}', org_id, 0, 0, 0 FROM checkpoints WHERE id='{save}';
+             UPDATE checkpoints SET hf_resume_files=NULL WHERE id='{save}'", env.node
+        )).await;
+        let reference = env.engine.attempt.lock().unwrap().clone();
+        env.engine
+            .link
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send_control(agent_message::Body::AttemptStatus(AttemptStatus {
+                attempt: reference,
+                phase: AttemptPhase::SelfFenced as i32,
+                time: Some(prost_types::Timestamp::default()),
+                ..Default::default()
+            }))
+            .unwrap();
+        env.until("the original attempt to be fenced", || async {
+            env.db
+                .count(&format!(
+                    "job_attempts WHERE job_id='{job}' AND state='LOST'"
+                ))
+                .await
+                == 1
+        })
+        .await;
+        assert_eq!(env.job_state(job).await.0, "RUNNING");
+        assert_eq!(env.db.count("guardian_recovery_holds").await, 0);
+        env.service.tick(&env.chains).await;
+        let expected = if valid { "RETRY_WAIT" } else { "FAILED" };
+        env.until("the scheduler to retry its decision", || async {
+            env.job_state(job).await.0 == expected
+        })
+        .await;
+        if valid {
+            assert_eq!(env.service.resume_point(run).await.unwrap(), Some(save));
+            assert_eq!(env.db.count("guardian_recovery_holds").await, 0);
+        } else {
+            assert_eq!(env.job_state(job).await.1.as_deref(), Some("SAFETY_HALT"));
+            assert_eq!(env.db.count("guardian_recovery_holds").await, 1);
+        }
+    }
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_backfill_storage_errors_do_not_starve_other_saves() {
+    let env = Env::start().await;
+    let run = env.trl_run("full").await;
+    let model = ("model.safetensors", "weights", tensors(&["x"]));
+    let first = env.trainer_save(1, false, vec![model.clone()]).await;
+    for step in 2..=10 {
+        env.trainer_save(step, false, vec![model.clone()]).await;
+    }
+    let good = env.trainer_save(11, false, vec![model.clone()]).await;
+    env.trainer_save(12, false, vec![model]).await;
+    // A bad storage scope fails before the good row in the same batch.
+    // The ten failed rows must also let the oldest save through next tick.
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET hf_resume_files=NULL,
+           storage_org=CASE WHEN global_step NOT IN (1,11) THEN 'bad/scope' ELSE storage_org END
+         WHERE run_id='{run}'"
+        ))
+        .await;
+    env.service.tick(&env.chains).await;
+    assert_eq!(env.service.resume_point(run).await.unwrap(), Some(good));
+    env.service.tick(&env.chains).await;
+    assert_eq!(
+        env.db
+            .count(&format!(
+                "checkpoints WHERE id='{first}' AND hf_resume_files IS NOT NULL"
+            ))
+            .await,
+        1
+    );
+    assert_eq!(
+        env.db
+            .count("checkpoints WHERE hf_resume_files IS NULL")
+            .await,
+        10
+    );
+    env.db
+        .seed("UPDATE checkpoints SET storage_org='local'")
+        .await;
+    env.service.tick(&env.chains).await;
+    assert_eq!(
+        env.service.resume_point(run).await.unwrap(),
+        env.latest(run).await
+    );
     env.stop().await;
 }
