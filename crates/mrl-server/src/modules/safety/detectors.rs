@@ -324,10 +324,21 @@ pub(super) fn reward_failures(h: &History) -> Option<Finding> {
 
 pub(super) fn lag(h: &History) -> Option<Finding> {
     let limit = h.max_policy_lag?;
-    let s = h.get("rl/policy_lag/p99")?;
     if limit == 0.0 {
-        return finding(s, Level::Pause, 1, streak(s, 1, |_, v| v > 0.0));
+        // A positive p99 also proves lag, but only a maximum can prove none.
+        let maximum = h
+            .get("rl/policy_lag/max")
+            .and_then(|s| finding(s, Level::Pause, 1, streak(s, 1, |_, v| v > 0.0)));
+        let positive = h.get("rl/policy_lag/p99").and_then(|s| {
+            let (&step, &v) = s.last_key_value()?;
+            (v > 0.0).then_some(Finding::at(step, Level::Pause))
+        });
+        return maximum
+            .into_iter()
+            .chain(positive)
+            .max_by_key(|f| (f.step, f.level));
     }
+    let s = h.get("rl/policy_lag/p99")?;
     strongest(
         finding(s, Level::Warn, 5, streak(s, 5, |_, v| v > limit)),
         finding(s, Level::Pause, 5, streak(s, 5, |_, v| v > 2.0 * limit)),
@@ -335,13 +346,26 @@ pub(super) fn lag(h: &History) -> Option<Finding> {
 }
 
 pub(super) fn sync(h: &History) -> Option<Finding> {
-    let s = h.get("rl/sampling/logp_diff_mean")?;
-    let calibrated = h.sync_calibration?;
-    finding(
-        s,
-        Level::Pause,
-        3,
-        streak(s, 3, |_, v| v.abs() > 5.0 * calibrated),
+    // Fixed probe tokens and sampled completions have different distributions.
+    // Never compare a sampled-token reading with a probe calibration.
+    let mismatch = |name, calibration: Option<f64>| {
+        let s = h.get(name)?;
+        let calibrated = calibration.filter(|v| v.is_finite() && *v >= 0.0)?;
+        finding(
+            s,
+            Level::Pause,
+            3,
+            streak(s, 3, |_, v| v.abs() > 5.0 * calibrated),
+        )
+    };
+    let probe = h
+        .baselines
+        .get("rl/sampling/probe_logp_diff_mean_v0")
+        .and_then(|s| s.get(&0))
+        .copied();
+    strongest(
+        mismatch("rl/sampling/logp_diff_mean", h.sync_calibration),
+        mismatch("rl/sampling/probe_logp_diff_mean", probe),
     )
 }
 
@@ -386,7 +410,10 @@ pub(super) fn length(h: &History) -> Option<Finding> {
             level,
             10,
             streak(s, 10, |step, v| {
-                (v - base).abs() > 0.5 * base && rho.get(&step).is_some_and(|r| r.abs() > 0.5)
+                (v - base).abs() > 0.5 * base
+                    && rho
+                        .get(&step)
+                        .is_some_and(|r| r.abs() > 0.5 && r.abs() <= 1.0)
             }),
         )
     });

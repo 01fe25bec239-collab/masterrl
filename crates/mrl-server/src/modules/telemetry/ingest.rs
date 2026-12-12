@@ -247,12 +247,20 @@ pub(crate) fn rollout_points(r: &RolloutBatchSummary) -> Vec<MetricPoint> {
             ),
             ("rl/completion/truncated_frac".into(), r.truncated_frac),
         ];
-        let histogram: BTreeMap<_, _> = r.lag_histogram.iter().collect();
+        let histogram: BTreeMap<_, _> = r
+            .lag_histogram
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .collect();
         if histogram
             .values()
             .try_fold(0u64, |sum, count| sum.checked_add(**count))
             == Some(n)
         {
+            // A synchronous violation can be rarer than the top percentile.
+            if let Some((lag, _)) = histogram.last_key_value() {
+                train.push(("rl/policy_lag/max".into(), f64::from(**lag)));
+            }
             let mut count = 0;
             for (lag, freq) in histogram {
                 count += freq;
@@ -1065,7 +1073,7 @@ mod tests {
             trainer_step: 81,
             batch_no: 19,
             n_samples: 100,
-            lag_histogram: [(0, 99), (7, 1)].into_iter().collect(),
+            lag_histogram: [(0, 99), (7, 1), (11, 0)].into_iter().collect(),
             tokens_generated: 1200,
             truncated_frac: 0.25,
             ..Default::default()
@@ -1079,10 +1087,12 @@ mod tests {
         };
         let points = train(&r);
         assert_eq!(points["rl/policy_lag/p99"], 0.0);
+        assert_eq!(points["rl/policy_lag/max"], 7.0);
         assert_eq!(points["rl/completion/mean_tokens"], 12.0);
         assert_eq!(points["rl/completion/truncated_frac"], 0.25);
         r.n_samples = 101;
         assert!(!train(&r).contains_key("rl/policy_lag/p99"));
+        assert!(!train(&r).contains_key("rl/policy_lag/max"));
         r.n_samples = 0;
         assert!(train(&r).is_empty());
     }

@@ -365,3 +365,82 @@ async fn p37_early_nonfinite_waits_for_running_before_rollback() {
     restarted.shutdown().await.unwrap();
     w.srv.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_probe_requires_its_own_declared_version_zero_calibration() {
+    use crate::p22_telemetry::{points, send_metrics};
+    let (w, s) = watched_run().await;
+    w.db.seed(&format!(
+        "INSERT INTO rollout_attempt_policy (attempt_id,run_id,base,high)
+                        VALUES ('{}','{}',0,403)",
+        s.attempt, s.run
+    ))
+    .await;
+    let calibration = "rl/sampling/probe_logp_diff_mean_v0";
+    let mut readings = points("rl/sampling/probe_logp_diff_mean", 401..404, |_| 0.04);
+    let mut undeclared = points(calibration, 0..1, |_| 0.001);
+    undeclared[0].undeclared = true;
+    readings.extend(undeclared);
+    readings.extend(points(calibration, 401..402, |_| 0.001));
+    send_metrics(&w, &s, 1, readings).await;
+    received(&w.db, 1).await;
+    assert_eq!(w.db.count("alerts").await, 0);
+    send_metrics(&w, &s, 2, points(calibration, 0..1, |_| 0.005)).await;
+    received(&w.db, 2).await;
+    let step: String =
+        sqlx::query_scalar("SELECT details->>'step' FROM alerts WHERE code='MRL-MODEL-376'")
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(step, "403");
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_synchronous_lag_below_one_percent_still_raises() {
+    use crate::p22_telemetry::{relay, seed_run, World};
+    use mrl_proto::worker::v1::{worker_message::Body, RolloutBatchSummary};
+    use mrl_server::modules::nodes::lanes::LaneKind;
+    let w = World::solo().await;
+    let s = seed_run(
+        &w.db,
+        uuid::Uuid::nil(),
+        serde_json::json!({
+            "rollout": {"sync": {"mode": "synchronous"}}
+        }),
+    )
+    .await;
+    w.db.seed(&format!(
+        "UPDATE jobs SET current_attempt_id='{}' WHERE id='{}'",
+        s.attempt, s.job
+    ))
+    .await;
+    SafetyModule::with_observers(
+        w.db.db().clone(),
+        &w.observers,
+        Arc::new(PgAuditSink::new(w.db.db().clone())),
+    );
+    let msg = relay(
+        &s,
+        1,
+        Body::RolloutBatch(RolloutBatchSummary {
+            trainer_step: 100,
+            n_samples: 200,
+            policy_version_min: 99,
+            policy_version_max: 100,
+            lag_histogram: [(0, 199), (1, 1)].into_iter().collect(),
+            ..Default::default()
+        }),
+    );
+    w.deliver(s.node, LaneKind::Metrics, 1, 0, msg).await;
+    received(&w.db, 1).await;
+    let step: String =
+        sqlx::query_scalar("SELECT details->>'step' FROM alerts WHERE code='MRL-MODEL-375'")
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(step, "100");
+    w.srv.shutdown().await.unwrap();
+}

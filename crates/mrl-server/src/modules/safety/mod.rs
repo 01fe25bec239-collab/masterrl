@@ -281,6 +281,20 @@ struct Batch {
     action: String,
     options: Value,
     resolved: Value,
+    synchronous_trl: bool,
+}
+
+impl Batch {
+    fn policy_lag_limit(&self) -> Option<f64> {
+        let sync = self.resolved.pointer("/rollout/sync");
+        if self.synchronous_trl || sync.is_some_and(|s| s["mode"] == "synchronous") {
+            return Some(0.0);
+        }
+        sync.and_then(|s| s.get("max_policy_lag"))
+            .or_else(|| self.resolved.pointer("/params/max_policy_lag"))
+            .and_then(Value::as_u64)
+            .map(|n| n as f64)
+    }
 }
 
 impl Watch {
@@ -307,7 +321,12 @@ impl Watch {
         let mut tx = self.0.begin().await?;
         let Some(batch) = sqlx::query_as::<_, Batch>(
             "SELECT b.run_id, j.org_id, b.attempt_id, a.epoch, j.id AS job_id,
-                    COALESCE(s.action, 'default') AS action, COALESCE(s.options, '{}') AS options, c.resolved
+                    COALESCE(s.action, 'default') AS action, COALESCE(s.options, '{}') AS options, c.resolved,
+                    EXISTS (SELECT FROM runs r JOIN engine_versions e ON e.id = r.engine_version_id
+                            JOIN training_engines t ON t.id = e.engine_id
+                            WHERE r.id = j.run_id AND t.name = 'trl' AND t.origin = 'first_party'
+                              AND r.algorithm_id IN ('grpo','dr_grpo','dapo','gspo','rloo','reinforce_pp'))
+                        AS synchronous_trl
              FROM metric_batches b
              JOIN job_attempts a ON a.id = b.attempt_id AND a.org_id = b.org_id
              JOIN jobs j ON j.id = a.job_id AND j.run_id = b.run_id AND j.org_id = b.org_id
@@ -370,7 +389,9 @@ impl Watch {
             return Ok(());
         }
         // A late input can change later evaluations that already used its window.
-        let baseline_changed = steps.iter().any(|step| (10..=50).contains(step));
+        let baseline_changed = steps
+            .iter()
+            .any(|step| *step == 0 || (10..=50).contains(step));
         let rows: Vec<(String, i64, f64, bool)> = sqlx::query_as(
             "WITH current_points AS (
                SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value
@@ -387,7 +408,10 @@ impl Watch {
                JOIN job_attempts source ON source.id = p.attempt_id AND source.job_id = a.job_id
                  AND source.attempt_no = p.attempt_no
                WHERE s.run_id = $1 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL AND s.split IN ('', 'train')
-                 AND s.name = ANY($2) AND p.step BETWEEN 10 AND 50
+                 AND s.name = ANY($2) AND (p.step BETWEEN 10 AND 50 OR
+                     (s.name = 'rl/sampling/probe_logp_diff_mean_v0' AND p.step = 0 AND p.declared
+                      AND EXISTS (SELECT FROM rollout_attempt_policy r
+                                  WHERE r.attempt_id = p.attempt_id AND r.run_id = $1 AND r.base = 0)))
                ORDER BY s.name, p.step, p.attempt_no DESC, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
              )
              SELECT name, step, value, false FROM current_points
@@ -399,10 +423,7 @@ impl Watch {
                 .resolved
                 .pointer("/engine/max_grad_norm")
                 .and_then(Value::as_f64),
-            max_policy_lag: batch
-                .resolved
-                .pointer("/params/max_policy_lag")
-                .and_then(Value::as_f64),
+            max_policy_lag: batch.policy_lag_limit(),
             ..History::default()
         };
         for (name, step, value, baseline) in rows {
