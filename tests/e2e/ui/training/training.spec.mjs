@@ -41,13 +41,20 @@ async function start(page, path) {
 }
 
 // Steps between settings and the check (Safety & resources, lane steps) vary; walk to the check.
+// The step heading changes synchronously on Next; the step body loads lazily, so wait on the heading.
 async function toCheck(page, next) {
-  const check = page.getByRole('button', { name: 'Check settings' });
-  for (let step = 0; step < 5 && !(await check.isVisible()); step++) {
+  const heading = page.getByRole('region', { name: 'New training run' }).getByRole('heading', {
+    level: 2,
+  });
+  for (let step = 0; step < 5; step++) {
+    const title = (await heading.textContent())?.trim();
+    if (title === 'Check and estimate') break;
     await accessible(page);
     await next.click();
+    await expect(heading).not.toHaveText(title ?? '');
   }
-  await expect(check).toBeVisible();
+  await expect(heading).toHaveText('Check and estimate');
+  await expect(page.getByRole('button', { name: 'Check settings' })).toBeVisible();
 }
 
 async function validate(page) {
