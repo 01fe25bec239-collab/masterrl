@@ -806,6 +806,48 @@ async fn p39_feedback_export_previews_follow_clearance_through_transforms() {
         }
     }
     e.enroll(&ft, &reader, true).await;
+    let versions = format!("/api/v1/datasets/{ds}/versions");
+    let request = json!({"source":"transform","parent_version_id":root,"transform_spec":spec});
+    let queued = e
+        .keyed(&versions, &reader, Some(request.clone()), 202)
+        .await;
+    let invalid = queued["id"].as_str().unwrap();
+    let diagnostic = json!({"code":"MRL-DATA-001","message":"restricted fixture diagnostic"});
+    sqlx::query("UPDATE dataset_versions SET state='INVALID', state_reason=$2 WHERE id=$1")
+        .bind(invalid.parse::<DatasetVersionId>().unwrap().as_uuid())
+        .bind(&diagnostic)
+        .execute(e.core.db.pool())
+        .await
+        .unwrap();
+    let detail = format!("{base}/{invalid}");
+    let report = format!("{detail}/validation");
+    let (s, visible) = e.call(Method::GET, &report, &reader, None).await;
+    assert_eq!(s, 200, "{visible}");
+    assert_eq!(visible["state_reason"], diagnostic);
+
+    e.enroll(&ft, &reader, false).await;
+    let (s, metadata) = e.call(Method::GET, &detail, &reader, None).await;
+    assert_eq!(s, 200, "{metadata}");
+    let (s, page) = e.call(Method::GET, &versions, &reader, None).await;
+    assert_eq!(s, 200, "{page}");
+    let listed = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == invalid)
+        .unwrap();
+    let replayed = e.keyed(&versions, &reader, Some(request), 202).await;
+    for response in [&metadata, listed, &replayed] {
+        assert_eq!(response["id"], invalid);
+        assert_eq!(response["state"], "INVALID");
+        assert_eq!(
+            response["state_reason"]["message"],
+            "Open the validation report to see the reason."
+        );
+    }
+    assert_eq!(e.call(Method::GET, &report, &reader, None).await.0, 404);
+
+    e.enroll(&ft, &reader, true).await;
     let actor = e.user_id(&reader).await.parse::<UserId>().unwrap();
     sqlx::query("UPDATE role_bindings SET role='annotator' WHERE principal_id=$1")
         .bind(actor.as_uuid())

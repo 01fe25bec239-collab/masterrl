@@ -209,13 +209,25 @@ pub struct DatasetVersionInfo {
 
 /// The API view of a version row.
 pub fn version_view(v: &VersionRow, files: Option<&[FileRow]>) -> DatasetVersionInfo {
+    // Version metadata is visible without source queue clearance. The validation
+    // endpoint checks clearance before returning the worker's original diagnostic.
+    let state_reason = v.state_reason.as_ref().map(|reason| {
+        if v.sensitivity == "restricted-pii" {
+            serde_json::json!({
+                "code": "MRL-DATA-001",
+                "message": "Open the validation report to see the reason."
+            })
+        } else {
+            reason.clone()
+        }
+    });
     DatasetVersionInfo {
         id: DatasetVersionId::from_uuid(v.id).to_string(),
         dataset_id: DatasetId::from_uuid(v.dataset_id).to_string(),
         seq: v.seq,
         schema_id: v.schema_id.clone(),
         state: v.state.clone(),
-        state_reason: v.state_reason.clone(),
+        state_reason,
         source_kind: v.source_kind.clone(),
         source_ref: v.source_ref.clone(),
         parent_version_id: v
