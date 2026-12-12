@@ -53,6 +53,7 @@ pub(crate) struct Core {
     store: Arc<ArtifactStore>,
     checkpoints: Arc<CheckpointService>,
     pub port: Arc<AtomicU16>,
+    clock_skew_seconds: i64,
 }
 
 pub(crate) type Scope = (Uuid, Uuid);
@@ -76,28 +77,28 @@ impl Retry {
         Ok(Self(Some((key.to_owned(), Sha256::digest(bytes).to_vec()))))
     }
 
-    async fn claim(&self, tx: &mut Tx, access: &Access, id: Uuid) -> Result<Option<Uuid>> {
+    async fn receipt(
+        &self,
+        db: impl sqlx::PgExecutor<'_>,
+        access: &Access,
+    ) -> Result<Option<Uuid>> {
         let Some((key, hash)) = &self.0 else {
             return Ok(None);
         };
         let (org, project) = access.scope;
-        let inserted=sqlx::query("INSERT INTO playground_requests(org_id,project_id,owner_id,key,request_sha256,result_id)
-            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
-            .bind(org).bind(project).bind(&access.who).bind(key).bind(hash).bind(id)
-            .execute(&mut **tx).await?;
-        if inserted.rows_affected() == 1 {
-            return Ok(None);
-        }
-        let (digest, result): (Vec<u8>, Uuid) = sqlx::query_as(
+        let row: Option<(Vec<u8>, Uuid)> = sqlx::query_as(
             "SELECT request_sha256,result_id FROM playground_requests
-            WHERE org_id=$1 AND project_id=$2 AND owner_id=$3 AND key=$4",
+             WHERE org_id=$1 AND project_id=$2 AND owner_id=$3 AND key=$4",
         )
         .bind(org)
         .bind(project)
         .bind(&access.who)
         .bind(key)
-        .fetch_one(&mut **tx)
+        .fetch_optional(db)
         .await?;
+        let Some((digest, result)) = row else {
+            return Ok(None);
+        };
         if digest != *hash {
             return Err(ApiError::new(
                 ErrorCode::IdempotencyMismatch,
@@ -106,6 +107,28 @@ impl Retry {
             .into());
         }
         Ok(Some(result))
+    }
+
+    async fn claim(&self, tx: &mut Tx, access: &Access, id: Uuid) -> Result<Option<Uuid>> {
+        let Some((key, hash)) = &self.0 else {
+            return Ok(None);
+        };
+        let (org, project) = access.scope;
+        loop {
+            if let Some(existing) = self.receipt(&mut **tx, access).await? {
+                return Ok(Some(existing));
+            }
+            let inserted = sqlx::query(
+                "INSERT INTO playground_requests(org_id,project_id,owner_id,key,request_sha256,result_id)
+                 VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+            )
+            .bind(org).bind(project).bind(&access.who).bind(key).bind(hash).bind(id)
+            .execute(&mut **tx).await?;
+            if inserted.rows_affected() == 1 {
+                return Ok(None);
+            }
+            // A concurrent claim won. Read its result or retry if it has already failed.
+        }
     }
 }
 
@@ -125,6 +148,7 @@ pub(crate) struct Session {
     pub members: Vec<String>,
     pub version: i32,
     lease_until: time::OffsetDateTime,
+    clock_skew_seconds: i64,
     last_seq: i64,
     training_template: Option<String>,
 }
@@ -230,6 +254,7 @@ impl ServingModule {
             store,
             checkpoints: Arc::new(checkpoints),
             port: Default::default(),
+            clock_skew_seconds: config.gateway.max_clock_skew_seconds as i64,
         })
     }
 }

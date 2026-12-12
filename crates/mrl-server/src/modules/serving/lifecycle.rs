@@ -43,6 +43,10 @@ impl Core {
         body: playground::PlaygroundStart,
         retry: Retry,
     ) -> Result<Uuid> {
+        // A committed start is independent of later checkpoint retention and machine state.
+        if let Some(existing) = retry.receipt(self.db.pool(), &access).await? {
+            return Ok(existing);
+        }
         let scope @ (org, project) = access.scope;
         let id = body
             .id
@@ -186,11 +190,11 @@ impl Core {
         let launch = self.send(&mut tx, id, node, &body.subject, op).await?;
         sqlx::query(
         "INSERT INTO
-             playground_sessions(id,org_id,project_id,owner_id,subject,engine,node_id,reservation_id,launch_id,idle_minutes,state,lease_until,training_template)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'STARTING',$11,$12)",
+             playground_sessions(id,org_id,project_id,owner_id,subject,engine,node_id,reservation_id,launch_id,idle_minutes,state,lease_until,training_template,clock_skew_seconds)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'STARTING',$11,$12,$13)",
         )
             .bind(id).bind(org).bind(project).bind(&access.who).bind(body.subject).bind(body.engine).bind(node).bind(held.id).bind(launch).bind(idle)
-            .bind(held.lease_expires_at).bind(source.training_template).execute(&mut *tx).await?;
+            .bind(held.lease_expires_at).bind(source.training_template).bind(self.clock_skew_seconds).execute(&mut *tx).await?;
         scope::audit(
             &mut tx,
             state,
@@ -260,10 +264,10 @@ impl Core {
         sqlx::query("DELETE FROM playground_requests WHERE expires_at<=now()")
             .execute(self.db.pool())
             .await?;
+        retire_failed(self.db.pool(), None).await?;
         sqlx::query(
             "DELETE FROM playground_generations g WHERE g.expires_at<now()
-            AND (g.completion_tokens IS NULL AND NOT g.rejected OR NOT EXISTS (
-                SELECT 1 FROM playground_requests r WHERE r.result_id=g.id))",
+             AND NOT EXISTS (SELECT 1 FROM playground_requests r WHERE r.result_id=g.id)",
         )
         .execute(self.db.pool())
         .await?;
@@ -315,7 +319,11 @@ impl Core {
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-        if fenced(s.lease_until, now) {
+        if fenced(
+            s.lease_until,
+            now,
+            s.clock_skew_seconds.max(self.clock_skew_seconds),
+        ) {
             finish(&mut tx, state, &s, s.state == "STOPPING").await?;
         } else if s.state != "STOPPING" && s.lease_until > now {
             if dead || idle {
@@ -332,11 +340,15 @@ impl Core {
                     },
                 )
                 .await?;
-                sqlx::query("UPDATE playground_sessions SET lease_until=$2 WHERE id=$1")
-                    .bind(id)
-                    .bind(expiry)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "UPDATE playground_sessions SET lease_until=$2,
+                             clock_skew_seconds=GREATEST(clock_skew_seconds,$3) WHERE id=$1",
+                )
+                .bind(id)
+                .bind(expiry)
+                .bind(self.clock_skew_seconds)
+                .execute(&mut *tx)
+                .await?;
                 sqlx::query(
                     "UPDATE resource_reservations SET
                      lease_expires_at=GREATEST(lease_expires_at,$2) WHERE id=$1 AND
@@ -354,9 +366,35 @@ impl Core {
     }
 }
 
-// The gateway permits 30 seconds of clock skew. Allow another ten for teardown.
-fn fenced(expiry: OffsetDateTime, now: OffsetDateTime) -> bool {
-    expiry + time::Duration::seconds(40) < now
+// The busy slot and its receipt must disappear together, even if the caller disconnected.
+// A completed answer or a definitive input rejection still belongs to its original key.
+pub(super) async fn retire_failed(
+    db: impl sqlx::PgExecutor<'_>,
+    session: Option<Uuid>,
+) -> Result<()> {
+    sqlx::query(
+        "WITH retired AS (
+             DELETE FROM playground_generations g
+             WHERE ($1::uuid IS NULL OR g.session_id=$1)
+               AND g.completion_tokens IS NULL AND NOT g.rejected
+               AND (g.expires_at<=now() OR EXISTS (
+                   SELECT 1 FROM agent_commands c WHERE c.id=g.command_id
+                   AND c.state IN ('FAILED','EXPIRED','SUPERSEDED')) OR EXISTS (
+                   SELECT 1 FROM playground_sessions s WHERE s.id=g.session_id AND s.state<>'READY'))
+             RETURNING g.id
+         )
+         DELETE FROM playground_requests r USING retired WHERE r.result_id=retired.id",
+    )
+    .bind(session)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+// A delayed grant can run until absolute expiry plus the gateway skew. Allow ten more
+// seconds for teardown before handing the device to another job.
+fn fenced(expiry: OffsetDateTime, now: OffsetDateTime, skew_seconds: i64) -> bool {
+    expiry + time::Duration::seconds(skew_seconds + 10) < now
 }
 
 fn delta(frame: &Frame) -> std::result::Result<&str, ()> {
@@ -540,9 +578,18 @@ mod tests {
     fn late_agent_keeps_its_reservation_until_fenced() {
         let expiry = OffsetDateTime::now_utc();
         for after in [11, 20, 30] {
-            assert!(!fenced(expiry, expiry + time::Duration::seconds(after)));
+            assert!(!fenced(expiry, expiry + time::Duration::seconds(after), 30));
         }
-        assert!(fenced(expiry, expiry + time::Duration::seconds(41)));
+        assert!(fenced(expiry, expiry + time::Duration::seconds(41), 30));
+    }
+
+    #[test]
+    fn delayed_launch_with_fifty_seconds_of_skew_survives_core_restart() {
+        let start = OffsetDateTime::now_utc();
+        let expiry = start + time::Duration::seconds(90);
+        // Delivered 50s late to a clock 50s behind, the full 90s grant ends at t=140.
+        assert!(!fenced(expiry, start + time::Duration::seconds(132), 50));
+        assert!(fenced(expiry, start + time::Duration::seconds(151), 50));
     }
 
     #[test]

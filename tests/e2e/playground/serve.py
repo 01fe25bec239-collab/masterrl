@@ -11,13 +11,14 @@ import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tests/mac"), str(ROOT / "tests/e2e/m1")]
 from e2e1 import Run, submission  # noqa: E402  # pyright: ignore[reportMissingImports]
 from e2e_mac import MacRun, MacStack  # noqa: E402  # pyright: ignore[reportMissingImports]
-from stack import PG  # noqa: E402  # pyright: ignore[reportMissingImports]
+from stack import PG, db_id  # noqa: E402  # pyright: ignore[reportMissingImports]
 
 sdk = importlib.import_module("openai")
 
@@ -210,8 +211,44 @@ def continued_lora(s, prj, base, dataset):
     return train(promoted)
 
 
+def reconnect(s, path, session):
+    # Break the link before dispatch. Keep the worker alive through the delivery timeout.
+    body = {
+        "session_id": session,
+        "messages": [{"role": "user", "content": "Reconnect"}],
+        "max_tokens": 4,
+    }
+    epoch = s.sql("SELECT session_epoch FROM compute_nodes LIMIT 1")
+    s.grpc_link.drop(60)
+    try:
+        # Advance only the undelivered command's deadline. Leave the real gateway to
+        # expire it, without waiting out the service lease during reconnect backoff.
+        query = (
+            "UPDATE agent_commands c SET deadline_at=now() "
+            "FROM playground_generations g JOIN playground_requests r ON g.id=r.result_id "
+            "WHERE c.id=g.command_id AND r.key='offline' AND c.state IN ('PENDING','SENT')"
+        )
+        with ThreadPoolExecutor(1) as pool:
+            response = pool.submit(s.call, "POST", f"{path}/chat", body, "offline")
+            s.wait(lambda: s.sql(query) == "UPDATE 1", 10, "the offline command", every=0.1)
+            assert response.result()[0] == 503
+        assert s.sql("SELECT count(*) FROM playground_requests WHERE key='offline'") == "0"
+    finally:
+        s.grpc_link.drop(0)
+    online = "SELECT session_epoch FROM compute_nodes WHERE status='ONLINE' LIMIT 1"
+    s.wait(lambda: int(s.sql(online) or 0) > int(epoch), 60, "agent reconnect")
+    fresh = s.call("POST", f"{path}/chat", body, "online")
+    retry = s.call("POST", f"{path}/chat", body, "offline")
+    assert (fresh[0], retry[0]) == (200, 200), (fresh, retry)
+    assert s.api("POST", f"{path}/chat", body, "offline") == retry[1]
+    skew = "SELECT clock_skew_seconds FROM playground_sessions WHERE id=:'sid'"
+    assert s.sql(skew, sid=session) == "50"
+
+
 def restart_core(s, path, session):
     s.stop_core(kill=True)
+    # A lower skew setting must not shorten an existing grant's fence.
+    s.extra_env["MRL_GATEWAY__MAX_CLOCK_SKEW_SECONDS"] = "30"
     s.start_core()
     s.wait(
         lambda: s.sql("SELECT status FROM compute_nodes LIMIT 1") == "ONLINE", 60, "agent reconnect"
@@ -236,6 +273,30 @@ def restart_core(s, path, session):
     assert answer["warning"]
 
 
+def check_start(s, path, body, session):
+    assert s.api("POST", f"{path}/sessions", body, session)["id"] == session
+    tickets = "SELECT count(*) FROM audit_events WHERE action='transfer.ticket_issued'"
+    issued = s.sql(tickets)
+    assert s.api("POST", f"{path}/sessions", body, session)["id"] == session
+    s.api("POST", f"{path}/sessions", {**body, "id": str(uuid.uuid4())}, session, ok=(422,))
+    assert s.sql(tickets) == issued
+
+
+def replay_after_removal(s, path, session, checkpoint):
+    s.sql(
+        "UPDATE checkpoints SET state='TOMBSTONED' WHERE id=:'ckpt'",
+        ckpt=str(db_id(checkpoint)),
+    )
+    body = {
+        "id": session,
+        "node_id": s.node_id,
+        "subject": checkpoint,
+        "engine": "hf-generate",
+    }
+    assert s.api("POST", f"{path}/sessions", body, session)["id"] == session
+    print("Replayed a continued LoRA start after checkpoint removal.")
+
+
 def test_stack(s, mlx, source):
     prj, version, template, base, dataset = seed(s, mlx, source)
     path = f"/projects/{prj}/playground"
@@ -254,9 +315,7 @@ def test_stack(s, mlx, source):
             "engine": "mlx" if mlx else "hf-generate",
         }
         begin = time.monotonic()
-        for _ in range(2):
-            assert s.api("POST", f"{path}/sessions", body, session)["id"] == session
-        s.api("POST", f"{path}/sessions", {**body, "id": str(uuid.uuid4())}, session, ok=(422,))
+        check_start(s, path, body, session)
         s.sql(
             "UPDATE playground_sessions SET training_template=:'template' WHERE id=:'sid'",
             sid=session,
@@ -294,6 +353,7 @@ def test_stack(s, mlx, source):
     exercise(s, path, session, key)
     feedback(s, prj, path, session)
     restart_core(s, path, session)
+    reconnect(s, path, session)
     s.sql("UPDATE playground_sessions SET used_at=now()-interval '31 minutes'")
     released()
     assert s.sql("SELECT state FROM playground_sessions WHERE id=:'sid'", sid=session) == "STOPPED"
@@ -310,7 +370,8 @@ def test_stack(s, mlx, source):
     released()
     print("Idle stop, restart, agent crash and explicit stop released all reservations.")
     if not mlx:
-        session = start(subject=continued_lora(s, prj, base, dataset))
+        checkpoint = continued_lora(s, prj, base, dataset)
+        session = start(subject=checkpoint)
         s.api(
             "POST",
             f"{path}/chat",
@@ -322,7 +383,7 @@ def test_stack(s, mlx, source):
         )
         s.api("DELETE", f"{path}/sessions/{session}")
         released()
-        print("Served a continued LoRA checkpoint.")
+        replay_after_removal(s, path, session, checkpoint)
         # Exercise the owner script against the disposable local node before laptop day.
         subprocess.run(
             [
@@ -353,6 +414,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="p45-", dir=ROOT / "target") as folder:
         work = Path(folder)
         s = MacStack(work, "mrl_p45_" + uuid.uuid4().hex)
+        s.extra_env["MRL_GATEWAY__MAX_CLOCK_SKEW_SECONDS"] = "50"
         s.extra_env["MRL_OBJECT_STORE__URL"] = (work / "objects").as_uri()
         try:
             test_stack(s, args.mlx, args.model_dir)

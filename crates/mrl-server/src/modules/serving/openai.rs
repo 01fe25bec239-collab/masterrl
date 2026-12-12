@@ -1,8 +1,8 @@
 //! Per-member credentials and OpenAI text/chat responses on loopback.
 use super::*;
 use crate::{
-    modules::tenancy,
-    seams::{RequestMeta, SeamError},
+    modules::{auth::credentials, tenancy},
+    seams::{Principal, PrincipalKind, RequestMeta, SeamError},
 };
 use axum::{
     body::{Body, Bytes},
@@ -47,6 +47,15 @@ impl Core {
         if port == 0 {
             return Err(unavailable(()));
         }
+        let issuer = if ctx.principal.kind == PrincipalKind::Service {
+            Some(
+                credentials::token_grant(&self.db, &ctx.principal.id)
+                    .await?
+                    .ok_or_else(unauthorized)?,
+            )
+        } else {
+            None
+        };
         let mut tx = self.db.begin().await?;
         let s = self.locked(&mut tx, &access, id).await?;
         if s.state != "READY" {
@@ -56,12 +65,15 @@ impl Core {
         getrandom::fill(&mut bytes).map_err(unavailable)?;
         let key = crate::modules::models::store::hex(&bytes);
         sqlx::query(
-            "INSERT INTO playground_keys(session_id,member_id,digest) VALUES ($1,$2,$3)
-            ON CONFLICT(session_id,member_id) DO UPDATE SET digest=excluded.digest",
+            "INSERT INTO playground_keys(session_id,member_id,digest,issuer_token,not_after)
+             VALUES ($1,$2,$3,$4,$5) ON CONFLICT(session_id,member_id) DO UPDATE SET
+             digest=excluded.digest,issuer_token=excluded.issuer_token,not_after=excluded.not_after",
         )
         .bind(id)
         .bind(&access.who)
         .bind(Sha256::digest(key.as_bytes()).to_vec())
+        .bind(issuer.as_ref().map(|g| g.id.to_string()))
+        .bind(issuer.map(|g| g.expires_at))
         .execute(&mut *tx)
         .await?;
         scope::audit(
@@ -92,9 +104,10 @@ impl Core {
             .filter(|v| v.len() == 64)
             .ok_or_else(unauthorized)?;
         let digest = Sha256::digest(key.as_bytes()).to_vec();
-        let (id, who, org, project): (Uuid, String, Uuid, Uuid) = sqlx::query_as(
-            "SELECT s.id,k.member_id,s.org_id,s.project_id FROM playground_keys k JOIN
-             playground_sessions s ON k.session_id=s.id WHERE digest=$1 AND s.state='READY'",
+        let (id, who, org, project, issuer): (Uuid, String, Uuid, Uuid, Option<String>) = sqlx::query_as(
+            "SELECT s.id,k.member_id,s.org_id,s.project_id,k.issuer_token FROM playground_keys k
+             JOIN playground_sessions s ON k.session_id=s.id WHERE digest=$1 AND s.state='READY'
+             AND (k.not_after IS NULL OR k.not_after>now())",
         )
         .bind(&digest)
         .fetch_optional(self.db.pool())
@@ -104,7 +117,20 @@ impl Core {
         if !tenancy::is_active(&self.db, user).await? {
             return Err(unauthorized());
         }
-        let principal = tenancy::principal_for(&self.db, state.config.server.mode, user).await?;
+        let principal = if let Some(id) = issuer {
+            // Reauthorize as the issuing token, including its current scopes and project.
+            let grant = credentials::token_grant(&self.db, &id)
+                .await?
+                .filter(|g| g.user == user)
+                .ok_or_else(unauthorized)?;
+            Principal {
+                id,
+                kind: PrincipalKind::Service,
+                org: grant.org.map(|o| o.to_string()),
+            }
+        } else {
+            tenancy::principal_for(&self.db, state.config.server.mode, user).await?
+        };
         let ctx = RequestContext::new(
             principal,
             &RequestMeta {
@@ -167,6 +193,7 @@ impl Core {
     ) -> Result<Pending> {
         let mut tx = self.db.begin().await?;
         let s = self.locked(&mut tx, &access, id).await?;
+        lifecycle::retire_failed(&mut *tx, Some(id)).await?;
         let rid = request.id.parse::<Uuid>().map_err(unavailable)?;
         let limit = request.max_tokens;
         if let Client::Signed(retry) = &client {
@@ -301,6 +328,7 @@ struct Pending {
 }
 #[derive(sqlx::FromRow)]
 struct Output {
+    session_id: Uuid,
     content: String,
     prompt_tokens: Option<i32>,
     completion_tokens: Option<i32>,
@@ -310,18 +338,19 @@ struct Output {
 impl Pending {
     async fn read(&self) -> Result<Output> {
         let row = sqlx::query_as::<_, Output>(
-            "SELECT g.content,g.prompt_tokens,g.completion_tokens,g.rejected,
-             g.completion_tokens IS NULL AND (s.state<>'READY' OR c.state IN ('FAILED','EXPIRED')) AS failed FROM
+            "SELECT g.session_id,g.content,g.prompt_tokens,g.completion_tokens,g.rejected,
+             g.completion_tokens IS NULL AND (g.expires_at<=now() OR s.state<>'READY'
+             OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')) AS failed FROM
              playground_generations g
              JOIN playground_sessions s ON s.id=g.session_id JOIN agent_commands c ON
              c.id=g.command_id
-             WHERE g.id=$1 AND (g.expires_at>now() OR g.completion_tokens IS NOT NULL OR g.rejected)",
+             WHERE g.id=$1",
         )
         .bind(self.rid)
         .fetch_optional(self.db.pool())
         .await?
         .ok_or_else(|| unavailable(()))?;
-        if row.rejected || row.failed || row.completion_tokens.is_some() {
+        if row.rejected || row.completion_tokens.is_some() {
             sqlx::query("DELETE FROM playground_generations WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM playground_requests WHERE result_id=$1)")
                 .bind(self.rid)
                 .execute(self.db.pool())
@@ -333,6 +362,7 @@ impl Pending {
             ));
         }
         if row.failed {
+            lifecycle::retire_failed(self.db.pool(), Some(row.session_id)).await?;
             return Err(unavailable(()));
         }
         Ok(row)

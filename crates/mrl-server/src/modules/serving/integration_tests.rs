@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::http::Method;
 use mrl_domain::{
-    ids::{OrgId, ProjectId, UserId},
+    ids::{OrgId, ProjectId, TokenId, UserId},
     rbac::Role,
 };
 use mrl_server::{
@@ -115,12 +115,16 @@ async fn only_named_members_can_issue_keys_and_revocation_is_immediate() {
         async move {
             let r=core.call(Method::POST,"/api/v1/auth/tokens",auth,Some(json!({"name":"Playground","scopes":[scope],"project_id":project.to_string()}))).await;
             assert_eq!(r.status, 201, "{}", r.text());
-            Auth::Bearer(r.json()["token"].as_str().unwrap().to_owned())
+            let token = r.json();
+            (
+                Auth::Bearer(token["token"].as_str().unwrap().to_owned()),
+                token["id"].as_str().unwrap().parse::<TokenId>().unwrap(),
+            )
         }
     };
-    let own_pat = pat(&owner, "*").await;
-    let peer_pat = pat(&peer, "*").await;
-    let narrow = pat(&owner, "metrics_logs:read").await;
+    let (own_pat, _) = pat(&owner, "*").await;
+    let (peer_pat, _) = pat(&peer, "*").await;
+    let (narrow, _) = pat(&owner, "metrics_logs:read").await;
     let base = format!("/api/v1/projects/{project}/playground");
     assert_ne!(
         core.call(Method::GET, &base, &narrow, None).await.status,
@@ -186,6 +190,39 @@ async fn only_named_members_can_issue_keys_and_revocation_is_immediate() {
         request().bearer_auth(key).send().await.unwrap().status(),
         404
     );
+    let mut statuses = Vec::new();
+    for revoke in [true, false] {
+        let (issuer, tid) = pat(&owner, "*").await;
+        let issued = core.call(Method::POST, &token, &issuer, None).await.json();
+        let child = issued["key"].as_str().unwrap();
+        assert_eq!(
+            request().bearer_auth(child).send().await.unwrap().status(),
+            404
+        );
+        if revoke {
+            let url = format!("/api/v1/auth/tokens/{tid}");
+            assert_eq!(
+                core.call(Method::DELETE, &url, &owner, None).await.status,
+                204
+            );
+        } else {
+            sqlx::query("UPDATE api_tokens SET expires_at=now()-interval '1 second' WHERE id=$1")
+                .bind(tid.as_uuid())
+                .execute(core.db.pool())
+                .await
+                .unwrap();
+        }
+        statuses.push(
+            request()
+                .bearer_auth(child)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+        );
+    }
+    assert_eq!(statuses, [401, 401]);
     assert_eq!(
         core.call(
             Method::PUT,

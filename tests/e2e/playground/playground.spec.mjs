@@ -24,6 +24,8 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   const tasks = [];
   const sets = [];
   const calls = [];
+  const receipts = new Map();
+  const lost = new Set(['Give a short example:0.7', 'Give a short example:0.4']);
   let items = [];
   const versions = [];
   const keys = [];
@@ -91,8 +93,14 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
       return route.fulfill({ status: 204 });
     }
     if (path.endsWith('/chat')) {
-      calls.push(body());
-      return reply({ text: 'Answer ' + calls.length, warning: false });
+      const key = keys.at(-1);
+      if (!receipts.has(key)) {
+        calls.push(body());
+        receipts.set(key, { text: 'Answer ' + calls.length, warning: false });
+        if (lost.delete(body().messages.at(-1).content + ':' + body().temperature))
+          return route.abort('failed');
+      }
+      return reply(receipts.get(key));
     }
     if (path.endsWith('/token'))
       return reply({ base_url: 'http://127.0.0.1:51400/v1', key: 'private-token' });
@@ -120,7 +128,13 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   await page.getByLabel('Set name').fill('Examples');
   await button('Save prompt').click();
   await expect(button('Give a short example')).toBeVisible();
+  const turns = page.getByRole('article').filter({ hasText: 'Give a short example' });
   await button('Send').press('Enter');
+  await expect(turns).toHaveCount(1);
+  await expect(input).toHaveValue('Give a short example');
+  await button('Send').click();
+  await expect.poll(() => keys.length).toBe(3);
+  expect(keys[2]).toBe(keys[1]);
   await expect(page.getByText('Answer 1', { exact: true })).toBeVisible();
   await input.fill('Another');
   await button('Send').click();
@@ -155,7 +169,14 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   await page.getByText('Saved prompts', { exact: true }).click();
   await button('Give a short example').click();
   await page.getByLabel('Temperature').fill('0.4');
+  const beforeCompare = keys.length;
   await button('Compare').click();
+  await expect(turns).toHaveCount(1);
+  await expect(input).toHaveValue('Give a short example');
+  await button('Compare').click();
+  await expect(input).toHaveValue('');
+  await expect(turns).toHaveCount(1);
+  expect(keys.slice(beforeCompare)).toHaveLength(5); // Four panes and one lost response.
   await button('Create a pairwise task to mark a better answer').click();
   await button('Better · 2 · Base').press('Enter');
   await expect(page.getByText('Saved 3 pairwise items in Feedback.')).toBeVisible();
@@ -171,4 +192,8 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   expect.soft(versions).toEqual([0, 1]);
   expect.soft(keys.every(Boolean)).toBeTruthy();
   await accessible(page);
+  await input.fill('Give a short example');
+  await button('Compare').click();
+  await expect(input).toHaveValue('');
+  expect(calls).toHaveLength(10);
 });

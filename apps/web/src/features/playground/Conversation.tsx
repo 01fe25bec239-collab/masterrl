@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@mrl/ui';
 import { usePrefs } from '../../app/prefs';
 import { mrl, type Schemas } from '../../app/session';
@@ -10,8 +10,8 @@ import { comparison, pairwiseTask } from './feedback';
 
 type Model = Schemas['PlaygroundSession'] & { label: string };
 type SetOfPrompts = Schemas['PlaygroundPrompts'];
-type Answer = { model: Model; text: string; error?: unknown };
-type Round = { prompt: string; answers: Answer[] };
+type Answer = { model: Model; text: string; error?: unknown; acknowledge?: () => Promise<void> };
+type Round = { prompt: string; answers: Answer[]; pending?: string };
 
 function PromptSets({
   prj,
@@ -192,6 +192,11 @@ export function Conversation({
   const [prompt, setPrompt] = useState('');
   const [rounds, setRounds] = useState<Round[]>([]);
   const compare = sessions.length > 1;
+  const last = rounds.at(-1);
+  useEffect(() => {
+    // A response that arrives after leaving this view still needs its key on retry.
+    if (last) for (const answer of last.answers) void answer.acknowledge?.();
+  }, [last]);
   const send = useMutation({
     mutationFn: async (fields: FormData) => {
       const history = compare
@@ -210,26 +215,34 @@ export function Conversation({
         temperature: Number(fields.get('temperature')),
         top_p: Number(fields.get('topP') ?? 1),
       };
+      const signature = JSON.stringify(settings);
+      const retry = last?.pending === signature;
       const answers = await Promise.all(
-        sessions.map(async (model) => {
+        sessions.map(async (model, i) => {
+          const accepted = retry && last.answers[i];
+          if (accepted && !accepted.error) return accepted;
           try {
-            const result = await mrl().POST('/api/v1/projects/{prj}/playground/chat', {
-              path: { prj },
-              body: { session_id: model.id, ...settings },
-              headers: { 'Idempotency-Key': crypto.randomUUID() },
-            });
-            return { model, text: result.text };
+            const body = { session_id: model.id, ...settings };
+            const receipt = await submitOnce('playground-chat:' + prj, body, (headers) =>
+              mrl().POST('/api/v1/projects/{prj}/playground/chat', {
+                path: { prj },
+                body,
+                headers,
+              }),
+            );
+            return { model, text: receipt.value.text, acknowledge: receipt.acknowledge };
           } catch (error) {
             return { model, text: '', error };
           }
         }),
       );
-      return { prompt, answers };
+      return { prompt, answers, signature, retry };
     },
-    onSuccess: (round) => {
-      setRounds((old) => [...old, round]);
-      if (round.answers.every((a) => a.text))
-        setPrompt((current) => (current === round.prompt ? '' : current));
+    onSuccess: ({ prompt, answers, signature, retry }) => {
+      const pending = answers.some((a) => a.error) ? signature : undefined;
+      const round = { prompt, answers, pending };
+      setRounds((old) => [...(retry ? old.slice(0, -1) : old), round]);
+      if (!pending) setPrompt((current) => (current === prompt ? '' : current));
     },
   });
   return (
