@@ -805,17 +805,21 @@ async fn set_reason(
 
 /// Machines earlier attempts of `job` failed on with a class that asks for another machine.
 async fn avoid(core: &Core, job: Uuid) -> Result<Vec<Uuid>, SchedError> {
+    avoid_nodes(&core.db, job).await
+}
+
+pub(crate) async fn avoid_nodes(db: &crate::db::Db, job: Uuid) -> Result<Vec<Uuid>, SchedError> {
     Ok(sqlx::query_scalar(
         "SELECT DISTINCT p.node_id FROM job_attempts a JOIN attempt_placements p ON p.attempt_id = a.id
          WHERE a.job_id = $1 AND (a.failure_class LIKE 'NODE_LOST%' OR a.failure_class LIKE 'HARDWARE%')",
     )
     .bind(job)
-    .fetch_all(core.db.pool())
+    .fetch_all(db.pool())
     .await?)
 }
 
 /// Marks what a placement took in the tick's capacity snapshot.
-fn take(nodes: &mut [NodeCapacity], p: &Placement) {
+pub(crate) fn take(nodes: &mut [NodeCapacity], p: &Placement) {
     let ids = p.gpu_ids();
     if let Some(n) = nodes.iter_mut().find(|n| n.node_id == p.node_id) {
         for g in &mut n.gpus {
@@ -1074,7 +1078,7 @@ fn topology(request: &serde_json::Value, demand: &Demand) -> Topology {
 }
 
 /// The first machine the roles fit on while sharing GPUs. Machines to avoid go last.
-fn shared_fit(demand: &Demand, nodes: &[NodeCapacity], hints: &PlacementHints) -> Fit {
+pub(crate) fn shared_fit(demand: &Demand, nodes: &[NodeCapacity], hints: &PlacementHints) -> Fit {
     let mut order: Vec<&NodeCapacity> = nodes.iter().collect();
     order.sort_by_key(|n| hints.avoid_nodes.contains(&n.node_id));
     let mut best =

@@ -97,7 +97,7 @@ impl Preemption {
                     JobChange::default(),
                 )
                 .await?;
-                let queued = match JobTransitions::apply(
+                match JobTransitions::apply(
                     &mut tx,
                     &j,
                     JobEvent::Requeue,
@@ -106,15 +106,10 @@ impl Preemption {
                 )
                 .await
                 {
-                    Ok(row) => row,
+                    Ok(_) => {}
                     Err(e) if e.code() == "MRL-QUOTA-430" => continue,
                     Err(e) => return Err(e),
                 };
-                sqlx::query("UPDATE team_pauses SET queued_version=$2 WHERE job_id=$1")
-                    .bind(id)
-                    .bind(queued.state_version)
-                    .execute(&mut *tx)
-                    .await?;
                 self.audit(&mut tx, org, id, "team.resume").await?;
             } else {
                 sqlx::query("DELETE FROM team_pauses WHERE job_id=$1")
@@ -316,7 +311,7 @@ impl Preemption {
             .fit(w, &info, &nodes)
             .await
             .map_err(SeamError::from)?
-            .map(|devices| devices.len() as u32))
+            .map(|placed| super::device_count(&placed)))
     }
     async fn eligible(
         tx: &mut Tx,
@@ -358,24 +353,34 @@ pub(crate) async fn resume_checkpoint(
     let save = pinned(tx, j)
         .await?
         .ok_or_else(|| JobsError::changed("team resume checkpoint"))?;
-    // A manual Resume can beat maintenance. Preserve the same requirement through
-    // every unstarted attempt even when a retry increments the job epoch.
+    Ok(Some(save))
+}
+
+// RequestPause → Paused → Resume → Requeue. Match only this exact pause,
+// then keep the requirement through unstarted retries, regardless of retention.
+pub(crate) async fn requeued(
+    tx: &mut Tx,
+    j: &crate::modules::jobs::JobRow,
+) -> Result<(), JobsError> {
     sqlx::query(
-        "UPDATE team_pauses SET queued_version=$2 WHERE job_id=$1 AND queued_version IS NULL",
+        "UPDATE team_pauses SET queued_version=$2 WHERE job_id=$1 AND epoch=$3
+        AND pause_version>=0 AND pause_version+3=$2 AND queued_version IS NULL",
     )
     .bind(j.id)
     .bind(j.state_version)
+    .bind(j.epoch)
     .execute(&mut **tx)
     .await?;
-    Ok(Some(save))
+    Ok(())
 }
 
 async fn required(tx: &mut Tx, id: Uuid) -> Result<bool, JobsError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM team_pauses p WHERE p.job_id=$1 AND p.pause_version>=0 AND
-           (p.queued_version IS NOT NULL OR EXISTS(SELECT FROM outbox_events e WHERE e.aggregate_kind='job'
-             AND e.aggregate_id=p.job_id AND e.aggregate_seq=p.pause_version+1 AND e.payload->>'to'='PAUSED')))")
-        .bind(id).fetch_one(&mut **tx).await?)
+        "SELECT EXISTS(SELECT FROM team_pauses WHERE job_id=$1 AND queued_version IS NOT NULL)",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 pub(super) async fn ready(db: &Db, j: &crate::modules::jobs::JobRow) -> Result<bool, JobsError> {

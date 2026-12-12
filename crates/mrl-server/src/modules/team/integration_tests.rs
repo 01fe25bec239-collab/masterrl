@@ -1069,6 +1069,71 @@ async fn revoked_streams_and_existing_download_and_part_tickets_stop() {
     })
     .await
     .unwrap();
+    // Replace the exact binding inside the production authorization call on every path.
+    let race = racing_server(&lab).await;
+    let upload_id = upload().await.json()["id"].as_str().unwrap().to_owned();
+    let bindings = || {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM role_bindings WHERE scope_kind='org' ORDER BY id",
+        )
+        .fetch_all(lab.core.db.pool())
+    };
+    let mut previous = bindings().await.unwrap();
+    for (path, body) in [
+        (format!("streams?topics=run:{run}:logs"), None),
+        (format!("streams?topics=run:{run}:metrics"), None),
+        (format!("streams?topics=run:{run}:progress"), None),
+        (format!("streams?topics=run:{run}:state"), None),
+        (format!("streams?topics=project:{project}:jobs"), None),
+        ("streams?topics=alerts".into(), None),
+        (format!("runs/{run}/logs:download"), None),
+        (format!("machines/{node}/live"), None),
+        (format!("uploads/{upload_id}:presign"), Some(json!({}))),
+        (
+            format!("artifacts/{artifact}:download"),
+            Some(json!({"path":"rbac.bin"})),
+        ),
+        (
+            format!("dataset-versions/{version}:export"),
+            Some(json!({"format":"parquet"})),
+        ),
+        (format!("machines/{node}/transfer-check"), Some(json!({}))),
+        (format!("machines/{node}/live"), None),
+    ] {
+        let url = format!("http://{}/api/v1/{path}", race.api());
+        let auth = if path.ends_with("transfer-check") {
+            &lab.owner
+        } else {
+            &member
+        };
+        let Auth::Bearer(token) = auth else { panic!() };
+        let request = if let Some(body) = body {
+            client.post(url).json(&body)
+        } else {
+            client.get(url)
+        };
+        let response = request.bearer_auth(token).send().await.unwrap();
+        let after = bindings().await.unwrap();
+        assert_ne!(previous, after, "no role replacement on {path}");
+        previous = after;
+        assert_eq!(
+            response.status(),
+            403,
+            "a replacement grant authorized {path}"
+        );
+        if path.ends_with("transfer-check") {
+            // Repeat the live request for a platform machine with no pool org.
+            lab.core
+                .db
+                .seed(&format!(
+                    "UPDATE compute_pools SET org_id=NULL WHERE id='{}'",
+                    rig.pool
+                ))
+                .await;
+        }
+    }
+    race.shutdown().await.unwrap();
+    assert_eq!(lab.core.db.count("team_grants").await, 0);
     // Move this user to viewer immediately after the first ticket in a batch.
     lab.core.db.seed(&format!("INSERT INTO dataset_files(dataset_version_id,org_id,path,role,object_key,sha256,size_bytes)
         SELECT dataset_version_id,org_id,'other.parquet',role,object_key,sha256,size_bytes FROM dataset_files;
@@ -1414,7 +1479,30 @@ async fn upgrade_restores_machine_requests_and_keeps_the_old_scheduler_usable() 
     .unwrap();
     assert!(queued.resource_request["roles"][0]["node_ids"].is_null());
     tx.commit().await.unwrap();
-    lab.core.stop().await;
+
+    // A failed readiness check brought back the old binary after migration.
+    // It saved and narrowed the job again. No SQL migration will rerun.
+    let cfg = lab.core.config.clone();
+    let core = lab.core.restart(cfg.clone()).await;
+    core.db.seed(&format!("INSERT INTO team_requests SELECT id,resource_request FROM jobs ON CONFLICT DO NOTHING;
+        UPDATE jobs SET resource_request=jsonb_set(resource_request,'{{roles,0,node_ids}}',jsonb_build_array('{}'::text))",NodeId::new())).await;
+    let core = core.restart(cfg.clone()).await;
+    assert_eq!(
+        core.db
+            .count("jobs WHERE resource_request #> '{roles,0,node_ids}' IS NULL")
+            .await,
+        4
+    );
+    // A later intentional edit must survive a normal restart.
+    core.db.seed(&format!("UPDATE jobs SET resource_request=jsonb_set(resource_request,'{{roles,0,node_ids}}',jsonb_build_array('{}'::text))",NodeId::new())).await;
+    let core = core.restart(cfg).await;
+    assert_eq!(
+        core.db
+            .count("jobs WHERE resource_request #> '{roles,0,node_ids}' IS NOT NULL")
+            .await,
+        4
+    );
+    core.stop().await;
 }
 
 #[tokio::test]
@@ -1468,4 +1556,240 @@ async fn download_loses_access_between_log_pages() {
     lab.core.db.seed(&insert(2002, 2002, "secret")).await;
     assert!(!response.text().await.unwrap().contains("secret"));
     lab.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
+async fn fair_order_checks_remaining_cpu_memory_and_gpu_fit() {
+    let lab = Lab::new().await;
+    let rig = Rig::new(&lab).await;
+    let (_, u) = lab.member().await;
+    let db = &lab.core.db;
+    let low = rig.submit(db, lab.user).await;
+    let high = rig.submit(db, u).await;
+    db.seed(&format!("INSERT INTO gpu_devices(id,node_id,vendor,device_uuid,index_on_node,model,arch,vram_total_bytes)
+        VALUES(gen_random_uuid(),'{a}','nvidia','gpu-small',1,'Small','sm_80',5000000);
+        INSERT INTO team_limits VALUES('{o}','{u}',1,1,60,'{{}}',true)",a=rig.node,o=rig.org,u=u.as_uuid())).await;
+    let mut admitted = vec![];
+    for (cpu, mem, model, min_vram) in [
+        (1, 1, "Small", 9000000),
+        (3000, 1, "Small", 9000000),
+        (1, 600000, "Small", 9000000),
+        (1, 1, "Simulated", 9000000),
+        (1, 1, "Simulated", 4000000),
+    ] {
+        for (id, gpu) in [
+            (low, json!({"models":[model]})),
+            (high, json!({"min_vram_bytes":min_vram})),
+        ] {
+            sqlx::query("UPDATE jobs SET resource_request=$1 WHERE id=$2")
+                .bind(json!({"roles":[{"role":"trainer","replicas":1,"gpu_count":1,"gpu":gpu,"cpu_millis":cpu,"mem_bytes":mem}]}))
+                .bind(id).execute(db.pool()).await.unwrap();
+        }
+        admitted.push(rig.admit(db, low).await);
+    }
+    assert_eq!(admitted, [true, false, false, false, true]);
+    lab.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
+async fn fair_order_predicts_retry_avoidance_before_taking_a_pinned_gpu() {
+    let lab = Lab::new().await;
+    let rig = Rig::new(&lab).await;
+    let (_, u) = lab.member().await;
+    let db = &lab.core.db;
+    let low = rig.submit(db, lab.user).await;
+    rig.submit(db, u).await;
+    let b = Uuid::now_v7();
+    db.seed(&format!("INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory)
+        SELECT '{b}',pool_id,'second',lifecycle,status,inventory FROM compute_nodes WHERE id='{a}';
+        INSERT INTO gpu_devices(id,node_id,vendor,device_uuid,index_on_node,model,arch,vram_total_bytes) VALUES(gen_random_uuid(),'{b}','nvidia','gpu-b',0,'Simulated','sm_80',10000000);
+        INSERT INTO team_limits VALUES('{o}','{u}',1,1,60,'{{{b}}}',true)",a=rig.node,o=rig.org,u=u.as_uuid())).await;
+    assert!(rig.admit(db, low).await);
+    db.seed(&format!(
+        "INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state,failure_class)
+        VALUES('{attempt}','{o}','{low}',1,1,'LOST','NODE_LOST');
+        INSERT INTO attempt_placements(attempt_id,node_id,org_id,node_rank,rank_lo,rank_hi)
+        VALUES('{attempt}','{a}','{o}',0,0,0)",
+        attempt = Uuid::now_v7(),
+        a = rig.node,
+        o = rig.org
+    ))
+    .await;
+    assert!(!rig.admit(db, low).await);
+    lab.core.stop().await;
+}
+
+// The replacement still has the same role. Reading after authorization alone
+// would silently grant access under a different binding.
+async fn racing_server(lab: &Lab) -> crate::server::TestServer {
+    use mrl_server::seams::{Authorizer, Decision, RequestContext, Resource, SeamError};
+    struct Replace(mrl_server::db::Db, Arc<dyn Authorizer>);
+    #[async_trait::async_trait]
+    impl Authorizer for Replace {
+        async fn authorize(
+            &self,
+            ctx: &RequestContext,
+            action: &str,
+            res: &Resource,
+        ) -> Result<Decision, SeamError> {
+            let decision = self.1.authorize(ctx, action, res).await?;
+            if decision == Decision::Allow
+                && matches!(
+                    action,
+                    "streams.subscribe"
+                        | "metrics_logs.download"
+                        | "compute.read"
+                        | "compute.manage"
+                        | "uploads.write"
+                        | "lineage.read"
+                        | "datasets.export"
+                )
+            {
+                let u = ctx.principal.id.parse::<UserId>().unwrap();
+                let changed=sqlx::query("WITH removed AS (DELETE FROM role_bindings WHERE principal_kind='user' AND principal_id=$1 AND scope_kind='org' RETURNING *)
+                    INSERT INTO role_bindings(id,org_id,principal_kind,principal_id,scope_kind,scope_id,role)
+                    SELECT gen_random_uuid(),org_id,principal_kind,principal_id,scope_kind,scope_id,role FROM removed")
+                    .bind(u.as_uuid()).execute(self.0.pool()).await.unwrap();
+                assert_eq!(changed.rows_affected(), 1);
+            }
+            Ok(decision)
+        }
+    }
+    let cfg = lab.core.config.clone();
+    let db = lab.core.db.db();
+    let mut seams = mrl_server::modules::auth::production_seams(
+        &cfg,
+        db,
+        lab.core.secrets.clone(),
+        crate::server::TEST_SECRET,
+    )
+    .await
+    .unwrap()
+    .build(cfg.server.mode)
+    .unwrap();
+    seams.authorizer = Arc::new(Replace(db.clone(), seams.authorizer));
+    let modules = mrl_server::registry::modules_with_audit(db, &cfg, seams.audit.clone());
+    crate::server::TestServer::start(cfg, seams, modules)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
+async fn platform_machine_feed_stops_when_caller_org_revokes_access() {
+    let lab = Lab::new().await;
+    let (member, user) = lab.member().await;
+    let rig = Rig::new(&lab).await;
+    lab.core
+        .db
+        .seed(&format!(
+            "UPDATE compute_pools SET org_id=NULL WHERE id='{}'",
+            rig.pool
+        ))
+        .await;
+    let Auth::Bearer(jwt) = member else { panic!() };
+    let mut stream = reqwest::Client::new()
+        .get(format!(
+            "{}/api/v1/machines/{}/live",
+            lab.address,
+            NodeId::from_uuid(rig.node)
+        ))
+        .bearer_auth(jwt)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(stream.chunk().await.unwrap().is_some());
+    let revoked = lab
+        .change(json!({"action":"member","user":user.to_string(),"revision":1}))
+        .await;
+    assert_eq!(revoked.status, 200);
+    lab.core
+        .db
+        .seed("UPDATE compute_nodes SET status='OFFLINE'")
+        .await;
+    assert!(tokio::time::timeout(Duration::from_secs(5), stream.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .is_none());
+    lab.core.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "PostgreSQL"]
+async fn connected_team_machine_probes_both_directions_with_owner_grants() {
+    use mrl_agent::{attempts::service::AttemptsService, registry::AgentService};
+    use tokio_util::sync::CancellationToken;
+    let lab = Lab::new().await;
+    let rig = Rig::new(&lab).await;
+    let mut cfg = lab.core.config.clone();
+    cfg.server.roles.push(mrl_server::config::Role::Gateway);
+    let core = lab.core.restart(cfg).await;
+    let token = core
+        .call(
+            Method::POST,
+            &format!(
+                "/api/v1/pools/{}/enrollment-tokens",
+                mrl_domain::ids::PoolId::from_uuid(rig.pool)
+            ),
+            &lab.owner,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(token.status, 201, "{}", token.text());
+    let agent = crate::agent::gateway::TestAgent::new(1, |cfg| {
+        cfg.transfer.server_url = Some(format!("http://{}", core.server.api()))
+    });
+    let node = mrl_agent::enroll::enroll_dial(
+        &agent.ctx,
+        &core.server.running().grpc_addr().unwrap().to_string(),
+        token.json()["token"].as_str().unwrap(),
+        mrl_agent::transports::TransportKind::Direct,
+        false,
+    )
+    .await
+    .unwrap()
+    .link
+    .node_id;
+    let stop = CancellationToken::new();
+    let attempts = tokio::spawn({
+        let (ctx, stop) = (agent.ctx.clone(), stop.clone());
+        async move { AttemptsService::new().run(ctx, stop).await }
+    });
+    let link = agent.run();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while core
+            .db
+            .count("compute_nodes WHERE session_holder IS NOT NULL AND status='ONLINE'")
+            .await
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let r = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/machines/{node}/transfer-check"),
+            &lab.owner,
+            Some(json!({})),
+        )
+        .await;
+    let grants = core
+        .db
+        .count("team_grants g JOIN role_bindings r ON g.binding=r.id WHERE r.role='owner'")
+        .await;
+    stop.cancel();
+    attempts.await.unwrap().unwrap();
+    link.stop().await;
+    core.stop().await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.json()["bytes"], 17 << 20);
+    assert_eq!(grants, 2);
 }

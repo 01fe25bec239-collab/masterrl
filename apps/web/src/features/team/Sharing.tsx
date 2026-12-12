@@ -250,7 +250,8 @@ export function Sharing({
   });
   const [chosen, choose] = useState('');
   const projects = local.data?.orgs.flatMap((o) => o.workspaces.flatMap((w) => w.projects)) ?? [];
-  const project = projects.find((p) => p.id === chosen) ?? resolveScope(local.data, scope).project;
+  const project =
+    projects.find((p) => p.id === chosen) ?? resolveScope(local.data, scope).project ?? projects[0];
   return (
     <>
       <section className={box} aria-labelledby="team-members">

@@ -37,6 +37,8 @@ impl Membership {
     where
         E: From<crate::db::DbError> + From<crate::error::ApiError>,
     {
+        // Match tenancy::Rbac for a platform pool with no resource org.
+        let org = org.or_else(|| ctx.org.as_deref().and_then(Self::org));
         let member = Self::capture(db, &ctx.principal, org).await?;
         let value = check.await?;
         if !Self::permits(db, member).await {

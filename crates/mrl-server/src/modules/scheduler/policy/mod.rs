@@ -4,7 +4,7 @@ use crate::modules::{
     jobs::{Chains, JobRow, JobSpec},
     scheduler::{
         admission::{MaxQueuedPerProject, PoolFlags, PoolMembership},
-        roles,
+        roles, tick,
     },
 };
 use crate::{
@@ -13,8 +13,8 @@ use crate::{
         compute::{ComputeProvider, LocalAgentPool, NodeCapacity},
         scheduler::{
             pipeline::{
-                Admission, AdmissionPolicy, Demand, Fit, PlacementHints, PlacementStrategy,
-                PoolInfo, QueuedJob,
+                Admission, AdmissionPolicy, Demand, Fit, Placement, PlacementHints,
+                PlacementStrategy, PoolInfo, QueuedJob,
             },
             placement::SingleNodePacking,
             SchedError,
@@ -23,7 +23,7 @@ use crate::{
 };
 pub(crate) use preempt::maintenance;
 pub use preempt::Preemption;
-pub(crate) use preempt::{resume_checkpoint, started};
+pub(crate) use preempt::{requeued, resume_checkpoint, started};
 use serde_json::Value;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -154,7 +154,7 @@ impl MemberLimits {
         w: &Waiting,
         pool: &PoolInfo,
         nodes: &[NodeCapacity],
-    ) -> Result<Option<HashSet<Uuid>>, SchedError> {
+    ) -> Result<Option<Vec<Placement>>, SchedError> {
         let Some(job) =
             sqlx::query_as::<_, JobRow>("SELECT * FROM jobs WHERE id=$1 AND state='QUEUED'")
                 .bind(w.id)
@@ -194,7 +194,7 @@ impl MemberLimits {
         let Some(d) = Demand::with_placement(&q.job.resource_request, placement) else {
             return Ok(None);
         };
-        if d.gpus() == 0 || w.limits(w.need(&d)).is_some() {
+        if w.limits(w.need(&d)).is_some() {
             return Ok(None);
         }
         let choices: Vec<_> = nodes
@@ -202,7 +202,9 @@ impl MemberLimits {
             .filter(|n| w.available(n.node_id))
             .cloned()
             .collect();
-        let hints = PlacementHints::default();
+        let hints = PlacementHints {
+            avoid_nodes: tick::avoid_nodes(&self.db, w.id).await?,
+        };
         let placed = if across(&d) {
             let pin = |name: &str| {
                 d.roles
@@ -236,13 +238,7 @@ impl MemberLimits {
             };
             placed
         } else if w.shared() {
-            let Some(p) = choices
-                .iter()
-                .find_map(|n| match roles::shared_on_node(&d, n) {
-                    Fit::Placed(p) => Some(p),
-                    _ => None,
-                })
-            else {
+            let Fit::Placed(p) = tick::shared_fit(&d, &choices, &hints) else {
                 return Ok(None);
             };
             vec![p]
@@ -252,13 +248,18 @@ impl MemberLimits {
             };
             vec![p]
         };
-        let devices = placed
-            .iter()
-            .flat_map(|p| p.gpu_ids())
-            .collect::<HashSet<_>>();
-        Ok(w.limits(devices.len() as u32).is_none().then_some(devices))
+        Ok(w.limits(device_count(&placed)).is_none().then_some(placed))
     }
 }
+
+fn device_count(placed: &[Placement]) -> u32 {
+    placed
+        .iter()
+        .flat_map(Placement::gpu_ids)
+        .collect::<HashSet<_>>()
+        .len() as u32
+}
+
 impl FairShare {
     async fn order(db: &Db, org: Uuid, pool: Uuid) -> Result<Vec<Waiting>, SchedError> {
         Ok(sqlx::query_as("SELECT q.id,q.resource_request original,
@@ -324,17 +325,19 @@ impl AdmissionPolicy for MemberLimits {
             {
                 return Ok(hold("Waiting for a shared machine you can use."));
             }
-            if d.gpus() > 0 && idx > 0 {
-                // Both plans start with the full pool. Only a shared device
-                // makes this member wait for a higher-ranked placement.
+            if idx > 0 {
                 let Some(mine) = self.fit(w, pool, &nodes).await? else {
                     return Ok(Admission::Admit);
                 };
+                // Take CPU, RAM and devices just as the scheduler will. A higher
+                // ranked job may still fit on a different eligible device.
+                let mut remaining = nodes.clone();
+                for placement in &mine {
+                    tick::take(&mut remaining, placement);
+                }
                 for earlier in &order[..idx] {
-                    if self
-                        .fit(earlier, pool, &nodes)
-                        .await?
-                        .is_some_and(|other| !mine.is_disjoint(&other))
+                    if self.fit(earlier, pool, &nodes).await?.is_some()
+                        && self.fit(earlier, pool, &remaining).await?.is_none()
                     {
                         return Ok(hold(
                             "Another member has priority or has used fewer GPU hours this week.",

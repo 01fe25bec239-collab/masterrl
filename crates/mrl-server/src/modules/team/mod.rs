@@ -105,6 +105,46 @@ impl TeamModule {
     }
 }
 
+// A rolled-back scheduler can narrow requests again after migration 43002.
+// Drain its saved originals atomically so later edits survive every restart.
+struct RestoreRequests(Db);
+#[async_trait::async_trait]
+impl StartupStep for RestoreRequests {
+    fn name(&self) -> &str {
+        "team.restore_requests"
+    }
+    async fn run(&self) -> Result<(), SeamError> {
+        let mut tx = self.0.begin().await?;
+        let restored = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "WITH saved AS (DELETE FROM team_requests RETURNING job_id,original)
+             UPDATE jobs j SET resource_request=s.original FROM saved s WHERE j.id=s.job_id
+               AND j.state NOT IN ('COMPLETED','FAILED','CANCELLED','REJECTED')
+               AND j.resource_request IS DISTINCT FROM s.original RETURNING j.org_id,j.id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(crate::db::DbError::from)?;
+        let sink = audit::PgAuditSink::new(self.0.clone());
+        for (org, job) in restored {
+            sink.record_in(
+                &mut tx,
+                audit::event(
+                    time::OffsetDateTime::now_utc(),
+                    "team.install",
+                    Some(&OrgId::from_uuid(org).to_string()),
+                    self.name(),
+                    &mrl_domain::ids::JobId::from_uuid(job).to_string(),
+                    AuditOutcome::Success,
+                    "team.install",
+                ),
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(crate::db::DbError::from)?;
+        Ok(())
+    }
+}
+
 struct FirstBoot(Db, Bootstrap);
 #[async_trait::async_trait]
 impl StartupStep for FirstBoot {
@@ -241,10 +281,14 @@ impl ServerModule for TeamModule {
             .layer(Extension(self.db.clone()))
     }
     fn startup_steps(&self) -> Vec<Arc<dyn StartupStep>> {
-        match (&self.config.team.bootstrap, self.config.server.mode) {
-            (Some(b), Mode::Team) => vec![Arc::new(FirstBoot(self.db.clone(), b.clone()))],
-            _ => vec![],
+        let mut steps: Vec<Arc<dyn StartupStep>> = vec![];
+        if self.config.server.mode == Mode::Team {
+            if let Some(b) = &self.config.team.bootstrap {
+                steps.push(Arc::new(FirstBoot(self.db.clone(), b.clone())));
+            }
+            steps.push(Arc::new(RestoreRequests(self.db.clone())));
         }
+        steps
     }
     fn background_tasks(&self) -> Vec<crate::app::Task> {
         if self.config.server.mode == Mode::Team {

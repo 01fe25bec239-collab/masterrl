@@ -151,6 +151,44 @@ async fn team_pause_survives_restart_and_launch_pins_the_replacement() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    // Manual Resume beats maintenance, then retention expires all pause events.
+    // Roll this scenario back so the automatic path below is exercised too.
+    {
+        let mut tx = w.db.db().begin().await.unwrap();
+        let mut row = JobTransitions::lock(&mut tx, w.org, a)
+            .await
+            .unwrap()
+            .unwrap();
+        for event in [JobEvent::Resume, JobEvent::Requeue] {
+            row = JobTransitions::apply(&mut tx, &row, event, Owner::Jobs, JobChange::default())
+                .await
+                .unwrap();
+        }
+        let expired=sqlx::query("DELETE FROM outbox_events WHERE aggregate_kind='job' AND aggregate_id=$1 AND payload->>'to'='PAUSED'")
+            .bind(a).execute(&mut *tx).await.unwrap();
+        assert_eq!(expired.rows_affected(), 1);
+        sqlx::query("UPDATE checkpoints SET safety_status='SUSPECT' WHERE id=$1")
+            .bind(ckpt)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let placed = JobTransitions::apply(
+            &mut tx,
+            &row,
+            JobEvent::Place,
+            Owner::Scheduler,
+            JobChange::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            JobTransitions::launch(&mut tx, &placed, None)
+                .await
+                .is_err(),
+            "retention lost the required checkpoint"
+        );
+        tx.rollback().await.unwrap();
+    }
     w.restart().await;
     let newer = checkpoint(&w, run, a, first, 20, "COMMITTED", false).await;
     w.db.seed(&format!(

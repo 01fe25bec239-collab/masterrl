@@ -480,7 +480,23 @@ impl ArtifactStore {
         method: TicketMethod,
         max_size: u64,
     ) -> Result<TransferTicket, Error> {
-        let mut ticket = self.ticket(seams, ctx, key, method, max_size).await?;
+        self.bound_agent_ticket(seams, ctx, key, method, max_size, None)
+            .await
+    }
+
+    /// Agent transfer under the membership that authorized a human-initiated probe.
+    pub(crate) async fn bound_agent_ticket(
+        &self,
+        seams: &Seams,
+        ctx: &RequestContext,
+        key: &str,
+        method: TicketMethod,
+        max_size: u64,
+        member: Option<crate::modules::team::access::Membership>,
+    ) -> Result<TransferTicket, Error> {
+        let mut ticket = self
+            .bound_ticket(seams, ctx, key, method, max_size, member)
+            .await?;
         if let Some(origin) = &self.agent_transfer_origin {
             if ticket.url.starts_with(crate::http::UNLIMITED_PUT_PREFIX) {
                 ticket.url = format!("{origin}{}", ticket.url);

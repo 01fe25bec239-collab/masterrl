@@ -605,6 +605,9 @@ impl JobTransitions {
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| JobsError::changed("job"))?;
+        if event == JobEvent::Requeue {
+            crate::modules::policy::requeued(tx, &next).await?;
+        }
         let payload = json!({
             "from": from.as_str(),
             "to": t.to.as_str(),

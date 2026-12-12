@@ -32,8 +32,8 @@ export async function uploadFile(
   project: string,
   file: File,
   progress: (done: number, total: number) => void,
+  { client, address, sendPart } = uploadTarget(),
 ) {
-  const { client, address, sendPart } = uploadTarget();
   const readUpload = (id: string) => client.GET('/api/v1/uploads/{up}', { path: { up: id } });
   const hash = await hashFile(file);
   const key = JSON.stringify([
@@ -135,14 +135,25 @@ export function UploadPanel({
   const [files, setFiles] = useState<File[]>([]);
   const [message, setMessage] = useState('');
   const upload = useMutation({
-    mutationFn: async (selection: File[]) => {
+    mutationFn: async ({
+      selection,
+      target,
+    }: {
+      selection: File[];
+      target: ReturnType<typeof uploadTarget>;
+    }) => {
       if (new Set(selection.map((file) => file.name.toLowerCase())).size !== selection.length)
         throw new Error('Choose files with different names.');
       const uploaded: [string, string][] = [];
       for (const file of selection) {
-        const id = await uploadFile(project, file, (done, total) => {
-          setMessage(file.name + ' · ' + String(done) + ' of ' + String(total) + ' parts saved');
-        });
+        const id = await uploadFile(
+          project,
+          file,
+          (done, total) => {
+            setMessage(file.name + ' · ' + String(done) + ' of ' + String(total) + ' parts saved');
+          },
+          target,
+        );
         uploaded.push([file.name, id]);
       }
       return Object.fromEntries(uploaded);
@@ -170,12 +181,15 @@ export function UploadPanel({
         onClick={() => {
           setMessage('Checking selected files…');
           onFiles(null);
-          upload.mutate(files, {
-            onSuccess: (result) => {
-              setMessage('Files uploaded.');
-              onFiles(result);
+          upload.mutate(
+            { selection: files, target: uploadTarget() },
+            {
+              onSuccess: (result) => {
+                setMessage('Files uploaded.');
+                onFiles(result);
+              },
             },
-          });
+          );
         }}
       >
         Upload or resume

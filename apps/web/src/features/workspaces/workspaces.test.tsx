@@ -1,4 +1,5 @@
-import { act, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetSession, setDesktopBridge } from '../../app/session';
@@ -108,12 +109,12 @@ async function openTeam() {
     }),
   });
   server.use(
-    http.post(API_URL + '/api/v1/team/desktop', () =>
+    http.post(API_URL + '/api/v1/team/desktop', async ({ request }) =>
       HttpResponse.json({
         identity: {
           name: 'Lab',
           org: 'org_team',
-          address: teamAddress,
+          address: ((await request.json()) as { address: string }).address,
           user: 'usr_a',
           role: 'owner',
         },
@@ -141,7 +142,10 @@ it('uses Solo resources for copying and installation while viewing a team', asyn
       {
         id: 'org',
         name,
-        workspaces: [{ id: 'ws', name, projects: [{ id: 'prj_' + name, name }] }],
+        workspaces: [
+          { id: 'empty', name: 'Empty', projects: [] },
+          { id: 'ws', name, projects: [{ id: 'prj_' + name, name }] },
+        ],
       },
     ],
   });
@@ -165,9 +169,10 @@ it('uses Solo resources for copying and installation while viewing a team', asyn
   expect(await screen.findByRole('option', { name: 'Local machine' })).toBeDefined();
   expect(screen.queryByRole('option', { name: 'Remote machine' })).toBeNull();
 });
-it('sends a full binary upload part and its completion to the same selected team', async () => {
+it('keeps full parts and both files on the original team when switching between files', async () => {
   const { server, http, HttpResponse, API_URL } = await openTeam();
-  const { uploadFile } = await import('../models/UploadPanel');
+  const { activeAddress, switchWorkspace } = await import('../team/active');
+  const { UploadPanel } = await import('../models/UploadPanel');
   vi.stubGlobal(
     'Worker',
     class {
@@ -182,13 +187,19 @@ it('sends a full binary upload part and its completion to the same selected team
   const writes: string[] = [];
   server.use(
     http.post(API_URL + '/api/v1/team/workspace', async ({ request }) => {
-      const { path, address } = (await request.json()) as { path: string; address: string };
+      const { path, address, body } = (await request.json()) as {
+        path: string;
+        address: string;
+        body?: string;
+      };
       writes.push(address + path);
+      if (path.endsWith(':complete') && activeAddress() === teamAddress)
+        await switchWorkspace('https://other.example');
       return HttpResponse.json({
         id: 'up_data',
         state: 'OPEN',
         project_id: 'prj_team',
-        filename: 'data.bin',
+        filename: body ? (JSON.parse(body) as { filename: string }).filename : 'data.bin',
         sha256: '00'.repeat(32),
         part_count: 1,
         part_size: size,
@@ -209,11 +220,23 @@ it('sends a full binary upload part and its completion to the same selected team
       return HttpResponse.json({});
     }),
   );
-  const file = new File([new Uint8Array(size)], 'data.bin');
-  expect(await uploadFile('prj_team', file, () => {})).toBe('up_data');
-  expect(writes).toEqual([
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <UploadPanel project="prj_team" onFiles={() => {}} />
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  await user.upload(
+    screen.getByLabelText(/Choose files/),
+    ['data.bin', 'other.bin'].map((name) => new File([new Uint8Array(size)], name)),
+  );
+  await user.click(screen.getByRole('button', { name: 'Upload or resume' }));
+  await screen.findByText('Files uploaded.');
+  expect(activeAddress()).toBe('https://other.example');
+  const fileWrites = [
     teamAddress + '/api/v1/uploads',
     teamAddress + ' part ' + String(size),
     teamAddress + '/api/v1/uploads/up_data:complete',
-  ]);
+  ];
+  expect(writes).toEqual([...fileWrites, ...fileWrites]);
 });
