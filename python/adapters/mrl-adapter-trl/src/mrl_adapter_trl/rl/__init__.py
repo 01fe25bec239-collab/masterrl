@@ -75,7 +75,14 @@ from mrl_runtime.rewards_client import (
     RewardHashMismatchError,
     RewardInfraError,
 )
-from mrl_runtime.rl import SYNC_ERROR, PolicySync, RolloutPeer, SyncError, SyncTimeoutError
+from mrl_runtime.rl import (
+    SYNC_ERROR,
+    PolicySync,
+    RewardInputs,
+    RolloutPeer,
+    SyncError,
+    SyncTimeoutError,
+)
 
 STATE_FILE = "rl_state.json"
 SCHEMA = "rl.prompt.v1"
@@ -88,9 +95,7 @@ def installed_manifest() -> EngineManifest:
     return replace(original, entrypoint="mrl_adapter_trl.rl:TrlEngine")
 
 
-def _rows(
-    path: Path, limit: int | None = None, *, needs: frozenset[str]
-) -> Iterator[dict[str, Any]]:
+def _rows(path: Path, limit: int | None = None, *, needs: RewardInputs) -> Iterator[dict[str, Any]]:
     validator = RecordValidator(SCHEMA)
     for record in read_records(path, limits=Limits(max_records=limit)):
         defects = validator.defects(record.value)
@@ -102,7 +107,7 @@ def _rows(
         if isinstance(prompt, list) and any(not isinstance(m.get("content"), str) for m in prompt):
             raise DatasetError("MRL-DATA-001", "TRL online training only accepts text messages.")
         reference = row.get("reference")
-        if "reference" in needs and not reference:
+        if "reference" in needs.required and not reference:
             raise DatasetError(
                 REWARD_POLICY_ERROR,
                 f"The reward needs a reference answer for record {record.number}.",
@@ -111,13 +116,27 @@ def _rows(
         tests = verifier.get("tests") if isinstance(verifier, dict) else None
         if not isinstance(tests, str) or not tests.strip():
             tests = None
-            if "verifier.tests" in needs:
+            if "verifier.tests" in needs.required:
                 raise DatasetError(
                     REWARD_POLICY_ERROR,
                     f"The reward needs verifier.tests for record {record.number}.",
                 )
-        if "lang" in needs:
-            reference = {"answer": reference, "lang": reference}
+        elif needs.max_tests_chars is not None and len(tests) > needs.max_tests_chars:
+            raise DatasetError(
+                REWARD_POLICY_ERROR,
+                f"Record {record.number} exceeds the verifier.tests limit of "
+                f"{needs.max_tests_chars} characters.",
+            )
+        if needs.languages:
+            if "lang" in needs.required and (
+                not isinstance(reference, str) or reference.lower() not in needs.languages
+            ):
+                raise DatasetError(
+                    REWARD_POLICY_ERROR,
+                    f"The reward needs a supported language code for record {record.number}.",
+                )
+            if reference is not None:
+                reference = {"answer": reference, "lang": reference}
         yield {"prompt": prompt, "reference": reference, "verifier_tests": tests}
 
 
@@ -472,7 +491,7 @@ class TrlEngine(TrlSftEngine):
         self._trainer = trainer = (
             start_server_trainer(construct_trainer) if url else construct_trainer()
         )
-        rewards.termination_tokens = {*trainer.eos_token_ids, tokenizer.pad_token_id}
+        rewards.eos_token_ids = set(trainer.eos_token_ids)
         trainer.remove_callback(PrinterCallback)
         peer = self._peer(trainer, use_vllm, url)
         probe = tokenizer("A short test of the policy.", add_special_tokens=False)["input_ids"][:8]

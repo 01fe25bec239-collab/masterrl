@@ -25,6 +25,7 @@ from mrl_adapter_trl.rl import TrlEngine, installed_manifest
 from mrl_adapter_trl.rl import config as rl_config
 from mrl_adapter_trl.rl.config import METHODS, parse, schema
 from mrl_adapter_trl.rl.rewards import Rewards, TrainingRewardClient
+from mrl_rewards.code.components import MAX_TESTS_CHARS
 from mrl_rewards.exec.testkit import start_local
 from mrl_runtime._generated.mrl.common.v1 import common_pb2 as common_pb
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
@@ -70,10 +71,11 @@ class CpuEngine(TrlEngine):
 
 
 @pytest.fixture
-def reward(tmp_path, monkeypatch):
+def reward(tmp_path, monkeypatch, request):
+    policy = getattr(request, "param", POLICY)
     bundle = tmp_path / "reward"
     bundle.mkdir()
-    (bundle / "policy.json").write_text(json.dumps(POLICY), encoding="utf-8")
+    (bundle / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
     version = "rwdv_00000000000000000000000001"
     monkeypatch.setenv("MRL_WORKER_NONCE", "m2-local-test")
     with tempfile.TemporaryDirectory(prefix="m2-", dir="/tmp") as short:
@@ -88,7 +90,7 @@ def reward(tmp_path, monkeypatch):
         pin = {
             "version_id": version,
             "exec_sha256": service.bundle.content_sha256,
-            "policy": POLICY,
+            "policy": policy,
         }
         try:
             yield socket, pin
@@ -523,6 +525,9 @@ def reward_policy(name, params):
         ("code.unit_tests", {}, {"verifier": {"tests": " "}}, False),
         ("lang.match", {"expected": "en"}, {}, True),
         ("lang.match", {}, {}, False),
+        ("lang.match", {}, {"reference": "2"}, False),
+        ("lang.match", {}, {"reference": "xx"}, False),
+        ("lang.match", {}, {"reference": "EN"}, True),
         ("text.contains", {"texts": ["yes"]}, {}, True),
         ("text.contains", {"texts": []}, {}, False),
         ("text.contains", {}, {}, False),
@@ -536,6 +541,54 @@ def test_reward_inputs(train, name, params, fields, valid):
         ValidationRequest(cfg, {"model": MODEL, "train": train}, HardwareProfile())
     )
     assert [issue.code for issue in report.issues] == ([] if valid else ["MRL-CAP-383"])
+
+
+def conditional_language():
+    policy = reward_policy("lang.match", {})["policy"]
+    policy["spec"]["components"][0]["when"] = 'sample.prompt == "Question"'
+    return policy
+
+
+@pytest.mark.parametrize("reward", [conditional_language()], indirect=True)
+def test_conditional_language_forwards_reference_without_requiring_it(
+    tmp_path, train, reward, monkeypatch
+):
+    cfg = config("grpo", 1, reward=reward[1])
+    train.write_text(json.dumps({"prompt": "Other"}) + "\n")
+    report = TrlEngine().validate(
+        ValidationRequest(cfg, {"model": MODEL, "train": train}, HardwareProfile())
+    )
+    assert not report.issues
+    train.write_text(json.dumps({"prompt": "Question", "reference": "en"}) + "\n")
+    samples = []
+    score = TrainingRewardClient.score
+
+    def capture(self, batch, **kwargs):
+        samples.extend(batch)
+        return score(self, batch, **kwargs)
+
+    monkeypatch.setattr(TrainingRewardClient, "score", capture)
+    events = run(tmp_path / "language", cfg, reward, train)
+    assert samples
+    assert all(s.reference == {"answer": "en", "lang": "en"} for s in samples)
+    assert_train(events, [0, 1])
+
+
+def test_verifier_size_limit(tmp_path, train, reward):
+    cfg = config("grpo", 1, reward=reward_policy("code.unit_tests", {}))
+    for length, expected in [(MAX_TESTS_CHARS, []), (MAX_TESTS_CHARS + 1, ["MRL-CAP-383"])]:
+        row = {"prompt": "Question", "verifier": {"tests": "x" * length}}
+        train.write_text(json.dumps(row) + "\n")
+        report = TrlEngine().validate(
+            ValidationRequest(cfg, {"model": MODEL, "train": train}, HardwareProfile())
+        )
+        assert [issue.code for issue in report.issues] == expected
+
+    # Prepare checks the full dataset, including rows outside the validation sample.
+    good = json.dumps({"prompt": "Question", "verifier": {"tests": "assert True"}})
+    train.write_text((good + "\n") * 1000 + train.read_text())
+    with pytest.raises(DatasetError, match=r"Record 1001 exceeds the verifier\.tests limit"):
+        run(tmp_path / "too-large", cfg, reward, train)
 
 
 @pytest.mark.parametrize(
@@ -554,7 +607,8 @@ def test_prepare_exact_context_and_chat(tmp_path, train, reward):
 
 
 @pytest.mark.parametrize("method", ["grpo", "rloo"])
-def test_reward_verifier_and_finish_at_limit(tmp_path, train, reward, method, monkeypatch):
+@pytest.mark.parametrize("use_pad", [False, True])
+def test_reward_verifier_and_finish_at_limit(train, reward, method, monkeypatch, use_pad):
     verifier = {"tests": "assert answer() == 2"}
     row = {"prompt": "Question", "reference": "2", "verifier": verifier}
     train.write_text(json.dumps(row) + "\n")
@@ -569,15 +623,18 @@ def test_reward_verifier_and_finish_at_limit(tmp_path, train, reward, method, mo
         def __init__(self, trainer):
             super().__init__(trainer)
             self.eos = trainer.eos_token_ids[-1]
+            self.pad = trainer.processing_class.pad_token_id
+            assert self.pad not in trainer.eos_token_ids
             self.source.generate = self.generate
 
         def generate(self, input_ids, **kwargs):
-            tokens = input_ids.new_tensor([[9, 9, 9, self.eos], [9, 9, 9, 9]])
+            last = self.pad if use_pad else 9
+            tokens = input_ids.new_tensor([[9, 9, 9, self.eos], [9, 9, 9, last]])
             return torch.cat([input_ids, tokens], dim=1)
 
     monkeypatch.setattr(CpuEngine, "_peer", lambda self, trainer, *_: AtLimit(trainer))
     monkeypatch.setattr(TrainingRewardClient, "score", capture)
-    events = run(tmp_path / "limit", config(method, 1, reward=reward[1]), reward, train)
+    events = run(train.parent / "limit", config(method, 1, reward=reward[1]), reward, train)
     assert [s.finish_reason for s in samples] == ["stop", "length"]
     assert all(s.reference == {"answer": "2", "verifier": verifier} for s in samples)
     (batch,) = [e.summary for e in events if isinstance(e, RolloutBatch)]

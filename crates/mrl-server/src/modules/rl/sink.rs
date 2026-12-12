@@ -1,7 +1,7 @@
 use crate::db::{Db, Tx};
 use crate::modules::audit::PgAuditSink;
 use crate::modules::jobs::{scope::org_text, JobsError};
-use crate::modules::nodes::lanes::{Admission, LaneItem, LaneKind, LaneSink, SinkError};
+use crate::modules::nodes::lanes::{Admission, Delivery, LaneItem, LaneKind, LaneSink, SinkError};
 use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
 use mrl_domain::ids::{ArtifactId, AttemptId, JobId, ProjectId};
 use mrl_proto::agent::v1::agent_message::Body;
@@ -109,6 +109,7 @@ async fn store_version(
     version: i64,
     state: PolicyVersionState,
     mut summary: Value,
+    synchronous: bool,
 ) -> Result<bool, JobsError> {
     // The caller holds the run row lock across this read and write.
     let current: Option<(Uuid, i16, Value, Option<i16>)> = sqlx::query_as(
@@ -131,31 +132,61 @@ async fn store_version(
         if !advance && !precedes(state, previous) {
             return Ok(false);
         }
-        let before = kept.clone();
-        if let Some(incoming) = summary.as_object() {
-            for (field, value) in incoming {
-                // The wire uses proto3 defaults for fields a state event leaves out.
-                let state_data = matches!(
-                    field.as_str(),
-                    "state"
-                        | "time"
-                        | "acked_workers"
-                        | "transfer_ms"
-                        | "probe_delta"
-                        | "abort_reason"
-                );
-                if !missing(value) && (missing(&kept[field]) || advance && state_data) {
-                    kept[field] = value.clone();
-                }
-            }
-        }
-        if !advance {
-            if kept == before {
+        if synchronous {
+            // P38 emits complete events. Zero is a real step and a real probe delta.
+            // Never build proof by merging a proposal or a late ACK into an activation.
+            if !advance {
                 return Ok(false);
             }
-            next = previous;
+            if matches!(
+                previous,
+                PolicyVersionState::Active | PolicyVersionState::Superseded
+            ) {
+                if state == PolicyVersionState::Superseded
+                    && [
+                        "trainer_step",
+                        "parent_policy_version",
+                        "fingerprint",
+                        "full_hash",
+                        "checkpoint_id",
+                        "optimizer_updates",
+                        "acked_workers",
+                        "probe_delta",
+                    ]
+                    .iter()
+                    .any(|field| kept[*field] != summary[*field])
+                {
+                    return Ok(false);
+                }
+                summary = kept;
+            }
+        } else {
+            let before = kept.clone();
+            if let Some(incoming) = summary.as_object() {
+                for (field, value) in incoming {
+                    // The wire uses proto3 defaults for fields a state event leaves out.
+                    let state_data = matches!(
+                        field.as_str(),
+                        "state"
+                            | "time"
+                            | "acked_workers"
+                            | "transfer_ms"
+                            | "probe_delta"
+                            | "abort_reason"
+                    );
+                    if !missing(value) && (missing(&kept[field]) || advance && state_data) {
+                        kept[field] = value.clone();
+                    }
+                }
+            }
+            if !advance {
+                if kept == before {
+                    return Ok(false);
+                }
+                next = previous;
+            }
+            summary = kept;
         }
-        summary = kept;
     }
     let before_recovery = (recovered && next != PolicyVersionState::Aborted).then_some(next as i16);
     if before_recovery.is_some() {
@@ -226,31 +257,32 @@ async fn archived(
 }
 
 impl RolloutSink {
-    async fn store(&self, item: LaneItem, fenced: bool) -> Result<(), JobsError> {
+    async fn store(&self, item: LaneItem, lease: Option<Uuid>) -> Result<Delivery, JobsError> {
+        let fenced = lease.is_some();
         let Some(Body::Worker(relay)) = item.message.body else {
-            return Ok(());
+            return Ok(Delivery::Rejected);
         };
         let Some(at) = relay.attempt else {
-            return Ok(());
+            return Ok(Delivery::Rejected);
         };
         let (Ok(attempt), Ok(job), Ok(epoch)) = (
             at.attempt_id.parse::<AttemptId>(),
             at.job_id.parse::<JobId>(),
             i64::try_from(at.fencing_epoch),
         ) else {
-            return Ok(());
+            return Ok(Delivery::Rejected);
         };
         let Some(body) = relay.message.and_then(|m| m.body) else {
-            return Ok(());
+            return Ok(Delivery::Rejected);
         };
         let Some(record) = record(&body) else {
-            return Ok(());
+            return Ok(Delivery::Rejected);
         };
         let summary = match &record {
             Record::Version(_, _, s) | Record::Batch(_, _, _, s) => s,
         };
         if crate::modules::jobs::scope::no_nul(summary).is_err() {
-            return Ok(());
+            return Ok(Delivery::Rejected);
         }
 
         let mut tx = self.0.begin().await?;
@@ -269,18 +301,48 @@ impl RolloutSink {
         .bind(fenced)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some(row) = owner else { return Ok(()) };
-        if super::policy::admission(&mut tx, attempt.as_uuid(), &body, false).await?
-            != Admission::Fenced
-        {
-            return Ok(());
+        let Some(row) = owner else {
+            return Ok(Delivery::Rejected);
+        };
+        let (admission, synchronous) =
+            super::policy::admission(&mut tx, attempt.as_uuid(), &body, false).await?;
+        match (admission, lease) {
+            (Admission::Fenced, _) => {}
+            (
+                Admission::AwaitingPolicy {
+                    attempt,
+                    version,
+                    step,
+                },
+                Some(token),
+            ) => {
+                // Pre-38002 rows have no wait key. Install it under the same job lock
+                // as publication, and relinquish only this dispatcher's lease.
+                sqlx::query(
+                    "UPDATE node_control_inbox SET waiting_attempt=$1, waiting_version=$2,
+                         waiting_step=$3, leased_until=NULL, lease_token=NULL
+                     WHERE node_id=$4 AND stream=$5 AND seq=$6 AND lease_token=$7",
+                )
+                .bind(attempt)
+                .bind(version)
+                .bind(step)
+                .bind(item.node_id)
+                .bind(item.stream as i16)
+                .bind(item.seq as i64)
+                .bind(token)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(Delivery::Deferred);
+            }
+            _ => return Ok(Delivery::Rejected),
         }
         let run: Uuid = row.try_get("id")?;
         let org: Uuid = row.try_get("org_id")?;
         let project = ProjectId::from_uuid(row.try_get("project_id")?);
         let (written, action) = match record {
             Record::Version(version, state, summary) => (
-                store_version(&mut tx, run, attempt, version, state, summary).await?,
+                store_version(&mut tx, run, attempt, version, state, summary, synchronous).await?,
                 "worker.policy_version",
             ),
             Record::Batch(batch, archive, staged, mut summary) => {
@@ -353,7 +415,7 @@ impl RolloutSink {
                 .await?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(Delivery::Taken)
     }
 }
 
@@ -393,12 +455,13 @@ impl LaneSink for RolloutSink {
         let live: Option<Uuid> = sqlx::query_scalar(
             "SELECT j.id FROM jobs j JOIN job_attempts a ON a.job_id=j.id AND a.id=$1
               WHERE j.id=$2 AND a.epoch=$3 AND j.epoch=$3 AND j.current_attempt_id=a.id
+                AND a.state IN ('PENDING','LAUNCHING','RUNNING')
                 AND EXISTS (SELECT FROM attempt_placements p
                              WHERE p.attempt_id=a.id AND p.node_id=$4 AND p.role='trainer')
                 AND EXISTS (SELECT FROM resource_reservations r WHERE r.attempt_id=a.id
                              AND r.node_id=$4 AND r.epoch=$3 AND r.state='ACTIVE'
                              AND r.lease_expires_at > clock_timestamp())
-              FOR NO KEY UPDATE OF j",
+              FOR NO KEY UPDATE OF j,a",
         )
         .bind(attempt.as_uuid())
         .bind(job.as_uuid())
@@ -415,15 +478,17 @@ impl LaneSink for RolloutSink {
         if record(body).is_none() {
             return Ok(Admission::Refused);
         }
-        super::policy::admission(tx, attempt.as_uuid(), body, true).await
+        super::policy::admission(tx, attempt.as_uuid(), body, true)
+            .await
+            .map(|(admission, _)| admission)
     }
 
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.store(item, false).await.map_err(sink_error)
+        self.store(item, None).await.map(|_| ()).map_err(sink_error)
     }
 
-    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.store(item, true).await.map_err(sink_error)
+    async fn deliver_fenced(&self, item: LaneItem, lease: Uuid) -> Result<Delivery, SinkError> {
+        self.store(item, Some(lease)).await.map_err(sink_error)
     }
 }
 

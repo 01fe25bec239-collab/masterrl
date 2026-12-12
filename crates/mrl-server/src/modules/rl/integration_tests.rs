@@ -88,6 +88,228 @@ async fn reserve_trainer(w: &World, s: &crate::p22_telemetry::Seeded) {
         .execute(w.db.pool()).await.unwrap();
 }
 
+async fn grouped_trainer(w: &World) -> crate::p22_telemetry::Seeded {
+    RolloutModule::with_router(w.db.db().clone(), &w.lanes);
+    ensure_partitions(w.db.db()).await.unwrap();
+    let s = seed_run(&w.db, Uuid::nil(), json!({})).await;
+    reserve_trainer(w, &s).await;
+    sqlx::query("UPDATE runs SET algorithm_id='grpo' WHERE id=$1")
+        .bind(s.run)
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO rollout_attempt_policy (attempt_id,run_id,base,high,reserved_through)
+                 VALUES ($1,$2,0,0,4294967295)",
+    )
+    .bind(s.attempt)
+    .bind(s.run)
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    s
+}
+
+fn sample(batch_no: u64, version: u64, trainer_step: u64) -> Body {
+    Body::RolloutBatch(RolloutBatchSummary {
+        batch_no,
+        trainer_step,
+        policy_version_min: version,
+        policy_version_max: version,
+        n_samples: 2,
+        lag_histogram: [(0, 2)].into_iter().collect(),
+        ..Default::default()
+    })
+}
+
+fn publication(policy_version: u64, state: i32, trainer_step: u64) -> Body {
+    Body::PolicyVersion(PolicyVersionEvent {
+        policy_version,
+        state,
+        trainer_step,
+        optimizer_updates: trainer_step,
+        fingerprint: format!("fp:{trainer_step}"),
+        acked_workers: u32::from(state >= 3),
+        ..Default::default()
+    })
+}
+
+async fn enqueue(w: &World, s: &crate::p22_telemetry::Seeded, seq: u64, body: Body) {
+    use mrl_proto::agent::v1::Lane;
+    use mrl_server::modules::nodes::{lanes::Admission, store};
+    let mut msg = relay(s, seq, body);
+    msg.seq = seq;
+    let control = w.lanes.control_sink("worker.rollout_batch").unwrap();
+    let mut tx = w.db.db().begin().await.unwrap();
+    let admission = control.admit(&mut tx, s.node, &msg).await.unwrap();
+    assert_ne!(admission, Admission::Refused);
+    store::inbox(&mut tx, s.node, 1, Lane::Control, &msg, admission)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn drain(w: &World, node: Uuid) {
+    let dispatch = w.lanes.sink_for(LaneKind::Control).unwrap();
+    mrl_server::modules::nodes::store::dispatch(w.db.db(), dispatch.as_ref(), node)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p38_only_verified_event_fields_can_prove_a_batch() {
+    let w = World::solo().await;
+    let s = grouped_trainer(&w).await;
+    for (i, body) in [
+        sample(1, 1, 11),
+        sample(2, 1, 10),
+        publication(1, 1, 11),
+        publication(1, 4, 10),
+        publication(1, 5, 11),
+        publication(2, 4, 0),
+        publication(2, 3, 11),
+        sample(3, 2, 0),
+        sample(4, 2, 11),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        enqueue(&w, &s, i as u64 + 1, body).await;
+    }
+    drain(&w, s.node).await;
+    let batches: Vec<i64> =
+        sqlx::query_scalar("SELECT batch_no FROM rollout_batches ORDER BY batch_no")
+            .fetch_all(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(batches, [2, 3]);
+    let versions: Vec<(i16, Value)> =
+        sqlx::query_as("SELECT state,summary FROM policy_versions ORDER BY version")
+            .fetch_all(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(versions.len(), 2);
+    for ((state, summary), step) in versions.iter().zip([10, 0]) {
+        assert_eq!(*state, 4);
+        assert_eq!(summary["trainer_step"], step);
+        assert_eq!(summary["optimizer_updates"], step);
+        assert_eq!(summary["fingerprint"], format!("fp:{step}"));
+    }
+    assert_eq!(w.db.count("node_control_inbox").await, 0);
+    // Future admission also sees the verified identity, including a real zero step.
+    let control = w.lanes.control_sink("worker.rollout_batch").unwrap();
+    let mut tx = w.db.db().begin().await.unwrap();
+    for (version, step) in [(1, 10), (2, 0)] {
+        use mrl_server::modules::nodes::lanes::Admission;
+        for (reported, expected) in [(step, Admission::Fenced), (11, Admission::Refused)] {
+            let msg = relay(&s, 10, sample(5, version, reported));
+            assert_eq!(
+                control.admit(&mut tx, s.node, &msg).await.unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p38_upgrade_defers_an_already_acknowledged_batch_until_proof() {
+    use mrl_proto::agent::v1::Lane;
+    use prost::Message;
+    let w = World::solo().await;
+    let s = grouped_trainer(&w).await;
+    sqlx::raw_sql(
+        "ALTER TABLE node_control_inbox DROP COLUMN waiting_attempt,
+                   DROP COLUMN waiting_version, DROP COLUMN waiting_step;
+                   DELETE FROM _sqlx_migrations WHERE version=38002;",
+    )
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    let mut msg = relay(&s, 1, sample(1, 0, 10));
+    msg.seq = 1;
+    sqlx::query(
+        "INSERT INTO node_control_inbox (node_id,stream,seq,session_epoch,message,admission_fenced)
+                 VALUES ($1,$2,1,1,$3,true)",
+    )
+    .bind(s.node)
+    .bind(Lane::Control as i16)
+    .bind(msg.encode_to_vec())
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        mrl_server::db::migrate::apply(w.db.db()).await.unwrap(),
+        [38002]
+    );
+    drain(&w, s.node).await;
+    assert_eq!(w.db.count("rollout_batches").await, 0);
+    let waiting: Option<(Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT waiting_attempt,waiting_version,waiting_step FROM node_control_inbox
+         WHERE lease_token IS NULL AND leased_until IS NULL",
+    )
+    .fetch_optional(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(waiting, Some((s.attempt, 0, 10)));
+    enqueue(&w, &s, 2, publication(0, 4, 10)).await;
+    drain(&w, s.node).await;
+    assert_eq!(w.db.count("rollout_batches").await, 1);
+    assert_eq!(w.db.count("node_control_inbox").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p38_retry_drains_admitted_proof_then_retires_unpublished_waiters() {
+    use mrl_server::modules::nodes::store;
+    let w = World::solo().await;
+    let s = grouped_trainer(&w).await;
+    enqueue(&w, &s, 1, sample(1, 1, 10)).await;
+    enqueue(&w, &s, 2, sample(2, 2, 11)).await;
+    assert!(store::inbox_nodes(w.db.db()).await.unwrap().is_empty());
+    assert_eq!(w.db.count("node_control_inbox").await, 2);
+    enqueue(&w, &s, 3, publication(1, 4, 10)).await;
+    let next = crate::p22_telemetry::next_attempt(&w.db, &s).await;
+    let mut tx = w.db.db().begin().await.unwrap();
+    sqlx::query("UPDATE jobs SET epoch=2, current_attempt_id=$2 WHERE id=$1")
+        .bind(s.job)
+        .bind(next.attempt)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let attempt =
+        mrl_server::modules::jobs::JobTransitions::lock_attempt(&mut tx, s.org, next.attempt)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(
+        mrl_server::modules::rl::policy::assign(&mut tx, s.run, &attempt)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE resource_reservations SET epoch=2, attempt_id=$2 WHERE attempt_id=$1")
+        .bind(s.attempt)
+        .bind(next.attempt)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(store::inbox_nodes(w.db.db()).await.unwrap(), [s.node]);
+    drain(&w, s.node).await;
+    // New traffic on this trainer must not keep waiters for its old attempt alive.
+    enqueue(&w, &next, 4, publication(1 << 32, 4, 12)).await;
+    assert_eq!(store::inbox_nodes(w.db.db()).await.unwrap(), [s.node]);
+    assert_eq!(w.db.count("node_control_inbox").await, 1);
+    drain(&w, s.node).await;
+    let batches: Vec<i64> = sqlx::query_scalar("SELECT batch_no FROM rollout_batches")
+        .fetch_all(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(batches, [1]);
+    assert_eq!(w.db.count("node_control_inbox").await, 0);
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn p38_resumed_batches_wait_for_current_zero_lag_proof() {

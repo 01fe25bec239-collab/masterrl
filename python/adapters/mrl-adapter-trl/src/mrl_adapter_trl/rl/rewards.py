@@ -15,15 +15,15 @@ from mrl_runtime.rewards_client import (
     RewardInfraError,
     Sample,
 )
-from mrl_runtime.rl import PolicySync, RewardStats, reward_policy_requirements
+from mrl_runtime.rl import PolicySync, RewardInputs, RewardStats, reward_policy_requirements
 
 REWARD_POLICY_ERROR = "MRL-CAP-383"
 
 
-def reward_inputs(reward: object) -> frozenset[str]:
+def reward_inputs(reward: object) -> RewardInputs:
     """Validate the pinned policy and check its unconditional built-in inputs."""
     if not isinstance(reward, Mapping) or "policy" not in reward:
-        return frozenset()
+        return RewardInputs()
     try:
         aggregation, needs = reward_policy_requirements(reward["policy"])
     except MrlError as error:
@@ -73,7 +73,7 @@ class Rewards:
         self.max_tokens = max_tokens
         self.emit = emit
         self.batch = 0
-        self.termination_tokens: set[int] = set()
+        self.eos_token_ids: set[int] = set()
 
     def score(
         self,
@@ -104,7 +104,7 @@ class Rewards:
                 else target,
                 completion_token_count=len(tokens),
                 finish_reason="length"
-                if len(tokens) >= self.max_tokens and tokens[-1] not in self.termination_tokens
+                if len(tokens) >= self.max_tokens and tokens[-1] not in self.eos_token_ids
                 else "stop",
                 policy_version=version,
             )

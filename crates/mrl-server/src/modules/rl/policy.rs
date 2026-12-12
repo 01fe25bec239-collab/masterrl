@@ -87,7 +87,8 @@ async fn synchronous_admission(
             if matches!(
                 v.state(),
                 PolicyVersionState::Active | PolicyVersionState::Superseded
-            ) && !verified(v.acked_workers.into(), v.probe_delta, &v.fingerprint)
+            ) && (i64::try_from(v.trainer_step).is_err()
+                || !verified(v.acked_workers.into(), v.probe_delta, &v.fingerprint))
             {
                 return Ok(Admission::Refused);
             }
@@ -127,22 +128,23 @@ async fn synchronous_admission(
 }
 
 /// The job row serializes admission with publication, so a later proof cannot miss a waiter.
+/// Return whether this attempt publishes complete, synchronous policy events.
 pub(super) async fn admission(
     tx: &mut Tx,
     attempt: Uuid,
     body: &Body,
     allocate: bool,
-) -> Result<Admission, sqlx::Error> {
+) -> Result<(Admission, bool), sqlx::Error> {
     let (min, max, batch) = match body {
         Body::PolicyVersion(v) => (v.policy_version, v.policy_version, false),
         Body::RolloutBatch(b) => (b.policy_version_min, b.policy_version_max, true),
-        _ => return Ok(Admission::Refused),
+        _ => return Ok((Admission::Refused, false)),
     };
     let (Ok(min), Ok(max)) = (i64::try_from(min), i64::try_from(max)) else {
-        return Ok(Admission::Refused);
+        return Ok((Admission::Refused, false));
     };
     if max < min || max == i64::MAX {
-        return Ok(Admission::Refused);
+        return Ok((Admission::Refused, false));
     }
     let range: Option<(i64, Option<i64>, Option<i64>, String)> = sqlx::query_as(
         "SELECT h.base, h.parent, h.reserved_through, r.algorithm_id
@@ -152,20 +154,21 @@ pub(super) async fn admission(
     .fetch_optional(&mut **tx)
     .await?;
     let mut admission = Admission::Fenced;
+    let mut synchronous = false;
     if let Some((base, parent, last, algorithm)) = range {
         // Existing P35 attempts have no reservation. Other trainers can still sample the parent.
-        let synchronous = last.is_some() && grouped_method(&algorithm);
+        synchronous = last.is_some() && grouped_method(&algorithm);
         if last.is_some_and(|last| max > last)
             || (min < base
                 && (synchronous || !batch || parent != Some(min) || (max < base && max != min)))
         {
-            return Ok(Admission::Refused);
+            return Ok((Admission::Refused, false));
         }
         if synchronous {
             admission = synchronous_admission(tx, attempt, min, body).await?;
         }
         if !allocate || admission == Admission::Refused {
-            return Ok(admission);
+            return Ok((admission, synchronous));
         }
         sqlx::query("UPDATE rollout_attempt_policy SET high=GREATEST(high,$2) WHERE attempt_id=$1")
             .bind(attempt)
@@ -185,7 +188,7 @@ pub(super) async fn admission(
         .execute(&mut **tx)
         .await?;
     }
-    Ok(admission)
+    Ok((admission, synchronous))
 }
 
 /// Only a verified activation at the sampled step can release a queued batch.

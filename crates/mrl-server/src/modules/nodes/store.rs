@@ -1213,10 +1213,13 @@ pub async fn dispatch_with_lease(
             dropped_before: 0,
             message,
         };
-        let deliver = if admission_fenced {
-            sink.deliver_fenced(item)
-        } else {
-            sink.deliver(item)
+        use super::lanes::Delivery;
+        let deliver = async {
+            if admission_fenced {
+                sink.deliver_fenced(item, token).await
+            } else {
+                sink.deliver(item).await.map(|()| Delivery::Taken)
+            }
         };
         tokio::pin!(deliver);
         let mut renew = tokio::time::interval(lease / 3);
@@ -1240,6 +1243,9 @@ pub async fn dispatch_with_lease(
                 }
             }
         };
+        if matches!(delivered, Ok(Delivery::Deferred)) {
+            continue;
+        }
         if let Err(e) = delivered {
             sqlx::query(
                 "UPDATE node_control_inbox SET leased_until = NULL, lease_token = NULL
@@ -1265,8 +1271,67 @@ pub async fn dispatch_with_lease(
     }
 }
 
-/// Nodes with kept CONTROL messages (for the retry pass).
+// Once an attempt is fenced it cannot admit another proof. Already admitted
+// publications (even leased ones) stay in the inbox until release has committed.
+async fn retire_waiters(db: &Db) -> Result<(), NodesError> {
+    use futures_util::TryStreamExt;
+    use prost::Message;
+    use std::collections::HashSet;
+
+    let fenced: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT w.waiting_attempt FROM node_control_inbox w
+         JOIN job_attempts a ON a.id=w.waiting_attempt JOIN jobs j ON j.id=a.job_id
+         WHERE w.waiting_attempt IS NOT NULL AND
+             (j.epoch<>a.epoch OR j.current_attempt_id IS DISTINCT FROM a.id
+              OR a.state IN ('EXITED_OK','EXITED_ERROR','KILLED','LOST'))",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    if fenced.is_empty() {
+        return Ok(());
+    }
+
+    // Ready rows, including ones kept across upgrades, carry the attempt only in
+    // the relay. A new attempt on the same node must not prevent retirement.
+    let mut drained: HashSet<_> = fenced.iter().copied().collect();
+    let mut ready = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT message FROM node_control_inbox
+         WHERE admission_fenced AND waiting_attempt IS NULL AND node_id IN
+            (SELECT node_id FROM attempt_placements WHERE attempt_id=ANY($1) AND role='trainer')",
+    )
+    .bind(&fenced)
+    .fetch(db.pool());
+    while let Some(bytes) = ready.try_next().await? {
+        let Ok(msg) = pb::AgentMessage::decode(bytes.as_slice()) else {
+            // Leave retirement for another pass. Dispatch reports the damaged row.
+            return Ok(());
+        };
+        if super::lanes::control_kind(&msg) != "worker.policy_version" {
+            continue;
+        }
+        if let Some(pb::agent_message::Body::Worker(relay)) = msg.body {
+            if let Some(id) = relay
+                .attempt
+                .and_then(|a| a.attempt_id.parse::<AttemptId>().ok())
+            {
+                drained.remove(&id.as_uuid());
+                if drained.is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    drop(ready);
+    sqlx::query("DELETE FROM node_control_inbox WHERE waiting_attempt=ANY($1)")
+        .bind(drained.into_iter().collect::<Vec<_>>())
+        .execute(db.pool())
+        .await?;
+    Ok(())
+}
+
+/// Retire unreachable policy waits and return nodes with ready CONTROL messages.
 pub async fn inbox_nodes(db: &Db) -> Result<Vec<Uuid>, NodesError> {
+    retire_waiters(db).await?;
     Ok(sqlx::query_scalar(
         "SELECT DISTINCT node_id FROM node_control_inbox WHERE waiting_attempt IS NULL",
     )

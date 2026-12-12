@@ -138,6 +138,17 @@ pub enum Admission {
     Refused,
 }
 
+/// Outcome of dispatching an admitted CONTROL row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// The sink consumed the message.
+    Taken,
+    /// The sink put the row back to wait for a prerequisite and released its lease.
+    Deferred,
+    /// The message failed its delivery checks and must not reach metrics.
+    Rejected,
+}
+
 /// Where a later part takes the messages of some lanes.
 ///
 /// CONTROL items are kept in the database (only from the node's current session) before the
@@ -167,8 +178,8 @@ pub trait LaneSink: Send + Sync {
         Ok(Admission::Unchecked)
     }
     /// Deliver an item whose admission fence passed in the inbox transaction.
-    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.deliver(item).await
+    async fn deliver_fenced(&self, item: LaneItem, _lease: Uuid) -> Result<Delivery, SinkError> {
+        self.deliver(item).await.map(|()| Delivery::Taken)
     }
     /// Handles one item. Must be idempotent per `(node_id, stream, seq)`. Lossy delivery
     /// holds the node session fence. Keep lossy callbacks short and finish their writes before
@@ -271,23 +282,26 @@ impl LaneSink for ControlFanout {
     }
 
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.forward(item, false).await
+        self.forward(item, None).await.map(|_| ())
     }
 
-    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.forward(item, true).await
+    async fn deliver_fenced(&self, item: LaneItem, lease: Uuid) -> Result<Delivery, SinkError> {
+        self.forward(item, Some(lease)).await
     }
 }
 
 impl ControlFanout {
-    async fn forward(&self, item: LaneItem, fenced: bool) -> Result<(), SinkError> {
+    async fn forward(&self, item: LaneItem, lease: Option<Uuid>) -> Result<Delivery, SinkError> {
         let kind = control_kind(&item.message);
         match pick(self.0.iter(), kind) {
             Some(sink) => {
                 let metrics = self.1.as_ref().filter(|_| kind == "worker.rollout_batch");
                 let copy = metrics.map(|_| item.clone());
-                if fenced {
-                    sink.deliver_fenced(item).await?;
+                if let Some(token) = lease {
+                    let outcome = sink.deliver_fenced(item, token).await?;
+                    if outcome != Delivery::Taken {
+                        return Ok(outcome);
+                    }
                 } else {
                     sink.deliver(item).await?;
                 }
@@ -295,7 +309,7 @@ impl ControlFanout {
                     copy.lane = LaneKind::Metrics;
                     queue.offer(copy);
                 }
-                Ok(())
+                Ok(Delivery::Taken)
             }
             // Only reachable if a build kept messages for a sink this build no longer has.
             None => {
@@ -304,7 +318,7 @@ impl ControlFanout {
                     "no sink takes this kept CONTROL message any more; dropped"
                 );
                 LaneMetrics::get().unrouted(kind);
-                Ok(())
+                Ok(Delivery::Rejected)
             }
         }
     }

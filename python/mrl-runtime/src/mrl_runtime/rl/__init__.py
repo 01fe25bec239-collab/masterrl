@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from time import monotonic
 from typing import Protocol, cast
 
@@ -14,34 +15,54 @@ SYNC_ERROR = "MRL-INTERNAL-382"
 PROBE_TOLERANCE_NATS = 0.05
 
 
-def reward_policy_requirements(document: object) -> tuple[str, frozenset[str]]:
-    """Return the aggregation location and unconditional inputs of a pinned policy."""
+@dataclass(frozen=True)
+class RewardInputs:
+    """Required fields and the contracts for inputs a conditional reward can also use."""
+
+    required: frozenset[str] = frozenset()
+    languages: frozenset[str] = frozenset()
+    max_tests_chars: int | None = None
+
+
+def reward_policy_requirements(document: object) -> tuple[str, RewardInputs]:
+    """Return the aggregation location and input contracts of a pinned policy."""
     # The standalone SFT worker can load the TRL entry point without reward tooling.
     from mrl_rewards.code import full_registry  # noqa: PLC0415
+    from mrl_rewards.code.components import MAX_TESTS_CHARS  # noqa: PLC0415
     from mrl_rewards.policy.model import load_policy  # noqa: PLC0415
     from mrl_rewards.types import JSONValue, RewardError  # noqa: PLC0415
 
     registry = full_registry()
     try:
         policy = load_policy(cast("JSONValue", document))
-        needs: set[str] = set()
+        required: set[str] = set()
+        languages: frozenset[str] = frozenset()
+        max_tests_chars = None
         for component in policy.components:
-            if component.when is not None or not component.use.startswith("builtin/"):
+            if not component.use.startswith("builtin/"):
                 continue
             spec = registry.resolve(component.use).spec
+            needs = spec.needs
             if spec.name == "code.unit_tests":
-                needs.add("verifier.tests")
+                max_tests_chars = MAX_TESTS_CHARS
+                needs = ("verifier.tests",)
             elif spec.name == "lang.match":
-                if not component.params.get("expected"):
-                    needs.update(("reference", "lang"))
+                if component.params.get("expected"):
+                    continue
+                properties = cast(
+                    "dict[str, dict[str, list[str]]]", spec.param_schema["properties"]
+                )
+                languages = frozenset(properties["expected"]["enum"])
+                needs = ("lang",)
             elif spec.name == "text.contains":
-                if not component.params.get("texts"):
-                    needs.add("reference")
-            else:
-                needs.update(spec.needs)
+                if component.params.get("texts"):
+                    continue
+                needs = ("reference",)
+            if component.when is None:
+                required.update(needs)
     except RewardError as error:
         raise MrlError(error.code, error.message) from error
-    return policy.where, frozenset(needs)
+    return policy.where, RewardInputs(frozenset(required), languages, max_tests_chars)
 
 
 class SyncError(RuntimeError):
