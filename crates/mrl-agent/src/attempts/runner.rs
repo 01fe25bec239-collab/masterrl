@@ -1065,6 +1065,7 @@ impl Runner {
                 std::path::Path::new(target["path"].as_str().unwrap_or_default()),
             )?;
         }
+        let limits = self.rec.spec.worker_limits(&role.role_id);
         let (spec, container) = match &mat.worker {
             WorkerCommand::Process { program } => {
                 let program = program.display().to_string();
@@ -1088,7 +1089,7 @@ impl Runner {
                 spec.log_dir = self.job_dir.join("logs").join(role_id);
                 spec.env = env;
                 spec.gpus = role.gpus.iter().map(u32::to_string).collect();
-                spec.limits = self.rec.spec.limits;
+                spec.limits = limits;
                 let mut allowed = cfg.allowed_paths.clone();
                 allowed.extend(mat.read_paths.iter().cloned());
                 allowed.push(inputs_dir(&self.job_dir));
@@ -1132,7 +1133,7 @@ impl Runner {
                         image,
                         model,
                         role,
-                        &self.rec.spec.limits,
+                        &limits,
                         self.rec.peer_network.as_ref(),
                     )?
                 } else {
@@ -1142,7 +1143,7 @@ impl Runner {
                         &self.job_dir,
                         self.rec.socket.parent(),
                         role,
-                        &self.rec.spec.limits,
+                        &limits,
                         env.keys().map(String::as_str),
                         &worker_args,
                         network,

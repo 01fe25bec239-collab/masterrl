@@ -283,7 +283,25 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+// A zero request reserves no capacity and must not turn into a zero-byte cap.
+fn launch_limits(guard: &serde_json::Value) -> Limits {
+    Limits {
+        cpu_millis: guard["cpu_millis"].as_u64().filter(|n| *n > 0),
+        memory_bytes: guard["mem_bytes"].as_u64().filter(|n| *n > 0),
+        pids: None,
+    }
+}
+
 impl AttemptSpec {
+    pub(crate) fn worker_limits(&self, role: &str) -> Limits {
+        let request = &self.job_spec["mrl_guard"]["roles"][role];
+        if self.lease_s > 0 && request.is_object() {
+            launch_limits(request)
+        } else {
+            self.limits
+        }
+    }
+
     /// Reads a spec from JSON and checks it.
     pub fn from_json(text: &str) -> Result<Self, AttemptError> {
         let spec: Self =
@@ -304,7 +322,7 @@ impl AttemptSpec {
             .attempt
             .as_ref()
             .ok_or_else(|| AttemptError::Spec("the launch has no attempt".into()))?;
-        let job_spec = serde_json::from_str(&launch.job_spec_json)
+        let job_spec: serde_json::Value = serde_json::from_str(&launch.job_spec_json)
             .map_err(|e| AttemptError::Spec(format!("job_spec_json: {e}")))?;
         let mut runtimes: Vec<RuntimeSpec> = Vec::new();
         for role in &launch.roles {
@@ -355,6 +373,7 @@ impl AttemptSpec {
             },
             engine: launch.engine_name.clone(),
             engine_version: launch.engine_version.clone(),
+            limits: launch_limits(&job_spec["mrl_guard"]),
             job_spec,
             runtimes,
             roles,
@@ -363,7 +382,6 @@ impl AttemptSpec {
                 .map(input_from_stage)
                 .collect::<Result<_, _>>()?,
             secrets: Vec::new(),
-            limits: Limits::default(),
             // A launch from the core always runs under a lease.
             lease_s: match launch.lease_duration_s {
                 0 => {
@@ -633,6 +651,32 @@ mod tests {
             lease_duration_s: 30,
             ..LaunchAttempt::default()
         }
+    }
+
+    #[test]
+    fn submitted_limits_follow_the_placed_role_and_zero_is_unlimited() {
+        let mut cmd = launch();
+        let from =
+            |cmd: &LaunchAttempt| AttemptSpec::from_launch(cmd, &[], Path::new("/s")).unwrap();
+        assert!(from(&cmd).limits.is_empty());
+        cmd.job_spec_json = serde_json::json!({"mrl_guard":{
+            "cpu_millis":1500,"mem_bytes":4294967296u64
+        }})
+        .to_string();
+        let spec = from(&cmd);
+        let limits = spec.worker_limits("trainer");
+        assert_eq!(limits.cpu_millis, Some(1500));
+        assert_eq!(limits.memory_bytes, Some(1 << 32));
+        cmd.job_spec_json = serde_json::json!({"mrl_guard":{
+            "cpu_millis":1500,"mem_bytes":4294967296u64,
+            "roles":{"trainer":{"cpu_millis":1000,"mem_bytes":4294967296u64},
+                     "rollout":{"cpu_millis":500,"mem_bytes":0}}
+        }})
+        .to_string();
+        let spec = from(&cmd);
+        assert_eq!(spec.worker_limits("trainer").cpu_millis, Some(1000));
+        assert_eq!(spec.worker_limits("rollout").cpu_millis, Some(500));
+        assert_eq!(spec.worker_limits("rollout").memory_bytes, None);
     }
 
     #[test]

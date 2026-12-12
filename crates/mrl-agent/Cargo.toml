@@ -43,10 +43,13 @@ getrandom = "=0.3.4"
 
 [target.'cfg(unix)'.dependencies.rustix]
 version = "=1.1.6"
-features = ["fs"]
+features = ["fs", "process"]
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "=0.31.3", features = ["signal", "user"] }
+
+[target.'cfg(windows)'.dependencies]
+job-limits = { version = "=0.1.0", features = ["tokio"] }
 
 [dev-dependencies]
 axum = { workspace = true }

@@ -261,11 +261,29 @@ impl LaunchContributor for GuardianLaunch {
             .fold(0u64, |size, file| size.saturating_add(file.size))
             .div_ceil(2)
             .saturating_mul(per_param);
+        // A placement holds the sum for this node. Each worker has its own
+        // cgroup, so colocated roles must not each receive that entire sum.
+        let mut role_limits = serde_json::Map::new();
+        if let Some(demand) =
+            crate::modules::scheduler::pipeline::Demand::from_request(&job.resource_request)
+        {
+            for role in demand.roles {
+                if placement.roles.iter().any(|(id, _)| id == &role.role) {
+                    role_limits.insert(
+                        role.role,
+                        json!({"cpu_millis":role.cpu_millis, "mem_bytes":role.mem_bytes}),
+                    );
+                }
+            }
+        }
         // The attempt record keeps the launch JSON, including on re-adoption.
         // shortcut: use the launch JSON until AttemptSpec persists LaunchAttempt.guard.
         spec.insert(
             "mrl_guard".into(),
             json!({
+                "cpu_millis": placement.cpu_millis,
+                "mem_bytes": placement.mem_bytes,
+                "roles": role_limits,
                 "memory_headroom": cfg.as_ref().map(|s| s.memory_headroom),
                 "battery_pause_percent": cfg.as_ref().map(|s| s.battery_pause_percent),
                 "run_memory_headroom": run_settings["memory_headroom"],

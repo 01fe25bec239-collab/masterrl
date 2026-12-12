@@ -376,11 +376,15 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
         .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
+    job.resource_request = json!({"roles":[
+        {"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":1000,"mem_bytes":4294967296u64},
+        {"role":"rollout","replicas":1,"gpu_count":0,"cpu_millis":500,"mem_bytes":1073741824}
+    ]});
     let placement = Placement {
         node_id: s.node,
-        roles: Vec::new(),
-        cpu_millis: 0,
-        mem_bytes: 0,
+        roles: vec![("trainer".into(), vec![]), ("rollout".into(), vec![])],
+        cpu_millis: 1500,
+        mem_bytes: 5 << 30,
     };
     let contributor = GuardianLaunch(
         db.db().clone(),
@@ -404,6 +408,13 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
     let spec: serde_json::Value = serde_json::from_str(&plan.launch.job_spec_json).unwrap();
     assert_eq!(spec["mrl_guard"]["emergency_deadline_seconds"], 37);
     assert_eq!(spec["mrl_guard"]["first_checkpoint_bytes"], 1280);
+    assert_eq!(spec["mrl_guard"]["cpu_millis"], 1500);
+    assert_eq!(spec["mrl_guard"]["mem_bytes"], 5u64 << 30);
+    assert_eq!(
+        spec["mrl_guard"]["roles"]["trainer"]["mem_bytes"],
+        4u64 << 30
+    );
+    assert_eq!(spec["mrl_guard"]["roles"]["rollout"]["cpu_millis"], 500);
     for (strategy, optim, per_parameter) in [
         ("full", "sgd", 6),
         ("full", "adafactor", 3),
