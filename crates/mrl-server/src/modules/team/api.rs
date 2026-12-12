@@ -175,6 +175,7 @@ pub(super) struct TeamReply {
     pub invite: Option<String>,
     pub identity: Option<TeamIdentity>,
     pub overview: Option<TeamOverview>,
+    pub history: Option<TeamHistory>,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 pub(super) struct TeamMember {
@@ -199,7 +200,11 @@ pub(super) struct TeamOverview {
     machines: Vec<TeamMachine>,
     queue: Vec<usage::TeamWaiting>,
     usage: Vec<usage::TeamUsage>,
-    history: Vec<super::projects::TeamProject>,
+}
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(super) struct TeamHistory {
+    project: Option<super::projects::TeamProject>,
+    next: Option<String>,
 }
 fn role(s: &str) -> Result<Role, JobsError> {
     Role::ALL
@@ -529,9 +534,6 @@ pub(super) async fn overview(
         .collect();
     let machines=sqlx::query_as::<_,(Uuid,String,String)>("SELECT n.id,n.hostname,n.status FROM compute_nodes n JOIN compute_pools p ON p.id=n.pool_id WHERE p.org_id=$1 ORDER BY n.hostname,n.id")
         .bind(o).fetch_all(&mut *tx).await?.into_iter().map(|(n,name,status)|TeamMachine{id:NodeId::from_uuid(n).to_string(),name,status}).collect();
-    let history=sqlx::query_scalar::<_,sqlx::types::Json<super::projects::TeamProject>>(
-        "SELECT i.lineage FROM team_imports i JOIN projects p ON p.id=i.project_id AND p.org_id=i.org_id WHERE i.org_id=$1 AND p.deleted_at IS NULL ORDER BY i.project_id")
-        .bind(o).fetch_all(&mut *tx).await?.into_iter().map(|p|p.0).collect();
     let queue = usage::queue(&mut tx, o).await?;
     let usage = usage::totals(&mut tx, o).await?;
     record(&mut tx, &state, &ctx, org, "team.overview", &id).await?;
@@ -545,6 +547,48 @@ pub(super) async fn overview(
         machines,
         queue,
         usage,
-        history,
+    }))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in=Query)]
+pub(super) struct HistoryParams {
+    after: Option<String>,
+}
+
+// One project per page. Each project was itself accepted in a bounded import request.
+#[utoipa::path(get,path="/team/{org}/history",tag="team",operation_id="team_history",params(("org"=String,Path,description="Team organization"),HistoryParams),responses((status=200,body=TeamHistory,description="One imported project and its run history")))]
+pub(super) async fn history(
+    State(state): State<AppState>,
+    Extension(db): Extension<Db>,
+    Caller(ctx): Caller,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<HistoryParams>,
+) -> Result<Json<TeamHistory>, JobsError> {
+    use mrl_domain::ids::ProjectId;
+    let (org, _, mut tx) = begin(&db, &state, &ctx, &id, "tenancy.read").await?;
+    let after = query
+        .after
+        .filter(|value| !value.is_empty())
+        .map(|s| scope::parse_id::<ProjectId>(&s, "project").map(|p| p.as_uuid()))
+        .transpose()?;
+    let row = sqlx::query_as::<_, (Uuid, sqlx::types::Json<super::projects::TeamProject>, bool)>(
+        "SELECT i.project_id,i.lineage,lead(i.project_id) OVER(ORDER BY i.project_id) IS NOT NULL
+         FROM team_imports i JOIN projects p ON p.id=i.project_id AND p.org_id=i.org_id
+         WHERE i.org_id=$1 AND p.deleted_at IS NULL AND ($2::uuid IS NULL OR i.project_id>$2)
+         ORDER BY i.project_id LIMIT 1",
+    )
+    .bind(org.as_uuid())
+    .bind(after)
+    .fetch_optional(&mut *tx)
+    .await?;
+    record(&mut tx, &state, &ctx, org, "team.history", &id).await?;
+    tx.commit().await?;
+    let next = row
+        .as_ref()
+        .and_then(|(p, _, more)| more.then(|| ProjectId::from_uuid(*p).to_string()));
+    Ok(Json(TeamHistory {
+        project: row.map(|(_, p, _)| p.0),
+        next,
     }))
 }

@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Button } from '@mrl/ui';
 import { ProblemError, toProblemError } from '@mrl/api-client';
-import { getSession, mrl, type Schemas } from '../../app/session';
-import { API_URL, MOCK_TOKEN, mocksEnabled } from '../../lib/api';
+import type { Schemas } from '../../app/session';
+import { uploadTarget } from '../team/active';
 import { submitOnce } from './submission';
 import { Failure, retryableRequest } from './registry-ui';
 
@@ -23,33 +23,9 @@ function hashFile(file: File): Promise<string> {
   });
 }
 
-async function sendPart(id: string, n: number, bytes: Blob) {
-  const desktop = getSession().desktop;
-  const connection = desktop
-    ? await desktop.core.connection()
-    : {
-        proxyOrigin: API_URL,
-        token: import.meta.env.VITE_MRL_API_TOKEN ?? (mocksEnabled ? MOCK_TOKEN : ''),
-      };
-  const response = await fetch(
-    connection.proxyOrigin + '/api/v1/uploads/' + encodeURIComponent(id) + '/parts/' + String(n),
-    {
-      method: 'PUT',
-      headers: {
-        Authorization: 'Bearer ' + connection.token,
-        'Content-Type': 'application/octet-stream',
-      },
-      body: bytes,
-      redirect: 'error',
-    },
-  );
-  if (!response.ok) throw await toProblemError(response);
-}
 function open(upload: Schemas['Upload']) {
   return upload.state === 'OPEN' && Date.parse(upload.expires_at) > Date.now();
 }
-
-const readUpload = (id: string) => mrl().GET('/api/v1/uploads/{up}', { path: { up: id } });
 
 /** Server part receipts are authoritative after a lost response or a restart. */
 export async function uploadFile(
@@ -57,8 +33,16 @@ export async function uploadFile(
   file: File,
   progress: (done: number, total: number) => void,
 ) {
+  const { client, address, sendPart } = uploadTarget();
+  const readUpload = (id: string) => client.GET('/api/v1/uploads/{up}', { path: { up: id } });
   const hash = await hashFile(file);
-  const key = JSON.stringify(['mrl.upload.v1', project, file.name, hash]);
+  const key = JSON.stringify([
+    'mrl.upload.v1',
+    project,
+    file.name,
+    hash,
+    ...(address ? [address] : []),
+  ]);
   const saved = localStorage.getItem(key);
   let upload;
   if (saved) {
@@ -72,8 +56,8 @@ export async function uploadFile(
   const body = { project_id: project, filename: file.name, size: file.size, sha256: hash };
   // An unanswered create can replay an upload whose deadline has since elapsed.
   async function createUpload() {
-    const receipt = await submitOnce('upload', body, (headers) =>
-      mrl().POST('/api/v1/uploads', { body, headers }),
+    const receipt = await submitOnce(address ? 'upload:' + address : 'upload', body, (headers) =>
+      client.POST('/api/v1/uploads', { body, headers }),
     );
     const created = receipt.value;
     localStorage.setItem(key, JSON.stringify({ id: created.id, parts: created.parts_received }));
@@ -109,7 +93,8 @@ export async function uploadFile(
       const bytes = file.slice(n * size, (n + 1) * size);
       for (let attempt = 0; ; attempt++) {
         try {
-          await sendPart(id, n, bytes);
+          const response = await sendPart(id, n, bytes);
+          if (!response.ok) throw await toProblemError(response);
           return;
         } catch (error) {
           if (!retryableRequest(error) || attempt === 2) throw error;
@@ -136,7 +121,7 @@ export async function uploadFile(
       );
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     }
-    await mrl().POST('/api/v1/uploads/{up}:complete', { path: { up: id } });
+    await client.POST('/api/v1/uploads/{up}:complete', { path: { up: id } });
     return id;
   }
 }

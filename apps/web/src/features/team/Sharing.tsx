@@ -1,5 +1,7 @@
 import type { Schemas } from '../../app/session';
-import { useCurrentScope } from '../../app/scopes';
+import { resolveScope } from '../../app/scopes';
+import { useQuery } from '@tanstack/react-query';
+import { soloClient } from './active';
 import { usePrefs } from '../../app/prefs';
 import { Button } from '@mrl/ui';
 import { formValue } from '../models/registry-ui';
@@ -240,9 +242,15 @@ export function Sharing({
   invite: string;
 }) {
   const owner = identity.role === 'owner';
-  const { current } = useCurrentScope();
-  const { mode } = usePrefs();
-  const project = current.project;
+  const { mode, scope } = usePrefs();
+  const local = useQuery({
+    queryKey: ['team-solo', 'scopes'],
+    enabled: owner,
+    queryFn: () => soloClient().GET('/api/v1/me/scopes'),
+  });
+  const [chosen, choose] = useState('');
+  const projects = local.data?.orgs.flatMap((o) => o.workspaces.flatMap((w) => w.projects)) ?? [];
+  const project = projects.find((p) => p.id === chosen) ?? resolveScope(local.data, scope).project;
   return (
     <>
       <section className={box} aria-labelledby="team-members">
@@ -347,6 +355,24 @@ export function Sharing({
       {owner && project && (
         <section className={box}>
           <h2 className="text-lg font-semibold">Copy a Solo project</h2>
+          {projects.length > 1 && (
+            <label>
+              Solo project
+              <select
+                className={control}
+                value={project.id}
+                onChange={(e) => {
+                  choose(e.target.value);
+                }}
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <p>
             Copy {project.name}, its experiments and run history. Files and live jobs stay on this
             computer.

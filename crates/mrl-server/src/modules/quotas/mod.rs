@@ -48,9 +48,19 @@ impl TeamLimits {
 
 /// The job transition holds this lock until the new queue entry commits.
 pub(crate) async fn entering_queue(tx: &mut Tx, job: &JobRow) -> Result<(), JobsError> {
+    // Edits replace limits rows. Take the same stable lock as the editor, then
+    // read limits in a fresh statement so a waiting submit sees the new cap.
+    if sqlx::query("SELECT org_id FROM team_settings WHERE org_id=$1 FOR UPDATE")
+        .bind(job.org_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
     let Some((member, cap)) = sqlx::query_as::<_, (Uuid, i32)>(
         "SELECT l.user_id,l.max_queued FROM team_jobs t JOIN team_limits l ON l.user_id=t.member
-         WHERE t.job_id=$1 AND l.org_id=$2 FOR UPDATE OF l",
+         WHERE t.job_id=$1 AND l.org_id=$2",
     )
     .bind(job.id)
     .bind(job.org_id)

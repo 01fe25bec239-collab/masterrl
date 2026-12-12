@@ -76,7 +76,9 @@ impl Preemption {
             let Some((epoch,version,queued))=sqlx::query_as::<_,(i64,i64,Option<i64>)>(
                 "SELECT epoch,pause_version,queued_version FROM team_pauses WHERE job_id=$1 FOR UPDATE")
                 .bind(id).fetch_optional(&mut *tx).await? else{continue};
-            if matches!(j.state.as_str(), "PAUSING" | "QUEUED" | "ALLOCATING") {
+            if matches!(j.state.as_str(), "PAUSING" | "QUEUED" | "ALLOCATING")
+                || (queued.is_some() && matches!(j.state.as_str(), "PREPARING" | "RETRY_WAIT"))
+            {
                 continue;
             }
             if j.state == "PAUSED"
@@ -313,7 +315,8 @@ impl Preemption {
             .policy
             .fit(w, &info, &nodes)
             .await
-            .map_err(SeamError::from)?)
+            .map_err(SeamError::from)?
+            .map(|devices| devices.len() as u32))
     }
     async fn eligible(
         tx: &mut Tx,
@@ -349,23 +352,43 @@ pub(crate) async fn resume_checkpoint(
     j: &crate::modules::jobs::JobRow,
     default: Option<Uuid>,
 ) -> Result<Option<Uuid>, JobsError> {
-    // A member may click Resume before the automatic resume pass sees PAUSED.
-    let intent=sqlx::query_scalar::<_,bool>(
-        "SELECT EXISTS(SELECT FROM team_pauses p WHERE p.job_id=$1 AND p.epoch=$2 AND
-           (p.queued_version IS NOT NULL OR EXISTS(SELECT FROM outbox_events e WHERE e.aggregate_kind='job'
-             AND e.aggregate_id=p.job_id AND e.aggregate_seq=p.pause_version+1 AND e.payload->>'to'='PAUSED')))")
-        .bind(j.id).bind(j.epoch).fetch_one(&mut **tx).await?;
-    if !intent {
+    if !required(tx, j.id).await? {
         return Ok(default);
     }
     let save = pinned(tx, j)
         .await?
         .ok_or_else(|| JobsError::changed("team resume checkpoint"))?;
-    sqlx::query("DELETE FROM team_pauses WHERE job_id=$1")
-        .bind(j.id)
+    // A manual Resume can beat maintenance. Preserve the same requirement through
+    // every unstarted attempt even when a retry increments the job epoch.
+    sqlx::query(
+        "UPDATE team_pauses SET queued_version=$2 WHERE job_id=$1 AND queued_version IS NULL",
+    )
+    .bind(j.id)
+    .bind(j.state_version)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Some(save))
+}
+
+async fn required(tx: &mut Tx, id: Uuid) -> Result<bool, JobsError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM team_pauses p WHERE p.job_id=$1 AND p.pause_version>=0 AND
+           (p.queued_version IS NOT NULL OR EXISTS(SELECT FROM outbox_events e WHERE e.aggregate_kind='job'
+             AND e.aggregate_id=p.job_id AND e.aggregate_seq=p.pause_version+1 AND e.payload->>'to'='PAUSED')))")
+        .bind(id).fetch_one(&mut **tx).await?)
+}
+
+pub(super) async fn ready(db: &Db, j: &crate::modules::jobs::JobRow) -> Result<bool, JobsError> {
+    let mut tx = db.begin().await?;
+    Ok(!required(&mut tx, j.id).await? || pinned(&mut tx, j).await?.is_some())
+}
+
+pub(crate) async fn started(tx: &mut Tx, job: Uuid) -> Result<(), JobsError> {
+    sqlx::query("DELETE FROM team_pauses WHERE job_id=$1 AND queued_version IS NOT NULL")
+        .bind(job)
         .execute(&mut **tx)
         .await?;
-    Ok(Some(save))
+    Ok(())
 }
 
 pub(crate) fn maintenance(db: Db, cfg: &Config) -> Task {

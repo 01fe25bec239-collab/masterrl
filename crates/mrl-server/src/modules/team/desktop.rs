@@ -30,6 +30,8 @@ pub(super) struct TeamConnect {
     invite: Option<String>,
     change: Option<TeamChange>,
     project: Option<String>,
+    /// Empty for the first history page. Omit for normal team operations.
+    history_after: Option<String>,
 }
 pub(super) async fn access(
     db: &Db,
@@ -154,10 +156,15 @@ pub(super) async fn connect(
     if !state.config.team.trusted_cores.contains(&b.address) || !super::origin(&b.address) {
         return Err(bad("Check the address with your owner, then add it to team.trusted_cores in your app settings."));
     }
-    if [b.invite.is_some(), b.change.is_some(), b.project.is_some()]
-        .into_iter()
-        .filter(|a| *a)
-        .count()
+    if [
+        b.invite.is_some(),
+        b.change.is_some(),
+        b.project.is_some(),
+        b.history_after.is_some(),
+    ]
+    .into_iter()
+    .filter(|a| *a)
+    .count()
         > 1
     {
         return Err(bad("Choose one team action."));
@@ -206,7 +213,17 @@ pub(super) async fn connect(
         tx.commit().await?;
         return Ok(Json(reply));
     }
-    if identity.role != "annotator" && reply.invite.is_none() {
+    if let Some(after) = b.history_after {
+        reply.history = Some(
+            send(
+                client
+                    .get(format!("{base}/{org}/history"))
+                    .query(&[("after", after)]),
+                &account,
+            )
+            .await?,
+        );
+    } else if identity.role != "annotator" && reply.invite.is_none() {
         reply.overview = Some(send(client.get(format!("{base}/{org}/overview")), &account).await?);
     }
     reply.identity = Some(identity);
@@ -214,7 +231,7 @@ pub(super) async fn connect(
 }
 
 /// A generated API request for a saved workspace. Only the Solo core sees the account token.
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TeamRequest {
     address: String,
@@ -236,8 +253,49 @@ pub(super) async fn workspace(
     Caller(ctx): Caller,
     Json(req): Json<TeamRequest>,
 ) -> Result<axum::response::Response, JobsError> {
+    relay(&state, &db, &ctx, req, None).await
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in=Query)]
+pub(super) struct UploadTarget {
+    address: String,
+}
+
+// A full part already occupies the HTTP body limit. Keep it binary end to end.
+#[utoipa::path(put,path="/team/workspace/uploads/{up}/parts/{n}",tag="team",operation_id="team_upload_part",
+ params(("up"=String,Path,description="Upload ID"),("n"=u64,Path,description="Part number"),UploadTarget),
+ request_body(content=Vec<u8>,content_type="application/octet-stream"),
+ responses((status=200,description="Part receipt"),(status=503,description="Server unreachable")))]
+pub(super) async fn upload_part(
+    State(state): State<AppState>,
+    Extension(db): Extension<Db>,
+    Caller(ctx): Caller,
+    axum::extract::Path((up, n)): axum::extract::Path<(String, u64)>,
+    axum::extract::Query(target): axum::extract::Query<UploadTarget>,
+    bytes: axum::body::Bytes,
+) -> Result<axum::response::Response, JobsError> {
+    let id = up
+        .parse::<mrl_domain::ids::UploadId>()
+        .map_err(|_| bad("Choose a valid upload."))?;
+    let req = TeamRequest {
+        address: target.address,
+        method: "PUT".into(),
+        path: format!("/api/v1/uploads/{id}/parts/{n}"),
+        ..Default::default()
+    };
+    relay(&state, &db, &ctx, req, Some(bytes)).await
+}
+
+async fn relay(
+    state: &AppState,
+    db: &Db,
+    ctx: &RequestContext,
+    req: TeamRequest,
+    bytes: Option<axum::body::Bytes>,
+) -> Result<axum::response::Response, JobsError> {
     use axum::http::{header, Method};
-    let (owner, account) = access(&db, &state, &ctx).await?;
+    let (owner, account) = access(db, state, ctx).await?;
     let invalid = || bad("Choose a saved team and a valid workspace request.");
     if !super::origin(&req.address)
         || !state.config.team.trusted_cores.contains(&req.address)
@@ -286,7 +344,11 @@ pub(super) async fn workspace(
             out = out.header(key, v);
         }
     }
-    if let Some(body) = req.body {
+    if let Some(bytes) = bytes {
+        out = out
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes);
+    } else if let Some(body) = req.body {
         out = if req.binary == Some(true) {
             use base64::Engine;
             out.header(header::CONTENT_TYPE, "application/octet-stream")

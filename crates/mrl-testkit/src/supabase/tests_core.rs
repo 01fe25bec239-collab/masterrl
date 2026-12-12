@@ -2470,6 +2470,8 @@ async fn every_route_answers_by_role_in_team_mode() {
         row(Method::POST, "/api/v1/team/desktop".into(), Action::AdminManage, Some(json!({"address":"https://core.example"}))),
         row(Method::POST, "/api/v1/team/install".into(), Action::AdminManage, Some(json!({"address":"https://core.example","node":"machine","transport":"lan","name":"Lab"}))),
         row(Method::GET, format!("/api/v1/team/{org}/overview"), Action::TenancyRead, None),
+        row(Method::GET, format!("/api/v1/team/{org}/history"), Action::TenancyRead, None),
+        row(Method::PUT,format!("/api/v1/team/workspace/uploads/{}/parts/0?address=https://core.example",mrl_domain::ids::UploadId::new()),Action::AdminManage,None),
         row(Method::POST, format!("/api/v1/team/{org}/manage"), Action::TenancyManageMembers, Some(json!({"action":"invite","role":"viewer","hours":1}))),
         row(Method::POST, format!("/api/v1/team/{org}/import"), Action::TenancyManageOrg, Some(json!({"source":prj.to_string(),"name":"Copied","experiments":[],"runs":[]}))),
         // <mrl:roles-routes P44> P44 role-table rows go right below this line.
@@ -2659,6 +2661,7 @@ async fn every_route_answers_by_role_in_team_mode() {
                 "POST",
                 "/api/v1/team/install" | "/api/v1/team/desktop" | "/api/v1/team/workspace",
             ) => &[409],
+            ("PUT", p) if p.starts_with("/api/v1/team/workspace/uploads/") => &[409],
             ("POST", p) if p.starts_with("/api/v1/team/") => &[200],
             // <mrl:roles-expected P44> P44 expected-status arms go right below this line.
             // <mrl:roles-expected P45> P45 expected-status arms go right below this line.

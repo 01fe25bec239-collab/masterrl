@@ -56,7 +56,7 @@ pub(super) async fn export(db: &Db, source: &str) -> Result<TeamProject, JobsErr
         .bind(org).bind(id).fetch_all(&mut *tx).await?.into_iter().map(|(e,name,description,tags)|TeamExperiment{id:ExperimentId::from_uuid(e).to_string(),name,description,tags}).collect();
     let runs=sqlx::query_as::<_,(Uuid,Uuid,String,String,Option<Uuid>,String)>("SELECT id,experiment_id,name,algorithm_id,parent_run_id,status_summary FROM runs WHERE org_id=$1 AND project_id=$2 ORDER BY id LIMIT 10001")
         .bind(org).bind(id).fetch_all(&mut *tx).await?.into_iter().map(|(r,e,name,algorithm,p,status)|TeamRun{id:RunId::from_uuid(r).to_string(),experiment:ExperimentId::from_uuid(e).to_string(),name,algorithm,parent:p.map(|p|RunId::from_uuid(p).to_string()),status}).collect();
-    let project = TeamProject {
+    let mut project = TeamProject {
         source: source.to_owned(),
         name,
         experiments,
@@ -66,24 +66,39 @@ pub(super) async fn export(db: &Db, source: &str) -> Result<TeamProject, JobsErr
     Ok(project)
 }
 impl TeamProject {
-    fn check(&self) -> Result<(), JobsError> {
+    fn check(&mut self) -> Result<(), JobsError> {
+        let invalid_id = |_| bad("Use valid experiment, run and parent IDs in the copied project.");
+        // Normalize before duplicate, ancestry and replacement-map lookups.
+        for e in &mut self.experiments {
+            e.id =
+                e.id.parse::<ExperimentId>()
+                    .map_err(invalid_id)?
+                    .to_string();
+        }
+        for r in &mut self.runs {
+            r.id = r.id.parse::<RunId>().map_err(invalid_id)?.to_string();
+            r.experiment = r
+                .experiment
+                .parse::<ExperimentId>()
+                .map_err(invalid_id)?
+                .to_string();
+            if let Some(parent) = &mut r.parent {
+                *parent = parent.parse::<RunId>().map_err(invalid_id)?.to_string();
+            }
+        }
         let v = serde_json::json!(self);
         scope::no_nul(&v)?;
         if !super::valid_name(&self.name)
             || self.experiments.len() > 1000
             || self.runs.len() > 10000
-            || self.experiments.iter().any(|e| {
-                e.name.trim().is_empty()
-                    || e.name.chars().count() > 200
-                    || e.id.parse::<ExperimentId>().is_err()
-            })
-            || self.runs.iter().any(|r| {
-                r.id.parse::<RunId>().is_err()
-                    || r.parent
-                        .as_ref()
-                        .is_some_and(|p| p.parse::<RunId>().is_err())
-                    || !self.experiments.iter().any(|e| e.id == r.experiment)
-            })
+            || self
+                .experiments
+                .iter()
+                .any(|e| e.name.trim().is_empty() || e.name.chars().count() > 200)
+            || self
+                .runs
+                .iter()
+                .any(|r| !self.experiments.iter().any(|e| e.id == r.experiment))
             || crate::modules::sync::find_secret(&v, "").is_some()
         {
             return Err(bad(

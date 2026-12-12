@@ -1927,6 +1927,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         True,
     ),
+    "team_history": Operation(
+        "GET",
+        "/api/v1/team/{org}/history",
+        ("org",),
+        ("after",),
+        (),
+        False,
+    ),
     "team_import": Operation(
         "POST",
         "/api/v1/team/{org}/import",
@@ -1966,6 +1974,17 @@ OPERATIONS: dict[str, Operation] = {
         (),
         (),
         False,
+    ),
+    "team_upload_part": Operation(
+        "PUT",
+        "/api/v1/team/workspace/uploads/{up}/parts/{n}",
+        (
+            "up",
+            "n",
+        ),
+        ("address",),
+        (),
+        True,
     ),
     "team_workspace": Operation(
         "POST",

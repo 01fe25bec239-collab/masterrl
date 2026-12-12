@@ -3,9 +3,46 @@ import { createMrlClient } from '@mrl/api-client/generated/mrl-api-v1';
 import { getSession, proxiedFetch, type Schemas, type Session } from '../../app/session/session';
 import { API_URL, connectApi, MOCK_TOKEN, mocksEnabled } from '../../lib/api';
 
-const selected = new WeakMap<Session, string>();
+const selected = new WeakMap<Session, { address: string; solo: Session['client'] }>();
 export function activeAddress() {
-  return selected.get(getSession());
+  return selected.get(getSession())?.address;
+}
+
+/** Local setup and copy sources stay on this computer even in a team workspace. */
+export function soloClient() {
+  const session = getSession();
+  return selected.get(session)?.solo ?? session.client;
+}
+
+/** Capture one target for all calls in an upload, even across a workspace switch. */
+export function uploadTarget() {
+  const { client, desktop } = getSession();
+  const address = activeAddress();
+  return {
+    client,
+    address,
+    sendPart: async (id: string, n: number, bytes: Blob) => {
+      const connection = desktop
+        ? await desktop.core.connection()
+        : {
+            proxyOrigin: API_URL,
+            token: import.meta.env.VITE_MRL_API_TOKEN ?? (mocksEnabled ? MOCK_TOKEN : ''),
+          };
+      const path = '/uploads/' + encodeURIComponent(id) + '/parts/' + String(n);
+      const target = address
+        ? '/team/workspace' + path + '?address=' + encodeURIComponent(address)
+        : path;
+      return fetch(connection.proxyOrigin + '/api/v1' + target, {
+        method: 'PUT',
+        headers: {
+          Authorization: 'Bearer ' + connection.token,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: bytes,
+        redirect: 'error',
+      });
+    },
+  };
 }
 
 async function encode(blob: Blob) {
@@ -67,8 +104,9 @@ export async function switchWorkspace(address?: string) {
     token: desktop?.token ?? import.meta.env.VITE_MRL_API_TOKEN ?? (mocksEnabled ? MOCK_TOKEN : ''),
     fetch: address ? teamFetch(address, local) : local,
   };
+  const solo = soloClient();
   session.client = createMrlClient(options);
   connectApi(createApiClient(options));
-  if (address) selected.set(session, address);
+  if (address) selected.set(session, { address, solo });
   else selected.delete(session);
 }

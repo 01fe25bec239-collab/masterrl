@@ -484,6 +484,9 @@ impl JobTransitions {
                 attempt.epoch, job.epoch
             )));
         }
+        if event == JobAttemptEvent::Start {
+            crate::modules::policy::started(tx, job.id).await?;
+        }
         let failure = change.failure.map(|f| f.to_string());
         let next = sqlx::query_as::<_, AttemptRow>(concat!(
             "UPDATE job_attempts SET state = $3, state_version = state_version + 1, \

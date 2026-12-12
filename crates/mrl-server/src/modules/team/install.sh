@@ -16,8 +16,11 @@ identity() {
        bootstrap && /^(owner|address) = / { print }
        /^supabase_url = / { print }' "$1" | sort
 }
-if [ -L "$base/current" ]; then
-  identity "$base/current/settings.toml" > previous.identity
+previous=$(readlink "$base/current" || true)
+# An interrupted switch has not passed readiness. Never promote it to the fallback.
+if [ -f "$base/previous" ]; then previous=$(cat "$base/previous"); fi
+if [ -n "$previous" ]; then
+  identity "$previous/settings.toml" > previous.identity
   identity settings.toml > proposed.identity
   if [ ! -s previous.identity ] || ! cmp -s previous.identity proposed.identity; then
     echo "Upgrade with the original team address and owner." >&2
@@ -34,7 +37,6 @@ if grep -q 'cert_path' settings.toml; then
 fi
 stage=$PWD
 cd "$base"
-previous=$(readlink current || true)
 switch_to() {
   ln -s "$1" "$stage/next"
   if [ "$(uname -s)" = Darwin ]; then mv -fh "$stage/next" current
@@ -64,6 +66,7 @@ rollback() {
       fi
       rm -f current
     fi
+    rm -f previous
   fi
   exit 1
 }
@@ -98,6 +101,8 @@ EOF
 fi
 trap 'rollback' EXIT
 trap 'exit 1' HUP INT TERM
+printf '%s\n' "$previous" > previous.new
+mv -f previous.new previous
 switch_to "$stage"
 start
 for _ in $(seq 1 90); do
@@ -106,6 +111,7 @@ for _ in $(seq 1 90); do
     if kill -0 "$pid" 2>/dev/null &&
        curl -fsS --max-time 2 http://127.0.0.1:9091/readyz >/dev/null 2>&1 &&
        test "$pid" = "$(cat "$stage/server.pid")" && kill -0 "$pid" 2>/dev/null; then
+      rm -f previous
       trap - EXIT HUP INT TERM
       exit 0
     fi

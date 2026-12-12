@@ -19,6 +19,7 @@ case "$*" in
   *restart*|*bootstrap*)
     current=$(readlink "$HOME/.local/share/masterrl-team/current")
     case "$current" in
+      */killed) kill -KILL "$PPID"; exit 1;;
       */fail) exit 1;;
       */slow) touch "$HOME/started"; sleep 2; exit 1;;
     esac
@@ -44,6 +45,9 @@ attempt() { (cd "$base/$1" && sh install.sh); }
 stage changed 8444
 if attempt changed; then echo "accepted a different address"; exit 1; fi
 test ! -e "$HOME/calls"
+stage killed 8443
+if attempt killed; then exit 1; fi
+test "$(readlink "$base/current")" = "$base/killed"
 stage fail 8443
 if attempt fail; then exit 1; fi
 test "$(readlink "$base/current")" = "$base/good"

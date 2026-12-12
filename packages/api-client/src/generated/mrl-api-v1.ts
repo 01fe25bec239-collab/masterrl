@@ -3061,6 +3061,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/team/{org}/history': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['team_history'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/team/{org}/import': {
     parameters: {
       query?: never;
@@ -3167,6 +3183,22 @@ export interface paths {
     get?: never;
     put?: never;
     post: operations['team_workspace'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/workspace/uploads/{up}/parts/{n}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['team_upload_part'];
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -9858,6 +9890,8 @@ export interface components {
     TeamConnect: {
       address: string;
       change?: components['schemas']['TeamChange'] | null;
+      /** @description Empty for the first history page. Omit for normal team operations. */
+      history_after?: string | null;
       invite?: string | null;
       project?: string | null;
     };
@@ -9866,6 +9900,10 @@ export interface components {
       id: string;
       name: string;
       tags: string[];
+    };
+    TeamHistory: {
+      next?: string | null;
+      project?: components['schemas']['TeamProject'] | null;
     };
     TeamIdentity: {
       address: string;
@@ -9928,7 +9966,6 @@ export interface components {
       role?: string | null;
     };
     TeamOverview: {
-      history: components['schemas']['TeamProject'][];
       machines: components['schemas']['TeamMachine'][];
       members: components['schemas']['TeamMember'][];
       personal: string[];
@@ -9946,6 +9983,7 @@ export interface components {
       source: string;
     };
     TeamReply: {
+      history?: components['schemas']['TeamHistory'] | null;
       identity?: components['schemas']['TeamIdentity'] | null;
       invite?: string | null;
       overview?: components['schemas']['TeamOverview'] | null;
@@ -18336,6 +18374,31 @@ export interface operations {
       };
     };
   };
+  team_history: {
+    parameters: {
+      query?: {
+        after?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Team organization */
+        org: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description One imported project and its run history */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TeamHistory'];
+        };
+      };
+    };
+  };
   team_import: {
     parameters: {
       query?: never;
@@ -18513,6 +18576,42 @@ export interface operations {
     };
     responses: {
       /** @description Response from the selected team */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Server unreachable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  team_upload_part: {
+    parameters: {
+      query: {
+        address: string;
+      };
+      header?: never;
+      path: {
+        /** @description Part number */
+        n: number;
+        /** @description Upload ID */
+        up: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/octet-stream': number[];
+      };
+    };
+    responses: {
+      /** @description Part receipt */
       200: {
         headers: {
           [name: string]: unknown;

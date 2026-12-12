@@ -22,8 +22,8 @@ use crate::{
     },
 };
 pub(crate) use preempt::maintenance;
-pub(crate) use preempt::resume_checkpoint;
 pub use preempt::Preemption;
+pub(crate) use preempt::{resume_checkpoint, started};
 use serde_json::Value;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -154,7 +154,7 @@ impl MemberLimits {
         w: &Waiting,
         pool: &PoolInfo,
         nodes: &[NodeCapacity],
-    ) -> Result<Option<u32>, SchedError> {
+    ) -> Result<Option<HashSet<Uuid>>, SchedError> {
         let Some(job) =
             sqlx::query_as::<_, JobRow>("SELECT * FROM jobs WHERE id=$1 AND state='QUEUED'")
                 .bind(w.id)
@@ -167,7 +167,8 @@ impl MemberLimits {
             job,
             ahead_in_project: u32::try_from(w.ahead).unwrap_or(u32::MAX),
         };
-        if !matches!(PoolMembership.admit(&q, pool).await?, Admission::Admit)
+        if !preempt::ready(&self.db, &q.job).await?
+            || !matches!(PoolMembership.admit(&q, pool).await?, Admission::Admit)
             || !matches!(PoolFlags.admit(&q, pool).await?, Admission::Admit)
             || !matches!(
                 (MaxQueuedPerProject { max: self.max })
@@ -254,9 +255,8 @@ impl MemberLimits {
         let devices = placed
             .iter()
             .flat_map(|p| p.gpu_ids())
-            .collect::<HashSet<_>>()
-            .len() as u32;
-        Ok(w.limits(devices).is_none().then_some(devices))
+            .collect::<HashSet<_>>();
+        Ok(w.limits(devices.len() as u32).is_none().then_some(devices))
     }
 }
 impl FairShare {
@@ -308,6 +308,11 @@ impl AdmissionPolicy for MemberLimits {
         if let Some(reason) = w.limits(w.need(&d)) {
             return Ok(hold(reason));
         }
+        if !preempt::ready(&self.db, job).await? {
+            return Ok(hold(
+                "Waiting for a verified checkpoint to resume this job.",
+            ));
+        }
         if pool.provider_kind == "agent"
             && (idx > 0 || !w.personal.is_empty() || !w.machines.is_empty() || w.shared())
         {
@@ -319,13 +324,18 @@ impl AdmissionPolicy for MemberLimits {
             {
                 return Ok(hold("Waiting for a shared machine you can use."));
             }
-            if d.gpus() > 0 {
-                let choices: Vec<_> = nodes
-                    .into_iter()
-                    .filter(|n| w.available(n.node_id))
-                    .collect();
+            if d.gpus() > 0 && idx > 0 {
+                // Both plans start with the full pool. Only a shared device
+                // makes this member wait for a higher-ranked placement.
+                let Some(mine) = self.fit(w, pool, &nodes).await? else {
+                    return Ok(Admission::Admit);
+                };
                 for earlier in &order[..idx] {
-                    if self.fit(earlier, pool, &choices).await?.is_some() {
+                    if self
+                        .fit(earlier, pool, &nodes)
+                        .await?
+                        .is_some_and(|other| !mine.is_disjoint(&other))
+                    {
                         return Ok(hold(
                             "Another member has priority or has used fewer GPU hours this week.",
                         ));

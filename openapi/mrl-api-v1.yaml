@@ -6853,6 +6853,70 @@ paths:
           description: Response from the selected team
         '503':
           description: Server unreachable
+  /api/v1/team/workspace/uploads/{up}/parts/{n}:
+    put:
+      tags:
+      - team
+      operationId: team_upload_part
+      parameters:
+      - name: up
+        in: path
+        description: Upload ID
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        description: Part number
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: address
+        in: query
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              type: array
+              items:
+                type: integer
+                format: int32
+                minimum: 0
+        required: true
+      responses:
+        '200':
+          description: Part receipt
+        '503':
+          description: Server unreachable
+  /api/v1/team/{org}/history:
+    get:
+      tags:
+      - team
+      operationId: team_history
+      parameters:
+      - name: org
+        in: path
+        description: Team organization
+        required: true
+        schema:
+          type: string
+      - name: after
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: One imported project and its run history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamHistory'
   /api/v1/team/{org}/import:
     post:
       tags:
@@ -18920,6 +18984,11 @@ components:
           oneOf:
           - $ref: '#/components/schemas/TeamChange'
           - type: 'null'
+        history_after:
+          type:
+          - string
+          - 'null'
+          description: Empty for the first history page. Omit for normal team operations.
         invite:
           type:
           - string
@@ -18949,6 +19018,17 @@ components:
           items:
             type: string
       additionalProperties: false
+    TeamHistory:
+      type: object
+      properties:
+        next:
+          type:
+          - string
+          - 'null'
+        project:
+          oneOf:
+          - $ref: '#/components/schemas/TeamProject'
+          - type: 'null'
     TeamIdentity:
       type: object
       required:
@@ -19089,12 +19169,7 @@ components:
       - machines
       - queue
       - usage
-      - history
       properties:
-        history:
-          type: array
-          items:
-            $ref: '#/components/schemas/TeamProject'
         machines:
           type: array
           items:
@@ -19146,6 +19221,10 @@ components:
     TeamReply:
       type: object
       properties:
+        history:
+          oneOf:
+          - $ref: '#/components/schemas/TeamHistory'
+          - type: 'null'
         identity:
           oneOf:
           - $ref: '#/components/schemas/TeamIdentity'

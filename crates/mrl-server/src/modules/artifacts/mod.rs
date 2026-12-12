@@ -500,14 +500,34 @@ impl ArtifactStore {
         method: TicketMethod,
         max_size: u64,
     ) -> Result<TransferTicket, Error> {
+        self.bound_ticket(seams, ctx, key, method, max_size, None)
+            .await
+    }
+
+    pub(crate) async fn bound_ticket(
+        &self,
+        seams: &Seams,
+        ctx: &RequestContext,
+        key: &str,
+        method: TicketMethod,
+        max_size: u64,
+        member: Option<crate::modules::team::access::Membership>,
+    ) -> Result<TransferTicket, Error> {
         let org = org_of(ctx)?;
         let store = self.signing(seams.secrets.as_ref()).await?.0.org(&org)?;
         if method == TicketMethod::Put && is_immutable(&store, key) {
             return Err(immutable());
         }
-        if let Some(ticket) =
-            crate::modules::team::access::grant(self.db(), seams, ctx, key, method, max_size, None)
-                .await?
+        if let Some(ticket) = crate::modules::team::access::grant(
+            self.db(),
+            seams,
+            (ctx, member),
+            key,
+            method,
+            max_size,
+            None,
+        )
+        .await?
         {
             return Ok(ticket);
         }
@@ -546,6 +566,7 @@ impl ArtifactStore {
         key: String,
         max_size: u64,
         deadline: OffsetDateTime,
+        member: Option<crate::modules::team::access::Membership>,
     ) -> Result<TransferTicket, Error> {
         let (backend, signer) = self.signing(seams.secrets.as_ref()).await?;
         backend.org(&org_of(ctx)?)?.keys().check(&key)?;
@@ -564,7 +585,7 @@ impl ArtifactStore {
         if let Some(ticket) = crate::modules::team::access::grant(
             self.db(),
             seams,
-            ctx,
+            (ctx, member),
             &key,
             claims.method,
             max_size,
@@ -1839,14 +1860,20 @@ async fn action(
         .await?
         .filter(|a| a.state == "COMMITTED")
         .ok_or_else(|| not_found("artifact"))?;
-    s.authorize(&ctx, READ, &found.resource(&org)).await?;
+    use crate::modules::team::access::Membership;
+    let (_, member) = Membership::authorize(store.db(), &ctx, Membership::org(&org), async {
+        s.authorize(&ctx, READ, &found.resource(&org))
+            .await
+            .map_err(Error::from)
+    })
+    .await?;
     for guard in store.download_guards() {
         guard.check(&s, &ctx, &org, &found).await?;
     }
     let (key, file) = store.download_source(&org, &found, &body.path).await?;
     Ok(Json(
         store
-            .ticket(&s.seams, &ctx, &key, TicketMethod::Get, file.size)
+            .bound_ticket(&s.seams, &ctx, &key, TicketMethod::Get, file.size, member)
             .await?,
     ))
 }

@@ -6313,6 +6313,9 @@ class TeamConnect(TypedDict):
 
     change: NotRequired[dict[str, Any]]
 
+    history_after: NotRequired[str | None]
+    """Empty for the first history page. Omit for normal team operations."""
+
     invite: NotRequired[str | None]
 
     project: NotRequired[str | None]
@@ -6326,6 +6329,12 @@ class TeamExperiment(TypedDict):
     name: str
 
     tags: list[str]
+
+
+class TeamHistory(TypedDict):
+    next: NotRequired[str | None]
+
+    project: NotRequired[dict[str, Any]]
 
 
 class TeamIdentity(TypedDict):
@@ -6408,8 +6417,6 @@ class TeamMembership(TypedDict):
 
 
 class TeamOverview(TypedDict):
-    history: list[TeamProject]
-
     machines: list[TeamMachine]
 
     members: list[TeamMember]
@@ -6438,6 +6445,8 @@ class TeamProject(TypedDict):
 
 
 class TeamReply(TypedDict):
+    history: NotRequired[dict[str, Any]]
+
     identity: NotRequired[dict[str, Any]]
 
     invite: NotRequired[str | None]
@@ -7153,6 +7162,7 @@ __all__ = [
     "TeamChange",
     "TeamConnect",
     "TeamExperiment",
+    "TeamHistory",
     "TeamIdentity",
     "TeamInstall",
     "TeamJoin",

@@ -3,14 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, useNavigate, useRouterState } from '@tanstack/react-router';
 import { Button, PageHeader } from '@mrl/ui';
 import { describeError } from '@mrl/api-client';
-import { mrl, type Schemas } from '../../app/session';
+import type { Schemas } from '../../app/session';
 import { usePrefs } from '../../app/prefs';
 import { SignInButtons, useMe } from '../account/sign-in';
-import { MachineSelect, control } from '../providers/shared';
+import { control } from '../providers/shared';
 import { Failure, formValue } from '../models/registry-ui';
 import { TeamUsage } from '../usage/TeamUsage';
 import { Sharing, Transport, box } from './Sharing';
-import { activeAddress, switchWorkspace } from './active';
+import { activeAddress, switchWorkspace, soloClient } from './active';
 
 declare module '@tanstack/react-router' {
   interface HistoryState {
@@ -36,8 +36,13 @@ function parseInvite(link: string) {
 
 function Create({ onInstalled }: { onInstalled: (address: string) => void }) {
   const [node, setNode] = useState('');
+  const machines = useQuery({
+    queryKey: ['team-solo', 'machines'],
+    queryFn: () => soloClient().GET('/api/v1/machines'),
+  });
   const install = useMutation({
-    mutationFn: (body: Schemas['TeamInstall']) => mrl().POST('/api/v1/team/install', { body }),
+    mutationFn: (body: Schemas['TeamInstall']) =>
+      soloClient().POST('/api/v1/team/install', { body }),
     onSuccess: (_, body) => {
       onInstalled(body.address);
     },
@@ -61,7 +66,30 @@ function Create({ onInstalled }: { onInstalled: (address: string) => void }) {
         Choose a connected machine that can stay on. It runs the team server and a separate
         database.
       </p>
-      <MachineSelect value={node} onChange={setNode} />
+      <label>
+        Machine
+        <select
+          className={control}
+          required
+          value={node}
+          onChange={(e) => {
+            setNode(e.target.value);
+          }}
+        >
+          <option value="">Choose a machine</option>
+          {machines.data?.items
+            .filter((m) => m.status === 'ONLINE')
+            .map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.hostname}
+              </option>
+            ))}
+        </select>
+      </label>
+      {machines.data?.items.every((m) => m.status !== 'ONLINE') && (
+        <p>Connect a machine to continue.</p>
+      )}
+      <Failure error={machines.error} />
       <label>
         Team name
         <input required className={control} name="name" maxLength={100} />
@@ -129,19 +157,90 @@ function Queue({ data }: { data: Schemas['TeamOverview'] }) {
   );
 }
 
+function ImportedHistory({ address }: { address: string }) {
+  const [after, setAfter] = useState<string>();
+  const page = useQuery({
+    queryKey: ['team-history', address, after],
+    enabled: after !== undefined,
+    queryFn: () =>
+      soloClient().POST('/api/v1/team/desktop', { body: { address, history_after: after } }),
+    gcTime: 0,
+  });
+  const { project, next } = page.data?.history ?? {};
+  if (after === undefined)
+    return (
+      <Button
+        onClick={() => {
+          setAfter('');
+        }}
+      >
+        View imported history
+      </Button>
+    );
+  return (
+    <div className="grid gap-2">
+      <Failure error={page.error} />
+      {page.isLoading && <p role="status">Loading history…</p>}
+      {page.isSuccess && !project && <p>No imported history.</p>}
+      {project && (
+        <section key={project.source} className={box}>
+          <h2 className="font-semibold">Imported history for {project.name}</h2>
+          <ul>
+            {project.runs.map((run) => (
+              <li key={run.id}>
+                {project.experiments.find((e) => e.id === run.experiment)?.name} · {run.name} ·{' '}
+                {run.status}
+                {run.parent && <> · From {project.runs.find((r) => r.id === run.parent)?.name}</>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <div className="flex gap-2">
+        {next && (
+          <Button
+            onClick={() => {
+              setAfter(next);
+            }}
+          >
+            Next project
+          </Button>
+        )}
+        {after && (
+          <Button
+            onClick={() => {
+              setAfter('');
+            }}
+          >
+            First project
+          </Button>
+        )}
+        <Button
+          onClick={() => {
+            setAfter(undefined);
+          }}
+        >
+          Hide history
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function Workspace({ address, close }: { address: string; close: () => void }) {
   const cache = useQueryClient();
   const { mode } = usePrefs();
   const key = ['team', address];
   const view = useQuery({
     queryKey: key,
-    queryFn: () => mrl().POST('/api/v1/team/desktop', { body: { address } }),
+    queryFn: () => soloClient().POST('/api/v1/team/desktop', { body: { address } }),
     retry: false,
     refetchInterval: 15000,
     gcTime: 0,
   });
   const update = useMutation({
-    mutationFn: (body: Schemas['TeamConnect']) => mrl().POST('/api/v1/team/desktop', { body }),
+    mutationFn: (body: Schemas['TeamConnect']) =>
+      soloClient().POST('/api/v1/team/desktop', { body }),
     onSuccess: async (r, variables) => {
       if (variables.change?.action === 'delete') {
         if (activeAddress() === address) await switchWorkspace();
@@ -150,6 +249,7 @@ function Workspace({ address, close }: { address: string; close: () => void }) {
         return;
       }
       if (r.overview) cache.setQueryData(key, r);
+      if (variables.project) await cache.invalidateQueries({ queryKey: ['team-history', address] });
     },
   });
   const identity = view.data?.identity;
@@ -189,22 +289,7 @@ function Workspace({ address, close }: { address: string; close: () => void }) {
       {!view.isError && identity && overview && (
         <>
           <Queue data={overview} />
-          {overview.history.map((project) => (
-            <section key={project.source} className={box}>
-              <h2 className="font-semibold">Imported history for {project.name}</h2>
-              <ul>
-                {project.runs.map((run) => (
-                  <li key={run.id}>
-                    {project.experiments.find((e) => e.id === run.experiment)?.name} · {run.name} ·{' '}
-                    {run.status}
-                    {run.parent && (
-                      <> · From {project.runs.find((r) => r.id === run.parent)?.name}</>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))}
+          <ImportedHistory address={address} />
           <fieldset className="grid gap-4" disabled={update.isPending}>
             <legend className="sr-only">Team access</legend>
             <Sharing
@@ -257,12 +342,13 @@ function TeamEntry({ token }: { token: string }) {
   const profile = useQuery({
     queryKey: ['workspaces', 'team-profile'],
     enabled: active,
-    queryFn: () => mrl().GET('/api/v1/sync/profile'),
+    queryFn: () => soloClient().GET('/api/v1/sync/profile'),
   });
   const invite = parseInvite(link);
   const cache = useQueryClient();
   const join = useMutation({
-    mutationFn: (body: Schemas['TeamConnect']) => mrl().POST('/api/v1/team/desktop', { body }),
+    mutationFn: (body: Schemas['TeamConnect']) =>
+      soloClient().POST('/api/v1/team/desktop', { body }),
     onSuccess: (_, body) => {
       setLink('');
       setAddress(body.address);

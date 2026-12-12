@@ -735,7 +735,14 @@ async fn presign_upload(
     req: PresignRequest,
 ) -> Result<PresignResponse, Error> {
     let org = org_of(ctx)?;
-    let row = load_visible(s, store, ctx, &org, up).await?;
+    use crate::modules::team::access::Membership;
+    let (row, member) = Membership::authorize(
+        store.db(),
+        ctx,
+        Membership::org(&org),
+        load_visible(s, store, ctx, &org, up),
+    )
+    .await?;
     if !row.is_open() {
         return Err(closed(&row));
     }
@@ -763,7 +770,7 @@ async fn presign_upload(
         }
         let key = part_key(&st, &row, n)?;
         let ticket = store
-            .part_ticket(&s.seams, ctx, key, row.part_len(n), row.expires_at)
+            .part_ticket(&s.seams, ctx, key, row.part_len(n), row.expires_at, member)
             .await?;
         out.push(PartTicket { part: n, ticket });
     }

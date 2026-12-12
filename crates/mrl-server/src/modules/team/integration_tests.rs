@@ -278,7 +278,18 @@ async fn owner_can_copy_a_solo_project_once_with_run_ancestry() {
         .await
         .unwrap();
     assert_ne!(mapped, e.as_uuid());
-    let history = &overview["history"][0];
+    assert!(overview.get("history").is_none());
+    let history = lab
+        .core
+        .call(
+            Method::GET,
+            &format!("/api/v1/team/{}/history", lab.org),
+            &auth,
+            None,
+        )
+        .await
+        .json()["project"]
+        .clone();
     assert_eq!(
         history["experiments"][0]["id"],
         ExperimentId::from_uuid(mapped).to_string()
@@ -292,6 +303,42 @@ async fn owner_can_copy_a_solo_project_once_with_run_ancestry() {
             && r["experiment"] == history["experiments"][0]["id"]));
     assert_eq!(lab.core.db.count("experiments").await, 1);
     assert_eq!(lab.core.db.count("jobs").await, 0);
+    // Each import fits the HTTP limit. Together they exceed the desktop response limit.
+    for n in 0..5 {
+        let path = format!("/api/v1/team/{}/import", lab.org);
+        let r=lab.core.call(Method::POST,&path,&lab.owner,Some(json!({"source":ProjectId::new().to_string(),"name":format!("Other {n}"),"experiments":[{"id":ExperimentId::new().to_string(),"name":"Large","description":"x".repeat(900_000),"tags":[]}],"runs":[]}))).await;
+        assert_eq!(r.status, 200, "{}", r.text());
+    }
+    let mut after = None;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let res = solo
+            .call(
+                Method::POST,
+                "/api/v1/team/desktop",
+                &Auth::Launch,
+                Some(json!({"address":lab.address,"history_after":after})),
+            )
+            .await;
+        assert_eq!(res.status, 200, "{}", res.text());
+        let page = res.json();
+        if after.is_none() {
+            assert!(page["overview"].is_object());
+            after = Some(String::new());
+            continue;
+        }
+        assert!(seen.insert(
+            page["history"]["project"]["source"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        ));
+        after = page["history"]["next"].as_str().map(String::from);
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 6);
     solo.stop().await;
     lab.core.stop().await;
 }
@@ -348,6 +395,31 @@ async fn signed_in_desktop_joins_and_keeps_no_token_in_the_profile() {
     assert_eq!(lab.core.db.count("experiments").await, 1);
     assert_eq!(solo.db.count("experiments").await, 0);
     assert_eq!(proxy("//other.test/api/v1/me").await.status, 422);
+    let size = 2 * 1024 * 1024;
+    let r=solo.call(Method::POST,"/api/v1/team/workspace",&Auth::Launch,Some(json!({"address":lab.address,"method":"POST","path":"/api/v1/uploads","body":json!({"filename":"test.bin","size":size,"sha256":"00".repeat(32)}).to_string()}))).await;
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let path = format!(
+        "/api/v1/team/workspace/uploads/{id}/parts/0?address={}",
+        lab.address
+    );
+    let part = solo
+        .server
+        .request(
+            Method::PUT,
+            &path,
+            &[
+                (
+                    mrl_server::seams::LAUNCH_SECRET_HEADER,
+                    crate::server::TEST_SECRET,
+                ),
+                ("content-type", "application/octet-stream"),
+            ],
+            axum::body::Body::from(vec![42u8; size]),
+        )
+        .await;
+    assert_eq!(part.status, 200, "{}", part.text());
+    assert_eq!(part.json()["size"], size);
+    assert_eq!(solo.db.count("uploads").await, 0);
     solo.stop().await;
     lab.core.stop().await;
 }
@@ -778,7 +850,14 @@ async fn import_checks_graph_before_writing_and_counts_characters() {
     cycle["parent"] = json!(a);
     let mut orphan = run.clone();
     orphan["parent"] = json!(RunId::new().to_string());
+    let mut alternate = run.clone();
+    alternate["id"] = json!(a.to_lowercase());
     for (experiments, runs) in [
+        (
+            json!([exp,{"id":e.to_lowercase(),"name":"Other","tags":[]}]),
+            json!([]),
+        ),
+        (json!([exp]), json!([run, alternate])),
         (json!([exp, dup]), json!([])),
         (json!([exp]), json!([run, run])),
         (json!([exp]), json!([cycle])),
@@ -788,7 +867,11 @@ async fn import_checks_graph_before_writing_and_counts_characters() {
         assert_eq!(r.status, 422, "{}", r.text());
     }
     assert_eq!(lab.core.db.count("team_imports").await, 0);
-    let r = send(json!([exp]), json!([run]), "中".repeat(40)).await;
+    let mut child = run.clone();
+    child["id"] = json!(RunId::new().to_string());
+    child["experiment"] = json!(e.to_lowercase());
+    child["parent"] = json!(a.to_lowercase());
+    let r = send(json!([exp]), json!([run, child]), "中".repeat(40)).await;
     assert_eq!(r.status, 200, "{}", r.text());
     lab.core.stop().await;
 }
@@ -866,7 +949,7 @@ async fn revoked_streams_and_existing_download_and_part_tickets_stop() {
     .unwrap()
     .error_for_status()
     .unwrap();
-    let mut jobs = open(format!("streams?topics=project:{project}:jobs"))
+    let jobs = open(format!("streams?topics=project:{project}:jobs"))
         .await
         .unwrap()
         .error_for_status()
@@ -961,16 +1044,64 @@ async fn revoked_streams_and_existing_download_and_part_tickets_stop() {
         .db
         .seed("UPDATE compute_nodes SET status='OFFLINE'")
         .await;
-    rig.submit(&lab.core.db, lab.user).await;
+    let id = rig.submit(&lab.core.db, lab.user).await;
+    let mut tx = lab.core.db.db().begin().await.unwrap();
+    use mrl_server::modules::jobs::JobTransitions;
+    let row = JobTransitions::lock(&mut tx, rig.org, id)
+        .await
+        .unwrap()
+        .unwrap();
+    JobTransitions::request_cancel(&mut tx, &row, "revoked stream")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM outbox_events WHERE aggregate_kind='job' AND aggregate_id=$1)"
+    )
+    .bind(id)
+    .fetch_one(lab.core.db.pool())
+    .await
+    .unwrap());
     tokio::time::timeout(Duration::from_secs(8), async {
         assert!(samples.chunk().await.unwrap().is_none());
         assert!(logs.chunk().await.unwrap().is_none());
-        while let Some(chunk) = jobs.chunk().await.unwrap() {
-            assert!(!String::from_utf8_lossy(&chunk).contains("event: job"));
-        }
+        assert!(!jobs.text().await.unwrap().contains("event: state"));
     })
     .await
     .unwrap();
+    // Move this user to viewer immediately after the first ticket in a batch.
+    lab.core.db.seed(&format!("INSERT INTO dataset_files(dataset_version_id,org_id,path,role,object_key,sha256,size_bytes)
+        SELECT dataset_version_id,org_id,'other.parquet',role,object_key,sha256,size_bytes FROM dataset_files;
+        CREATE FUNCTION demote() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF EXISTS (SELECT FROM role_bindings WHERE id=NEW.binding AND role='researcher') THEN
+            DELETE FROM role_bindings WHERE id=NEW.binding;
+            INSERT INTO role_bindings(id,org_id,principal_kind,principal_id,scope_kind,scope_id,role)
+            VALUES(gen_random_uuid(),'{o}','user','{u}','org','{o}','viewer');
+        END IF;
+        RETURN NEW; END $$;
+        CREATE TRIGGER on_first_grant AFTER INSERT ON team_grants FOR EACH ROW EXECUTE FUNCTION demote()",o=rig.org,u=u.as_uuid())).await;
+    let export = post(
+        format!("/api/v1/dataset-versions/{version}:export"),
+        json!({"format":"parquet"}),
+    )
+    .await;
+    assert_ne!(
+        export.status, 200,
+        "a later grant inherited the viewer binding"
+    );
+    assert_eq!(lab.core.db.count("team_grants").await, 0);
+    lab.core
+        .db
+        .seed("UPDATE role_bindings SET role='researcher' WHERE role='viewer'")
+        .await;
+    let big = post(
+        "/api/v1/uploads".into(),
+        json!({"filename":"parts.bin","size":3000000,"sha256":sha}),
+    )
+    .await;
+    let parts = part(big.json()["id"].as_str().unwrap().into()).await;
+    assert_ne!(parts.status, 200);
+    assert_eq!(lab.core.db.count("team_grants").await, 0);
     lab.core.stop().await;
 }
 
@@ -1013,6 +1144,30 @@ async fn builtin_enters_the_same_serialized_queue() {
     let (left, right) = tokio::join!(submit(), submit());
     assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
     assert_eq!(db.count("team_queue").await, 1);
+    let mut edit = db.db().begin().await.unwrap();
+    sqlx::query("SELECT org_id FROM team_settings FOR UPDATE")
+        .execute(&mut *edit)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM team_limits")
+        .execute(&mut *edit)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO team_limits VALUES($1,$2,1,1,90,'{}',false)")
+        .bind(rig.org)
+        .bind(lab.user.as_uuid())
+        .execute(&mut *edit)
+        .await
+        .unwrap();
+    let (result, ()) = tokio::join!(submit(), async {
+        tokio::time::timeout(Duration::from_secs(5),async {
+            while !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid())").fetch_one(db.pool()).await.unwrap(){
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        edit.commit().await.unwrap();
+    });
+    assert_eq!(result.unwrap_err().code(), "MRL-QUOTA-430");
     use mrl_server::modules::submission::probe::{self, NewProbe, ProbeSpec};
     let spec = ProbeSpec {
         algorithm: "sft".into(),
@@ -1140,4 +1295,177 @@ async fn refuses_an_upgrade_with_a_different_direct_address() {
         .unwrap_or_else(|e| panic!("{}", e.explain()));
     let start = CoreServer::try_start(cfg, lab.core.db, Arc::default()).await;
     assert!(start.is_err(), "changed the address of an existing team");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
+async fn both_queue_cutoffs_rank_priority_before_fifo() {
+    let lab = Lab::new().await;
+    let rig = Rig::new(&lab).await;
+    let db = &lab.core.db;
+    let first = rig.submit(db, lab.user).await;
+    let second = rig.submit(db, lab.user).await;
+    db.seed(&format!(
+        "UPDATE jobs SET priority=5 WHERE id='{second}';
+        INSERT INTO team_limits VALUES('{}','{}',1,1,60,'{{}}',false)",
+        rig.org,
+        lab.user.as_uuid()
+    ))
+    .await;
+    let winner:Uuid=sqlx::query_scalar("SELECT id FROM team_queue WHERE member_position<=max_queued AND id=(SELECT id FROM jobs ORDER BY priority DESC,queued_at,id LIMIT 1)").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(winner, second);
+    assert!(!rig.admit(db, first).await);
+    assert!(rig.admit(db, second).await);
+    lab.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
+async fn across_node_contender_competes_on_the_shared_node_only() {
+    let lab = Lab::new().await;
+    let rig = Rig::new(&lab).await;
+    let (_, u) = lab.member().await;
+    let db = &lab.core.db;
+    let low = rig.submit(db, lab.user).await;
+    let high = rig.submit(db, u).await;
+    let b = Uuid::now_v7();
+    let a = rig.node;
+    db.seed(&format!(r#"INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory)
+         SELECT '{b}',pool_id,'rollout',lifecycle,status,inventory FROM compute_nodes WHERE id='{a}';
+         INSERT INTO gpu_devices(id,node_id,vendor,device_uuid,index_on_node,model,arch,vram_total_bytes) VALUES(gen_random_uuid(),'{b}','nvidia','gpu-b',0,'Simulated','sm_80',10000000);
+         INSERT INTO team_limits VALUES('{o}','{owner}',1,1,60,'{{{a}}}',false),('{o}','{u}',2,1,60,'{{}}',true);
+         INSERT INTO link_checks(id,org_id,project_id,node_a,node_b,address,port,state,job_a,side_a,result,created_by,finished_at)
+         VALUES(gen_random_uuid(),'{o}','{p}','{b}','{a}','192.0.2.10',8000,'DONE','{high}',
+         '{{"role":"listen","connected":true,"peer":"192.0.2.11"}}','{{"ready":true,"method":"tcp"}}','test',now())"#,o=rig.org,p=rig.project,owner=lab.user.as_uuid(),u=u.as_uuid())).await;
+    let role = |name: &str, id| json!({"role":name,"replicas":1,"gpu_count":1,"cpu_millis":1,"mem_bytes":1,"node_ids":[NodeId::from_uuid(id)]});
+    for (roles, admit) in [
+        (json!([role("trainer", a), role("rollout", b)]), false),
+        (json!([role("trainer", b)]), true),
+    ] {
+        sqlx::query("UPDATE jobs SET resource_request=$1 WHERE id=$2")
+            .bind(json!({"roles":roles}))
+            .bind(high)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(rig.admit(db, low).await, admit);
+    }
+    lab.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
+async fn upgrade_restores_machine_requests_and_keeps_the_old_scheduler_usable() {
+    let lab = Lab::new().await;
+    let rig = Rig::new(&lab).await;
+    let db = &lab.core.db;
+    db.seed("DROP TABLE IF EXISTS team_requests;
+        CREATE TABLE team_requests(job_id uuid PRIMARY KEY REFERENCES jobs ON DELETE CASCADE,original jsonb NOT NULL);
+        DROP TABLE team_grants;
+        ALTER TABLE team_settings DROP COLUMN deleted_at;
+        ALTER TABLE team_pauses DROP COLUMN pause_version,DROP COLUMN min_step,DROP COLUMN queued_version;").await;
+    for state in ["QUEUED", "RUNNING", "PAUSED", "RETRY_WAIT"] {
+        let id = rig.submit(db, lab.user).await;
+        db.seed(&format!(
+            "INSERT INTO team_requests SELECT id,resource_request FROM jobs WHERE id='{id}';
+            UPDATE jobs SET state='{state}',resource_request=jsonb_set(resource_request,'{{roles,0,node_ids}}',jsonb_build_array('{}'::text)) WHERE id='{id}'",NodeId::new()
+        ))
+        .await;
+    }
+    db.seed(include_str!("../../../migrations/43002_team_access.sql"))
+        .await;
+    assert_eq!(
+        db.count("jobs WHERE resource_request #> '{roles,0,node_ids}' IS NULL")
+            .await,
+        4
+    );
+    assert_eq!(db.count("team_requests").await, 4);
+    // The previous release can still read original pins and write its old pause shape.
+    db.seed(
+        "INSERT INTO team_pauses(job_id,epoch,checkpoint_id,waiting_for)
+        SELECT job_id,1,gen_random_uuid(),gen_random_uuid() FROM team_requests LIMIT 1;
+        DELETE FROM team_pauses;",
+    )
+    .await;
+    use mrl_domain::state::{JobEvent, Owner};
+    use mrl_server::modules::jobs::{JobChange, JobTransitions};
+    let mut tx = db.db().begin().await.unwrap();
+    let paused: JobRow = sqlx::query_as("SELECT * FROM jobs WHERE state='PAUSED' FOR UPDATE")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let resumed = JobTransitions::apply(
+        &mut tx,
+        &paused,
+        JobEvent::Resume,
+        Owner::Jobs,
+        JobChange::default(),
+    )
+    .await
+    .unwrap();
+    let queued = JobTransitions::apply(
+        &mut tx,
+        &resumed,
+        JobEvent::Requeue,
+        Owner::Jobs,
+        JobChange::default(),
+    )
+    .await
+    .unwrap();
+    assert!(queued.resource_request["roles"][0]["node_ids"].is_null());
+    tx.commit().await.unwrap();
+    lab.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
+async fn download_loses_access_between_log_pages() {
+    let lab = Lab::new().await;
+    let (auth, u) = lab.member().await;
+    let rig = Rig::new(&lab).await;
+    let seed = crate::p22_telemetry::seed_run_in(
+        &lab.core.db,
+        crate::p22_telemetry::Seeded {
+            org: rig.org,
+            project: rig.project,
+            run: Uuid::now_v7(),
+            job: Uuid::now_v7(),
+            attempt: Uuid::now_v7(),
+            attempt_no: 1,
+            node: rig.node,
+        },
+        json!({}),
+    )
+    .await;
+    let insert = |from, to, text: &str| {
+        format!(
+            r#"INSERT INTO log_chunks(org_id,run_id,attempt_id,rank,stream,"offset",data)
+        SELECT '{}','{}','{}',0,'stdout',n,convert_to('{text}', 'UTF8') FROM generate_series({from},{to}) n"#,
+            rig.org, seed.run, seed.attempt
+        )
+    };
+    lab.core.db.seed(&insert(1, 2001, &"a".repeat(8192))).await;
+    let Auth::Bearer(jwt) = auth else { panic!() };
+    let mut response = reqwest::Client::new()
+        .get(format!(
+            "{}/api/v1/runs/{}/logs:download",
+            lab.address,
+            RunId::from_uuid(seed.run)
+        ))
+        .bearer_auth(jwt)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(response.chunk().await.unwrap().is_some());
+    assert_eq!(
+        lab.change(json!({"action":"member","user":u.to_string(),"revision":1}))
+            .await
+            .status,
+        200
+    );
+    lab.core.db.seed(&insert(2002, 2002, "secret")).await;
+    assert!(!response.text().await.unwrap().contains("secret"));
+    lab.core.stop().await;
 }

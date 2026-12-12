@@ -204,9 +204,9 @@ impl StartupStep for FirstBoot {
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(api::join,api::manage,api::overview,desktop::connect,desktop::workspace,install::install,projects::import),
+#[openapi(paths(api::join,api::manage,api::overview,api::history,desktop::connect,desktop::workspace,desktop::upload_part,install::install,projects::import),
 components(schemas(api::TeamJoin,api::TeamChange,api::TeamReply,api::TeamMember,api::TeamMachine,
-api::TeamOverview,api::TeamIdentity,crate::modules::usage::TeamUsage,crate::modules::usage::TeamWaiting,
+api::TeamOverview,api::TeamHistory,api::TeamIdentity,crate::modules::usage::TeamUsage,crate::modules::usage::TeamWaiting,
 crate::modules::quotas::TeamLimits,desktop::TeamConnect,desktop::TeamRequest,install::TeamInstall,projects::TeamProject,projects::TeamExperiment,projects::TeamRun)),
 tags((name="team",description="Team access, machines and GPU sharing.")))]
 struct Doc;
@@ -224,6 +224,11 @@ impl ServerModule for TeamModule {
             .route("/team/{org}/manage", post(api::manage))
             .route("/team/{org}/import", post(projects::import))
             .route("/team/{org}/overview", get(api::overview))
+            .route("/team/{org}/history", get(api::history))
+            .route(
+                "/team/workspace/uploads/{up}/parts/{n}",
+                axum::routing::put(desktop::upload_part),
+            )
             .route("/team/desktop", post(desktop::connect))
             .route(
                 "/team/workspace",

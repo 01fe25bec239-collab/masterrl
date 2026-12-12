@@ -13,13 +13,43 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Membership {
     binding: Uuid,
     user: Uuid,
 }
 impl Membership {
-    pub(crate) async fn capture(
+    pub(crate) fn org(text: &str) -> Option<Uuid> {
+        text.parse::<OrgId>()
+            .ok()
+            .map(|o| o.as_uuid())
+            .or_else(|| text.parse().ok())
+    }
+
+    // The binding is an immutable grant ID. Bracket the original RBAC check with
+    // the same ID so a concurrent change can only deny this request, never rebind it.
+    pub(crate) async fn authorize<T, E>(
+        db: &Db,
+        ctx: &RequestContext,
+        org: Option<Uuid>,
+        check: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<(T, Option<Self>), E>
+    where
+        E: From<crate::db::DbError> + From<crate::error::ApiError>,
+    {
+        let member = Self::capture(db, &ctx.principal, org).await?;
+        let value = check.await?;
+        if !Self::permits(db, member).await {
+            return Err(crate::error::ApiError::new(
+                crate::error::ErrorCode::Forbidden,
+                "Your team access changed. Open the team again.",
+            )
+            .into());
+        }
+        Ok((value, member))
+    }
+
+    async fn capture(
         db: &Db,
         principal: &Principal,
         org: Option<Uuid>,
@@ -101,7 +131,7 @@ fn denied() -> Error {
 pub(crate) async fn grant(
     db: &Db,
     seams: &Seams,
-    ctx: &RequestContext,
+    (ctx, member): (&RequestContext, Option<Membership>),
     key: &str,
     method: TicketMethod,
     max_size: u64,
@@ -111,12 +141,14 @@ pub(crate) async fn grant(
     if ctx.principal.kind == PrincipalKind::Service && !ctx.principal.id.starts_with("tok_") {
         return Ok(None);
     }
-    let id = org
-        .parse::<OrgId>()
-        .ok()
-        .map(|o| o.as_uuid())
-        .or_else(|| org.parse().ok());
-    let Some(member) = Membership::capture(db, &ctx.principal, id).await? else {
+    let Some(member) = member else {
+        // The generic worker ticket path never substitutes a fresh human grant.
+        if Membership::capture(db, &ctx.principal, Membership::org(&org))
+            .await?
+            .is_some()
+        {
+            return Err(denied());
+        }
         return Ok(None);
     };
     if !Membership::permits(db, Some(member)).await {
@@ -142,6 +174,12 @@ pub(crate) async fn grant(
     let expires_at =
         OffsetDateTime::from_unix_timestamp(claims.expires_at).map_err(|_| denied())?;
     let mut tx = db.begin().await?;
+    sqlx::query("SELECT id FROM role_bindings WHERE id=$1 AND principal_id=$2 FOR KEY SHARE")
+        .bind(member.binding)
+        .bind(member.user)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(denied)?;
     sqlx::query("DELETE FROM team_grants WHERE expires_at<=now()")
         .execute(&mut *tx)
         .await?;

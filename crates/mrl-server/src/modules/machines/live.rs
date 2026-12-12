@@ -197,9 +197,20 @@ pub async fn live(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, JobsError> {
     let node = node_id(&node)?;
     use crate::modules::team::access::Membership;
-    let org = authorize_node(&state, &m.db, &ctx, "compute.read", node).await?;
     let db = m.db.clone();
-    let member = Membership::capture(&db, &ctx.principal, org).await?;
+    let org = crate::modules::nodes::store::node_org(&db, node)
+        .await
+        .map_err(super::unavailable)?
+        .ok_or_else(|| JobsError::not_found("machine"))?;
+    let (authorized, member) = Membership::authorize(&db, &ctx, org, async {
+        authorize_node(&state, &db, &ctx, "compute.read", node)
+            .await
+            .map_err(JobsError::from)
+    })
+    .await?;
+    if authorized != org {
+        return Err(JobsError::not_found("machine"));
+    }
     Ok(Sse::new(Membership::guard(
         db,
         member.into_iter().collect(),

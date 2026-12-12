@@ -159,14 +159,88 @@ async fn team_pause_survives_restart_and_launch_pins_the_replacement() {
     .await;
     policy(&w, ckpt).tick().await.unwrap();
     assert_eq!(w.job(a).await.state, "QUEUED");
+    // Simulate loss between placement and dispatch on the real transition path.
+    {
+        use mrl_domain::{
+            failure::{FailureClass, FailureCode},
+            state::JobAttemptEvent,
+        };
+        use mrl_server::modules::jobs::AttemptChange;
+        let mut tx = w.db.db().begin().await.unwrap();
+        let row = JobTransitions::lock(&mut tx, w.org, a)
+            .await
+            .unwrap()
+            .unwrap();
+        let placed = JobTransitions::apply(
+            &mut tx,
+            &row,
+            JobEvent::Place,
+            Owner::Scheduler,
+            JobChange::default(),
+        )
+        .await
+        .unwrap();
+        let (pending, attempt) = JobTransitions::launch(&mut tx, &placed, None)
+            .await
+            .unwrap();
+        assert_eq!(attempt.resume_from_checkpoint_id, Some(newer));
+        sqlx::query("UPDATE checkpoints SET state='TOMBSTONED' WHERE id=$1")
+            .bind(newer)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        JobTransitions::apply_attempt(
+            &mut tx,
+            &attempt,
+            JobAttemptEvent::Kill,
+            AttemptChange::default(),
+        )
+        .await
+        .unwrap();
+        let wait = JobTransitions::fail_or_retry(
+            &mut tx,
+            &pending,
+            FailureCode::class_only(FailureClass::InfraTransient),
+            "checkpoint lost",
+        )
+        .await
+        .unwrap();
+        let queued = JobTransitions::apply(
+            &mut tx,
+            &wait,
+            JobEvent::Retry,
+            Owner::Scheduler,
+            JobChange::default(),
+        )
+        .await
+        .unwrap();
+        let retry = JobTransitions::apply(
+            &mut tx,
+            &queued,
+            JobEvent::Place,
+            Owner::Scheduler,
+            JobChange::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            JobTransitions::launch(&mut tx, &retry, None).await.is_err(),
+            "unstarted retry lost its checkpoint requirement"
+        );
+        tx.rollback().await.unwrap();
+    }
     w.db.seed(&format!(
         "UPDATE checkpoints SET safety_status='SUSPECT' WHERE id='{newer}'"
     ))
     .await;
     m.script.exit(high, ExitKind::Completed, None);
     w.wait_state(b, "COMPLETED").await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    w.db.seed("UPDATE team_limits SET high=NOT high").await;
+    let contender = submit(&w, v).await.unwrap();
+    let competing_attempt = w.running(contender).await;
     assert_eq!(w.job(a).await.state, "QUEUED");
+    m.script.exit(competing_attempt, ExitKind::Completed, None);
+    w.wait_state(contender, "COMPLETED").await;
     w.db.seed(&format!(
         "UPDATE checkpoints SET safety_status=DEFAULT WHERE id='{newer}'"
     ))
@@ -180,6 +254,7 @@ async fn team_pause_survives_restart_and_launch_pins_the_replacement() {
             .await
             .unwrap();
     assert_eq!(used, Some(newer));
+    assert_eq!(w.db.count("team_pauses").await, 0);
     w.invariants().await;
 }
 
