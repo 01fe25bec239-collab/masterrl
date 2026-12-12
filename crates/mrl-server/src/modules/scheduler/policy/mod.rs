@@ -25,7 +25,7 @@ pub(crate) use preempt::maintenance;
 pub use preempt::Preemption;
 pub(crate) use preempt::{requeued, resume_checkpoint, started};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Scheduler admission across the member's jobs and projects.
@@ -65,6 +65,7 @@ fn hold(message: &str) -> Admission {
 #[derive(sqlx::FromRow)]
 struct Waiting {
     id: Uuid,
+    member: Uuid,
     original: Value,
     ahead: i64,
     active: i64,
@@ -250,6 +251,28 @@ impl MemberLimits {
         };
         Ok(w.limits(device_count(&placed)).is_none().then_some(placed))
     }
+
+    // Charge each simulated placement to both the pool and its member.
+    async fn take_if_fit(
+        &self,
+        w: &Waiting,
+        pool: &PoolInfo,
+        nodes: &mut [NodeCapacity],
+        used: &mut u32,
+    ) -> Result<bool, SchedError> {
+        let Some(plan) = self.fit(w, pool, nodes).await? else {
+            return Ok(false);
+        };
+        let total = *used + device_count(&plan);
+        if w.limits(total).is_some() {
+            return Ok(false);
+        }
+        *used = total;
+        for placement in &plan {
+            tick::take(nodes, placement);
+        }
+        Ok(true)
+    }
 }
 
 fn device_count(placed: &[Placement]) -> u32 {
@@ -262,7 +285,7 @@ fn device_count(placed: &[Placement]) -> u32 {
 
 impl FairShare {
     async fn order(db: &Db, org: Uuid, pool: Uuid) -> Result<Vec<Waiting>, SchedError> {
-        Ok(sqlx::query_as("SELECT q.id,q.resource_request original,
+        Ok(sqlx::query_as("SELECT q.id,q.member,q.resource_request original,
             (SELECT count(*) FROM jobs x WHERE x.project_id=q.project_id AND x.state='QUEUED'
               AND (-x.priority::bigint,coalesce(x.queued_at,'infinity'),x.id)<(-q.priority::bigint,coalesce(q.queued_at,'infinity'),q.id)) ahead,q.active,q.max_gpus,q.max_queued,q.max_seconds,
             j.max_runtime_seconds,q.member_position,q.machines,q.personal,
@@ -317,7 +340,7 @@ impl AdmissionPolicy for MemberLimits {
         if pool.provider_kind == "agent"
             && (idx > 0 || !w.personal.is_empty() || !w.machines.is_empty() || w.shared())
         {
-            let nodes = LocalAgentPool::new(self.db.clone())
+            let mut nodes = LocalAgentPool::new(self.db.clone())
                 .capacity(pool.id)
                 .await?;
             if (!w.personal.is_empty() || !w.machines.is_empty())
@@ -329,15 +352,18 @@ impl AdmissionPolicy for MemberLimits {
                 let Some(mine) = self.fit(w, pool, &nodes).await? else {
                     return Ok(Admission::Admit);
                 };
-                // Take CPU, RAM and devices just as the scheduler will. A higher
-                // ranked job may still fit on a different eligible device.
+                // Pack higher-ranked jobs in order, both with and without this job.
+                let mut reserved = HashMap::from([(w.member, (0, device_count(&mine)))]);
                 let mut remaining = nodes.clone();
                 for placement in &mine {
                     tick::take(&mut remaining, placement);
                 }
                 for earlier in &order[..idx] {
-                    if self.fit(earlier, pool, &nodes).await?.is_some()
-                        && self.fit(earlier, pool, &remaining).await?.is_none()
+                    let (without, with) = reserved.entry(earlier.member).or_default();
+                    if self.take_if_fit(earlier, pool, &mut nodes, without).await?
+                        && !self
+                            .take_if_fit(earlier, pool, &mut remaining, with)
+                            .await?
                     {
                         return Ok(hold(
                             "Another member has priority or has used fewer GPU hours this week.",

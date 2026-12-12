@@ -1560,6 +1560,36 @@ async fn download_loses_access_between_log_pages() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL"]
+async fn fair_order_reserves_capacity_for_both_higher_ranked_jobs() {
+    let lab = Lab::new().await;
+    let rig = Rig::new(&lab).await;
+    let (_, member) = lab.member().await;
+    let db = &lab.core.db;
+    let low = rig.submit(db, lab.user).await;
+    let first = rig.submit(db, member).await;
+    let second = rig.submit(db, member).await;
+    db.seed(&format!(
+        "INSERT INTO gpu_devices(id,node_id,vendor,device_uuid,index_on_node,model,arch,vram_total_bytes)
+         VALUES(gen_random_uuid(),'{node}','nvidia','second',1,'Simulated','sm_80',10000000);
+         INSERT INTO team_limits VALUES('{org}','{user}',2,2,60,'{{}}',true)",
+        node=rig.node, org=rig.org, user=member.as_uuid()
+    )).await;
+    assert!(rig.admit(db, first).await);
+    assert!(rig.admit(db, second).await);
+    assert!(
+        !rig.admit(db, low).await,
+        "both higher-ranked jobs need the two GPUs"
+    );
+    // If only one higher-ranked job can run, leave the other GPU usable.
+    db.seed("UPDATE team_limits SET max_gpus=1").await;
+    assert!(rig.admit(db, first).await);
+    assert!(!rig.admit(db, second).await);
+    assert!(rig.admit(db, low).await);
+    lab.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
 async fn fair_order_checks_remaining_cpu_memory_and_gpu_fit() {
     let lab = Lab::new().await;
     let rig = Rig::new(&lab).await;
