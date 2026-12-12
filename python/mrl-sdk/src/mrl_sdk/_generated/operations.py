@@ -1120,6 +1120,17 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "list_run_safety_events": Operation(
+        "GET",
+        "/api/v1/runs/{run}/safety-events",
+        ("run",),
+        (
+            "limit",
+            "cursor",
+        ),
+        (),
+        False,
+    ),
     "list_run_safety_monitors": Operation(
         "GET",
         "/api/v1/runs/{run}/safety",

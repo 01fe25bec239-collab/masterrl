@@ -6,12 +6,18 @@
 
 use crate::app::ServerModule;
 use crate::db::Db;
+use crate::modules::audit::PgAuditSink;
 use crate::modules::events::{EventConsumer, EventsModule};
+use crate::seams::AuditSink;
 use std::sync::Arc;
 
 /// Every event consumer, delivered to by the `events` dispatcher.
 pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
-    let _ = db;
+    consumers_with_audit(db, Arc::new(PgAuditSink::new(db.clone())))
+}
+
+/// Registers event consumers with the application's audit sink.
+pub fn consumers_with_audit(db: &Db, audit: Arc<dyn AuditSink>) -> Vec<Arc<dyn EventConsumer>> {
     vec![
         // <mrl:consumers>
         // <mrl:consumers P16> P16 consumers go right below this line.
@@ -46,7 +52,7 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
         // <mrl:consumers P35> P35 consumers go right below this line.
         // <mrl:consumers P36> P36 consumers go right below this line.
         // <mrl:consumers P37> P37 consumers go right below this line.
-        std::sync::Arc::new(crate::modules::guardian::StalledWorker(db.clone())),
+        std::sync::Arc::new(crate::modules::guardian::StalledWorker(db.clone(), audit)),
         // <mrl:consumers P38> P38 consumers go right below this line.
         // <mrl:consumers P39> P39 consumers go right below this line.
         // <mrl:consumers P40> P40 consumers go right below this line.
@@ -57,10 +63,21 @@ pub fn consumers(db: &Db) -> Vec<Arc<dyn EventConsumer>> {
 /// Every registered module, in startup order. `events` comes first: it applies migrations.
 /// Modules read their own settings from `config`.
 pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
-    let _ = config;
+    modules_with_audit(db, config, Arc::new(PgAuditSink::new(db.clone())))
+}
+
+/// Registers the modules with the same audit sink used by the application.
+pub fn modules_with_audit(
+    db: &Db,
+    config: &crate::Config,
+    audit: Arc<dyn AuditSink>,
+) -> Vec<Box<dyn ServerModule>> {
     vec![
         // <mrl:register>
-        Box::new(EventsModule::new(db.clone(), consumers(db))),
+        Box::new(EventsModule::new(
+            db.clone(),
+            consumers_with_audit(db, audit.clone()),
+        )),
         Box::new(crate::modules::builtin::BuiltinModule::new(
             db.clone(),
             config,
@@ -89,9 +106,10 @@ pub fn modules(db: &Db, config: &crate::Config) -> Vec<Box<dyn ServerModule>> {
             config,
         )),
         // <mrl:register P21> P21 modules go right below this line.
-        Box::new(crate::modules::scheduler::SchedulerModule::new(
+        Box::new(crate::modules::scheduler::SchedulerModule::with_audit(
             db.clone(),
             config,
+            audit,
         )),
         // <mrl:register P22> P22 modules go right below this line.
         Box::new(crate::modules::telemetry::TelemetryModule::new(

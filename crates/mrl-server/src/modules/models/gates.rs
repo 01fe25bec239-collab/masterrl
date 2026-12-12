@@ -18,13 +18,107 @@ use async_trait::async_trait;
 use mrl_domain::capability::matcher::{
     self, DatasetFacts, Engine, HardwareRequest, Lookup, ModelFacts, Request, Wanted,
 };
-use mrl_domain::ids::{DatasetVersionId, ModelVersionId};
+use mrl_domain::ids::{CheckpointId, DatasetVersionId, ModelVersionId, RunId};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 fn seam(e: DbError) -> SeamError {
     SeamError::new("models", e.to_string())
+}
+
+/// Recheck the stored provenance when a version settles or advances stage.
+pub(crate) async fn source_eligible(
+    conn: &mut sqlx::PgConnection,
+    version: &VersionRow,
+) -> Result<bool, sqlx::Error> {
+    inputs_eligible(
+        conn,
+        (version.org_id, version.project_id),
+        &version.source_kind,
+        &version.source_ref,
+        version.base_model_version_id,
+    )
+    .await
+}
+
+/// Follow the recorded inputs, including an earlier merge used as a base. The
+/// lineage edges are only written after settlement, so they cannot guard it.
+pub(super) async fn inputs_eligible(
+    conn: &mut sqlx::PgConnection,
+    (org, project): (Uuid, Uuid),
+    kind: &str,
+    source: &Value,
+    base: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    if !matches!(kind, "checkpoint" | "merge") {
+        return Ok(true);
+    }
+    let mut pending = vec![(kind.to_owned(), source.clone(), base)];
+    let mut seen = BTreeSet::new();
+    let mut checkpoints = BTreeSet::new();
+    while let Some((kind, source, base)) = pending.pop() {
+        match kind.as_str() {
+            "merge" => {
+                let adapter = source["adapter"]
+                    .as_str()
+                    .and_then(|id| id.parse::<ModelVersionId>().ok());
+                let (Some(adapter), Some(base)) = (adapter, base) else {
+                    return Ok(false);
+                };
+                for id in [adapter.as_uuid(), base] {
+                    if !seen.insert(id) {
+                        continue;
+                    }
+                    let parent = sqlx::query_as(
+                        "SELECT source_kind, source_ref, base_model_version_id FROM model_versions
+                         WHERE id=$1 AND org_id=$2 AND project_id=$3 AND state='READY'",
+                    )
+                    .bind(id)
+                    .bind(org)
+                    .bind(project)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    let Some(parent) = parent else {
+                        return Ok(false);
+                    };
+                    pending.push(parent);
+                }
+            }
+            "checkpoint" => {
+                let checkpoint = source["checkpoint_id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<CheckpointId>().ok());
+                let run = source["run_id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<RunId>().ok());
+                let (Some(checkpoint), Some(run)) = (checkpoint, run) else {
+                    return Ok(false);
+                };
+                checkpoints.insert((checkpoint.as_uuid(), run.as_uuid()));
+            }
+            _ => {}
+        }
+    }
+    // Lock each checkpoint in UUID order, independent of its position in the
+    // merge. A concurrent hold must wait until the final decision commits.
+    for (checkpoint, run) in checkpoints {
+        let eligible = sqlx::query_scalar::<_, bool>(
+            "SELECT c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT'
+             FROM checkpoints c JOIN runs r ON r.id=c.run_id AND r.org_id=c.org_id
+             WHERE c.id=$1 AND c.run_id=$2 AND c.org_id=$3 AND r.project_id=$4 FOR SHARE OF c",
+        )
+        .bind(checkpoint)
+        .bind(run)
+        .bind(org)
+        .bind(project)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if eligible != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The READY version `id` of `org` owned by `project`.

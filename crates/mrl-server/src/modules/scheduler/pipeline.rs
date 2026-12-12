@@ -12,7 +12,9 @@
 use super::SchedError;
 use crate::modules::compute::{ComputeProvider, GpuSlot};
 use crate::modules::jobs::{AttemptRow, JobRow};
+use mrl_domain::capability::matcher::{Placement as EnginePlacement, RoleFit};
 use mrl_domain::failure::FailureClass;
+use mrl_domain::ids::GpuId;
 use mrl_domain::resources::{GpuVendor, Platform, ResourceRequest};
 use mrl_proto::agent::v1::{Credential, LaunchAttempt, StageItem};
 use serde::Deserialize;
@@ -42,6 +44,9 @@ pub struct RoleDemand {
     /// Allowed machines (empty = any).
     #[serde(serialize_with = "serialize_node_ids")]
     pub node_ids: Vec<Uuid>,
+    /// Runtime-compatible inventory, independent of topology pins.
+    #[serde(skip)]
+    pub engine_fit: Option<RoleFit>,
     /// CPU, thousandths of a core.
     pub cpu_millis: u64,
     /// Memory, bytes.
@@ -58,7 +63,10 @@ fn serialize_node_ids<S: serde::Serializer>(
 impl RoleDemand {
     /// True if `g` is a GPU this role may use.
     pub fn accepts(&self, g: &GpuSlot) -> bool {
-        self.vendor.as_deref().is_none_or(|v| v == g.vendor)
+        self.engine_fit
+            .as_ref()
+            .is_none_or(|f| f.devices.contains(&GpuId::from_uuid(g.id)))
+            && self.vendor.as_deref().is_none_or(|v| v == g.vendor)
             && self.min_vram_bytes.is_none_or(|m| g.vram_bytes >= m)
             && (self.arch.is_empty() || self.arch.iter().any(|a| a == &g.arch))
             && (self.models.is_empty()
@@ -100,6 +108,13 @@ struct Extra {
 impl Demand {
     /// From a stored `resources` request. `None`: the request can't be read.
     pub fn from_request(v: &serde_json::Value) -> Option<Self> {
+        Self::with_placement(v, EnginePlacement::new())
+    }
+
+    pub(super) fn with_placement(
+        v: &serde_json::Value,
+        mut placement: EnginePlacement,
+    ) -> Option<Self> {
         let req: ResourceRequest = serde_json::from_value(v.clone()).ok()?;
         req.validate().ok()?;
         let extra: Option<Extra> = serde_json::from_value(v.clone()).ok();
@@ -120,6 +135,7 @@ impl Demand {
                     arch: x.map(|x| x.gpu.arch.clone()).unwrap_or_default(),
                     models: x.map(|x| x.gpu.models.clone()).unwrap_or_default(),
                     node_ids: r.node_ids.iter().map(|n| n.as_uuid()).collect(),
+                    engine_fit: placement.remove(&r.role),
                     cpu_millis: r.cpu_millis,
                     mem_bytes: r.mem_bytes,
                 }
@@ -326,11 +342,43 @@ pub enum LaunchError {
     Fail(FailureClass, String),
 }
 
+/// Whether a retry can use a checkpoint, under the job lock.
+#[derive(Clone, Copy)]
+pub enum Resume {
+    /// Verification is still in progress and no proven fallback exists.
+    Pending,
+    /// Selection finished, possibly without a usable checkpoint.
+    Ready(Option<Uuid>),
+}
+
 /// One member of the launch chain.
 #[async_trait::async_trait]
 pub trait LaunchContributor: Send + Sync {
     /// Name for logs.
     fn name(&self) -> &'static str;
+    /// May require manual review before retrying a lost attempt, under the job lock.
+    async fn before_recovery(
+        &self,
+        _tx: &mut crate::Tx,
+        _job: &JobRow,
+        _attempt: &AttemptRow,
+        _failure: mrl_domain::failure::FailureCode,
+        _checkpoint: Resume,
+    ) -> Result<Option<&'static str>, crate::modules::jobs::JobsError> {
+        Ok(None)
+    }
+
+    /// Recheck an automatic recovery under the job lock, including saved commands.
+    async fn before_launch(
+        &self,
+        _tx: &mut crate::Tx,
+        _job: &JobRow,
+        _attempt: &AttemptRow,
+        _checkpoint: Resume,
+    ) -> Result<Option<&'static str>, crate::modules::jobs::JobsError> {
+        Ok(None)
+    }
+
     /// Adds to `plan` for `attempt` of `job` placed as `placement`.
     async fn contribute(
         &self,

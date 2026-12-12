@@ -12,6 +12,7 @@ pub(super) enum Level {
 pub(super) struct Threshold {
     active: Option<Level>,
     hot_since: Option<Instant>,
+    hard_reported: Option<Instant>,
 }
 
 impl Threshold {
@@ -38,8 +39,15 @@ impl Threshold {
             false
         };
         let next = match self.active {
+            _ if hard_due
+                && self
+                    .hard_reported
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(10)) =>
+            {
+                self.hard_reported = Some(now);
+                Some(Level::Hard)
+            }
             Some(Level::Hard) => None,
-            _ if hard_due => Some(Level::Hard),
             None if value >= soft => Some(Level::Soft),
             _ => None,
         };
@@ -73,7 +81,8 @@ mod tests {
         assert_eq!(sample(89.0, 60), None);
         assert_eq!(sample(92.0, 61), None);
         assert_eq!(sample(91.0, 121), Some(Level::Hard));
-        assert_eq!(sample(91.0, 160), None);
+        assert_eq!(sample(91.0, 124), None);
+        assert_eq!(sample(91.0, 160), Some(Level::Hard));
         assert_eq!(sample(77.0, 161), None);
         assert_eq!(sample(91.0, 162), None);
         assert_eq!(sample(75.0, 163), None);

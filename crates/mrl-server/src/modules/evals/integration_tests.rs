@@ -98,9 +98,13 @@ async fn seed_org(
 }
 
 async fn env() -> Env {
+    env_with_db(TestDb::new().await).await
+}
+
+async fn env_with_db(db: TestDb) -> Env {
     let sb = MockSupabase::start().await;
     let config = crate::supabase::core::config(Mode::Team, &sb);
-    let core = CoreServer::try_start(config, TestDb::new().await, Arc::default())
+    let core = CoreServer::try_start(config, db, Arc::default())
         .await
         .unwrap();
     let (org, prj) = (OrgId::new(), ProjectId::new());
@@ -464,6 +468,89 @@ async fn p32_suites_are_versioned_immutable_and_checked() {
         )
         .await;
     assert_eq!((s, list["items"].as_array().unwrap().len()), (200, 0));
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_evaluations_use_the_embedded_lmeval_after_an_upgrade() {
+    use mrl_server::modules::engines;
+
+    // The previous core registered 0.1.0 first. Startup must keep it for pinned runs.
+    let db = TestDb::new().await;
+    let current = engines::embedded_bundles()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.name == "lmeval")
+        .unwrap();
+    let mut old = current.clone();
+    old.version = "0.1.0".into();
+    old.raw["metadata"]["version"] = json!(old.version);
+    engines::store::register(db.db(), &[&old], false)
+        .await
+        .unwrap();
+    let env = env_with_db(db).await;
+    env.core.db.seed(r#"
+        UPDATE engine_versions SET status = 'ENABLED', probe_results = '{"cpu":{"status":"ENABLED"}}'
+          WHERE engine_id = (SELECT id FROM training_engines WHERE name = 'lmeval');
+        UPDATE model_versions SET family = 'decoder';
+        INSERT INTO license_acknowledgements (org_id, project_id, model_id, user_id, license_text_sha256)
+          SELECT org_id, project_id, model_id, 'seed', license_sha256 FROM model_versions;
+        INSERT INTO compute_pools (id, name) VALUES (gen_random_uuid(), 'eval');
+        INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status, inventory)
+          SELECT gen_random_uuid(), id, 'cpu', 'STATIC', 'ONLINE', '{"platform":"PLATFORM_LINUX","arch":"x86_64"}'
+          FROM compute_pools WHERE name = 'eval';
+    "#).await;
+
+    let suite = env.suite("upgrade", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (status, evaluation) = env.start(version, "upgrade").await;
+    assert_eq!(status, 201, "{evaluation}");
+    let check = async |run: &Value, expected: &str| {
+        let id: RunId = run.as_str().unwrap().parse().unwrap();
+        let (engine, selected, reason): (String, Option<String>, Option<Value>) = sqlx::query_as(
+            "SELECT c.resolved #>> '{common,engine}', ev.version, j.state_reason FROM runs r
+               JOIN jobs j ON j.run_id = r.id
+               JOIN run_configs c ON c.run_id = r.id
+               LEFT JOIN engine_versions ev ON ev.id = r.engine_version_id
+              WHERE r.id = $1",
+        )
+        .bind(id.as_uuid())
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(selected.as_deref(), Some(expected), "{engine}: {reason:?}");
+        assert_eq!(engine, format!("lmeval@{expected}"));
+    };
+    check(&evaluation["run_id"], &current.version).await;
+
+    for (key, common, expected) in [
+        ("lmeval", json!({"engine": "lmeval"}), &current.version),
+        (
+            "lmeval@0.1.0",
+            json!({"engine": "lmeval@0.1.0"}),
+            &old.version,
+        ),
+        ("null-common", Value::Null, &current.version),
+    ] {
+        let run = env
+            .core
+            .call_with(
+                Method::POST,
+                &format!("/api/v1/projects/{}/runs", env.prj),
+                &env.owner,
+                Some(json!({
+                    "name": "eval", "kind": "EVAL", "algorithm_id": "eval",
+                    "base_model_version_id": env.model,
+                    "config": {"eval": {"suite_version_id": version}, "common": common},
+                    "resources": {"roles": [{"role": "trainer", "replicas": 1, "gpu_count": 0,
+                        "cpu_millis": 2000, "mem_bytes": 8u64 << 30}]},
+                })),
+                &[("idempotency-key", key)],
+            )
+            .await;
+        assert_eq!(run.status, 201, "{}", run.text());
+        check(&run.json()["id"], expected).await;
+    }
 }
 
 #[tokio::test]
@@ -1126,6 +1213,11 @@ impl Env {
         let (o, p) = (self.org.as_uuid(), self.prj.as_uuid());
         let (rd, rv) = (Uuid::now_v7(), mrl_domain::ids::RewardVersionId::new());
         let (e, r) = (Uuid::now_v7(), RunId::new());
+        let (job, attempt, checkpoint) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            mrl_domain::ids::CheckpointId::new(),
+        );
         let (m, mv) = (ModelId::new().as_uuid(), ModelVersionId::new());
         self.core
             .db
@@ -1144,12 +1236,19 @@ impl Env {
                  INSERT INTO run_configs (run_id, org_id, submitted, resolved, resolved_sha256,
                    dataset_version_ids, seeds)
                  VALUES ('{ru}', '{o}', '{{}}', '{{}}', decode(repeat('00', 32), 'hex'), ARRAY['{dv}']::uuid[], '{{}}');
+                 INSERT INTO jobs (id,org_id,project_id,kind,run_id,state,resource_request,retry_policy,created_by)
+                 VALUES ('{job}','{o}','{p}','TRAIN','{ru}','COMPLETED','{{}}','{{}}','seed');
+                 INSERT INTO job_attempts (id,org_id,job_id,attempt_no,epoch,state)
+                 VALUES ('{attempt}','{o}','{job}',1,1,'EXITED_OK');
+                 INSERT INTO checkpoints (id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,kind,layout,state)
+                 VALUES ('{ckpt}','{o}','{o}','{ru}','{job}','{attempt}',1,10,'weights_only','hf-trainer-v1','COMMITTED');
                  INSERT INTO models (id, org_id, project_id, name, created_by)
                  VALUES ('{m}', '{o}', '{p}', 'trained', 'seed');
                  INSERT INTO model_versions (id, org_id, project_id, model_id, seq, kind, source_kind,
                    source_ref, state, license_kind, license_sha256, weights_sha256, created_by)
-                 VALUES ('{mvu}', '{o}', '{p}', '{m}', 1, 'full_weights', 'checkpoint', '{{\"run_id\": \"{r}\"}}',
+                 VALUES ('{mvu}', '{o}', '{p}', '{m}', 1, 'full_weights', 'checkpoint', '{{\"run_id\": \"{r}\", \"checkpoint_id\": \"{checkpoint}\"}}',
                    'READY', 'spdx', decode(repeat('ab', 32), 'hex'), decode(repeat('cd', 32), 'hex'), 'seed');",
+                ckpt = checkpoint.as_uuid(),
                 rvu = rv.as_uuid(),
                 ru = r.as_uuid(),
                 base = self.model.as_uuid(),
@@ -1856,6 +1955,89 @@ fn policy(evs: &str, metric: &str, min: f64) -> Value {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn p37_promotion_checks_a_merged_base_on_request_and_approval() {
+    let env = env().await;
+    let (_, base) = env.trained_model(env.training_set().await).await;
+    let adapter = ModelVersionId::new();
+    let merged = ModelVersionId::new();
+    env.core.db.seed(&format!(
+        "INSERT INTO model_versions (id,org_id,project_id,model_id,seq,kind,source_kind,
+           source_ref,base_model_version_id,state,weights_sha256,created_by)
+         SELECT '{a}',org_id,project_id,model_id,2,'adapter','upload','{{}}',id,'READY',weights_sha256,'seed'
+         FROM model_versions WHERE id='{b}';
+         INSERT INTO model_versions (id,org_id,project_id,model_id,seq,kind,source_kind,
+           source_ref,base_model_version_id,state,weights_sha256,created_by)
+         SELECT '{m}',org_id,project_id,model_id,3,'full_weights','merge',
+           jsonb_build_object('adapter','{adapter}'),id,'READY',weights_sha256,'seed'
+         FROM model_versions WHERE id='{b}';",
+        a=adapter.as_uuid(), b=base.as_uuid(), m=merged.as_uuid(),
+    )).await;
+    let suite = env.suite("gate", false).await;
+    let (status, body) = env
+        .call(
+            Method::PUT,
+            &format!("/api/v1/projects/{}/promotion-policy", env.prj),
+            &env.owner,
+            Some(policy(suite["id"].as_str().unwrap(), "exact_match", 0.5)),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    env.ready_eval(
+        suite["versions"][0]["id"].as_str().unwrap(),
+        merged,
+        "merge-gate",
+        &lines(&[(2.0, 1.0), (1.0, 1.0), (3.0, 1.0)]),
+    )
+    .await;
+    let set_status = |status: &'static str| {
+        sqlx::query("UPDATE checkpoints SET safety_status=$1 WHERE layout='hf-trainer-v1'")
+            .bind(status)
+            .execute(env.core.db.pool())
+    };
+    let url = format!("/api/v1/model-versions/{merged}:request-promotion");
+    set_status("SUSPECT").await.unwrap();
+    let (s, blocked) = env
+        .call(Method::POST, &url, &env.owner, Some(json!({})))
+        .await;
+    assert_eq!(
+        (s, blocked["code"].as_str()),
+        (409, Some("MRL-MODEL-377")),
+        "{blocked}"
+    );
+    set_status("CLEAN").await.unwrap();
+    let (s, req) = env
+        .call(Method::POST, &url, &env.owner, Some(json!({})))
+        .await;
+    assert_eq!(
+        (s, req["state"].as_str()),
+        (201, Some("REQUESTED")),
+        "{req}"
+    );
+    let approver = person(&env, "approver", env.org, Role::Maintainer).await;
+    let approve = format!("/api/v1/promotions/{}:approve", req["id"].as_str().unwrap());
+    set_status("SUSPECT").await.unwrap();
+    let (s, blocked) = env
+        .call(Method::POST, &approve, &approver, Some(json!({})))
+        .await;
+    assert_eq!(
+        (s, blocked["code"].as_str()),
+        (409, Some("MRL-MODEL-377")),
+        "{blocked}"
+    );
+    assert_eq!(env.core.db.count("promotion_approvals").await, 0);
+    set_status("CLEAN").await.unwrap();
+    let (s, approved) = env
+        .call(Method::POST, &approve, &approver, Some(json!({})))
+        .await;
+    assert_eq!(
+        (s, approved["state"].as_str()),
+        (200, Some("APPROVED")),
+        "{approved}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else() {
     let env = env().await;
     let suite = env.suite("gate", false).await;
@@ -2054,6 +2236,27 @@ async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else
         &lines(&[(2.0, 1.0), (1.0, 1.0), (3.0, 1.0)]),
     )
     .await;
+    let set_status = |status: &'static str| {
+        sqlx::query("UPDATE checkpoints SET safety_status=$1 WHERE layout='hf-trainer-v1'")
+            .bind(status)
+            .execute(env.core.db.pool())
+    };
+    set_status("SUSPECT").await.unwrap();
+    let (s, blocked) = env
+        .call(
+            Method::POST,
+            &request_url(trained),
+            &requester,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        (s, blocked["code"].as_str()),
+        (409, Some("MRL-MODEL-377")),
+        "{blocked}"
+    );
+    assert_eq!(stage(trained).await, "EXPERIMENTAL");
+    set_status("CLEAN").await.unwrap();
     let (s, req) = env
         .call(
             Method::POST,
@@ -2067,6 +2270,22 @@ async fn p32_promotion_needs_its_gates_an_independent_evaluator_and_someone_else
         (201, Some("REQUESTED")),
         "{req}"
     );
+    set_status("SUSPECT").await.unwrap();
+    let (s, blocked) = env
+        .call(
+            Method::POST,
+            &format!("/api/v1/promotions/{}:approve", req["id"].as_str().unwrap()),
+            &approver,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        (s, blocked["code"].as_str()),
+        (409, Some("MRL-MODEL-377")),
+        "{blocked}"
+    );
+    assert_eq!(stage(trained).await, "CANDIDATE");
+    set_status("CLEAN").await.unwrap();
     env.ready_eval(
         &evsv,
         trained,

@@ -2411,6 +2411,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/runs/{run}/safety-events': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_run_safety_events'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/runs/{run}/samples': {
     parameters: {
       query?: never;
@@ -6914,6 +6930,20 @@ export interface components {
       next_cursor?: string | null;
     };
     /** @description One page of results. */
+    Page_SafetyActionEvent: {
+      /** @description The items on this page. */
+      items: {
+        /** Format: date-time */
+        at: string;
+        code: string;
+        details: unknown;
+        id: string;
+        title: string;
+      }[];
+      /** @description Pass as `cursor` for the next page; `null` on the last page. */
+      next_cursor?: string | null;
+    };
+    /** @description One page of results. */
     Page_TimelineEntry: {
       /** @description The items on this page. */
       items: {
@@ -8019,7 +8049,16 @@ export interface components {
      * @enum {string}
      */
     SafetyAction: 'default' | 'alert' | 'pause';
+    SafetyActionEvent: {
+      /** Format: date-time */
+      at: string;
+      code: string;
+      details: unknown;
+      id: string;
+      title: string;
+    };
     SafetyDetectorSchema: {
+      condition: string;
       id: string;
       inputs: string[];
       title: string;
@@ -14625,6 +14664,45 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['SafetyRunMonitor'][];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  list_run_safety_events: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Run id */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_SafetyActionEvent'];
         };
       };
       403: {

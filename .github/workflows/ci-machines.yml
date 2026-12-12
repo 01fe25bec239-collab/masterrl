@@ -113,12 +113,7 @@ jobs:
           cache: pnpm
       - name: Install PostgreSQL 17 programs
         run: |
-          # Programs only: the core starts its own cluster; no apt clusters.
-          sudo mkdir -p /etc/postgresql-common/createcluster.d
-          echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.d/no-main.conf
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-common
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y --no-install-recommends postgresql-17
+          .github/scripts/install-postgresql-packages.sh postgresql-17
           echo "MRL_PGBUNDLE__BIN_DIR=/usr/lib/postgresql/17/bin" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
       - name: Build the core, the agent and the mock Supabase

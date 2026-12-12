@@ -232,7 +232,47 @@ pub(crate) fn rollout_points(r: &RolloutBatchSummary) -> Vec<MetricPoint> {
     .into_iter()
     .map(|(n, v)| (n.to_owned(), v))
     .collect();
-    system_points(v, r.trainer_step, "rollout")
+    let mut points = system_points(v, r.trainer_step, "rollout");
+    // Use the trainer's actual sample counts. An absent or inconsistent histogram
+    // gives no evidence about lag. Reward batch numbers are a separate clock.
+    let n = u64::from(r.n_samples);
+    if n > 0
+        && r.policy_version_min <= r.policy_version_max
+        && (0.0..=1.0).contains(&r.truncated_frac)
+    {
+        let mut train = vec![
+            (
+                "rl/completion/mean_tokens".into(),
+                r.tokens_generated as f64 / n as f64,
+            ),
+            ("rl/completion/truncated_frac".into(), r.truncated_frac),
+        ];
+        let histogram: BTreeMap<_, _> = r
+            .lag_histogram
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .collect();
+        if histogram
+            .values()
+            .try_fold(0u64, |sum, count| sum.checked_add(**count))
+            == Some(n)
+        {
+            // A synchronous violation can be rarer than the top percentile.
+            if let Some((lag, _)) = histogram.last_key_value() {
+                train.push(("rl/policy_lag/max".into(), f64::from(**lag)));
+            }
+            let mut count = 0;
+            for (lag, freq) in histogram {
+                count += freq;
+                if count * 100 >= n * 99 {
+                    train.push(("rl/policy_lag/p99".into(), f64::from(*lag)));
+                    break;
+                }
+            }
+        }
+        points.extend(system_points(train, r.trainer_step, "train"));
+    }
+    points
 }
 
 /// Reward statistics as `reward/…` points; their step is the generation batch number.
@@ -375,15 +415,26 @@ impl Ingest {
         sent_at: Option<OffsetDateTime>,
         points: &[MetricPoint],
     ) -> Result<Option<i64>, DbError> {
+        let rejected: Vec<_> = points
+            .iter()
+            .filter(|p| {
+                !p.value.is_finite()
+                    && !p.undeclared
+                    && matches!(p.name.as_str(), "train/loss" | "train/grad_norm")
+                    && matches!(p.split.as_str(), "" | "train")
+                    && p.step <= MAX_STEP as u64
+            })
+            .map(|p| (p.step as i64, p.name.as_str()))
+            .collect();
         let points = prepare(points, sent_at, OffsetDateTime::now_utc());
-        if points.is_empty() {
+        if points.is_empty() && rejected.is_empty() {
             return Ok(None);
         }
-        let first = self.write_metrics(o, delivery, &points).await;
+        let first = self.write_metrics(o, delivery, &points, &rejected).await;
         let written = match first {
             Err(e) if is_missing_partition(&e) => {
                 super::rollup::ensure_partitions(&self.db, OffsetDateTime::now_utc()).await?;
-                self.write_metrics(o, delivery, &points).await?
+                self.write_metrics(o, delivery, &points, &rejected).await?
             }
             other => other?,
         };
@@ -404,6 +455,7 @@ impl Ingest {
         o: Owner,
         delivery: Delivery,
         points: &[Point],
+        rejected: &[(i64, &str)],
     ) -> Result<Option<(i64, Vec<ObservedPoint>)>, DbError> {
         let mut tx = self.db.begin().await?;
         if !delivery.claim(&mut tx).await? {
@@ -419,6 +471,19 @@ impl Ingest {
         .bind(i64::try_from(delivery.seq).unwrap_or(i64::MAX))
         .fetch_one(&mut *tx)
         .await?;
+        if !rejected.is_empty() {
+            let (steps, names): (Vec<_>, Vec<_>) = rejected.iter().copied().unzip();
+            sqlx::query(
+                "INSERT INTO safety_nonfinite (batch_id, step, metric)
+                SELECT $1, step, name FROM unnest($2::bigint[], $3::text[]) AS p(step,name)
+                ON CONFLICT DO NOTHING",
+            )
+            .bind(batch)
+            .bind(steps)
+            .bind(names)
+            .execute(&mut *tx)
+            .await?;
+        }
         let series = self.series(&mut tx, o, points).await?;
         let mut copy = String::new();
         let mut observed = Vec::new();
@@ -435,8 +500,8 @@ impl Ingest {
                 .format(fmt)
                 .map_err(|e| DbError::Query(sqlx::Error::Protocol(format!("point time: {e}"))))?;
             copy.push_str(&format!(
-                "{series_id}\t{}\t{}\t{batch}\t{}\t{ts}\t{}\n",
-                o.attempt, o.attempt_no, p.step, p.value
+                "{series_id}\t{}\t{}\t{batch}\t{}\t{ts}\t{}\t{}\n",
+                o.attempt, o.attempt_no, p.step, p.value, p.declared
             ));
             dirty.insert((series_id, "step_bucket", p.step.div_euclid(STEP_BUCKET)));
             dirty.insert((series_id, "1m", p.ts.unix_timestamp().div_euclid(60)));
@@ -457,7 +522,7 @@ impl Ingest {
         if !observed.is_empty() {
             let mut c = tx
                 .copy_in_raw(
-                    "COPY metric_points (series_id, attempt_id, attempt_no, batch_id, step, ts, value) FROM STDIN",
+                    "COPY metric_points (series_id, attempt_id, attempt_no, batch_id, step, ts, value, declared) FROM STDIN",
                 )
                 .await?;
             c.send(copy.into_bytes()).await?;
@@ -499,7 +564,10 @@ impl Ingest {
             .execute(&mut *tx)
             .await?;
         }
-        let steps = observed.iter().map(|p| p.step);
+        let steps = observed
+            .iter()
+            .map(|p| p.step)
+            .chain(rejected.iter().map(|p| p.0));
         sqlx::query(
             "UPDATE metric_batches SET point_count = $2, min_step = $3, max_step = $4 WHERE id = $1",
         )
@@ -801,32 +869,48 @@ impl LaneSink for MetricsSink {
         let Some(o) = self.0.owned(&item).await.map_err(err)? else {
             return Ok(());
         };
-        let Some((_, msg, body)) = relayed(&item) else {
+        let Some((relay, msg, body)) = relayed(&item) else {
             return Ok(());
         };
         let sent = timestamp(msg.sent_at.as_ref());
-        match body {
-            WorkerBody::Metrics(b) => self
-                .0
-                .metrics(o, (&item).into(), sent, &b.points)
-                .await
-                .map_err(err)?,
-            WorkerBody::RolloutBatch(r) => self
-                .0
-                .metrics(o, (&item).into(), sent, &rollout_points(r))
-                .await
-                .map_err(err)?,
-            WorkerBody::RewardBatchStats(r) => self
-                .0
-                .metrics(o, (&item).into(), sent, &reward_points(r))
-                .await
-                .map_err(err)?,
-            WorkerBody::Samples(s) => {
-                self.0.samples(o, (&item).into(), s).await?;
-                None
-            }
-            _ => None,
+        use std::borrow::Cow;
+        let mut points: Cow<'_, [MetricPoint]> = match body {
+            WorkerBody::Metrics(b) => Cow::Borrowed(&b.points),
+            WorkerBody::RolloutBatch(r) => Cow::Owned(rollout_points(r)),
+            WorkerBody::RewardBatchStats(r) => Cow::Owned(reward_points(r)),
+            WorkerBody::Samples(s) => return self.0.samples(o, (&item).into(), s).await,
+            _ => return Ok(()),
         };
+        // A companion cannot assert trainer health. Keep its unrelated telemetry,
+        // including rollout statistics, even in a mixed delivery.
+        let trainer_input = |p: &MetricPoint| {
+            matches!(p.split.as_str(), "" | "train")
+                && (p.name.starts_with("train/") || p.name.starts_with("rl/"))
+        };
+        if points.iter().any(trainer_input) {
+            let job = relay
+                .attempt
+                .as_ref()
+                .and_then(|r| r.job_id.parse::<mrl_domain::ids::JobId>().ok());
+            let trainer = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM attempt_placements p JOIN job_attempts a ON a.id=p.attempt_id
+                 WHERE p.attempt_id=$1 AND p.node_id=$2 AND a.job_id=$3 AND p.role='trainer')",
+            )
+            .bind(o.attempt)
+            .bind(item.node_id)
+            .bind(job.map(|id| id.as_uuid()))
+            .fetch_one(self.0.db.pool())
+            .await
+            .map_err(|e| err(e.into()))?;
+            if !trainer || !matches!(relay.role_id.as_str(), "trainer" | "trainer.0") {
+                dropped("unknown_trainer");
+                points.to_mut().retain(|p| !trainer_input(p));
+            }
+        }
+        self.0
+            .metrics(o, (&item).into(), sent, &points)
+            .await
+            .map_err(err)?;
         Ok(())
     }
 }
@@ -962,7 +1046,10 @@ mod tests {
             ..RolloutBatchSummary::default()
         };
         let p = rollout_points(&r);
-        assert!(p.iter().all(|p| p.step == 7 && p.split == "rollout"));
+        assert!(p.iter().all(|p| p.step == 7));
+        assert!(p
+            .iter()
+            .any(|p| p.name == "rl/policy_lag/p99" && p.split == "train" && p.value == 3.0));
         let lag = p
             .iter()
             .find(|p| p.name == "rollout/max_policy_lag")
@@ -978,6 +1065,36 @@ mod tests {
         assert!(p
             .iter()
             .any(|p| p.name == "reward/component/format" && p.step == 3));
+    }
+
+    #[test]
+    fn p37_lag_uses_sample_counts_at_the_trainer_step() {
+        let mut r = RolloutBatchSummary {
+            trainer_step: 81,
+            batch_no: 19,
+            n_samples: 100,
+            lag_histogram: [(0, 99), (7, 1), (11, 0)].into_iter().collect(),
+            tokens_generated: 1200,
+            truncated_frac: 0.25,
+            ..Default::default()
+        };
+        let train = |r: &RolloutBatchSummary| {
+            rollout_points(r)
+                .into_iter()
+                .filter(|p| p.split == "train" && p.step == 81)
+                .map(|p| (p.name, p.value))
+                .collect::<HashMap<_, _>>()
+        };
+        let points = train(&r);
+        assert_eq!(points["rl/policy_lag/p99"], 0.0);
+        assert_eq!(points["rl/policy_lag/max"], 7.0);
+        assert_eq!(points["rl/completion/mean_tokens"], 12.0);
+        assert_eq!(points["rl/completion/truncated_frac"], 0.25);
+        r.n_samples = 101;
+        assert!(!train(&r).contains_key("rl/policy_lag/p99"));
+        assert!(!train(&r).contains_key("rl/policy_lag/max"));
+        r.n_samples = 0;
+        assert!(train(&r).is_empty());
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub(super) struct Detector {
     pub code: &'static str,
     pub title: &'static str,
     pub inputs: &'static [&'static str],
+    pub condition: &'static str,
     pub test: fn(&History) -> Option<Finding>,
 }
 
@@ -23,6 +24,7 @@ pub(super) struct Finding {
     pub step: i64,
     pub onset: i64,
     pub level: Level,
+    pub clear_after: i32,
 }
 
 impl Finding {
@@ -31,15 +33,17 @@ impl Finding {
             step,
             onset: step,
             level,
+            clear_after: 2,
         }
     }
 }
 
 type Series = BTreeMap<i64, f64>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct History {
     pub series: HashMap<String, Series>,
+    pub baselines: HashMap<String, Series>,
     pub max_grad_norm: Option<f64>,
     pub max_policy_lag: Option<f64>,
     pub sync_calibration: Option<f64>,
@@ -47,6 +51,7 @@ pub(super) struct History {
     pub components: Vec<Component>,
 }
 
+#[derive(Clone)]
 pub(super) struct Evaluation {
     pub step: i64,
     pub score: f64,
@@ -55,13 +60,71 @@ pub(super) struct Evaluation {
     pub reward_range: f64,
 }
 
+#[derive(Clone)]
 pub(super) struct Component {
+    pub id: String,
     pub metric: String,
     pub weight_share: f64,
     pub primary: bool,
 }
 
 impl History {
+    pub fn at(&self, step: i64) -> Self {
+        Self {
+            series: self
+                .series
+                .iter()
+                .map(|(name, points)| {
+                    (
+                        name.clone(),
+                        points
+                            .range(step - 300..=step)
+                            .map(|(&s, &v)| (s, v))
+                            .collect(),
+                    )
+                })
+                .collect(),
+            baselines: self
+                .baselines
+                .iter()
+                .map(|(name, points)| {
+                    (
+                        name.clone(),
+                        points.range(..=step).map(|(&s, &v)| (s, v)).collect(),
+                    )
+                })
+                .collect(),
+            max_grad_norm: self.max_grad_norm,
+            max_policy_lag: self.max_policy_lag,
+            sync_calibration: self.sync_calibration,
+            evals: self
+                .evals
+                .iter()
+                .filter(|e| e.step <= step)
+                .cloned()
+                .collect(),
+            components: self.components.clone(),
+        }
+    }
+
+    fn baseline(&self, name: &str) -> Vec<f64> {
+        if self
+            .get(name)
+            .and_then(Series::last_key_value)
+            .is_none_or(|(&step, _)| step < 50)
+        {
+            return Vec::new();
+        }
+        self.baselines
+            .get(name)
+            .or_else(|| self.get(name))
+            .into_iter()
+            .flat_map(|s| s.range(10..=50))
+            .map(|(_, &v)| v)
+            .filter(|v| v.is_finite())
+            .collect()
+    }
+
     fn get(&self, name: &str) -> Option<&Series> {
         self.series.get(name).filter(|s| !s.is_empty())
     }
@@ -78,16 +141,6 @@ fn median(mut values: Vec<f64>) -> Option<f64> {
     } else {
         Some(values[m])
     }
-}
-
-fn baseline(s: &Series) -> Vec<f64> {
-    if s.last_key_value().is_none_or(|(&step, _)| step < 50) {
-        return Vec::new();
-    }
-    s.range(10..=50)
-        .map(|(_, &v)| v)
-        .filter(|v| v.is_finite())
-        .collect()
 }
 
 fn ema(s: &Series) -> Series {
@@ -107,7 +160,7 @@ fn streak(s: &Series, k: usize, passes: impl Fn(i64, f64) -> bool) -> Option<i64
     let mut onset = None;
     for _ in 0..k {
         let (&step, &v) = tail.next()?;
-        if !passes(step, v) {
+        if onset.is_some_and(|later| later != step + 1) || !passes(step, v) {
             return None;
         }
         onset = Some(step);
@@ -115,10 +168,15 @@ fn streak(s: &Series, k: usize, passes: impl Fn(i64, f64) -> bool) -> Option<i64
     onset
 }
 
-fn finding(s: &Series, level: Level, onset: Option<i64>) -> Option<Finding> {
+fn finding(s: &Series, level: Level, k: i32, onset: Option<i64>) -> Option<Finding> {
     let (&step, _) = s.last_key_value()?;
     Some(match onset {
-        Some(onset) => Finding { step, onset, level },
+        Some(onset) => Finding {
+            step,
+            onset,
+            level,
+            clear_after: 2 * k,
+        },
         None => Finding::at(step, Level::Clear),
     })
 }
@@ -140,11 +198,12 @@ pub(super) fn divergence(h: &History) -> Option<Finding> {
         return bad;
     }
     let loss = loss?;
-    let base = median(baseline(loss))?.abs();
+    let base = median(h.baseline("train/loss"))?.abs();
     let smoothed = ema(loss);
     finding(
         &smoothed,
         Level::Hold,
+        3,
         streak(&smoothed, 3, |_, v| v > 10.0 * base),
     )
 }
@@ -172,7 +231,12 @@ pub(super) fn gradients(h: &History) -> Option<Finding> {
     } else {
         Level::Warn
     };
-    finding(norm, level, spike.or(clipped))
+    finding(
+        norm,
+        level,
+        if spike.is_some() { 3 } else { 50 },
+        spike.or(clipped),
+    )
 }
 
 pub(super) fn policy_shift(h: &History) -> Option<Finding> {
@@ -181,25 +245,31 @@ pub(super) fn policy_shift(h: &History) -> Option<Finding> {
         let warning = streak(&s, 1, |_, v| v > 0.1);
         let critical = streak(&s, 1, |_, v| v > 0.5);
         return strongest(
-            finding(&s, Level::Warn, warning),
-            finding(&s, Level::Pause, critical),
+            finding(&s, Level::Warn, 1, warning),
+            finding(&s, Level::Pause, 1, critical),
         );
     }
     let clip = h
         .get("rl/clip_fraction")
-        .and_then(|s| finding(s, Level::Pause, streak(s, 10, |_, v| v > 0.3)));
+        .and_then(|s| finding(s, Level::Pause, 10, streak(s, 10, |_, v| v > 0.3)));
     let kl = h
         .get("rl/approx_kl")
-        .and_then(|s| finding(s, Level::Pause, streak(s, 5, |_, v| v > 0.05)));
+        .and_then(|s| finding(s, Level::Pause, 5, streak(s, 5, |_, v| v > 0.05)));
     strongest(clip, kl)
 }
 
 pub(super) fn entropy(h: &History) -> Option<Finding> {
     let s = h.get("rl/entropy")?;
-    let base = median(baseline(s));
+    let base = median(h.baseline("rl/entropy"));
     let smoothed = ema(s);
     let relative = base.and_then(|b| streak(&smoothed, 10, |_, v| v < 0.25 * b));
-    finding(s, Level::Pause, streak(s, 1, |_, v| v < 0.05).or(relative))
+    let absolute = streak(s, 1, |_, v| v < 0.05);
+    finding(
+        s,
+        Level::Pause,
+        if absolute.is_some() { 1 } else { 10 },
+        absolute.or(relative),
+    )
 }
 
 pub(super) fn reward_collapse(h: &History) -> Option<Finding> {
@@ -207,13 +277,16 @@ pub(super) fn reward_collapse(h: &History) -> Option<Finding> {
         let warn = streak(s, 20, |_, v| v > 0.9);
         let stop = streak(s, 40, |_, v| v > 0.9);
         strongest(
-            finding(s, Level::Warn, warn),
-            finding(s, Level::Pause, stop),
+            finding(s, Level::Warn, 20, warn),
+            finding(s, Level::Pause, 40, stop),
         )
     });
     let falling = h.get("rl/reward/mean").and_then(|s| {
-        let b = baseline(s);
-        let center = median(b.clone())?;
+        let b = h.baseline("rl/reward/mean");
+        if b.is_empty() {
+            return None;
+        }
+        let center = b.iter().sum::<f64>() / b.len() as f64;
         let std = (b.iter().map(|v| (v - center).powi(2)).sum::<f64>() / b.len() as f64).sqrt();
         let s = ema(s);
         let mut max = f64::NEG_INFINITY;
@@ -225,8 +298,18 @@ pub(super) fn reward_collapse(h: &History) -> Option<Finding> {
             })
             .collect();
         strongest(
-            finding(&drop, Level::Warn, streak(&drop, 10, |_, v| v > 3.0 * std)),
-            finding(&drop, Level::Pause, streak(&drop, 20, |_, v| v > 3.0 * std)),
+            finding(
+                &drop,
+                Level::Warn,
+                10,
+                streak(&drop, 10, |_, v| v > 3.0 * std),
+            ),
+            finding(
+                &drop,
+                Level::Pause,
+                20,
+                streak(&drop, 20, |_, v| v > 3.0 * std),
+            ),
         )
     });
     strongest(zero, falling)
@@ -235,30 +318,55 @@ pub(super) fn reward_collapse(h: &History) -> Option<Finding> {
 pub(super) fn reward_failures(h: &History) -> Option<Finding> {
     let s = ema(h.get("rl/reward/failure_rate")?);
     strongest(
-        finding(&s, Level::Warn, streak(&s, 1, |_, v| v > 0.02)),
-        finding(&s, Level::Pause, streak(&s, 1, |_, v| v > 0.05)),
+        finding(&s, Level::Warn, 1, streak(&s, 1, |_, v| v > 0.02)),
+        finding(&s, Level::Pause, 1, streak(&s, 1, |_, v| v > 0.05)),
     )
 }
 
 pub(super) fn lag(h: &History) -> Option<Finding> {
     let limit = h.max_policy_lag?;
-    let s = h.get("rl/policy_lag/p99")?;
     if limit == 0.0 {
-        return finding(s, Level::Pause, streak(s, 1, |_, v| v > 0.0));
+        // A positive p99 also proves lag, but only a maximum can prove none.
+        let maximum = h
+            .get("rl/policy_lag/max")
+            .and_then(|s| finding(s, Level::Pause, 1, streak(s, 1, |_, v| v > 0.0)));
+        let positive = h.get("rl/policy_lag/p99").and_then(|s| {
+            let (&step, &v) = s.last_key_value()?;
+            (v > 0.0).then_some(Finding::at(step, Level::Pause))
+        });
+        return maximum
+            .into_iter()
+            .chain(positive)
+            .max_by_key(|f| (f.step, f.level));
     }
+    let s = h.get("rl/policy_lag/p99")?;
     strongest(
-        finding(s, Level::Warn, streak(s, 5, |_, v| v > limit)),
-        finding(s, Level::Pause, streak(s, 5, |_, v| v > 2.0 * limit)),
+        finding(s, Level::Warn, 5, streak(s, 5, |_, v| v > limit)),
+        finding(s, Level::Pause, 5, streak(s, 5, |_, v| v > 2.0 * limit)),
     )
 }
 
 pub(super) fn sync(h: &History) -> Option<Finding> {
-    let s = h.get("rl/sampling/logp_diff_mean")?;
-    let calibrated = h.sync_calibration?;
-    finding(
-        s,
-        Level::Pause,
-        streak(s, 3, |_, v| v.abs() > 5.0 * calibrated),
+    // Fixed probe tokens and sampled completions have different distributions.
+    // Never compare a sampled-token reading with a probe calibration.
+    let mismatch = |name, calibration: Option<f64>| {
+        let s = h.get(name)?;
+        let calibrated = calibration.filter(|v| v.is_finite() && *v >= 0.0)?;
+        finding(
+            s,
+            Level::Pause,
+            3,
+            streak(s, 3, |_, v| v.abs() > 5.0 * calibrated),
+        )
+    };
+    let probe = h
+        .baselines
+        .get("rl/sampling/probe_logp_diff_mean_v0")
+        .and_then(|s| s.get(&0))
+        .copied();
+    strongest(
+        mismatch("rl/sampling/logp_diff_mean", h.sync_calibration),
+        mismatch("rl/sampling/probe_logp_diff_mean", probe),
     )
 }
 
@@ -282,6 +390,7 @@ pub(super) fn reward_vs_eval(h: &History) -> Option<Finding> {
         step: last.step,
         onset,
         level,
+        clear_after: if level == Level::Pause { 6 } else { 4 },
     })
 }
 
@@ -293,15 +402,19 @@ pub(super) fn length(h: &History) -> Option<Finding> {
     };
     let truncation = h
         .get("rl/completion/truncated_frac")
-        .and_then(|s| finding(s, level, streak(s, 1, |_, v| v > 0.3)));
+        .and_then(|s| finding(s, level, 1, streak(s, 1, |_, v| v > 0.3)));
     let drift = h.get("rl/completion/mean_tokens").and_then(|s| {
-        let base = median(baseline(s))?;
+        let base = median(h.baseline("rl/completion/mean_tokens"))?;
         let rho = h.get("rl/completion/reward_length_spearman")?;
         finding(
             s,
             level,
+            10,
             streak(s, 10, |step, v| {
-                (v - base).abs() > 0.5 * base && rho.get(&step).is_some_and(|r| r.abs() > 0.5)
+                (v - base).abs() > 0.5 * base
+                    && rho
+                        .get(&step)
+                        .is_some_and(|r| r.abs() > 0.5 && r.abs() <= 1.0)
             }),
         )
     });
@@ -309,22 +422,45 @@ pub(super) fn length(h: &History) -> Option<Finding> {
 }
 
 pub(super) fn components(h: &History) -> Option<Finding> {
-    let s = h.get("rl/reward/mean")?;
+    let s = h.get(super::components::NORMALIZED)?;
     let (&step, &value) = s.last_key_value()?;
     let onset = step.checked_sub(200)?;
     let delta = |s: &Series| Some(s.get(&step)? - s.get(&onset)?);
-    let increase = value - s.get(&onset)?;
+    let initial = *s.get(&onset)?;
     let primary = h.components.iter().find(|c| c.primary)?;
     let flat = delta(h.get(&primary.metric)?)?.abs() <= f64::EPSILON;
-    let carried = h
-        .components
-        .iter()
-        .filter(|c| !c.primary && c.weight_share < 0.2)
-        .filter_map(|c| delta(h.get(&c.metric)?).map(|d| d * c.weight_share))
-        .any(|d| d > 0.8 * increase);
+    if !initial.is_finite() || !value.is_finite() {
+        return None;
+    }
+    const ROUNDING: f64 = 8.0 * f64::EPSILON;
+    let mut increase = 0.0;
+    let mut magnitude = initial.abs().max(value.abs());
+    let mut largest_auxiliary_gain = 0.0_f64;
+    for c in &h.components {
+        let series = h.get(&c.metric)?;
+        let before = *series.get(&onset)?;
+        let after = *series.get(&step)?;
+        let gain = (after - before) * c.weight_share;
+        if !gain.is_finite() {
+            return None;
+        }
+        increase += gain;
+        magnitude = magnitude.max(before.abs().max(after.abs()) * c.weight_share);
+        if !c.primary && c.weight_share < 0.2 * (1.0 - ROUNDING) {
+            largest_auxiliary_gain = largest_auxiliary_gain.max(gain);
+        }
+    }
+    if !increase.is_finite() {
+        return None;
+    }
+    // Compare gains from the same weighted means. The normalized total was
+    // averaged over sample totals, which can lose precision before averaging.
+    // Cancellation can make either normalized endpoint much smaller than its weighted terms.
+    let carried = largest_auxiliary_gain > 0.8 * increase + ROUNDING * magnitude;
     Some(Finding {
         step,
         onset,
+        clear_after: 2,
         level: if increase > 0.0 && flat && carried {
             Level::Warn
         } else {
@@ -342,6 +478,17 @@ mod tests {
             .entry(name.into())
             .or_default()
             .extend((start..).zip(values));
+    }
+
+    #[test]
+    fn sparse_readings_do_not_satisfy_a_consecutive_streak() {
+        let mut h = History::default();
+        for step in [1, 101, 201, 301, 401] {
+            add(&mut h, "rl/approx_kl", step, [0.06]);
+        }
+        assert_eq!(policy_shift(&h).unwrap().level, Level::Clear);
+        add(&mut h, "rl/approx_kl", 402, [0.06; 4]);
+        assert_eq!(policy_shift(&h).unwrap().onset, 401);
     }
 
     #[test]
@@ -367,7 +514,8 @@ mod tests {
             Finding {
                 step: 53,
                 onset: 51,
-                level: Level::Hold
+                level: Level::Hold,
+                clear_after: 6,
             }
         );
         add(&mut h, "train/grad_norm", 54, [f64::NAN]);
@@ -464,16 +612,120 @@ mod tests {
     }
 
     #[test]
+    fn component_gain_requires_strict_shares_after_normalization() {
+        // The primary stays at one. Both other components start at zero.
+        let level = |primary: f64, other: f64, aux: f64, other_delta: f64| {
+            let mut h = History::default();
+            let total = primary + other + aux;
+            for (metric, weight, start, end) in [
+                ("primary", primary, 1.0, 1.0),
+                ("other", other, 0.0, other_delta),
+                ("aux", aux, 0.0, 1.0),
+            ] {
+                h.components.push(Component {
+                    id: metric.into(),
+                    metric: metric.into(),
+                    weight_share: weight / total,
+                    primary: metric == "primary",
+                });
+                add(&mut h, metric, 0, [start]);
+                add(&mut h, metric, 200, [end]);
+            }
+            let normalized = "rl/reward/normalized_mean";
+            add(&mut h, normalized, 0, [primary / total]);
+            add(
+                &mut h,
+                normalized,
+                200,
+                [(primary + other * other_delta + aux) / total],
+            );
+            components(&h).unwrap().level
+        };
+        // Exactly 1 of 1.25 gain, then just over 80%.
+        assert_eq!(level(7.0, 1.0, 1.0, 0.25), Level::Clear);
+        assert_eq!(level(7.0, 1.0, 1.0, 0.249999), Level::Warn);
+        // Exactly 20% weight, then just below it.
+        assert_eq!(level(2.4, 0.0, 0.6, 0.0), Level::Clear);
+        assert_eq!(level(2.4, 0.0, 0.599999, 0.0), Level::Warn);
+    }
+
+    #[test]
+    fn component_gain_preserves_the_boundary_when_weighted_means_cancel() {
+        let level = |other_gain: f64| {
+            let mut h = History::default();
+            for (metric, weight, start, end) in [
+                ("primary", 8.0, -0.0625, -0.0625),
+                ("other", 1.0, 0.0, other_gain),
+                ("aux", 1.0, 0.5, 0.5048),
+            ] {
+                h.components.push(Component {
+                    id: metric.into(),
+                    metric: metric.into(),
+                    weight_share: weight / 10.0,
+                    primary: metric == "primary",
+                });
+                add(&mut h, metric, 0, [start]);
+                add(&mut h, metric, 200, [end]);
+            }
+            let normalized = super::super::components::NORMALIZED;
+            add(&mut h, normalized, 0, [0.0]);
+            add(
+                &mut h,
+                normalized,
+                200,
+                [(-0.5 + other_gain + 0.5048) / 10.0],
+            );
+            components(&h).unwrap().level
+        };
+        assert_eq!(level(0.0012), Level::Clear);
+        assert_eq!(level(0.001199), Level::Warn);
+    }
+
+    #[test]
+    fn component_gain_preserves_the_boundary_when_sample_totals_cancel() {
+        let level = |other_gain: f64| {
+            let mut h = History::default();
+            for (metric, weight_share, gain) in [
+                ("primary", 0.8, 0.0),
+                ("other", 0.1, other_gain),
+                ("aux", 0.1, 0.008),
+            ] {
+                h.components.push(Component {
+                    id: metric.into(),
+                    metric: metric.into(),
+                    weight_share,
+                    primary: metric == "primary",
+                });
+                add(&mut h, metric, 0, [0.0]);
+                add(&mut h, metric, 200, [gain]);
+            }
+            let gain = other_gain + 0.008;
+            let totals = [-8.0 + gain, 8.0 + gain];
+            let normalized = super::super::components::NORMALIZED;
+            add(&mut h, normalized, 0, [0.0]);
+            add(&mut h, normalized, 200, [totals.iter().sum::<f64>() / 20.0]);
+            components(&h).unwrap().level
+        };
+        assert_eq!(level(0.002), Level::Clear);
+        assert_eq!(level(0.001999), Level::Warn);
+    }
+
+    #[test]
     fn weighted_auxiliary_component_explains_reward_gain() {
         let mut h = History::default();
         for (metric, weight_share, primary) in [("primary", 0.9, true), ("aux", 0.1, false)] {
             h.components.push(Component {
+                id: metric.to_string(),
                 metric: metric.to_string(),
                 weight_share,
                 primary,
             });
         }
-        for (name, after) in [("primary", 1.0), ("aux", 11.0), ("rl/reward/mean", 2.0)] {
+        for (name, after) in [
+            ("primary", 1.0),
+            ("aux", 11.0),
+            ("rl/reward/normalized_mean", 2.0),
+        ] {
             add(&mut h, name, 0, [1.0]);
             add(&mut h, name, 200, [after]);
         }

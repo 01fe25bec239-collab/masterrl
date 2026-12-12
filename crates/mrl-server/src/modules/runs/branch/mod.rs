@@ -325,6 +325,7 @@ async fn start_point(
     .fetch_optional(db.pool())
     .await?;
     let found = found.ok_or_else(|| JobsError::not_found("committed checkpoint of this run"))?;
+    crate::modules::safety::check_checkpoint(db, found).await?;
     checkpoints.require_full_verification(found).await?;
     Ok(found)
 }
@@ -343,6 +344,50 @@ fn incompatible_checkpoint() -> JobsError {
         StatusCode::UNPROCESSABLE_ENTITY,
         "This checkpoint has only weights. Pick a checkpoint with training state, or start a new run from the promoted weights.",
     )
+}
+
+/// P37 uses the normal P31 checks and child ledger with a private, per-run action key.
+pub(crate) async fn safety_branch(
+    state: &AppState,
+    db: &Db,
+    ctx: &RequestContext,
+    run: Uuid,
+    checkpoint: Uuid,
+    learning_rate: f64,
+) -> Result<Uuid, JobsError> {
+    let row = read(state, db, ctx, &RunId::from_uuid(run).to_string()).await?;
+    if row.created_by != ctx.principal.id
+        || row.state != "CANCELLED"
+        || row.failure_class.as_deref() != Some("SAFETY_HALT")
+        || ctx.project.as_deref() != Some(&ProjectId::from_uuid(row.project_id).to_string())
+        || ctx.org != scope::org_text(row.org_id)
+    {
+        return Err(JobsError::changed("rollback parent"));
+    }
+    let body = Bytes::from(
+        json!({"checkpoint_id": CheckpointId::from_uuid(checkpoint).to_string(),
+        "config_patch":{"engine":{"learning_rate":learning_rate}}})
+        .to_string(),
+    );
+    let key = ActionKey {
+        org: row.org_id,
+        principal: row.created_by.clone(),
+        key: format!("p37:rollback:{run}"),
+        fingerprint: Sha256::digest(&body).to_vec(),
+    };
+    if let Some(id) = key.lookup(db.pool()).await? {
+        return Ok(id);
+    }
+    // Recover an already committed child above, but never turn an older pending
+    // intent into a new run without the parent's explicit mitigation policy.
+    let options = crate::modules::safety::guard_overrides(db, run).await?;
+    if !crate::modules::safety::auto_rollback_enabled(&options) {
+        return Err(JobsError::changed("rollback policy"));
+    }
+    branch(state, db, ctx, &row, &body, Some(&key)).await?;
+    key.lookup(db.pool())
+        .await?
+        .ok_or_else(|| JobsError::changed("rollback result"))
 }
 
 /// The new run's name: `name`, else `<parent> <suffix>`, cut to 200 characters.
@@ -538,7 +583,7 @@ async fn resume_in_place(
     sub.parent_run_id = Some(RunId::from_uuid(row.id));
     sub.parent_checkpoint_id = Some(CheckpointId::from_uuid(checkpoint));
     api::check_inputs(state, db, ctx, (row.org_id, row.project_id), &sub).await?;
-    let spec = spec(db, row).await?;
+    let (spec, pin) = JobSpec::stored(db, row.org_id, row.id).await?;
     let mut scope = SubmitScope {
         org_id: row.org_id,
         project_id: row.project_id,
@@ -552,12 +597,24 @@ async fn resume_in_place(
         estimate_id: None,
         notes: Default::default(),
     };
+    // Keep the submitted merge patch intact while selecting the original engine version.
+    if let Some(engine) = spec
+        .resolved
+        .pointer("/common/engine")
+        .and_then(Value::as_str)
+    {
+        scope.notes.insert(
+            crate::modules::submission::resolve::RESUME_ENGINE_NOTE.into(),
+            json!(engine),
+        );
+    }
     let chains = Chains::registered(db, &state.config);
     let resolved = chains
         .resolve(&mut scope, &sub.config)
         .await
         .map_err(resolve_error)?;
-    if let Validation::Rejected(problems) = chains.validate(&spec).await? {
+    let validation = chains.validate(&spec).await?;
+    if let Validation::Rejected(problems) = validation {
         let first = problems.first();
         let code = first
             .and_then(|p| DomainCode::from_str(&p.code).ok())
@@ -574,7 +631,8 @@ async fn resume_in_place(
             format!("The run can't resume: {detail}"),
         ));
     }
-    if resolved != spec.resolved
+    if pin.is_some() && validation != Validation::Accepted(pin)
+        || resolved != spec.resolved
         || scope.resources != spec.resources
         || scope.reward_version_id != spec.reward_version_id
     {
@@ -598,12 +656,10 @@ async fn resume_in_place(
         ));
     }
     // This row is locked before the checkpoint, matching the publisher's lock order.
-    let latest: Option<Uuid> = sqlx::query_scalar(
-        "SELECT latest_committed_checkpoint_id FROM runs WHERE id = $1 FOR UPDATE",
-    )
-    .bind(row.id)
-    .fetch_one(&mut *tx)
-    .await?;
+    sqlx::query("SELECT id FROM runs WHERE id = $1 FOR UPDATE")
+        .bind(row.id)
+        .fetch_one(&mut *tx)
+        .await?;
     // A child locks the parent through its foreign key before it can claim the action.
     if let Some(key) = key {
         if let Some(id) = key.claim(&mut tx, row.id).await? {
@@ -611,11 +667,11 @@ async fn resume_in_place(
             return answer(db, id, true).await;
         }
     }
-    if latest != Some(checkpoint) {
+    if CheckpointService::latest_resumable(&mut *tx, row.id).await? != Some(checkpoint) {
         return Err(JobsError::changed("resume checkpoint"));
     }
     let kind: Option<String> = sqlx::query_scalar(
-        "SELECT kind FROM checkpoints WHERE id = $1 AND run_id = $2 AND state = 'COMMITTED' FOR SHARE",
+        "SELECT kind FROM checkpoints WHERE id = $1 AND run_id = $2 AND state = 'COMMITTED' AND safety_status <> 'SUSPECT' FOR SHARE",
     ).bind(checkpoint).bind(row.id).fetch_optional(&mut *tx).await?;
     match kind.as_deref() {
         Some("weights_only") => return Err(incompatible_checkpoint()),
@@ -658,35 +714,6 @@ async fn resume_in_place(
     .await?;
     tx.commit().await?;
     answer(db, row.id, false).await
-}
-
-/// The job as the validators saw it at submit: the run's stored config and resources.
-async fn spec(db: &Db, row: &RunRow) -> Result<JobSpec, JobsError> {
-    type Stored = (Value, Vec<Uuid>, Value, Option<i64>, String);
-    let (resolved, datasets, resources, max_runtime, kind): Stored = sqlx::query_as(
-        "SELECT c.resolved, c.dataset_version_ids, j.resource_request, j.max_runtime_seconds, j.kind \
-           FROM run_configs c JOIN jobs j ON j.run_id = c.run_id \
-          WHERE c.run_id = $1 AND c.org_id = $2",
-    )
-    .bind(row.id)
-    .bind(row.org_id)
-    .fetch_optional(db.pool())
-    .await?
-    .ok_or_else(|| JobsError::not_found("run config"))?;
-    Ok(JobSpec {
-        org_id: row.org_id,
-        project_id: row.project_id,
-        kind,
-        algorithm_id: row.algorithm_id.clone(),
-        base_model_version_id: row.base_model_version_id,
-        reward_version_id: row.reward_version_id,
-        dataset_version_ids: datasets,
-        resolved,
-        resources: serde_json::from_value(resources).map_err(|e| {
-            JobsError::illegal(format!("The run's resource request can't be read: {e}."))
-        })?,
-        max_runtime_seconds: max_runtime,
-    })
 }
 
 fn resolve_error(error: ResolveError) -> JobsError {
@@ -760,21 +787,23 @@ impl SubmissionResolver for BranchLineage {
         let Some(ckpt) = scope.parent_checkpoint_id else {
             return Ok(());
         };
-        let parent: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT run_id, kind FROM checkpoints WHERE id = $1 AND org_id = $2
-             AND state = 'COMMITTED' FOR SHARE",
-        )
+        let parent: Option<(Uuid, bool)> = sqlx::query_as(concat!(
+            "SELECT c.run_id, ",
+            crate::modules::checkpoints::service::has_training_state!(),
+            " FROM checkpoints c WHERE c.id = $1 AND c.org_id = $2
+             AND c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT' FOR SHARE OF c",
+        ))
         .bind(ckpt)
         .bind(scope.org_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db_seam)?;
-        let Some((parent, kind)) = parent else {
+        let Some((parent, has_state)) = parent else {
             return Err(ResolveError::Invalid(vec![checkpoint_field(
                 "The checkpoint is no longer committed.",
             )]));
         };
-        if kind == "weights_only" {
+        if !has_state {
             return Err(ResolveError::Invalid(vec![checkpoint_field(
                 "This checkpoint contains only weights. Choose one with training state, or start a new run from promoted weights.",
             )]));

@@ -166,7 +166,7 @@ impl JobCgroup {
                 // Quota per 100 ms period: 1000 millis (one core) = 100000 µs.
                 write(
                     &self.path.join("cpu.max"),
-                    &format!("{} 100000", (c * 100).max(1000)),
+                    &format!("{} 100000", c.saturating_mul(100).max(1000)),
                 )?;
             }
         }
@@ -245,6 +245,31 @@ impl JobCgroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applies_the_launch_budget_in_kernel_units() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = JobCgroup {
+            path: dir.path().to_path_buf(),
+        };
+        let limits = Limits {
+            cpu_millis: Some(1500),
+            memory_bytes: Some(1 << 32),
+            pids: None,
+        };
+        job.apply(
+            &limits,
+            &LimitSupport {
+                cpu: true,
+                memory: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(read(&job.path.join("cpu.max")).unwrap(), "150000 100000");
+        assert_eq!(read(&job.path.join("memory.max")).unwrap(), "4294967296");
+        assert_eq!(read(&job.path.join("memory.swap.max")).unwrap(), "0");
+    }
 
     #[test]
     fn jobs_go_next_to_the_agent_leaf_systemd_started() {
