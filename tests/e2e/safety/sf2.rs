@@ -281,6 +281,7 @@ async fn p37_late_fifth_kl_acts_once_after_a_normal_sixth() {
 async fn p37_retry_uses_declared_readings_and_latest_recomputed_baseline() {
     use crate::p22_telemetry::{next_attempt, points, send_metrics};
     let (w, old) = watched_run().await;
+    p37_guardian::opt_in_to_rollback(&w.db, old.run).await;
     let mut initial = points("train/loss", 10..51, |_| 100.0);
     let mut sample = points("rl/entropy", 1..2, |_| 0.01);
     sample[0].undeclared = true;
@@ -325,6 +326,7 @@ async fn p37_retry_uses_declared_readings_and_latest_recomputed_baseline() {
 async fn p37_early_nonfinite_waits_for_running_before_rollback() {
     use crate::p22_telemetry::{points, send_metrics};
     let (w, s) = watched_run().await;
+    p37_guardian::opt_in_to_rollback(&w.db, s.run).await;
     let clean = p37_guardian::checkpoint(&w.db, &s, 10).await;
     w.db.seed(&format!(
         "UPDATE jobs SET state='PREPARING' WHERE id='{}'",

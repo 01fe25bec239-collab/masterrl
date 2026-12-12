@@ -495,6 +495,17 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
     assert!(matches!(denied, Err(LaunchError::Fail(_, why)) if why.contains("recovery is off")));
 }
 
+pub(crate) async fn opt_in_to_rollback(db: &TestDb, run: Uuid) {
+    sqlx::query(
+        "INSERT INTO safety_run_settings (run_id, action, options) VALUES ($1,'default',$2)",
+    )
+    .bind(run)
+    .bind(json!({"rollback":{"policy":"auto_resume","mitigation":"halve_learning_rate"}}))
+    .execute(db.pool())
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn p37_nonfinite_trainer_evidence_stops_once_and_keeps_clean_save() {
@@ -503,14 +514,7 @@ async fn p37_nonfinite_trainer_evidence_stops_once_and_keeps_clean_save() {
     let w = p22_telemetry::World::solo().await;
     let db = &w.db;
     let s = running(db).await;
-    sqlx::query(
-        "INSERT INTO safety_run_settings (run_id, action, options) VALUES ($1,'default',$2)",
-    )
-    .bind(s.run)
-    .bind(json!({"rollback":{"policy":"auto_resume","mitigation":"halve_learning_rate"}}))
-    .execute(db.pool())
-    .await
-    .unwrap();
+    opt_in_to_rollback(db, s.run).await;
     let clean = checkpoint(db, &s, 10).await;
     let held = checkpoint(db, &s, 20).await;
     let _module = SafetyModule::with_observers(
