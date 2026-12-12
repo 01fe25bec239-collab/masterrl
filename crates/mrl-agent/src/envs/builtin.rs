@@ -12,7 +12,7 @@ const LOCK: &[u8] = include_bytes!("../../../../python/builtin-env/uv.lock");
 const TRL_LOCK: &[u8] = include_bytes!("../../../../python/adapters/mrl-adapter-trl/uv.lock");
 const PREFIX: &str = ".mrl-builtin-";
 const TRL_PREFIX: &str = ".mrl-trl-";
-pub(crate) const EMBEDDED_TRL_VERSION: &str = "0.2.1";
+pub(crate) const EMBEDDED_TRL_VERSION: &str = "0.2.2";
 
 fn digest(files: &[(&str, &[u8])]) -> String {
     let mut manifest = String::new();
@@ -118,7 +118,7 @@ mod tests {
         let manifest =
             std::fs::read_to_string(project.join("src/mrl_adapter_trl/mrl-engine.yaml")).unwrap();
         assert!(manifest.contains(&format!("version: {EMBEDDED_TRL_VERSION}")));
-        assert!(manifest.contains("mrl_adapter_trl.rl:TrlEngine"));
+        assert!(manifest.contains("mrl_adapter_trl.preference:TrlEngine"));
         assert!(project
             .join("../../mrl-runtime/src/mrl_runtime/adapter/events.py")
             .is_file());

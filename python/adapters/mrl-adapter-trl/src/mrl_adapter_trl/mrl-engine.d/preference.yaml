@@ -1,0 +1,350 @@
+# The server enforces the workspace toggle for methods marked experimental.
+spec:
+  algorithms:
+    - id: dpo
+      displayName: DPO
+      summary: Train on preferred answers against a frozen reference.
+      objective: dpo
+      parent: trl.DPOTrainer
+      switch: { loss_type: sigmoid }
+      upstreamStatus: stable
+      maturity: stable
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [pref.pairwise.v1], eval: [pref.pairwise.v1] }
+        signals: { reward: none, reference: required, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config:
+        schema: preference/dpo.schema.json
+        presets:
+          - id: dpo-qlora-4gb
+            title: 4 GB QLoRA with precomputed reference scores
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 4, alpha: 8 } } }
+              engine: { max_length: 128, per_device_train_batch_size: 1, gradient_accumulation_steps: 8, gradient_checkpointing: true, precompute_ref_log_probs: true, optim: paged_adamw_8bit }
+          - id: dpo-qlora-6gb
+            title: 6 GB QLoRA with precomputed reference scores
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16 } } }
+              engine: { max_length: 256, per_device_train_batch_size: 1, gradient_accumulation_steps: 4, gradient_checkpointing: true, precompute_ref_log_probs: true, optim: paged_adamw_8bit }
+          - id: dpo-lora-16gb
+            title: 16 GB LoRA with precomputed reference scores
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32 } } }
+              engine: { max_length: 512, per_device_train_batch_size: 2, gradient_accumulation_steps: 2, gradient_checkpointing: true, precompute_ref_log_probs: true }
+      metrics: &pair_metrics
+        - &loss { name: train/loss, source: loss, kind: live, required: true }
+        - &lr { name: train/learning_rate, source: learning_rate, kind: live, required: true }
+        - &norm { name: train/grad_norm, source: grad_norm, kind: live, required: false }
+        - &chosen { name: pref/rewards/chosen, source: rewards/chosen, kind: live, required: false }
+        - &rejected { name: pref/rewards/rejected, source: rewards/rejected, kind: live, required: false }
+        - &margins { name: pref/rewards/margins, source: rewards/margins, kind: live, required: false }
+        - { name: pref/rewards/accuracies, source: rewards/accuracies, kind: live, required: false }
+        - &eval { name: eval/loss, source: eval_loss, kind: sampled, required: false }
+      resume: true
+      pause: true
+    - id: ipo
+      displayName: IPO
+      summary: Use identity preference optimization on paired answers.
+      objective: ipo
+      parent: trl.DPOTrainer
+      switch: { loss_type: ipo }
+      upstreamStatus: stable
+      maturity: stable
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [pref.pairwise.v1], eval: [pref.pairwise.v1] }
+        signals: { reward: none, reference: required, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config:
+        schema: preference/ipo.schema.json
+        presets:
+          - id: ipo-qlora-4gb
+            title: 4 GB QLoRA with precomputed reference scores
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 4, alpha: 8 } } }
+              engine: { max_length: 128, per_device_train_batch_size: 1, gradient_accumulation_steps: 8, gradient_checkpointing: true, precompute_ref_log_probs: true, optim: paged_adamw_8bit }
+          - id: ipo-qlora-6gb
+            title: 6 GB QLoRA with precomputed reference scores
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16 } } }
+              engine: { max_length: 256, per_device_train_batch_size: 1, gradient_accumulation_steps: 4, gradient_checkpointing: true, precompute_ref_log_probs: true, optim: paged_adamw_8bit }
+          - id: ipo-lora-16gb
+            title: 16 GB LoRA with precomputed reference scores
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32 } } }
+              engine: { max_length: 512, per_device_train_batch_size: 2, gradient_accumulation_steps: 2, gradient_checkpointing: true, precompute_ref_log_probs: true }
+      metrics: *pair_metrics
+      resume: true
+      pause: true
+    - id: kto
+      displayName: KTO
+      summary: Learn from individual answers marked good or bad.
+      objective: kto
+      parent: trl.KTOTrainer
+      switch: { loss_type: kto }
+      upstreamStatus: stable
+      maturity: stable
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [pref.unpaired.v1], eval: [pref.unpaired.v1] }
+        signals: { reward: none, reference: required, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config:
+        schema: preference/kto.schema.json
+        presets:
+          - id: kto-qlora-4gb
+            title: 4 GB QLoRA with precomputed reference scores
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 4, alpha: 8 } } }
+              engine: { max_length: 128, per_device_train_batch_size: 2, gradient_accumulation_steps: 8, gradient_checkpointing: true, precompute_ref_log_probs: true, optim: paged_adamw_8bit }
+          - id: kto-qlora-6gb
+            title: 6 GB QLoRA with precomputed reference scores
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16 } } }
+              engine: { max_length: 256, per_device_train_batch_size: 2, gradient_accumulation_steps: 4, gradient_checkpointing: true, precompute_ref_log_probs: true, optim: paged_adamw_8bit }
+          - id: kto-lora-16gb
+            title: 16 GB LoRA with precomputed reference scores
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32 } } }
+              engine: { max_length: 512, per_device_train_batch_size: 2, gradient_accumulation_steps: 2, gradient_checkpointing: true, precompute_ref_log_probs: true }
+      metrics: [*loss, *lr, *norm, *chosen, *rejected, *margins, *eval]
+      resume: true
+      pause: true
+    - id: orpo
+      displayName: ORPO
+      summary: Combine language modeling with preference odds.
+      objective: orpo
+      parent: trl.experimental.orpo.ORPOTrainer
+      switch: {}
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [pref.pairwise.v1], eval: [pref.pairwise.v1] }
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config:
+        schema: preference/orpo.schema.json
+        presets:
+          - id: orpo-qlora-4gb
+            title: 4 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 4, alpha: 8 } } }
+              engine: { max_length: 128, per_device_train_batch_size: 1, gradient_accumulation_steps: 8, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: orpo-qlora-6gb
+            title: 6 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16 } } }
+              engine: { max_length: 256, per_device_train_batch_size: 1, gradient_accumulation_steps: 4, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: orpo-lora-16gb
+            title: 16 GB LoRA
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32 } } }
+              engine: { max_length: 512, per_device_train_batch_size: 2, gradient_accumulation_steps: 2, gradient_checkpointing: true }
+      metrics: *pair_metrics
+      resume: true
+      pause: true
+    - id: cpo
+      displayName: CPO
+      summary: Combine contrastive preferences with language modeling.
+      objective: cpo
+      parent: trl.experimental.cpo.CPOTrainer
+      switch: { loss_type: sigmoid, cpo_alpha: 1 }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [pref.pairwise.v1], eval: [pref.pairwise.v1] }
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config:
+        schema: preference/cpo.schema.json
+        presets:
+          - id: cpo-qlora-4gb
+            title: 4 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 4, alpha: 8 } } }
+              engine: { max_length: 128, per_device_train_batch_size: 1, gradient_accumulation_steps: 8, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: cpo-qlora-6gb
+            title: 6 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16 } } }
+              engine: { max_length: 256, per_device_train_batch_size: 1, gradient_accumulation_steps: 4, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: cpo-lora-16gb
+            title: 16 GB LoRA
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32 } } }
+              engine: { max_length: 512, per_device_train_batch_size: 2, gradient_accumulation_steps: 2, gradient_checkpointing: true }
+      metrics: *pair_metrics
+      resume: true
+      pause: true
+    - id: simpo
+      displayName: SimPO
+      summary: Compare average log probabilities with a target margin.
+      objective: simpo
+      parent: trl.experimental.cpo.CPOTrainer
+      switch: { loss_type: simpo, cpo_alpha: 0 }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [pref.pairwise.v1], eval: [pref.pairwise.v1] }
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config:
+        schema: preference/simpo.schema.json
+        presets:
+          - id: simpo-qlora-4gb
+            title: 4 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 4, alpha: 8 } } }
+              engine: { max_length: 128, per_device_train_batch_size: 1, gradient_accumulation_steps: 8, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: simpo-qlora-6gb
+            title: 6 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16 } } }
+              engine: { max_length: 256, per_device_train_batch_size: 1, gradient_accumulation_steps: 4, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: simpo-lora-16gb
+            title: 16 GB LoRA
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32 } } }
+              engine: { max_length: 512, per_device_train_batch_size: 2, gradient_accumulation_steps: 2, gradient_checkpointing: true }
+      metrics: *pair_metrics
+      resume: true
+      pause: true
+    - id: online_dpo
+      displayName: Online DPO
+      summary: Generate two answers per prompt and rank them with a published reward.
+      objective: online_dpo
+      parent: trl.experimental.online_dpo.OnlineDPOTrainer
+      switch: { loss_type: sigmoid }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: required, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config:
+        schema: preference/online_dpo.schema.json
+        presets:
+          - id: online-dpo-qlora-4gb
+            title: 4 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 4, alpha: 8 } } }
+              engine: { max_length: 128, per_device_train_batch_size: 1, gradient_accumulation_steps: 8, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: online-dpo-qlora-6gb
+            title: 6 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16 } } }
+              engine: { max_length: 256, per_device_train_batch_size: 1, gradient_accumulation_steps: 4, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: online-dpo-lora-16gb
+            title: 16 GB LoRA
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32 } } }
+              engine: { max_length: 512, per_device_train_batch_size: 2, gradient_accumulation_steps: 2, gradient_checkpointing: true }
+      metrics: *pair_metrics
+      resume: true
+      pause: true
+    - id: reward_model
+      displayName: Reward model
+      summary: Learn a scalar score from preferred and rejected answers.
+      objective: reward_model
+      parent: trl.RewardTrainer
+      switch: {}
+      upstreamStatus: stable
+      maturity: stable
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [pref.pairwise.v1], eval: [pref.pairwise.v1] }
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder, decoder-moe]
+      config:
+        schema: preference/reward_model.schema.json
+        presets:
+          - id: reward-model-qlora-4gb
+            title: 4 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 4, alpha: 8 } } }
+              engine: { max_length: 128, per_device_train_batch_size: 1, gradient_accumulation_steps: 8, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: reward-model-qlora-6gb
+            title: 6 GB QLoRA
+            tier: beginner
+            when: "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+            patch:
+              common: { update: { strategy: qlora, lora: { r: 8, alpha: 16 } } }
+              engine: { max_length: 256, per_device_train_batch_size: 1, gradient_accumulation_steps: 4, gradient_checkpointing: true, optim: paged_adamw_8bit }
+          - id: reward-model-lora-16gb
+            title: 16 GB LoRA
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 16, alpha: 32 } } }
+              engine: { max_length: 512, per_device_train_batch_size: 2, gradient_accumulation_steps: 2, gradient_checkpointing: true }
+      metrics:
+        - *loss
+        - *lr
+        - *norm
+        - *eval
+        - { name: pref/rewards/margins, source: margin, kind: live, required: true }
+        - { name: pref/rewards/accuracies, source: accuracy, kind: live, required: true }
+        - { name: pref/rewards/mean, source: mean_reward, kind: live, required: false }
+        - { name: eval/accuracy, source: eval_accuracy, kind: sampled, required: false }
+      resume: true
+      pause: true
+  metrics:
+    namespaces: { "rewards/": "pref/rewards/" }
+  constraints:
+    - id: trl-preference-nvidia
+      appliesTo: [dpo, ipo, kto, orpo, cpo, simpo, online_dpo, reward_model]
+      schema:
+        if:
+          anyOf:
+            - required: [common]
+              properties: { common: { required: [update], properties: { update: { required: [strategy], properties: { strategy: { const: qlora } } } } } }
+            - required: [engine]
+              properties: { engine: { required: [optim], properties: { optim: { enum: [adamw_8bit, paged_adamw_8bit] } } } }
+        then:
+          required: [hardware]
+          properties: { hardware: { required: [accelerator], properties: { accelerator: { type: string, pattern: "^nvidia" } } } }
+      error:
+        code: MRL-CAP-250
+        message: QLoRA and 8-bit optimizers need an NVIDIA GPU.
+        hint: Choose LoRA and adamw_torch or use an NVIDIA GPU.
