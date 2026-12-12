@@ -57,4 +57,9 @@ export const workspaceSources: readonly WorkspaceSource[] = [
       }));
     },
   },
+  {
+    id: 'joined-team',
+    label: 'Open team workspace',
+    list: async () => (await import('../team/active')).activeEntries(),
+  },
 ];

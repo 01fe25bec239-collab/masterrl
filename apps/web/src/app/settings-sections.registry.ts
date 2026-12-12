@@ -59,5 +59,11 @@ export const settingsSections: readonly SettingsSection[] = [
     load: () => import('../features/providers/ProvidersSettings'),
   },
   // <mrl:entries P43> P43 entries go right below this line.
+  {
+    id: 'team',
+    title: 'Team workspace',
+    description: 'Choose a team, invite people and set limits on shared machines.',
+    load: () => import('../features/team/TeamSettings'),
+  },
   // <mrl:entries P45> P45 entries go right below this line.
 ];

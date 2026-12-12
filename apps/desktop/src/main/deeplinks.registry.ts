@@ -48,4 +48,13 @@ export const deepLinks: readonly DeepLink[] = [
       ctx.navigate(p.screen);
     },
   }),
+  entry({
+    path: 'team/join',
+    params: z.strictObject({
+      invite: z.string().check(z.regex(/^[A-Za-z0-9_-]{1,980}\.[A-Za-z0-9_-]{43}$/)),
+    }),
+    handle: ({ invite }, ctx) => {
+      ctx.navigate('/team/join/' + invite.replace('.', '/'));
+    },
+  }),
 ];

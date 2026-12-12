@@ -151,6 +151,15 @@ export const navRegistry: readonly NavEntry[] = [
   // <mrl:entries P41> P41 entries go right below this line.
   // <mrl:entries P42> P42 entries go right below this line.
   // <mrl:entries P43> P43 entries go right below this line.
+  {
+    id: 'team',
+    label: 'Team',
+    path: '/team',
+    icon: 'grid',
+    section: 'workspace',
+    keywords: ['members', 'invites', 'usage', 'GPU sharing'],
+    load: () => import('../features/team/TeamPage'),
+  },
   // <mrl:entries P44> P44 entries go right below this line.
   // <mrl:entries P45> P45 entries go right below this line.
 ];
