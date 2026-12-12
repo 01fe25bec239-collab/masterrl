@@ -610,10 +610,15 @@ async fn resume_in_place(
         );
     }
     let chains = Chains::registered(db, &state.config);
-    let resolved = chains
+    let mut resolved = chains
         .resolve(&mut scope, &sub.config)
         .await
         .map_err(resolve_error)?;
+    // Automatic precision was resolved once at submission, together with the estimate.
+    if crate::modules::gang::gpu_group(&spec.resources) && resolved["common"]["precision"] == "auto"
+    {
+        resolved["common"]["precision"] = spec.resolved["common"]["precision"].clone();
+    }
     let validation = chains.validate(&spec).await?;
     if let Validation::Rejected(problems) = validation {
         let first = problems.first();

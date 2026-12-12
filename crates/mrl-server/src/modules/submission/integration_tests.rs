@@ -66,6 +66,8 @@ enum Answer {
     Estimate(f64, f64),
     /// The full AdamW fit depends on the selected group's precision.
     ByPrecision,
+    /// BF16 is slow and too large. The FP16 fallback never answers.
+    SlowBf16,
     /// Takes the launch and never answers.
     Silent,
     /// The worker rejects validation without sending issues.
@@ -151,7 +153,11 @@ impl CommandHandler for Handler {
                     )));
                     s.send(Msg::AttemptStatus(status(
                         &r,
-                        AttemptPhase::Running,
+                        if l.barrier {
+                            AttemptPhase::Prepared
+                        } else {
+                            AttemptPhase::Running
+                        },
                         ExitKind::Unspecified,
                     )));
                     return Ok(());
@@ -197,6 +203,17 @@ impl CommandHandler for Handler {
                 } else {
                     answer
                 };
+                let answer = if let Answer::SlowBf16 = answer {
+                    let spec: Value = serde_json::from_str(&l.job_spec_json).unwrap();
+                    if spec["common"]["precision"] == "bf16" {
+                        tokio::time::sleep(Duration::from_millis(2400)).await;
+                        Answer::Estimate(5.285, 5.285)
+                    } else {
+                        Answer::Silent
+                    }
+                } else {
+                    answer
+                };
                 if let Answer::Estimate(lo, hi) = answer {
                     s.send(Msg::AttemptStatus(status(
                         &r,
@@ -213,6 +230,14 @@ impl CommandHandler for Handler {
                     s.running.lock().unwrap().push(r.clone());
                     s.publish();
                 }
+                Ok(())
+            }
+            Some(Kind::StartAttempt(x)) => {
+                s.send(Msg::AttemptStatus(status(
+                    &x.attempt.unwrap(),
+                    AttemptPhase::Running,
+                    ExitKind::Unspecified,
+                )));
                 Ok(())
             }
             Some(Kind::CancelAttempt(x)) => {
@@ -581,6 +606,7 @@ impl World {
         });
         for kind in [
             "LaunchAttempt",
+            "StartAttempt",
             "CancelAttempt",
             "StageArtifacts",
             "UpdateCredentials",
@@ -1644,6 +1670,206 @@ async fn mixed_gang(gpus: &[(u64, &str)], b_gib: u64, request: &str, expected: &
     assert_eq!(v["resolved_config"], resolved);
     assert!(estimate.is_some());
     check_launch(&w, &a, &b, &run, expected, [index, 0]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn single_node_trl_uses_wsl2_linux_runtime_only_when_allowed() {
+    let w = World::start(60).await;
+    let a = w.machine(4, Answer::Estimate(2.0, 2.0)).await;
+    let body = sft(&w.fixture, &[a.node]);
+    w.db.seed(
+        r#"UPDATE compute_nodes SET inventory=inventory || '{"platform":"PLATFORM_WINDOWS"}'"#,
+    )
+    .await;
+    assert_eq!(w.validate(body.clone()).await["ok"], false);
+    w.db.seed(r#"UPDATE compute_nodes SET inventory=inventory || '{"platform":"PLATFORM_WSL2"}'"#)
+        .await;
+    let v = w.validate(body.clone()).await;
+    let (run, _, _) = submit(&w, body.clone(), "wsl2-single").await;
+    assert_eq!(v["ok"], true, "{v} {run}");
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    w.db.seed(
+        "UPDATE engine_versions SET manifest=jsonb_set(manifest,'{spec,hardware,wsl2}', 'false')",
+    )
+    .await;
+    assert_eq!(w.validate(body).await["ok"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_wsl2_mirrored_ranks_pass_the_locked_start() {
+    let w = World::start(60).await;
+    let a = w.machine(4, Answer::Estimate(2.0, 2.0)).await;
+    let b = w.machine(6, Answer::Estimate(2.0, 2.0)).await;
+    let body = gang_request(&w, &a, &b).await;
+    w.db.seed(r#"UPDATE compute_nodes SET inventory=inventory || '{"platform":"PLATFORM_WSL2","wsl2_mirrored_networking":true}'"#).await;
+    let v = w.validate(body.clone()).await;
+    let (run, _, _) = submit(&w, body, "wsl2-group").await;
+    assert_eq!(v["ok"], true, "{v} {run}");
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    check_launch(&w, &a, &b, &run, "bf16", [0, 0]).await;
+    until("two locked starts", || async {
+        w.count(
+            "SELECT count(*) FROM agent_commands WHERE kind='StartAttempt' AND state='COMPLETED'",
+        )
+        .await
+            == 2
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_degraded_weakest_rank_still_sets_the_memory_limit() {
+    let w = World::start(60).await;
+    let a = w.machine(4, Answer::Estimate(2.0, 2.0)).await;
+    let b = w.machine(6, Answer::Estimate(2.0, 2.0)).await;
+    let body = gang_request(&w, &a, &b).await;
+    sqlx::query(
+        "UPDATE compute_nodes SET status='DEGRADED',status_reason='maintenance' WHERE id=$1",
+    )
+    .bind(a.node)
+    .execute(w.pool())
+    .await
+    .unwrap();
+    let v = w.validate(body.clone()).await;
+    let (run, resolved, _) = submit(&w, body, "temporary-degradation").await;
+    assert_eq!(run["state"], "QUEUED", "{run}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["resolved_config"], resolved);
+    assert_eq!(v["preflight"]["machines"][0]["capacity_gib"], 4.0);
+    assert_eq!(
+        w.count("SELECT count(*) FROM reservation_devices WHERE active")
+            .await,
+        0
+    );
+    w.db.seed("UPDATE compute_nodes SET status='ONLINE' WHERE status='DEGRADED'")
+        .await;
+    check_launch(&w, &a, &b, &run, "bf16", [0, 0]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_fallback_shares_the_original_timeout() {
+    let w = World::start(5).await;
+    let a = w
+        .machine_with_gpus(&[(4, "8.6"), (8, "7.5")], Answer::ByPrecision)
+        .await;
+    let b = w.machine(12, Answer::ByPrecision).await;
+    let body = gang_request(&w, &a, &b).await;
+    for m in [&a, &b] {
+        *m.script.answer.lock().unwrap() = Answer::SlowBf16;
+        m.script.probes.lock().unwrap().clear();
+    }
+    let start = tokio::time::Instant::now();
+    let v = w.validate(body).await;
+    let elapsed = start.elapsed();
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(
+        a.script.probes.lock().unwrap().len() + b.script.probes.lock().unwrap().len(),
+        2
+    );
+    assert!(
+        elapsed < Duration::from_millis(6700),
+        "two probes took {elapsed:?}"
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM resource_estimates WHERE state='ISOLATED'")
+            .await,
+        0
+    );
+}
+
+// As in P31, start from a committed checkpoint whose stored objects still
+// match its proof. The submission, attempt, engine and precision pin are real.
+async fn pause_gpu_gang(w: &World, id: RunId) {
+    until("both ranks running", || async {
+        w.count("SELECT count(*) FROM jobs WHERE run_id IS NOT NULL AND state='RUNNING'")
+            .await
+            == 1
+    })
+    .await;
+    let attempt = job_attempt(w, id).await;
+    let ckpt = Uuid::now_v7();
+    let path = format!("orgs/local/checkpoints/{ckpt}/file");
+    w.store
+        .org_store("local")
+        .await
+        .unwrap()
+        .put(&path, "checkpoint".into())
+        .await
+        .unwrap();
+    w.db.seed(&format!(
+        "UPDATE jobs SET state='PAUSED',current_attempt_id=NULL WHERE run_id='{run}';
+         UPDATE job_attempts SET state='EXITED_OK',ended_at=now() WHERE id='{attempt}';
+         INSERT INTO checkpoints (id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,
+            global_step,kind,layout,state,committed_at,hf_resume_files)
+         SELECT '{ckpt}',org_id,'local','{run}',job_id,id,epoch,10,'full_resume','hf-trainer-v1',
+            'COMMITTED',now(),ARRAY['model.safetensors.index.json','shards.json']
+         FROM job_attempts WHERE id='{attempt}';
+         INSERT INTO checkpoint_files(checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+         SELECT '{ckpt}','{org}',path,role,'{path}',decode('{hash}','hex'),10
+         FROM (VALUES ('model.safetensors.index.json','weights'),('shards.json','other'),
+             ('optimizer.pt','optimizer'),('scheduler.pt','scheduler'),('rng_state.pth','rng'),
+             ('trainer_state.json','trainer_state')) f(path,role);
+         UPDATE runs SET latest_committed_checkpoint_id='{ckpt}' WHERE id='{run}';",
+        run = id.as_uuid(),
+        org = Uuid::nil(),
+        hash = mrl_storage::sha256_hex(b"checkpoint"),
+    ))
+    .await;
+}
+
+async fn resume_pinned_group(explicit_auto: bool, capability: &str, precision: &str) {
+    let w = World::start(60).await;
+    seed_resume_inputs(&w).await;
+    let a = w
+        .machine_with_gpus(&[(8, capability)], Answer::ByPrecision)
+        .await;
+    let b = w.machine(12, Answer::ByPrecision).await;
+    let mut body = gang_request(&w, &a, &b).await;
+    if explicit_auto {
+        body["config"]["common"]["precision"] = json!("auto");
+    }
+    let (run, resolved, pin) = submit(&w, body, "resume-pinned").await;
+    assert_eq!(resolved["common"]["precision"], precision, "{run}");
+    let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
+    pause_gpu_gang(&w, id).await;
+    for m in [&a, &b] {
+        m.script.probes.lock().unwrap().clear();
+    }
+    let r = w
+        .call(
+            Method::POST,
+            &format!("/api/v1/runs/{id}:resume"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.json()["id"], run["id"]);
+    let saved: (Value, Uuid) =
+        sqlx::query_as("SELECT resolved,estimate_id FROM run_configs WHERE run_id=$1")
+            .bind(id.as_uuid())
+            .fetch_one(w.pool())
+            .await
+            .unwrap();
+    assert_eq!(saved, (resolved, pin.unwrap()));
+    for m in [&a, &b] {
+        assert!(m.script.probes.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_in_place_resume_keeps_auto_bf16_without_a_probe() {
+    resume_pinned_group(true, "8.6", "bf16").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_in_place_resume_keeps_default_fp16_without_a_probe() {
+    resume_pinned_group(false, "7.5", "fp16").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

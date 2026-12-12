@@ -256,10 +256,13 @@ async fn check_with_inventory(
     let mut checked = "l0";
     let mut ok = true;
     let mut estimate = RunEstimate::unknown("No machine checked these settings.");
+    let gpu_group = gang::gpu_group(&resources);
     let mut selected = None;
     let inventory;
     let all = match snapshot {
         Some(all) => all,
+        // GPU groups select from P24's full placement, including temporarily degraded pins.
+        None if gpu_group => &[][..],
         None => {
             inventory = preflight::machines(&ctx.db, org, None).await?;
             &inventory
@@ -289,7 +292,7 @@ async fn check_with_inventory(
                 ),
             ));
         }
-        (Some(_), Some(_)) if eligible.is_empty() => {
+        (Some(_), Some(_)) if !gpu_group && eligible.is_empty() => {
             issues.push(ValidateIssue::new(
                 IssueSeverity::Info,
                 codes::CHECKED_WITHOUT_MACHINE,
@@ -297,7 +300,7 @@ async fn check_with_inventory(
                 "No machine is connected, so the settings were checked by the app alone and the memory is not estimated.",
             ));
         }
-        (_, Some(engine)) if gang::gpu_group(&resources) && snapshot.is_none() => {
+        (_, Some(engine)) if gpu_group && snapshot.is_none() => {
             let probe = gang::Probe {
                 db: &ctx.db,
                 spec: &spec,
@@ -319,10 +322,14 @@ async fn check_with_inventory(
                             .filter_map(|i| serde_json::from_value::<ValidateIssue>(i).ok()),
                     );
                     let (id, gpu) = pin.weakest;
-                    selected = all.iter().find(|m| m.node_id == id).cloned().map(|mut m| {
-                        m.gpus = vec![(gpu.vendor, gpu.vram_bytes as i64)];
-                        m
-                    });
+                    // Fetch display facts for the selected pin, without filtering by ONLINE.
+                    selected = preflight::machines(&ctx.db, org, Some(id))
+                        .await?
+                        .pop()
+                        .map(|mut m| {
+                            m.gpus = vec![(gpu.vendor, gpu.vram_bytes as i64)];
+                            m
+                        });
                 }
                 Err(reason) => issues.push(ValidateIssue::new(
                     IssueSeverity::Error,
@@ -332,14 +339,14 @@ async fn check_with_inventory(
                 )),
             }
         }
-        (Some(_), Some(_)) if snapshot.is_some() && !gang::gpu_group(&resources) => {
+        (Some(_), Some(_)) if snapshot.is_some() && !gpu_group => {
             if let Some(previous) =
                 estimates::latest(&ctx.db, org, project, &estimates::inputs_sha256(&spec)).await?
             {
                 estimate = RunEstimate::of(&previous);
             }
         }
-        (Some(m), Some(engine)) if !gang::gpu_group(&resources) => {
+        (Some(m), Some(engine)) if !gpu_group => {
             let inputs_sha256 = estimates::inputs_sha256(&spec);
             let spec = ProbeSpec {
                 algorithm: sub.algorithm_id.clone(),
@@ -422,9 +429,7 @@ async fn check_with_inventory(
         }
         _ => {}
     }
-    if gang::gpu_group(&resources)
-        && selected.is_none()
-        && issues.iter().all(|i| i.severity != IssueSeverity::Error)
+    if gpu_group && selected.is_none() && issues.iter().all(|i| i.severity != IssueSeverity::Error)
     {
         issues.push(ValidateIssue::new(
             IssueSeverity::Error,

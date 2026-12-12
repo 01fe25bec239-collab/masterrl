@@ -13,6 +13,7 @@ use mrl_domain::ids::NodeId;
 use mrl_domain::resources::{ResourceRequest, WorkloadRole};
 use serde_json::{json, Value};
 use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 // The final digit is the minor capability, e.g. sm_120 is 12.0.
@@ -220,6 +221,7 @@ impl Probe<'_> {
     // Availability only determines when a run can start. A busy GPU is still
     // a candidate for deciding which precision this pinned group can run.
     pub async fn decide(&self, submit: bool) -> Result<Result<Decision, Refusal>, JobsError> {
+        let deadline = Instant::now() + Duration::from_secs(self.timeout);
         let Some(d) = demand(&self.spec.resources, self.placement) else {
             return Ok(Err(Refusal::Topology));
         };
@@ -231,7 +233,7 @@ impl Probe<'_> {
         let requested = self.spec.resolved["common"]["precision"]
             .as_str()
             .unwrap_or("auto");
-        let candidate = |precision| self.measure(&nodes, role, precision, submit);
+        let candidate = |precision| self.measure(&nodes, role, precision, submit, deadline);
         if requested != "auto" {
             return candidate(requested).await;
         }
@@ -247,6 +249,7 @@ impl Probe<'_> {
         role: &RoleDemand,
         precision: &str,
         submit: bool,
+        deadline: Instant,
     ) -> Result<Result<Decision, Refusal>, JobsError> {
         let Ok(group) = select(slots(nodes), role, precision, 0) else {
             return Ok(Err(Refusal::Precision(precision.to_uppercase())));
@@ -279,6 +282,12 @@ impl Probe<'_> {
                 .unwrap_or_else(|| json!({"global":0})),
             resolved: spec.resolved.clone(),
         };
+        // Job deadlines are whole seconds. The caller waits only to the shared instant.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(Err(Refusal::Estimate));
+        }
+        let timeout_seconds = remaining.as_secs_f64().ceil() as u64;
         let (id, job) = probe::start(
             self.db,
             &NewProbe {
@@ -297,12 +306,13 @@ impl Probe<'_> {
                 inputs_sha256,
                 target_device: group.target(precision),
                 node_ids: spec.resources.roles[0].node_ids.clone(),
-                timeout_seconds: self.timeout,
-                max_runtime_seconds: (self.timeout * 2) as i64,
+                timeout_seconds,
+                max_runtime_seconds: (timeout_seconds * 2) as i64,
             },
         )
         .await?;
-        let outcome = match probe::wait(self.db, id, job, Duration::from_secs(self.timeout)).await {
+        let budget = deadline.saturating_duration_since(Instant::now());
+        let outcome = match probe::wait(self.db, id, job, budget).await {
             // The sweep can have removed this private answer at its deadline.
             Err(JobsError::Api(e)) if matches!(e.code, crate::error::ErrorCode::NotFound) => {
                 return Ok(Err(Refusal::Estimate));
