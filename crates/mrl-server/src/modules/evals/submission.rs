@@ -636,6 +636,9 @@ impl SubmissionResolver for EvalSuites {
         );
         out.insert("engine".into(), Value::Object(engine));
         let common = out.entry("common").or_insert_with(|| json!({}));
+        if common.is_null() {
+            *common = json!({});
+        }
         if let Some(c) = common.as_object_mut() {
             c.entry("seed").or_insert(json!(spec.generation.seed));
             if c.get("engine").is_none_or(|engine| engine == "lmeval") {

@@ -523,7 +523,15 @@ async fn p32_evaluations_use_the_embedded_lmeval_after_an_upgrade() {
     };
     check(&evaluation["run_id"], &current.version).await;
 
-    for (choice, expected) in [("lmeval", &current.version), ("lmeval@0.1.0", &old.version)] {
+    for (key, common, expected) in [
+        ("lmeval", json!({"engine": "lmeval"}), &current.version),
+        (
+            "lmeval@0.1.0",
+            json!({"engine": "lmeval@0.1.0"}),
+            &old.version,
+        ),
+        ("null-common", Value::Null, &current.version),
+    ] {
         let run = env
             .core
             .call_with(
@@ -533,11 +541,11 @@ async fn p32_evaluations_use_the_embedded_lmeval_after_an_upgrade() {
                 Some(json!({
                     "name": "eval", "kind": "EVAL", "algorithm_id": "eval",
                     "base_model_version_id": env.model,
-                    "config": {"eval": {"suite_version_id": version}, "common": {"engine": choice}},
+                    "config": {"eval": {"suite_version_id": version}, "common": common},
                     "resources": {"roles": [{"role": "trainer", "replicas": 1, "gpu_count": 0,
                         "cpu_millis": 2000, "mem_bytes": 8u64 << 30}]},
                 })),
-                &[("idempotency-key", choice)],
+                &[("idempotency-key", key)],
             )
             .await;
         assert_eq!(run.status, 201, "{}", run.text());
