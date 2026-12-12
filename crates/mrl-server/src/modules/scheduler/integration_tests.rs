@@ -3451,6 +3451,8 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
         "suspect",
         "disabled",
         "disabled_claimed",
+        "disabled_claimed_expired",
+        "disabled_claimed_draining",
         "missing",
         "lost_fallback",
     ] {
@@ -3538,7 +3540,9 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
         }
         assert!(w.commands(pending, "LaunchAttempt").await.is_empty());
         assert_eq!(w.attempt_state(pending).await, "PENDING");
-        let peer = if result == "disabled_claimed" {
+        let claimed = result.starts_with("disabled_claimed");
+        let disabled = claimed || result == "disabled";
+        let peer = if claimed {
             let peer = w.agent(1).await;
             add_peer_hold(&w, pending, peer.node).await;
             m.disconnect().await;
@@ -3557,7 +3561,7 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
         } else {
             None
         };
-        if matches!(result, "disabled" | "disabled_claimed") {
+        if disabled {
             w.db.seed(&format!(
                 "UPDATE jobs SET retry_policy='{{\"budgets\":{{\"SAFETY_HALT\":1}}}}' WHERE id='{job}';
                  INSERT INTO guardian_settings VALUES ('{}',0.1,false,20)",
@@ -3572,7 +3576,7 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
             .await;
         }
         let proof = match result {
-            "disabled" | "disabled_claimed" => "hf_resume_files=NULL",
+            _ if disabled => "hf_resume_files=NULL",
             "invalid" | "missing" | "lost_fallback" => "hf_resume_files='{}'",
             "valid" => "hf_resume_files=ARRAY['model.safetensors']",
             _ => "safety_status='SUSPECT'",
@@ -3611,6 +3615,25 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
                         !w.commands(pending, "CancelAttempt").await.is_empty()
                     })
                     .await;
+                    let final_state = match result {
+                        "disabled_claimed_expired" => {
+                            w.db.seed(&format!(
+                                "UPDATE agent_commands SET deadline_at = now() - interval '1 second'
+                                 WHERE attempt_id='{pending}' AND kind='LaunchAttempt'"
+                            ))
+                            .await;
+                            "EXPIRED"
+                        }
+                        "disabled_claimed_draining" => {
+                            w.db.seed(&format!(
+                                "UPDATE compute_nodes SET status='DRAINING' WHERE id='{}'",
+                                m.node
+                            ))
+                            .await;
+                            "FAILED"
+                        }
+                        _ => "SUPERSEDED",
+                    };
                     m.reconnect();
                     w.until(
                         "the agent handles the fence without replaying the launch",
@@ -3619,7 +3642,7 @@ async fn p37_restart_rechecks_the_exact_pin_before_publishing_launch() {
                     .await;
                     let commands = w.commands(pending, "LaunchAttempt").await;
                     assert_eq!(commands.len(), 1);
-                    assert_eq!(commands[0].0, "SUPERSEDED");
+                    assert_eq!(commands[0].0, final_state);
                     assert!(w
                         .reservations(job)
                         .await

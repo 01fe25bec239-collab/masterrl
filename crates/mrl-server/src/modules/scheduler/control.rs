@@ -1016,7 +1016,8 @@ pub(crate) async fn on_reconcile(
     }
     // An empty startup report can predate a claimed launch. Keep the hold until
     // a status or a report covering the launch confirms the attempt is gone.
-    // A covering report also settles a withdrawn launch skipped by replay.
+    // A covering report also settles a claimed launch that replay skipped,
+    // expired, or rejected. The terminal command state does not erase the claim.
     let quarantined: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
         "SELECT r.id, r.attempt_id FROM resource_reservations r
          LEFT JOIN job_attempts a ON a.id = r.attempt_id
@@ -1025,8 +1026,7 @@ pub(crate) async fn on_reconcile(
            AND (s.seq <= $2 OR EXISTS (SELECT 1 FROM agent_commands c
                  WHERE c.attempt_id = r.attempt_id AND c.epoch = a.epoch
                    AND c.node_id = $1 AND c.kind = 'LaunchAttempt' AND c.seq <= $3
-                   AND (c.state IN ('RECEIVED','COMPLETED')
-                     OR (c.state = 'SUPERSEDED' AND c.sent_at IS NOT NULL))))
+                   AND (c.sent_at IS NOT NULL OR c.state IN ('RECEIVED','COMPLETED'))))
            AND (r.state = 'QUARANTINED' OR (r.state = 'RELEASING' AND a.state IN ('LOST','KILLED','EXITED_OK','EXITED_ERROR')))",
     )
     .bind(node)
