@@ -11,6 +11,7 @@ prefix of the full render can't mark turns and is refused (MRL-CAP-016).
 """
 
 import math
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import islice
@@ -24,6 +25,7 @@ from mrl_runtime.data.adapter import DatasetAdapter, canonical_json
 from mrl_runtime.data.adapter import input_name as dataset_input
 from mrl_runtime.data.readers import Limits, read_records
 from mrl_runtime.data.validate import RecordValidator
+from mrl_runtime.model import MrlError
 
 MESSAGES = "sft.messages.v1"
 PROMPT_COMPLETION = "sft.prompt_completion.v1"
@@ -104,22 +106,35 @@ def rows(path: Path, schema: str, limit: int | None) -> Iterator[dict[str, Any]]
 def dataset_roles(
     staged: Mapping[str, Path], out: Path, limit: int | None = None
 ) -> dict[str, Path]:
-    """`train` and `eval` from the dataset version the scheduler stages as the folder
-    `dataset_0` (its `train` and `validation` splits), written as JSONL under `out`.
-    Staged `train`/`eval` files (tests, the conformance engine) are kept as they are."""
+    """Return training and evaluation files, preserving each evaluation's own schema."""
+    roles = {key: staged[key] for key in ("train", "eval") if key in staged}
     first = dataset_input(0)
-    if "train" in staged or first not in staged:
-        return dict(staged)
-    dataset = DatasetAdapter(staged[first])
-    roles = dict(staged)
-    for split, role in (("train", "train"), ("validation", "eval")):
-        if not dataset.splits.get(split):
-            continue
-        path = out / f"{role}.jsonl"
-        with path.open("w", encoding="utf-8") as f:
-            for record in islice(dataset.records(split), limit):
-                f.write(canonical_json(record) + "\n")
-        roles[role] = path
+    versions = sorted(
+        (key for key in staged if re.fullmatch(r"dataset_[0-9]+", key)),
+        key=lambda key: (len(key), key),  # dataset_2 precedes dataset_10
+    )
+    for key in versions:
+        try:
+            dataset = DatasetAdapter(staged[key])
+            if key == first:
+                splits = {"train": "train"}
+                if len(versions) == 1 and "eval" not in roles and dataset.splits.get("validation"):
+                    splits["eval"] = "validation"
+            else:
+                # A separately supplied dataset can be an unsplit upload (train only).
+                splits = {key: "validation" if dataset.splits.get("validation") else "train"}
+            for role, split in splits.items():
+                if not dataset.splits.get(split):
+                    raise DatasetError(
+                        DATASET_INVALID, f"{key} has no examples in its {split} split.", role=key
+                    )
+                path = out / f"{role}.jsonl"
+                with path.open("w", encoding="utf-8") as f:
+                    for record in islice(dataset.records(split), limit):
+                        f.write(canonical_json(record) + "\n")
+                roles[role] = path
+        except MrlError as exc:
+            raise DatasetError(exc.code, f"{key}: {exc.message}", role=key) from exc
     return roles
 
 

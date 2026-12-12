@@ -69,7 +69,7 @@ def test_resume_continues_the_loss_curve(summary: dict) -> None:
     resumed = summary["steps"]["resume → COMPLETED"]
     cancel = summary["steps"]["cancel"]
     assert resumed["first_step"] == cancel["latest_step"] + 1
-    assert resumed["max_delta_vs_reference"] <= 1e-3
+    assert resumed["max_delta_vs_reference"] == 0
     assert resumed["loss_last10_mean"] < resumed["loss_first10_mean"]
 
 
@@ -109,3 +109,27 @@ def test_evaluation_reads_p32_state_and_results(tmp_path: Path, monkeypatch, sta
     else:
         with pytest.raises(RuntimeError, match="install failed"):
             run.evaluation_loss("prj_test", "evr_candidate", "mv_candidate")
+
+
+@pytest.mark.parametrize("defect", ["late", "missing", "duplicate", "nonfinite", "gap", "none"])
+def test_resume_checks_the_entire_reference(monkeypatch, defect: str) -> None:
+    monkeypatch.syspath_prepend(str(HERE))
+    from e2e_mac import MAX_STEPS, compare_losses  # noqa: PLC0415
+
+    reference = [(step, 1.0) for step in range(1, MAX_STEPS + 1)]
+    resumed = reference[20:]
+    if defect == "none":
+        assert compare_losses(resumed, reference, 20) == 0
+        return
+    if defect == "late":
+        resumed[-1] = (MAX_STEPS, 1.0001)
+    elif defect == "gap":
+        resumed.pop()
+    elif defect == "missing":
+        reference.pop()
+    elif defect == "duplicate":
+        reference.append(reference[-1])
+    else:
+        reference[-1] = (MAX_STEPS, float("nan"))
+    with pytest.raises(RuntimeError, match="loss"):
+        compare_losses(resumed, reference, 20)

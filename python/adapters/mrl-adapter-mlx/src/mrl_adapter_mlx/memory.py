@@ -153,11 +153,16 @@ def fit(
             t.numel * (packed_width if len(t.shape) == 2 and not t.shape[-1] % group else width)
             for t in inspection.tensors
         )
-        base = Component(
+        # mlx_lm.load eagerly materializes the stored weights. build() then casts
+        # them to the training dtype before quantizing the model.
+        full_bytes = max(inspection.weight_bytes, (inspection.param_count or 0) * width)
+        full = Component("base weights", Range.exact_bytes(full_bytes), "before MLX quantization")
+        packed = Component(
             "base weights", Range.exact_bytes(base_bytes), f"MLX {e.quantization_bits}-bit affine"
         )
         adjusted = []
         for phase in phases:
+            base = full if phase.name == "load" else packed
             parts = tuple(base if c.name == base.name else c for c in phase.components)
             adjusted.append(Phase(phase.name, parts, total(c.gib for c in parts)))
         phases = tuple(adjusted)

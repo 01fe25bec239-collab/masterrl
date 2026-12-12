@@ -34,12 +34,17 @@ memory and whether MLX can run there.
 | Method | Supported | Notes |
 | --- | --- | --- |
 | Teach by example (SFT) with LoRA | Yes | The usual choice. Trains a small adapter. |
-| SFT with QLoRA | Yes | Trains on a 4-bit copy of the model, so it needs less memory. |
+| SFT with QLoRA | Yes | Loads the full model before making a smaller 4-bit copy for training. |
 | SFT, full fine-tuning | Yes, up to 3 billion parameters | Updates every weight. Needs the most memory. |
 | Preference methods (DPO, ORPO, KTO and others) | No | MLX has no support for them yet. Use an NVIDIA machine. |
 | Reinforcement learning (GRPO and others) | No | Use an NVIDIA machine. |
 
 The MLX engine trains text-only Llama and Qwen2 models, including Qwen2.5.
+
+The first dataset supplies training examples. If you add evaluation datasets, MLX combines
+their examples into one evaluation loss. It uses each dataset's validation split if present,
+otherwise its training split. With no extra datasets, MLX uses the first dataset's validation
+split if it has one.
 
 ## Pick the preset for your Mac's memory
 
@@ -48,7 +53,7 @@ calibration below covers one measured model and context length.
 
 | Mac memory | Preset | Method | Model size that fits |
 | --- | --- | --- | --- |
-| 16 GB | `mlx-16gb` | QLoRA | 1–7 billion parameters (estimated) |
+| 16 GB | `mlx-16gb` | QLoRA | 1–5 billion parameters with 16-bit weights (estimated) |
 | 24 GB | `mlx-24gb` | LoRA | 1–7 billion parameters (estimated) |
 | 32 GB | `mlx-32gb` | LoRA | 3–8 billion parameters (estimated) |
 | 64 GB | `mlx-64gb` | LoRA | 7–14 billion parameters (estimated) |

@@ -53,6 +53,10 @@ class DatasetError(AdapterError):
 
     failure_class = common.FAILURE_CLASS_DATA
 
+    def __init__(self, code: str, message: str, hint: str = "", *, role: str = "train") -> None:
+        super().__init__(code, message, hint)
+        self.role = role
+
 
 class MlxUnavailableError(AdapterError):
     """MLX can't run on this machine (DEPENDENCY_ENV, not retried)."""

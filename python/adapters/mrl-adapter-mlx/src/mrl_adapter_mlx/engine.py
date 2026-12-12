@@ -1,8 +1,9 @@
 """The `mlx` engine: supervised fine-tuning on Apple Silicon with MLX (LoRA, QLoRA, full).
 
 Staged inputs (JobContext.staged_paths): `model` (Hugging Face folder, safetensors), `train`
-and optionally `eval` (any format the P15 readers read; a run's dataset version arrives as the
-folder `dataset_0`), `resume_from` (a committed checkpoint), `checkpoint` (export jobs).
+and optionally `eval` (any format the P15 readers read), `resume_from` (a committed checkpoint),
+`checkpoint` (export jobs). The scheduler stages `dataset_0` for training and subsequent dataset
+folders for evaluation.
 Checkpoints are `mlx-sft-v1` folders (see checkpoint.py): a PEFT adapter or Hugging Face
 weights plus the MLX training state.
 
@@ -75,7 +76,6 @@ from mrl_runtime.adapter import (
     ValidationReport,
     ValidationRequest,
 )
-from mrl_runtime.data.adapter import input_name as dataset_input
 from mrl_runtime.data.readers import Limits, read_records
 from mrl_runtime.data.validate import CheckOptions, validate_dataset
 from mrl_runtime.errors import FIELD_INVALID, FIELD_MISSING, METHOD_UNSUPPORTED
@@ -326,14 +326,6 @@ class MlxEngine(BaseEngine):
         return ProbeReport(True, versions, features)
 
     def validate(self, req: ValidationRequest) -> ValidationReport:
-        if "train" not in req.staged_paths and dataset_input(0) in req.staged_paths:
-            with tempfile.TemporaryDirectory() as tmp:
-                try:
-                    staged = dataset_roles(req.staged_paths, Path(tmp), L1_SAMPLE_RECORDS)
-                except ModelError as exc:
-                    where = f"/inputs/{dataset_input(0)}"
-                    return ValidationReport((Issue(exc.code, exc.message, path=where),))
-                return self.validate(replace(req, staged_paths=staged))
         cfg = req.config
         if cfg.algorithm not in ENGINE_MODELS:
             message = f"The MLX engine has no {cfg.algorithm!r}."
@@ -342,16 +334,21 @@ class MlxEngine(BaseEngine):
             return ValidationReport(tuple(self._export_issues(cfg, req.staged_paths)))
         settings, issues = self._settings(cfg)
         staged = req.staged_paths
-        for role in ("model", "train"):
-            if role not in staged:
-                issues.append(
-                    Issue(FIELD_MISSING, f"The job staged no {role}.", path=f"/inputs/{role}")
-                )
         inspection, found = self._inspect(staged.get("model"))
-        issues += found
-        for role in ("train", "eval"):
-            if role in staged:
-                issues += _dataset_issues(role, staged[role], inspection)
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                datasets = dataset_roles(staged, Path(tmp), L1_SAMPLE_RECORDS)
+            except DatasetError as exc:
+                issue = Issue(exc.code, exc.message, path=f"/inputs/{exc.role}", hint=exc.hint)
+                return ValidationReport((issue,))
+            for role, inputs in (("model", staged), ("train", datasets)):
+                if role not in inputs:
+                    issues.append(
+                        Issue(FIELD_MISSING, f"The job staged no {role}.", path=f"/inputs/{role}")
+                    )
+            issues += found
+            for role, path in datasets.items():
+                issues += _dataset_issues(role, path, inspection)
         if settings is not None:
             issues += self._settings_issues(settings, staged, inspection, req.hardware)
         return ValidationReport(tuple(issues))
@@ -376,11 +373,9 @@ class MlxEngine(BaseEngine):
         settings, issues = self._settings(cfg)
         if settings is None:
             raise ConfigError(issues[0].code, issues[0].message, issues[0].hint)
-        try:
-            staged = dataset_roles(ctx.staged_paths, ctx.scratch_dir)
-        except ModelError as exc:
-            raise DatasetError(exc.code, exc.message) from exc
-        model_dir = staged["model"]
+        datasets = dataset_roles(ctx.staged_paths, ctx.scratch_dir)
+        train_path = datasets.pop("train")
+        model_dir = ctx.staged_paths["model"]
         self._inspection = inspection = inspect_model(model_dir)
         train_dtype = precision(settings, inspection.dtype)
         from transformers import AutoTokenizer  # noqa: PLC0415 (installs with MLX, macOS only)
@@ -388,12 +383,12 @@ class MlxEngine(BaseEngine):
         tokenizer = AutoTokenizer.from_pretrained(model_dir, trust_remote_code=False)
         e = settings.engine
         limit = DRY_RUN_RECORDS if ctx.dry_run else None
-        schema = dataset_schema(staged["train"])
+        schema = dataset_schema(train_path)
         if schema is None:
             raise DatasetError(DATASET_INVALID, "The train dataset has no usable records.")
         mask_prompt = e.assistant_only_loss if schema == MESSAGES else e.completion_only_loss
         train, dropped = tokenize(
-            staged["train"],
+            train_path,
             schema,
             tokenizer,
             mask_prompt=mask_prompt,
@@ -401,17 +396,18 @@ class MlxEngine(BaseEngine):
             limit=limit,
         )
         evaluation: list[Any] = []
-        if "eval" in staged:
-            eval_schema = dataset_schema(staged["eval"]) or schema
+        for path in datasets.values():
+            eval_schema = dataset_schema(path) or schema
             eval_mask = e.assistant_only_loss if eval_schema == MESSAGES else e.completion_only_loss
-            evaluation, _ = tokenize(
-                staged["eval"],
+            examples, _ = tokenize(
+                path,
                 eval_schema,
                 tokenizer,
                 mask_prompt=eval_mask,
                 max_length=e.max_length,
                 limit=limit,
             )
+            evaluation.extend(examples)
         plan = BatchPlan(
             len(train),
             e.per_device_train_batch_size,
@@ -443,7 +439,7 @@ class MlxEngine(BaseEngine):
             total_steps=self._total_steps,
             train=train,
             evaluation=evaluation,
-            prompts=_sample_prompts(staged["train"], schema, tokenizer) if e.samples_every else [],
+            prompts=_sample_prompts(train_path, schema, tokenizer) if e.samples_every else [],
             work_dir=ctx.work_dir,
             resume_from=ctx.resume_from,
             fixed=fixed,

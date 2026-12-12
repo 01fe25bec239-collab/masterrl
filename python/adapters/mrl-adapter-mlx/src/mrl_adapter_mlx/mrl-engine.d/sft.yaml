@@ -30,7 +30,7 @@ spec:
         schema: config/sft.schema.json
         presets:
           - id: mlx-16gb
-            title: QLoRA for a 16 GB Mac, models of 1–7 billion parameters (estimated)
+            title: QLoRA for a 16 GB Mac, 16-bit models of 1–5 billion parameters (estimated)
             tier: beginner
             when: "hardware.accelerator == 'apple' && hardware.memory_gib >= 16 && hardware.memory_gib < 24"
             patch:

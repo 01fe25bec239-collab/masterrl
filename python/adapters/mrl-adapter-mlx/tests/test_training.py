@@ -342,3 +342,19 @@ def test_resume_rejects_changed_or_unknown_optimizer(
     assert "MRL-CAP-251" in issue_codes(legacy)
     assert legacy.prepared is not None
     assert any("optimizer" in issue.message for issue in legacy.prepared.issues)
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_eval_uses_all_declared_versions_or_the_internal_split(
+    tmp_path: Path, staged_datasets: dict[str, Path], explicit: bool
+) -> None:
+    if not explicit:
+        del staged_datasets["dataset_1"], staged_datasets["dataset_2"]
+    run = attempt(tmp_path, "sft", {**FAST, "max_steps": 1}, staged_datasets)
+    _completed(run)
+    effective = json.loads(
+        (run.agent.script.staging_dir / "effective-config.json").read_text(encoding="utf-8")
+    )
+    assert effective["effective"]["examples"] == 1
+    assert effective["effective"]["eval_examples"] == (3 if explicit else 1)
+    assert len(run.series("eval/loss")) == 1

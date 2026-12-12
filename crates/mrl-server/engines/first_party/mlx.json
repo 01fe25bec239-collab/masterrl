@@ -13,7 +13,7 @@
         "MasterRL core"
       ],
       "name": "mlx",
-      "version": "0.1.2"
+      "version": "0.1.3"
     },
     "spec": {
       "adapter": {
@@ -49,7 +49,7 @@
                   }
                 },
                 "tier": "beginner",
-                "title": "QLoRA for a 16 GB Mac, models of 1\u20137 billion parameters (estimated)",
+                "title": "QLoRA for a 16 GB Mac, 16-bit models of 1\u20135 billion parameters (estimated)",
                 "when": "hardware.accelerator == 'apple' && hardware.memory_gib >= 16 && hardware.memory_gib < 24"
               },
               {
@@ -430,7 +430,7 @@
             },
             "id": "mlx-uv",
             "kind": "uv",
-            "lockSha256": "cd3fb56ee5dce70e475daa9eaf64ec4b89d8eea2055bca00c374ae8a26a73268",
+            "lockSha256": "0a980ac7fabd804a8bed1b23a0ae677aeeae5f54b6080916dad1b07966f7c949",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "darwin/arm64",
@@ -442,7 +442,7 @@
             },
             "id": "mlx-check-uv",
             "kind": "uv",
-            "lockSha256": "cd3fb56ee5dce70e475daa9eaf64ec4b89d8eea2055bca00c374ae8a26a73268",
+            "lockSha256": "0a980ac7fabd804a8bed1b23a0ae677aeeae5f54b6080916dad1b07966f7c949",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "darwin/arm64",

@@ -60,12 +60,30 @@ EVAL_FIXTURE = ROOT / "tests" / "fixtures" / "datasets" / "eval.v1.jsonl"
 MAX_STEPS = 160
 SAVE_STEPS = 20
 SEED = 4242
-WINDOW = 20
-# MLX on the GPU repeats a resumed step exactly (P40 spike: 0.0 for LoRA); allow float noise.
-RESUME_TOLERANCE = 1e-3
 # The stack, the agent's environments, the copied model, checkpoints, merge and export grow the
 # work folder to about 18 GiB (measured on the M4 Pro); the node cache stops below 1 GiB free.
 MIN_FREE_DISK = 20 << 30
+
+
+def compare_losses(
+    resumed: list[tuple[int, float]], reference: list[tuple[int, float]], checkpoint: int
+) -> float:
+    """Require exactly one finite loss per step and exact replay after the checkpoint."""
+    if not 0 <= checkpoint < MAX_STEPS:
+        raise StackError(f"No steps to compare after checkpoint {checkpoint}")
+    for name, points, first in (("reference", reference, 1), ("resumed", resumed, checkpoint + 1)):
+        if [step for step, _ in points] != list(range(first, MAX_STEPS + 1)):
+            raise StackError(f"Expected one {name} loss per step {first}..{MAX_STEPS}")
+        for step, loss in points:
+            if not math.isfinite(loss):
+                raise StackError(f"Non-finite {name} loss at step {step}")
+    delta, step = max(
+        (abs(loss - expected), step)
+        for (step, loss), (_, expected) in zip(resumed, reference[checkpoint:], strict=True)
+    )
+    if delta:
+        raise StackError(f"Resumed loss differs from the reference by {delta:.6g} at step {step}")
+    return delta
 
 
 def l2_snapshot() -> Path:
@@ -209,20 +227,15 @@ class MacRun(Run):
         done = s.wait_run(child, {"COMPLETED"}, 1800)
         reference_done = s.wait_run(ref["id"], {"COMPLETED"}, 1800)
         points = self.losses(child)
-        steps = [k for k, _ in points]
-        if steps != list(range(latest_step + 1, MAX_STEPS + 1)):
-            raise StackError(f"expected one loss per step {latest_step + 1}..{MAX_STEPS}: {steps}")
-        resumed, ref_losses = dict(points), dict(self.losses(ref["id"]))
-        window = range(latest_step + 1, min(latest_step + 1 + WINDOW, MAX_STEPS + 1))
-        deltas = [abs(resumed[k] - ref_losses[k]) for k in window]
-        if not all(math.isfinite(d) for d in deltas) or max(deltas) > RESUME_TOLERANCE:
-            raise StackError(f"resumed loss differs from the reference by {max(deltas):.6g}")
+        ref_points = self.losses(ref["id"])
+        max_delta = compare_losses(points, ref_points, latest_step)
+        resumed, ref_losses = dict(points), dict(ref_points)
         self.step(
             "resume → COMPLETED",
             run=child,
-            first_step=steps[0],
-            last_step=steps[-1],
-            max_delta_vs_reference=max(deltas),
+            first_step=points[0][0],
+            last_step=points[-1][0],
+            max_delta_vs_reference=max_delta,
             loss_first10_mean=round(sum(ref_losses[k] for k in range(1, 11)) / 10, 4),
             loss_last10_mean=round(
                 sum(resumed[k] for k in range(MAX_STEPS - 9, MAX_STEPS + 1)) / 10, 4
