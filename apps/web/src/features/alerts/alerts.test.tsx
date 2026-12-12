@@ -11,6 +11,7 @@ import { server } from '../../mocks/test-setup';
 
 const id = 'alr_01AAAAAAAAAAAAAAAAAAAAAAAA';
 const run = 'run_01AAAAAAAAAAAAAAAAAAAAAAAA';
+const child = 'run_01BBBBBBBBBBBBBBBBBBBBBBBB';
 const url = (path: string) => `${API_URL}/api/v1${path}`;
 const stall = {
   code: 'MRL-NODE-370',
@@ -114,6 +115,13 @@ it('shows the safety timeline and makes missing readings explicit', async () => 
     http.get(url(`/runs/${run}/safety-events`), () =>
       HttpResponse.json({
         items: [
+          {
+            id: '5',
+            code: 'MRL-MODEL-370',
+            title: 'Recovery started',
+            at: '2026-12-04T08:34:00Z',
+            details: { action: 'rollback', child_run_id: child },
+          },
           { ...stall, id: '4', at: '2026-12-04T08:33:00Z' },
           { ...recovery, id: '3', at: '2026-12-04T08:32:00Z' },
           {
@@ -156,8 +164,46 @@ it('shows the safety timeline and makes missing readings explicit', async () => 
       .getAllByRole('listitem')
       .map((item) => item.querySelector('h3')?.textContent)
       .filter(Boolean),
-  ).toEqual([stall.title, 'Recovery held', 'Heat warning', 'Recovery held']);
+  ).toEqual(['Recovery started', stall.title, 'Recovery held', 'Heat warning', 'Recovery held']);
+  expect(screen.getByRole('link', { name: 'Open recovery run' }).getAttribute('href')).toBe(
+    '/runs/' + child,
+  );
   expect(screen.getByText(/Estimated time remaining at this reading: 3 min/)).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Safety timeline' })).toBeTruthy();
   expect(await axeViolations(container)).toEqual([]);
 });
+
+it.each(['rollback', 'review_resume', 'hold', 'checkpoint_suspect'])(
+  'offers only the recorded safety decision for %s',
+  async (action) => {
+    server.use(
+      http.get(url('/alerts'), () =>
+        HttpResponse.json({
+          items: [
+            {
+              code: 'MRL-MODEL-370',
+              title: 'Training loss is unstable.',
+              id,
+              scope_kind: 'run',
+              scope_id: run,
+              state: 'OPEN',
+              last_fired_at: '2026-12-04T08:33:00Z',
+              fire_count: 1,
+              details: { ...recovery.details, action, child_run_id: child },
+            },
+          ],
+        }),
+      ),
+    );
+    await renderDesktop('/alerts', { core: fakeCore({ step: 'done' }) });
+    await screen.findByText(recovery.details.message);
+    if (action === 'rollback') {
+      expect(screen.queryByText(/resume from an earlier committed checkpoint/i)).toBeNull();
+    }
+    const link = screen.queryByRole('link', { name: 'Open recovery run' });
+    expect(link?.getAttribute('href')).toBe(action === 'rollback' ? '/runs/' + child : undefined);
+    expect(!!screen.queryByRole('button', { name: 'Resume from saved checkpoint' })).toBe(
+      action === 'review_resume',
+    );
+  },
+);

@@ -120,6 +120,9 @@ async fn prepare_record(
         return Ok((done, None));
     }
     let decided = match produced {
+        Some(_) if !gates::source_eligible(models.db.pool(), &version).await.map_err(seam)? =>
+            Err(invalid(crate::modules::safety::SUSPECT,
+                "The source checkpoint is no longer eligible. Choose an earlier committed checkpoint.")),
         Some(produced) => match read_report(models, &version, produced).await? {
             Ok(report) => decide(models, &version, produced, report).await?,
             Err(why) => Err(why),
@@ -427,6 +430,15 @@ impl CompletionWrite for Settlement {
             .ok_or_else(|| seam("the model version disappeared"))?;
         if settled(&current).is_some() {
             return Ok(());
+        }
+        // A hold can arrive while the inspection is being read. Abort the stale
+        // verdict so the next finalize pass records INVALID and fails the job together.
+        if self.decided.is_ok()
+            && !gates::source_eligible(&mut **tx, &current)
+                .await
+                .map_err(seam)?
+        {
+            return Err(seam("The source checkpoint changed during verification."));
         }
         match &self.decided {
             Ok(ready) => write_ready(tx, &current, ready.clone())

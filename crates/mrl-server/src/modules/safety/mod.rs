@@ -87,10 +87,35 @@ impl SafetyAction {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "policy", rename_all = "snake_case", deny_unknown_fields)]
+enum Rollback {
+    Hold,
+    AutoResume { mitigation: Mitigation },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Mitigation {
+    HalveLearningRate,
+}
+
+pub(crate) fn auto_rollback_enabled(options: &Value) -> bool {
+    matches!(
+        serde_json::from_value(options["rollback"].clone()),
+        Ok(Rollback::AutoResume {
+            mitigation: Mitigation::HalveLearningRate
+        })
+    )
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     action: SafetyAction,
+    // Omit the default so settings recorded before rollback opt-in still replay exactly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rollback: Option<Rollback>,
     detectors: HashMap<String, Option<SafetyAction>>,
     memory_headroom: Option<f64>,
     battery_pause_percent: Option<u32>,
@@ -142,7 +167,7 @@ impl SubmissionResolver for MonitorSettings {
                     "/config/safety",
                     crate::error::ErrorCode::FieldValue,
                     "Choose a known detector and valid safety settings.",
-                    "Use default, alert, or pause, 4–35% memory headroom and 15–90% battery charge.",
+                    "Use default, alert, or pause, 4–35% memory headroom and 15–90% battery charge. Automatic recovery requires halving the learning rate.",
                 )])
             };
             let parsed: Settings = serde_json::from_value(settings).map_err(|_| invalid())?;
@@ -161,15 +186,34 @@ impl SubmissionResolver for MonitorSettings {
         scope: &SubmitScope,
     ) -> Result<(), ResolveError> {
         if let Some(options) = scope.notes.get(self.name()) {
-            sqlx::query(
-                "INSERT INTO safety_run_settings (run_id, action, options) VALUES ($1, $2, $3)",
+            let action = options["action"].as_str().unwrap_or("default");
+            let db_error = |e: sqlx::Error| crate::seams::SeamError::new("safety", e.to_string());
+            let inserted = sqlx::query(
+                "INSERT INTO safety_run_settings (run_id, action, options) VALUES ($1, $2, $3)
+                 ON CONFLICT (run_id) DO NOTHING",
             )
             .bind(run_id)
-            .bind(options["action"].as_str().unwrap_or("default"))
+            .bind(action)
             .bind(options)
             .execute(&mut **tx)
             .await
-            .map_err(|e| crate::seams::SeamError::new("safety", e.to_string()))?;
+            .map_err(db_error)?;
+            if inserted.rows_affected() == 0 && !sqlx::query_scalar::<_, bool>(
+                "SELECT action = $2 AND options = $3 FROM safety_run_settings WHERE run_id = $1 FOR SHARE",
+            )
+            .bind(run_id)
+            .bind(action)
+            .bind(options)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_error)? {
+                return Err(ResolveError::Invalid(vec![FieldError::new(
+                    "/config/safety",
+                    crate::error::ErrorCode::FieldValue,
+                    "The run's recorded safety settings differ.",
+                    "Branch from the checkpoint to change safety settings.",
+                )]));
+            }
         }
         Ok(())
     }
@@ -542,12 +586,18 @@ impl Watch {
                 false,
             )
             .await?;
-            if action == "default" && detector.id == "D-DV-01" {
-                if let Some(id) = resume {
-                    rollback::queue(tx, batch, id).await?;
+            let queued = match resume {
+                Some(id) if action == "default" && detector.id == "D-DV-01" => {
+                    rollback::queue(tx, batch, id).await?
                 }
-            }
-            ("hold", guardian::pause_message(&job))
+                _ => false,
+            };
+            let decision = if resume.is_some() && !queued {
+                "review_resume"
+            } else {
+                "hold"
+            };
+            (decision, guardian::pause_message(&job))
         } else if current && state == JobState::Running && stop {
             job = guardian::stop(
                 tx,
@@ -614,11 +664,11 @@ impl Watch {
             "UPDATE checkpoints SET safety_status = 'SUSPECT'
              WHERE run_id = $1 AND attempt_id = $2 AND global_step >= $3 AND safety_status <> 'SUSPECT'",
         ).bind(batch.run_id).bind(batch.attempt_id).bind(first).execute(&mut **tx).await?;
-        let resume = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM checkpoints WHERE run_id = $1 AND state = 'COMMITTED'
-               AND safety_status <> 'SUSPECT' AND kind <> 'weights_only' AND global_step < $2
-             ORDER BY global_step DESC, id DESC LIMIT 1",
-        )
+        let resume = sqlx::query_scalar::<_, Uuid>(concat!(
+            "SELECT c.id FROM checkpoints c WHERE c.run_id = $1 AND c.global_step < $2 AND ",
+            crate::modules::checkpoints::service::resumable!(),
+            " ORDER BY c.global_step DESC, c.id DESC LIMIT 1",
+        ))
         .bind(batch.run_id)
         .bind(first)
         .fetch_optional(&mut **tx)

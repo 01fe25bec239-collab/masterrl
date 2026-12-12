@@ -73,6 +73,19 @@ class SftTrainer(SFTTrainer):
             raise FloatingPointError("Training loss is not finite.")
         return loss
 
+    def _load_optimizer_and_scheduler(self, checkpoint: str | None) -> None:
+        # Trainer restores the parent's rates along with its optimizer moments and step.
+        # Preserve the schedule position, applying the branch rate before the first update.
+        scheduler = self.lr_scheduler
+        requested = list(scheduler.base_lrs)
+        super()._load_optimizer_and_scheduler(checkpoint)
+        for i, (group, base) in enumerate(zip(self.optimizer.param_groups, requested, strict=True)):
+            restored = scheduler.base_lrs[i]
+            if base != restored:
+                group["lr"] *= base / restored
+                group["initial_lr"] = scheduler.base_lrs[i] = base
+                scheduler._last_lr[i] = group["lr"]
+
     def _save_rng_state(self, output_dir: str) -> None:
         super()._save_rng_state(output_dir)
         if self.args.device.type == "mps":

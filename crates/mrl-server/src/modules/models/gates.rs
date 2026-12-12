@@ -18,13 +18,48 @@ use async_trait::async_trait;
 use mrl_domain::capability::matcher::{
     self, DatasetFacts, Engine, HardwareRequest, Lookup, ModelFacts, Request, Wanted,
 };
-use mrl_domain::ids::{DatasetVersionId, ModelVersionId};
+use mrl_domain::ids::{CheckpointId, DatasetVersionId, ModelVersionId, RunId};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
 fn seam(e: DbError) -> SeamError {
     SeamError::new("models", e.to_string())
+}
+
+/// A checkpoint import must still belong to this project and be safe when it
+/// settles or advances stage. FOR SHARE fences a concurrent safety hold until commit.
+pub(crate) async fn source_eligible<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    version: &VersionRow,
+) -> Result<bool, sqlx::Error> {
+    if version.source_kind != "checkpoint" {
+        return Ok(true);
+    }
+    let Some(checkpoint) = version.source_ref["checkpoint_id"]
+        .as_str()
+        .and_then(|id| id.parse::<CheckpointId>().ok())
+    else {
+        return Ok(false);
+    };
+    let Some(run) = version.source_ref["run_id"]
+        .as_str()
+        .and_then(|id| id.parse::<RunId>().ok())
+    else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT'
+         FROM checkpoints c JOIN runs r ON r.id=c.run_id AND r.org_id=c.org_id
+         WHERE c.id=$1 AND c.run_id=$2 AND c.org_id=$3 AND r.project_id=$4 FOR SHARE OF c",
+    )
+    .bind(checkpoint.as_uuid())
+    .bind(run.as_uuid())
+    .bind(version.org_id)
+    .bind(version.project_id)
+    .fetch_optional(executor)
+    .await?
+    .unwrap_or(false))
 }
 
 /// The READY version `id` of `org` owned by `project`.

@@ -1908,3 +1908,45 @@ async fn team_checkpoint_routes_and_cursors_respect_project_and_org_scope() {
     );
     assert_eq!(core.call(Method::GET, &list, &auth, None).await.status, 404);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_retention_preserves_the_latest_usable_training_state() {
+    let env = Env::start().await;
+    let (run, _) = env
+        .running_run(json!({"checkpoint": {"retention": {"keep_last_n": 1}}}))
+        .await;
+    let full = env.engine.checkpoint(10, false, &[]);
+    env.wait_state(full, "COMMITTED").await;
+    let latest = env.engine.checkpoint(20, false, &[]);
+    env.wait_state(latest, "COMMITTED").await;
+    sqlx::query("UPDATE checkpoints SET kind='weights_only' WHERE id=$1")
+        .bind(latest)
+        .execute(env.db.pool())
+        .await
+        .unwrap();
+    cleanup::retention(&env.service).await.unwrap();
+    assert_eq!(env.state(full).await, "COMMITTED");
+    assert_eq!(env.service.resume_point(run).await.unwrap(), Some(full));
+    // TRL LoRA saves are adapter_only, with all four state roles until stripped.
+    env.db.seed(&format!(
+        "UPDATE checkpoints SET kind='adapter_only' WHERE id='{latest}';
+         UPDATE checkpoint_files SET role='adapter' WHERE checkpoint_id='{latest}' AND role='weights';"
+    )).await;
+    assert_eq!(env.service.resume_point(run).await.unwrap(), Some(full));
+    env.db.seed(&format!(
+        "INSERT INTO checkpoint_files (checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+         SELECT checkpoint_id,org_id,state_role,state_role,object_key,sha256,size_bytes
+         FROM checkpoint_files CROSS JOIN unnest(ARRAY['scheduler','rng','trainer_state']) AS state_role
+         WHERE checkpoint_id='{latest}' AND role='optimizer';"
+    )).await;
+    assert_eq!(env.service.resume_point(run).await.unwrap(), Some(latest));
+    env.db
+        .seed(&format!(
+            "UPDATE checkpoints SET kind='weights_only' WHERE id='{latest}'"
+        ))
+        .await;
+    let path = format!("/api/v1/checkpoints/{}", CheckpointId::from_uuid(full));
+    assert_eq!(env.send(Method::DELETE, &path, None).await.status, 409);
+    env.stop().await;
+}

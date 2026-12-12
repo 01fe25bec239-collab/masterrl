@@ -322,6 +322,19 @@ async fn divergence_in_batched_history(action: &str, finished: bool) {
         .unwrap();
     assert_eq!(state, if finished { "CANCELLED" } else { "CANCELLING" });
     assert_eq!(db.count("safety_holds").await, 1);
+    assert_eq!(db.count("safety_rollbacks").await, 0);
+    if !finished {
+        let details: serde_json::Value =
+            sqlx::query_scalar("SELECT details FROM alerts WHERE code = 'MRL-MODEL-370'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(details["action"], "review_resume");
+        assert_eq!(
+            details["resume_checkpoint_id"],
+            mrl_domain::ids::CheckpointId::from_uuid(earlier).to_string()
+        );
+    }
     assert!(check_checkpoint(db.db(), earlier).await.is_ok());
     let denied = check_checkpoint(db.db(), suspect).await.unwrap_err();
     assert!(matches!(denied, mrl_server::modules::jobs::JobsError::Domain(p) if p.status == 409));
@@ -437,6 +450,14 @@ async fn p37_nonfinite_trainer_evidence_stops_once_and_keeps_clean_save() {
     let w = p22_telemetry::World::solo().await;
     let db = &w.db;
     let s = running(db).await;
+    sqlx::query(
+        "INSERT INTO safety_run_settings (run_id, action, options) VALUES ($1,'default',$2)",
+    )
+    .bind(s.run)
+    .bind(json!({"rollback":{"policy":"auto_resume","mitigation":"halve_learning_rate"}}))
+    .execute(db.pool())
+    .await
+    .unwrap();
     let clean = checkpoint(db, &s, 10).await;
     let held = checkpoint(db, &s, 20).await;
     let _module = SafetyModule::with_observers(
@@ -540,4 +561,77 @@ async fn p37_companion_cannot_assert_trainer_health_but_keeps_resource_metrics()
         .unwrap();
     assert_eq!(names, ["resource/host_rss_peak"]);
     w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_resume_replays_only_identical_safety_settings_and_keeps_history() {
+    use mrl_server::modules::{
+        jobs::chains::{ResolveError, SubmissionResolver, SubmitScope},
+        safety::MonitorSettings,
+    };
+    let db = TestDb::new().await;
+    let s = running(&db).await;
+    let point = checkpoint(&db, &s, 10).await;
+    let mut scope = SubmitScope {
+        org_id: s.org,
+        project_id: Uuid::nil(),
+        kind: "TRAIN".into(),
+        algorithm_id: "sft".into(),
+        base_model_version_id: Uuid::nil(),
+        reward_version_id: None,
+        dataset_version_ids: vec![],
+        parent_checkpoint_id: None,
+        resources: mrl_domain::resources::ResourceRequest { roles: vec![] },
+        estimate_id: None,
+        notes: Default::default(),
+    };
+    let invalid = json!({"safety": {"rollback": {"policy": "auto_resume"}}});
+    assert!(matches!(
+        MonitorSettings
+            .resolve(&mut scope, &invalid, invalid.clone())
+            .await,
+        Err(ResolveError::Invalid(_))
+    ));
+    let config = json!({"safety": {"action": "pause", "memory_headroom": 0.1}});
+    MonitorSettings
+        .resolve(&mut scope, &config, config.clone())
+        .await
+        .unwrap();
+    let mut tx = db.db().begin().await.unwrap();
+    MonitorSettings
+        .record(&mut tx, s.run, &scope)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    db.seed(&format!(
+        "INSERT INTO safety_action_events VALUES (1, '{}', now(), '{{\"action\":\"pause\"}}')",
+        s.run
+    ))
+    .await;
+    scope.parent_checkpoint_id = Some(point);
+    scope.notes.clear();
+    MonitorSettings
+        .resolve(&mut scope, &config, config.clone())
+        .await
+        .unwrap();
+    let mut tx = db.db().begin().await.unwrap();
+    MonitorSettings
+        .record(&mut tx, s.run, &scope)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    scope.notes["safety"]["memory_headroom"] = json!(0.2);
+    let mut tx = db.db().begin().await.unwrap();
+    assert!(matches!(
+        MonitorSettings.record(&mut tx, s.run, &scope).await,
+        Err(ResolveError::Invalid(_))
+    ));
+    tx.rollback().await.unwrap();
+    let original: serde_json::Value = sqlx::query_scalar("SELECT options FROM safety_run_settings")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(original["memory_headroom"], 0.1);
+    assert_eq!(db.count("safety_action_events").await, 1);
 }

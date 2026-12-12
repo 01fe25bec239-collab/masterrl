@@ -6,7 +6,10 @@ use mrl_domain::ids::{ProjectId, RunId};
 use serde_json::json;
 use uuid::Uuid;
 
-pub(super) async fn queue(tx: &mut Tx, batch: &Batch, checkpoint: Uuid) -> Result<(), JobsError> {
+pub(super) async fn queue(tx: &mut Tx, batch: &Batch, checkpoint: Uuid) -> Result<bool, JobsError> {
+    if !super::auto_rollback_enabled(&batch.options) {
+        return Ok(false);
+    };
     let Some(rate) = batch
         .resolved
         .pointer("/engine/learning_rate")
@@ -14,25 +17,25 @@ pub(super) async fn queue(tx: &mut Tx, batch: &Batch, checkpoint: Uuid) -> Resul
         .map(|lr| lr / 2.0)
         .filter(|lr| *lr > 0.0 && lr.is_finite())
     else {
-        return Ok(());
+        return Ok(false);
     };
     // A rollback child cannot start another automatic rollback, even if the server
     // crashed before recording the result. The private P31 submit key survives that gap.
-    sqlx::query(
+    let queued = sqlx::query(concat!(
         "INSERT INTO safety_rollbacks (run_id, attempt_id, checkpoint_id, learning_rate)
         SELECT r.id, $2, c.id, $4 FROM runs r JOIN checkpoints c ON c.run_id=r.id
-        WHERE r.id=$1 AND c.id=$3 AND c.org_id=r.org_id AND c.state='COMMITTED'
-          AND c.kind <> 'weights_only' AND c.safety_status <> 'SUSPECT'
-          AND NOT starts_with(r.submit_key, chr(31) || 'p37:rollback:')
+        WHERE r.id=$1 AND c.id=$3 AND c.org_id=r.org_id AND ",
+        crate::modules::checkpoints::service::resumable!(),
+        " AND NOT starts_with(r.submit_key, chr(31) || 'p37:rollback:')
         ON CONFLICT DO NOTHING",
-    )
+    ))
     .bind(batch.run_id)
     .bind(batch.attempt_id)
     .bind(checkpoint)
     .bind(rate)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(queued.rows_affected() == 1)
 }
 
 #[derive(sqlx::FromRow)]

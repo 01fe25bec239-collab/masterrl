@@ -991,6 +991,14 @@ async fn a_retry_pins_a_committed_checkpoint_never_a_corrupt_one() {
     let first = w.running(job).await;
     let good = checkpoint(&w, run, job, first, 1, "COMMITTED", false).await;
     let bad = checkpoint(&w, run, job, first, 2, "CORRUPT", false).await;
+    // A newer stripped adapter or weights-only save cannot replace a training state.
+    let weights = checkpoint(&w, run, job, first, 3, "COMMITTED", false).await;
+    let adapter = checkpoint(&w, run, job, first, 4, "COMMITTED", false).await;
+    w.db.seed(&format!(
+        "UPDATE checkpoints SET kind='weights_only' WHERE id='{weights}';
+         UPDATE checkpoints SET kind='adapter_only' WHERE id='{adapter}';"
+    ))
+    .await;
     sqlx::query("UPDATE runs SET latest_committed_checkpoint_id = $2 WHERE id = $1")
         .bind(run)
         .bind(bad)

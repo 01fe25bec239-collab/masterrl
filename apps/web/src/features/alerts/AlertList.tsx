@@ -26,12 +26,23 @@ export function AlertActionText({ details, title }: { details: unknown; title: s
   if (typeof details !== 'object' || details === null) return null;
   const action = 'action' in details ? details.action : undefined;
   const message = 'message' in details ? details.message : undefined;
+  const child = 'child_run_id' in details ? details.child_run_id : undefined;
   const eta = 'eta_seconds' in details ? details.eta_seconds : undefined;
   const summary =
     typeof action === 'string' && Object.hasOwn(actions, action) ? actions[action] : null;
   return (
     <>
       {summary && <p>{summary}</p>}
+      {action === 'rollback' && typeof child === 'string' && child && (
+        <Link
+          className="text-accent underline"
+          to="/runs/$runId"
+          params={{ runId: child }}
+          search={{}}
+        >
+          Open recovery run
+        </Link>
+      )}
       {typeof message === 'string' && message !== title && <p>{message}</p>}
       {typeof eta === 'number' && eta > 0 && (
         <p>Estimated time remaining at this reading: {Math.ceil(eta / 60)} min.</p>
@@ -94,13 +105,15 @@ function AlertItem({ alert, showRun }: { alert: Alert; showRun: boolean }) {
       </div>
       <AlertActionText details={details} title={title} />
       {explanation.known && <p>{explanation.why}</p>}
-      {explanation.known && explanation.what_to_do.steps.length > 0 && (
-        <ul className="list-disc space-y-1 pl-5">
-          {explanation.what_to_do.steps.map((step) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ul>
-      )}
+      {details.action !== 'rollback' &&
+        explanation.known &&
+        explanation.what_to_do.steps.length > 0 && (
+          <ul className="list-disc space-y-1 pl-5">
+            {explanation.what_to_do.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ul>
+        )}
       <div className="flex flex-wrap items-center gap-3">
         <time dateTime={alert.last_fired_at} className="text-sm text-muted">
           {timestamp.toLocaleString()}
@@ -125,6 +138,8 @@ function AlertItem({ alert, showRun }: { alert: Alert; showRun: boolean }) {
           </Link>
         )}
         {checkpointId &&
+          (details.action === 'review_resume' ||
+            (details.action === 'pause' && batchSize !== null)) &&
           alert.scope_kind === 'run' &&
           alert.scope_id &&
           alert.state !== 'RESOLVED' && (

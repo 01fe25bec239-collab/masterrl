@@ -488,15 +488,15 @@ impl Reports {
                 || (state == JobState::Pausing && signal == GuardSignal::DiskFree));
         let smaller_batch: Option<(Uuid, i64)> = if should_stop && signal == GuardSignal::GpuMemory
         {
-            sqlx::query_as(
+            sqlx::query_as(concat!(
                 "SELECT c.id, (rc.resolved #>> '{engine,per_device_train_batch_size}')::bigint / 2
                  FROM checkpoints c JOIN run_configs rc ON rc.run_id = c.run_id
-                 WHERE c.run_id = $1 AND c.org_id = $2 AND c.state = 'COMMITTED'
-                   AND c.safety_status <> 'SUSPECT' AND c.kind <> 'weights_only'
-                   AND CASE WHEN (rc.resolved #>> '{engine,per_device_train_batch_size}') ~ '^[0-9]{1,9}$'
+                 WHERE c.run_id = $1 AND c.org_id = $2 AND ",
+                crate::modules::checkpoints::service::resumable!(),
+                " AND CASE WHEN (rc.resolved #>> '{engine,per_device_train_batch_size}') ~ '^[0-9]{1,9}$'
                      THEN (rc.resolved #>> '{engine,per_device_train_batch_size}')::bigint > 1 ELSE false END
                  ORDER BY c.global_step DESC, c.id DESC LIMIT 1",
-            ).bind(run).bind(job.org_id).fetch_optional(&mut *tx).await?
+            )).bind(run).bind(job.org_id).fetch_optional(&mut *tx).await?
         } else {
             None
         };
