@@ -293,3 +293,68 @@ def test_dry_run_prepares_without_training(
     assert not issue_codes(run)
     assert not _losses(run)
     assert not run.committed()
+
+
+def test_common_step_budget_limits_training(
+    tmp_path: Path, model_dir: Path, train_file: Path
+) -> None:
+    run = attempt(
+        tmp_path,
+        "sft",
+        FAST,
+        {"model": model_dir, "train": train_file},
+        common={**FULL, "max_steps": 2},
+    )
+    _completed(run)
+    assert run.prepared is not None
+    assert run.prepared.estimate.total_steps == 2
+    assert [step for _, step, _ in run.committed()] == [2]
+
+
+def test_resume_rejects_changed_or_unknown_optimizer(
+    tmp_path: Path, model_dir: Path, train_file: Path
+) -> None:
+    staged = {"model": model_dir, "train": train_file}
+    # Match the original data order for this legacy checkpoint fixture.
+    engine = {**FAST, "max_steps": 4, "save_steps": 2, "optim": "adamw"}
+    first = attempt(tmp_path, "sft", engine, staged)
+    _completed(first)
+    _, _, where = first.committed()[0]
+    changed = attempt(
+        tmp_path, "sft", {**engine, "optim": "adam"}, {**staged, "resume_from": where}
+    )
+    assert "MRL-CAP-251" in issue_codes(changed)
+
+    # Older batch plans still resume when the optimizer is known.
+    old = where / "trainer_state.json"
+    state = json.loads(old.read_text(encoding="utf-8"))
+    del state["plan"]["epoch_bounded"]
+    old.write_text(json.dumps(state), encoding="utf-8")
+    resumed = attempt(tmp_path, "sft", engine, {**staged, "resume_from": where})
+    _completed(resumed)
+    assert sorted(_losses(resumed)) == [3, 4]
+    assert max(abs(_losses(first)[step] - loss) for step, loss in _losses(resumed).items()) < 1e-5
+
+    # The tensor layout is identical for Adam and AdamW.
+    del state["optimizer"]
+    old.write_text(json.dumps(state), encoding="utf-8")
+    legacy = attempt(tmp_path, "sft", {**engine, "optim": "adam"}, {**staged, "resume_from": where})
+    assert "MRL-CAP-251" in issue_codes(legacy)
+    assert legacy.prepared is not None
+    assert any("optimizer" in issue.message for issue in legacy.prepared.issues)
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_eval_uses_all_declared_versions_or_the_internal_split(
+    tmp_path: Path, staged_datasets: dict[str, Path], explicit: bool
+) -> None:
+    if not explicit:
+        del staged_datasets["dataset_1"], staged_datasets["dataset_2"]
+    run = attempt(tmp_path, "sft", {**FAST, "max_steps": 1}, staged_datasets)
+    _completed(run)
+    effective = json.loads(
+        (run.agent.script.staging_dir / "effective-config.json").read_text(encoding="utf-8")
+    )
+    assert effective["effective"]["examples"] == 1
+    assert effective["effective"]["eval_examples"] == (3 if explicit else 1)
+    assert len(run.series("eval/loss")) == 1

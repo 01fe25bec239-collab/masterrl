@@ -8,7 +8,23 @@ settings to pick for your Mac, and what to do when something goes wrong.
 
 - A Mac with Apple Silicon (M1, M2, M3, M4 or later). Intel Macs can't run MLX.
 - macOS 14 (Sonoma) or later.
-- The MasterRL agent running on the Mac as a normal Apple Silicon program, not under Rosetta.
+- The MasterRL agent running on the Mac as a native Apple Silicon program.
+- `uv 0.11.28` on the agent's PATH and a checkout of this MasterRL release on the Mac.
+  The agent uses the local `uv` to build the packages pinned to `uv_build 0.11.28`.
+
+On a fresh agent, register the pinned MLX runtime from the root of that checkout:
+
+```sh
+project="$PWD/python/adapters/mrl-adapter-mlx"
+state_dir="$HOME/Library/Application Support/MasterRL/agent"
+lock_hash=$(shasum -a 256 "$project/uv.lock" | cut -d ' ' -f 1)
+mkdir -p "$state_dir/runtimes"
+ln -s "$project" "$state_dir/runtimes/uv-sha256-$lock_hash"
+```
+
+Use the `state_dir` from your agent config if you chose another folder. Keep the checkout in
+place, including the sibling Python packages. The agent checks the lock hash and installs
+the pinned environment on its first probe or launch.
 
 To check your Mac, run `mrl-agent doctor` on it. The "Apple Silicon" line shows the chip, the
 memory and whether MLX can run there.
@@ -18,36 +34,36 @@ memory and whether MLX can run there.
 | Method | Supported | Notes |
 | --- | --- | --- |
 | Teach by example (SFT) with LoRA | Yes | The usual choice. Trains a small adapter. |
-| SFT with QLoRA | Yes | Trains on a 4-bit copy of the model, so it needs less memory. |
+| SFT with QLoRA | Yes | Loads the full model before making a smaller 4-bit copy for training. |
 | SFT, full fine-tuning | Yes, up to 3 billion parameters | Updates every weight. Needs the most memory. |
 | Preference methods (DPO, ORPO, KTO and others) | No | MLX has no support for them yet. Use an NVIDIA machine. |
 | Reinforcement learning (GRPO and others) | No | Use an NVIDIA machine. |
 
-This release still refuses QLoRA runs on a Mac when you submit them, because it expects QLoRA
-to need an NVIDIA GPU. Use LoRA (the `mlx-24gb` preset or larger) until an update fixes this.
+The MLX engine trains text-only Llama and Qwen2 models, including Qwen2.5.
 
-The Mac trains plain text models such as Llama, Qwen, Mistral, Gemma and Phi. It doesn't
-train vision models or mixture-of-experts models.
+The first dataset supplies training examples. If you add evaluation datasets, MLX combines
+their examples into one evaluation loss. It uses each dataset's validation split if present,
+otherwise its training split. With no extra datasets, MLX uses the first dataset's validation
+split if it has one.
 
 ## Pick the preset for your Mac's memory
 
-Each preset fits a Mac's memory size. Only the 24 GB preset was tested on a real Mac (an
-M4 Pro). The others are worked out from it with the app's memory estimate, so their title
-says "estimated".
+Choose a preset for your Mac's memory. The table shows estimated model sizes. The 24 GB
+calibration below covers one measured model and context length.
 
 | Mac memory | Preset | Method | Model size that fits |
 | --- | --- | --- | --- |
-| 16 GB | `mlx-16gb` | QLoRA | 1–7 billion parameters (estimated) |
-| 24 GB | `mlx-24gb` | LoRA | 1–7 billion parameters (tested) |
+| 16 GB | `mlx-16gb` | QLoRA | 1–5 billion parameters with 16-bit weights (estimated) |
+| 24 GB | `mlx-24gb` | LoRA | 1–7 billion parameters (estimated) |
 | 32 GB | `mlx-32gb` | LoRA | 3–8 billion parameters (estimated) |
 | 64 GB | `mlx-64gb` | LoRA | 7–14 billion parameters (estimated) |
 | 128 GB | `mlx-128gb` | LoRA | 14–32 billion parameters (estimated) |
 | 192 GB or more | `mlx-192gb` | LoRA | 14–40 billion parameters (estimated) |
 | Any | `mlx-full-small` | Full | Up to 3 billion parameters |
 
-The app always keeps a quarter of the Mac's memory free for macOS and your other apps. Before
-a run starts, it estimates the memory the run needs. If the run won't fit, the app tells you
-before anything starts (error `MRL-CAP-402`).
+The estimate reserves a quarter of unified memory for macOS and your other apps. It also
+uses Metal's recommended working set when that gives training less room. If the run won't
+fit, the app tells you before training starts (error `MRL-CAP-402`).
 
 ### Tested numbers (24 GB M4 Pro)
 
@@ -93,9 +109,9 @@ Your dataset can hold conversations (`sft.messages.v1`) or prompt and completion
 
 The run also saves a checkpoint every `save_steps` steps (100 by default).
 
-A run can only resume with the settings it started with. If you change the method, the LoRA
-rank, the batch size or the precision, the app refuses to resume (`MRL-CAP-251`). Start a new
-run instead.
+To resume, keep the original method, LoRA rank, batch size, optimizer, and precision.
+If a checkpoint lacks the optimizer name, MLX refuses to resume from it (`MRL-CAP-251`).
+You can still export its weights and use them in a new run.
 
 ## Use the trained model
 
@@ -119,7 +135,7 @@ A QLoRA adapter is merged into the full-precision base model, as on other machin
 | Code | What it means | What to do |
 | --- | --- | --- |
 | `MRL-ENV-400` | MLX can't train on this machine. | Use an Apple Silicon Mac with macOS 14 or later. |
-| `MRL-CAP-400` | MLX can't train this kind of model. | Pick Llama, Qwen, Mistral, Gemma or Phi. |
+| `MRL-CAP-400` | MLX can't train this kind of model. | Pick a text-only Llama or Qwen2 model. |
 | `MRL-CAP-401` | The model is too big for full fine-tuning on a Mac. | Use LoRA or QLoRA. |
 | `MRL-CAP-402` | The run needs more memory than the Mac can give it. | Use QLoRA, a smaller batch or `max_length`, or the preset for your Mac. |
 | `OOM_GPU` | The Mac ran out of memory during training. | Lower the batch size or `max_length`, turn on gradient checkpointing, or use QLoRA. |

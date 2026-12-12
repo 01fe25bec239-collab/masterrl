@@ -1,8 +1,9 @@
 """The `mlx` engine: supervised fine-tuning on Apple Silicon with MLX (LoRA, QLoRA, full).
 
 Staged inputs (JobContext.staged_paths): `model` (Hugging Face folder, safetensors), `train`
-and optionally `eval` (any format the P15 readers read; a run's dataset version arrives as the
-folder `dataset_0`), `resume_from` (a committed checkpoint), `checkpoint` (export jobs).
+and optionally `eval` (any format the P15 readers read), `resume_from` (a committed checkpoint),
+`checkpoint` (export jobs). The scheduler stages `dataset_0` for training and subsequent dataset
+folders for evaluation.
 Checkpoints are `mlx-sft-v1` folders (see checkpoint.py): a PEFT adapter or Hugging Face
 weights plus the MLX training state.
 
@@ -38,6 +39,7 @@ from mrl_adapter_mlx.data import (
 )
 from mrl_adapter_mlx.failures import (
     ARCHITECTURE_UNSUPPORTED,
+    CANNOT_RESUME,
     DATASET_INVALID,
     DOES_NOT_FIT,
     ENV_BROKEN,
@@ -49,7 +51,14 @@ from mrl_adapter_mlx.failures import (
     MlxUnavailableError,
     classify,
 )
-from mrl_adapter_mlx.memory import fit, gpu_working_set_gib, memory_gib, on_apple_silicon, precision
+from mrl_adapter_mlx.memory import (
+    fit,
+    gpu_working_set_gib,
+    linear_target_names,
+    memory_gib,
+    on_apple_silicon,
+    precision,
+)
 from mrl_runtime.adapter import (
     BaseEngine,
     EngineEvent,
@@ -67,7 +76,6 @@ from mrl_runtime.adapter import (
     ValidationReport,
     ValidationRequest,
 )
-from mrl_runtime.data.adapter import input_name as dataset_input
 from mrl_runtime.data.readers import Limits, read_records
 from mrl_runtime.data.validate import CheckOptions, validate_dataset
 from mrl_runtime.errors import FIELD_INVALID, FIELD_MISSING, METHOD_UNSUPPORTED
@@ -81,6 +89,7 @@ DRY_RUN_RECORDS = 64  # a dry run tokenizes this many
 SAMPLE_PROMPTS = 2
 FULL_MAX_PARAMS = 3_000_000_000  # same limit as the manifest's mlx-full-small-models rule
 MIN_MACOS = (14, 0)  # the oldest macOS the pinned MLX wheels support
+MODEL_TYPES = frozenset({"llama", "qwen2"})  # verified HF weight layouts
 
 
 @cache
@@ -113,21 +122,7 @@ def mlx_problem() -> str | None:
     return None
 
 
-def architecture_supported(model_dir: Path) -> bool:
-    """MLX has a model class for this config (the same lookup mlx_lm.load does)."""
-    import json  # noqa: PLC0415
-
-    from mlx_lm.utils import _get_classes  # noqa: PLC0415 (MLX's own model lookup; pinned)
-
-    config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
-    try:
-        _get_classes(config)
-    except (ValueError, KeyError):
-        return False
-    return True
-
-
-def _model_issues(inspection: ModelInspection) -> list[Issue]:
+def _model_issues(inspection: ModelInspection) -> list[Issue]:  # noqa: PLR0911
     path = "/inputs/model"
     if inspection.refusal:
         return [Issue(inspection.refusal, "The app did not load this model's files.", path=path)]
@@ -163,6 +158,15 @@ def _model_issues(inspection: ModelInspection) -> list[Issue]:
                 "The MLX engine trains plain text models; this one is a vision or "
                 "mixture-of-experts model.",
                 path=path,
+            )
+        ]
+    if inspection.model_type not in MODEL_TYPES:
+        return [
+            Issue(
+                ARCHITECTURE_UNSUPPORTED,
+                f"MLX hasn't verified this model layout ({inspection.model_type}).",
+                path=path,
+                hint="Pick a text model from the Llama or Qwen2 family.",
             )
         ]
     return []
@@ -231,6 +235,7 @@ def _fixed(settings: Settings, train_dtype: str, plan: BatchPlan | None) -> dict
     fixed: dict[str, Any] = {
         "strategy": settings.strategy,
         "precision": train_dtype,
+        "optimizer": settings.engine.optim,
         "lora": None
         if not settings.adapter
         else {
@@ -255,6 +260,8 @@ def _fixed(settings: Settings, train_dtype: str, plan: BatchPlan | None) -> dict
             "accumulation": plan.accumulation,
             "seed": plan.seed,
         }
+        if plan.epoch_bounded:
+            fixed["plan"]["epoch_bounded"] = True
     return fixed
 
 
@@ -319,14 +326,6 @@ class MlxEngine(BaseEngine):
         return ProbeReport(True, versions, features)
 
     def validate(self, req: ValidationRequest) -> ValidationReport:
-        if "train" not in req.staged_paths and dataset_input(0) in req.staged_paths:
-            with tempfile.TemporaryDirectory() as tmp:
-                try:
-                    staged = dataset_roles(req.staged_paths, Path(tmp), L1_SAMPLE_RECORDS)
-                except ModelError as exc:
-                    where = f"/inputs/{dataset_input(0)}"
-                    return ValidationReport((Issue(exc.code, exc.message, path=where),))
-                return self.validate(replace(req, staged_paths=staged))
         cfg = req.config
         if cfg.algorithm not in ENGINE_MODELS:
             message = f"The MLX engine has no {cfg.algorithm!r}."
@@ -335,16 +334,21 @@ class MlxEngine(BaseEngine):
             return ValidationReport(tuple(self._export_issues(cfg, req.staged_paths)))
         settings, issues = self._settings(cfg)
         staged = req.staged_paths
-        for role in ("model", "train"):
-            if role not in staged:
-                issues.append(
-                    Issue(FIELD_MISSING, f"The job staged no {role}.", path=f"/inputs/{role}")
-                )
         inspection, found = self._inspect(staged.get("model"))
-        issues += found
-        for role in ("train", "eval"):
-            if role in staged:
-                issues += _dataset_issues(role, staged[role], inspection)
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                datasets = dataset_roles(staged, Path(tmp), L1_SAMPLE_RECORDS)
+            except DatasetError as exc:
+                issue = Issue(exc.code, exc.message, path=f"/inputs/{exc.role}", hint=exc.hint)
+                return ValidationReport((issue,))
+            for role, inputs in (("model", staged), ("train", datasets)):
+                if role not in inputs:
+                    issues.append(
+                        Issue(FIELD_MISSING, f"The job staged no {role}.", path=f"/inputs/{role}")
+                    )
+            issues += found
+            for role, path in datasets.items():
+                issues += _dataset_issues(role, path, inspection)
         if settings is not None:
             issues += self._settings_issues(settings, staged, inspection, req.hardware)
         return ValidationReport(tuple(issues))
@@ -369,11 +373,9 @@ class MlxEngine(BaseEngine):
         settings, issues = self._settings(cfg)
         if settings is None:
             raise ConfigError(issues[0].code, issues[0].message, issues[0].hint)
-        try:
-            staged = dataset_roles(ctx.staged_paths, ctx.scratch_dir)
-        except ModelError as exc:
-            raise DatasetError(exc.code, exc.message) from exc
-        model_dir = staged["model"]
+        datasets = dataset_roles(ctx.staged_paths, ctx.scratch_dir)
+        train_path = datasets.pop("train")
+        model_dir = ctx.staged_paths["model"]
         self._inspection = inspection = inspect_model(model_dir)
         train_dtype = precision(settings, inspection.dtype)
         from transformers import AutoTokenizer  # noqa: PLC0415 (installs with MLX, macOS only)
@@ -381,12 +383,12 @@ class MlxEngine(BaseEngine):
         tokenizer = AutoTokenizer.from_pretrained(model_dir, trust_remote_code=False)
         e = settings.engine
         limit = DRY_RUN_RECORDS if ctx.dry_run else None
-        schema = dataset_schema(staged["train"])
+        schema = dataset_schema(train_path)
         if schema is None:
             raise DatasetError(DATASET_INVALID, "The train dataset has no usable records.")
         mask_prompt = e.assistant_only_loss if schema == MESSAGES else e.completion_only_loss
         train, dropped = tokenize(
-            staged["train"],
+            train_path,
             schema,
             tokenizer,
             mask_prompt=mask_prompt,
@@ -394,24 +396,33 @@ class MlxEngine(BaseEngine):
             limit=limit,
         )
         evaluation: list[Any] = []
-        if "eval" in staged:
-            eval_schema = dataset_schema(staged["eval"]) or schema
+        for path in datasets.values():
+            eval_schema = dataset_schema(path) or schema
             eval_mask = e.assistant_only_loss if eval_schema == MESSAGES else e.completion_only_loss
-            evaluation, _ = tokenize(
-                staged["eval"],
+            examples, _ = tokenize(
+                path,
                 eval_schema,
                 tokenizer,
                 mask_prompt=eval_mask,
                 max_length=e.max_length,
                 limit=limit,
             )
+            evaluation.extend(examples)
         plan = BatchPlan(
             len(train),
             e.per_device_train_batch_size,
             e.gradient_accumulation_steps,
             settings.common.seed,
         )
-        self._total_steps = plan.total_steps(e.num_train_epochs, e.max_steps)
+        if ctx.resume_from is not None:
+            try:
+                state = ck.read_state(ctx.resume_from)
+            except ValueError as exc:
+                raise ConfigError(CANNOT_RESUME, str(exc)) from exc
+            saved_plan = state.get("plan")
+            if isinstance(saved_plan, dict) and "epoch_bounded" not in saved_plan:
+                plan = replace(plan, epoch_bounded=False)
+        self._total_steps = plan.total_steps(e.num_train_epochs, settings.max_steps)
         fixed = _fixed(settings, train_dtype, plan)
         if ctx.resume_from is not None:
             problems = ck.resume_issues(ctx.resume_from, fixed)
@@ -428,7 +439,7 @@ class MlxEngine(BaseEngine):
             total_steps=self._total_steps,
             train=train,
             evaluation=evaluation,
-            prompts=_sample_prompts(staged["train"], schema, tokenizer) if e.samples_every else [],
+            prompts=_sample_prompts(train_path, schema, tokenizer) if e.samples_every else [],
             work_dir=ctx.work_dir,
             resume_from=ctx.resume_from,
             fixed=fixed,
@@ -485,17 +496,7 @@ class MlxEngine(BaseEngine):
             inspection = inspect_model(model_dir)
         except ModelError as exc:
             return None, [Issue(exc.code, exc.message, path="/inputs/model", hint=exc.detail)]
-        issues = _model_issues(inspection)
-        if not issues and on_apple_silicon() and not architecture_supported(model_dir):
-            issues.append(
-                Issue(
-                    ARCHITECTURE_UNSUPPORTED,
-                    f"MLX can't train this kind of model ({inspection.model_type}).",
-                    path="/inputs/model",
-                    hint="Pick a model MLX supports, like Llama, Qwen, Mistral, Gemma or Phi.",
-                )
-            )
-        return inspection, issues
+        return inspection, _model_issues(inspection)
 
     @staticmethod
     def _fit(settings: Settings, inspection: ModelInspection, hw: HardwareProfile) -> Any:
@@ -529,6 +530,24 @@ class MlxEngine(BaseEngine):
             issues += ck.resume_issues(staged["resume_from"], _fixed(settings, train_dtype, None))
         if inspection is None:
             return issues
+        if settings.adapter:
+            targets = settings.common.update.lora.target_modules
+            available = linear_target_names(inspection)
+            missing = [] if targets == "all-linear" else sorted(set(targets) - available)
+            if missing or not available:
+                message = (
+                    f"No matching LoRA layers: {', '.join(missing)}."
+                    if missing
+                    else "This model has no linear layers that can use LoRA."
+                )
+                issues.append(
+                    Issue(
+                        FIELD_INVALID,
+                        message,
+                        path="/common/update/lora/target_modules",
+                        hint="Use a supported model and select all-linear or valid layer names.",
+                    )
+                )
         params = inspection.param_count or 0
         if settings.strategy == "full" and params > FULL_MAX_PARAMS:
             issues.append(
@@ -599,4 +618,4 @@ class MlxEngine(BaseEngine):
         return issues
 
 
-__all__ = ["MlxEngine", "architecture_supported", "mlx_problem"]
+__all__ = ["MlxEngine", "mlx_problem"]

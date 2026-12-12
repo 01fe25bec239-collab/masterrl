@@ -13,7 +13,7 @@
         "MasterRL core"
       ],
       "name": "mlx",
-      "version": "0.1.0"
+      "version": "0.1.3"
     },
     "spec": {
       "adapter": {
@@ -49,7 +49,7 @@
                   }
                 },
                 "tier": "beginner",
-                "title": "QLoRA for a 16 GB Mac, models of 1\u20137 billion parameters (estimated)",
+                "title": "QLoRA for a 16 GB Mac, 16-bit models of 1\u20135 billion parameters (estimated)",
                 "when": "hardware.accelerator == 'apple' && hardware.memory_gib >= 16 && hardware.memory_gib < 24"
               },
               {
@@ -75,7 +75,7 @@
                   }
                 },
                 "tier": "beginner",
-                "title": "LoRA for a 24 GB Mac, models of 1\u20137 billion parameters (tested on an M4 Pro)",
+                "title": "LoRA for 24 GB Macs (measured at 0.5B and 256 tokens; 1\u20137B estimated)",
                 "when": "hardware.accelerator == 'apple' && hardware.memory_gib >= 24 && hardware.memory_gib < 32"
               },
               {
@@ -326,6 +326,9 @@
           "bf16",
           "fp32"
         ],
+        "quantizedTraining": [
+          "mlx-4bit"
+        ],
         "resume": true,
         "streamingDatasets": false,
         "trustRemoteCode": "never",
@@ -427,7 +430,7 @@
             },
             "id": "mlx-uv",
             "kind": "uv",
-            "lockSha256": "afc7edc1bc2a6962b9f2ad625152bf852aa17ce72594be8c4a5d22b4dc61a93d",
+            "lockSha256": "0a980ac7fabd804a8bed1b23a0ae677aeeae5f54b6080916dad1b07966f7c949",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "darwin/arm64",
@@ -439,7 +442,7 @@
             },
             "id": "mlx-check-uv",
             "kind": "uv",
-            "lockSha256": "afc7edc1bc2a6962b9f2ad625152bf852aa17ce72594be8c4a5d22b4dc61a93d",
+            "lockSha256": "0a980ac7fabd804a8bed1b23a0ae677aeeae5f54b6080916dad1b07966f7c949",
             "lockfile": "uv.lock",
             "mrlRuntime": "0.1.0",
             "platform": "darwin/arm64",
@@ -502,6 +505,20 @@
         "CommonBlock": {
           "description": "The keys of the platform's common block (mrl.dev/config/common/v1) this engine reads.",
           "properties": {
+            "max_steps": {
+              "anyOf": [
+                {
+                  "maximum": 10000000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Max Steps"
+            },
             "precision": {
               "default": "auto",
               "enum": [
@@ -942,6 +959,7 @@
         "common": {
           "$ref": "#/$defs/CommonBlock",
           "default": {
+            "max_steps": null,
             "precision": "auto",
             "seed": 0,
             "update": {

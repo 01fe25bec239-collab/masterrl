@@ -53,6 +53,10 @@ class DatasetError(AdapterError):
 
     failure_class = common.FAILURE_CLASS_DATA
 
+    def __init__(self, code: str, message: str, hint: str = "", *, role: str = "train") -> None:
+        super().__init__(code, message, hint)
+        self.role = role
+
 
 class MlxUnavailableError(AdapterError):
     """MLX can't run on this machine (DEPENDENCY_ENV, not retried)."""
@@ -95,8 +99,7 @@ def classify(exc: BaseException | None, exit_code: int | None, log_tail: str) ->
             return FailureInfo(
                 common.FAILURE_CLASS_MODEL_INCOMPATIBLE,
                 ARCHITECTURE_UNSUPPORTED,
-                "MLX can't train this kind of model. Pick a model MLX supports, like Llama, "
-                "Qwen, Mistral, Gemma or Phi.",
+                "MLX can't train this kind of model. Pick a text-only Llama or Qwen2 model.",
             )
         if isinstance(e, FloatingPointError):
             return FailureInfo(

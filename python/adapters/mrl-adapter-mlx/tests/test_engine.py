@@ -3,11 +3,13 @@ validation runs for a target Mac, the way the scheduler asks a machine that isn'
 answering)."""
 
 import json
+import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
-from helpers import FULL, LORA, request
+from helpers import FULL, LORA, QLORA, request
 
 from mrl_adapter_mlx import engine as mlx_engine
 from mrl_adapter_mlx.config import parse
@@ -20,6 +22,7 @@ from mrl_runtime.adapter import (
     TargetDevice,
     ValidationRequest,
 )
+from mrl_runtime.data.adapter import ShardWriter, write_manifest
 from mrl_runtime.model import inspect_model
 
 MAC_24GB = HardwareProfile(target=TargetDevice("mps", "Apple M4 Pro", 24.0, bf16=True))
@@ -56,6 +59,24 @@ def test_a_good_job_for_a_24gb_mac_passes(model_dir: Path, train_file: Path) -> 
         report = MlxEngine().validate(
             request(GOOD, _staged(model_dir, train_file), common=common, hardware=MAC_24GB)
         )
+        assert report.ok, report.issues
+
+
+@pytest.mark.parametrize("strategy", ["lora", "qlora"])
+@pytest.mark.parametrize("targets", [["q_proj"], ["q_projj"], ["q_proj", "q_projj"]])
+def test_preflight_checks_each_lora_target(
+    model_dir: Path, train_file: Path, strategy: str, targets: list[str]
+) -> None:
+    common = {"update": {"strategy": strategy, "lora": {"target_modules": targets}}}
+    report = MlxEngine().validate(
+        request(GOOD, _staged(model_dir, train_file), common=common, hardware=MAC_24GB)
+    )
+    if "q_projj" in targets:
+        [issue] = [i for i in report.issues if i.severity == "error"]
+        assert issue.code == "MRL-VAL-003"
+        assert issue.path == "/common/update/lora/target_modules"
+        assert "q_projj" in issue.message
+    else:
         assert report.ok, report.issues
 
 
@@ -163,7 +184,107 @@ def test_the_estimate_keeps_a_quarter_of_the_mac_for_macos(model_dir: Path) -> N
     assert s is not None
     result = fit(inspect_model(model_dir), s, 24.0, "fp32", working_set=17.8)
     device = result.estimate.devices[0]
-    assert device.usable_gib == pytest.approx(18.0)
+    assert device.usable_gib == pytest.approx(17.8)
+    assert fit(inspect_model(model_dir), s, 24.0, "fp32").estimate.devices[0].usable_gib == 18
     low, expected, high = result.peak
     assert 0 < low <= expected <= high < 2  # a fixed runtime overhead dominates a tiny model
     assert any("17.8 GiB" in note for note in result.notes())
+
+
+def test_unverified_architecture_fails_preflight(
+    tmp_path: Path, model_dir: Path, train_file: Path
+) -> None:
+    other = tmp_path / "gpt2"
+    shutil.copytree(model_dir, other)
+    config = other / "config.json"
+    doc = json.loads(config.read_text(encoding="utf-8"))
+    config.write_text(json.dumps({**doc, "model_type": "gpt2"}), encoding="utf-8")
+    report = MlxEngine().validate(request(GOOD, _staged(other, train_file), hardware=MAC_24GB))
+    assert ("MRL-CAP-400", "/inputs/model") in _codes(report.issues)
+
+
+def test_working_set_can_refuse_a_model_that_fits_the_mac(model_dir: Path) -> None:
+    settings, _ = parse("sft", LORA, GOOD, {}, {})
+    assert settings is not None
+    result = fit(inspect_model(model_dir), settings, 24.0, "fp32", working_set=0.01)
+    assert result.estimate.verdict == "does_not_fit"
+
+
+def test_estimate_uses_the_selected_quantization_width(model_dir: Path) -> None:
+    inspection = inspect_model(model_dir)
+    sizes = []
+    for bits in (4, 8):
+        settings, _ = parse("sft", QLORA, {**GOOD, "quantization_bits": bits}, {}, {})
+        assert settings is not None
+        result = fit(inspection, settings, 24.0, "fp32")
+        update = next(p for p in result.estimate.devices[0].phases if p.name == "update")
+        sizes.append(next(c.gib.expected for c in update.components if c.name == "base weights"))
+    quantized = sum(
+        t.numel for t in inspection.tensors if len(t.shape) == 2 and t.shape[-1] % 64 == 0
+    )
+    assert sizes[1] - sizes[0] == pytest.approx(quantized / 2 / 2**30)
+
+
+def test_estimate_counts_nonstandard_linear_names_in_all_linear(model_dir: Path) -> None:
+    inspection = inspect_model(model_dir)
+    renamed = replace(
+        inspection,
+        tensors=tuple(
+            replace(t, name=t.name.replace(".q_proj.", ".other_linear."))
+            for t in inspection.tensors
+        ),
+    )
+    settings, _ = parse("sft", LORA, GOOD, {}, {})
+    assert settings is not None
+    assert fit(inspection, settings, 24.0, "fp32").peak == fit(renamed, settings, 24.0, "fp32").peak
+    result = fit(renamed, settings, 24.0, "fp32")
+    reference = fit(inspection, settings, 24.0, "fp32")
+    assert result.estimate.devices[0].phases == reference.estimate.devices[0].phases
+
+
+@pytest.mark.parametrize(("stored_width", "train_dtype"), [(2, "bf16"), (4, "bf16"), (2, "fp32")])
+def test_qlora_loads_full_weights_before_quantization(
+    model_dir: Path, stored_width: int, train_dtype: str
+) -> None:
+    inspection = inspect_model(model_dir)
+    # A large, group-aligned embedding makes the load peak visible without allocating it.
+    embedding = replace(
+        inspection.tensors[0], name="model.embed_tokens.weight", shape=(1645500, 4096)
+    )
+    tensors = (*inspection.tensors, embedding)
+    count = sum(t.numel for t in tensors)
+    inspection = replace(
+        inspection, tensors=tensors, param_count=count, weight_bytes=count * stored_width
+    )
+    settings, _ = parse("sft", QLORA, {"max_length": 1024}, {}, {})
+    assert settings is not None
+    result = fit(inspection, settings, 16.0, train_dtype)
+    device = result.estimate.devices[0]
+    load = next(p for p in device.phases if p.name == "load")
+    base = next(c for c in load.components if c.name == "base weights")
+    width = max(stored_width, 2 if train_dtype == "bf16" else 4)
+    assert base.gib.expected == pytest.approx(count * width / 2**30)
+    assert result.peak[1] >= base.gib.expected > 12
+    assert result.estimate.verdict != "fits"
+    assert fit(inspection, settings, 16.0, train_dtype, 12.0).estimate.verdict == "does_not_fit"
+
+
+def test_validation_checks_every_explicit_eval(staged_datasets: dict[str, Path]) -> None:
+    report = MlxEngine().validate(request(GOOD, staged_datasets, hardware=MAC_24GB))
+    assert report.ok, report.issues
+    (staged_datasets["dataset_2"] / "dataset.json").unlink()
+    report = MlxEngine().validate(request(GOOD, staged_datasets, hardware=MAC_24GB))
+    assert _codes(report.issues) == [("MRL-DATA-150", "/inputs/dataset_2")]
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_explicit_eval_must_have_valid_examples(
+    staged_datasets: dict[str, Path], empty: bool
+) -> None:
+    folder = staged_datasets["dataset_1"]
+    writer = ShardWriter(folder)
+    if not empty:
+        writer.add({"messages": "not a conversation"})
+    write_manifest(folder, "sft.messages.v1", writer.close())
+    report = MlxEngine().validate(request(GOOD, staged_datasets, hardware=MAC_24GB))
+    assert _codes(report.issues) == [("MRL-DATA-001", "/inputs/dataset_1")]

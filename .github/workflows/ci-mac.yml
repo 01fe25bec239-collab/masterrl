@@ -41,6 +41,7 @@ jobs:
         working-directory: python/adapters/mrl-adapter-mlx
         run: uv lock --check
       - name: adapter tests (MLX parts skip with a reason)
+        shell: bash
         working-directory: python/adapters/mrl-adapter-mlx
         run: |
           uv sync --locked

@@ -57,19 +57,33 @@ LMEVAL = ROOT / "python" / "adapters" / "mrl-adapter-lmeval"
 L2_REPO = "Qwen/Qwen2.5-0.5B-Instruct"
 L2_NAME = "qwen2.5-0.5b-instruct"
 EVAL_FIXTURE = ROOT / "tests" / "fixtures" / "datasets" / "eval.v1.jsonl"
-# The node installs index packages only as prebuilt wheels, and the lm-eval lock needs
-# rouge-score, which ships only a source archive. Until that changes (an item for A1), an
-# evaluation that fails for exactly this reason is scored in process instead.
-UNBUILDABLE_LMEVAL = ("rouge-score", "has no binary distribution")
 MAX_STEPS = 160
 SAVE_STEPS = 20
 SEED = 4242
-WINDOW = 20
-# MLX on the GPU repeats a resumed step exactly (P40 spike: 0.0 for LoRA); allow float noise.
-RESUME_TOLERANCE = 1e-3
 # The stack, the agent's environments, the copied model, checkpoints, merge and export grow the
 # work folder to about 18 GiB (measured on the M4 Pro); the node cache stops below 1 GiB free.
 MIN_FREE_DISK = 20 << 30
+
+
+def compare_losses(
+    resumed: list[tuple[int, float]], reference: list[tuple[int, float]], checkpoint: int
+) -> float:
+    """Require exactly one finite loss per step and exact replay after the checkpoint."""
+    if not 0 <= checkpoint < MAX_STEPS:
+        raise StackError(f"No steps to compare after checkpoint {checkpoint}")
+    for name, points, first in (("reference", reference, 1), ("resumed", resumed, checkpoint + 1)):
+        if [step for step, _ in points] != list(range(first, MAX_STEPS + 1)):
+            raise StackError(f"Expected one {name} loss per step {first}..{MAX_STEPS}")
+        for step, loss in points:
+            if not math.isfinite(loss):
+                raise StackError(f"Non-finite {name} loss at step {step}")
+    delta, step = max(
+        (abs(loss - expected), step)
+        for (step, loss), (_, expected) in zip(resumed, reference[checkpoint:], strict=True)
+    )
+    if delta:
+        raise StackError(f"Resumed loss differs from the reference by {delta:.6g} at step {step}")
+    return delta
 
 
 def l2_snapshot() -> Path:
@@ -213,20 +227,15 @@ class MacRun(Run):
         done = s.wait_run(child, {"COMPLETED"}, 1800)
         reference_done = s.wait_run(ref["id"], {"COMPLETED"}, 1800)
         points = self.losses(child)
-        steps = [k for k, _ in points]
-        if steps != list(range(latest_step + 1, MAX_STEPS + 1)):
-            raise StackError(f"expected one loss per step {latest_step + 1}..{MAX_STEPS}: {steps}")
-        resumed, ref_losses = dict(points), dict(self.losses(ref["id"]))
-        window = range(latest_step + 1, min(latest_step + 1 + WINDOW, MAX_STEPS + 1))
-        deltas = [abs(resumed[k] - ref_losses[k]) for k in window]
-        if not all(math.isfinite(d) for d in deltas) or max(deltas) > RESUME_TOLERANCE:
-            raise StackError(f"resumed loss differs from the reference by {max(deltas):.6g}")
+        ref_points = self.losses(ref["id"])
+        max_delta = compare_losses(points, ref_points, latest_step)
+        resumed, ref_losses = dict(points), dict(ref_points)
         self.step(
             "resume → COMPLETED",
             run=child,
-            first_step=steps[0],
-            last_step=steps[-1],
-            max_delta_vs_reference=max(deltas),
+            first_step=points[0][0],
+            last_step=points[-1][0],
+            max_delta_vs_reference=max_delta,
             loss_first10_mean=round(sum(ref_losses[k] for k in range(1, 11)) / 10, 4),
             loss_last10_mean=round(
                 sum(resumed[k] for k in range(MAX_STEPS - 9, MAX_STEPS + 1)) / 10, 4
@@ -307,50 +316,41 @@ class MacRun(Run):
             "POST", f"/projects/{prj}/evaluations", body, key=f"mac-ev-{uuid.uuid4()}"
         )
         evr = evaluation["id"]
+        baseline = evaluation["baseline_evaluation_id"]
+        if not baseline or baseline == evr:
+            raise StackError("P32 did not create a separate baseline evaluation")
+
+        candidate_loss = self.evaluation_loss(prj, evr, models["merged"]["id"])
+        baseline_loss = self.evaluation_loss(prj, baseline, base)
+        self.step(
+            "evaluate",
+            evaluation=evr,
+            baseline=baseline,
+            candidate_loss=candidate_loss,
+            baseline_loss=baseline_loss,
+        )
+
+    def evaluation_loss(self, prj: str, evr: str, model: str) -> float:
+        """Wait for persisted P32 results and check that the evaluation is listed for its model."""
+        s = self.stack
 
         def finished() -> dict | None:
             e = s.api("GET", f"/evaluations/{evr}")
-            if e["state"] in {"FAILED", "CANCELLED", "REJECTED"}:
-                return e
-            return e if e["state"] == "COMPLETED" else None
+            return e if e["state"] in {"READY", "FAILED"} else None
 
         ended = s.wait(finished, 1800, f"evaluation {evr}", every=3)
-        if ended["state"] != "COMPLETED":
-            reason = (ended.get("state_reason") or {}).get("message", "")
-            if ended["state"] == "FAILED" and all(w in reason for w in UNBUILDABLE_LMEVAL):
-                self.evaluate_in_process(evr, reason, models)
-                return
-            detail = json.dumps(ended)[:1500]
-            raise RuntimeError(f"evaluation {evr} ended {ended['state']}: {detail}")
-        results = s.api("GET", f"/evaluations/{evr}/results")
-        rows = results.get("items", results.get("results", []))
-        primary = next((r for r in rows if r.get("primary")), None)
-        if primary is None:
+        if ended["state"] != "READY":
             raise StackError(
-                f"evaluation {evr} has no primary result: {json.dumps(results)[:1500]}"
+                f"evaluation {evr} ended {ended['state']}: {ended.get('state_reason')}"
             )
-        self.step("evaluate", evaluation=evr, loss=primary["value"], n=primary["n"])
-        listed = s.api("GET", f"/projects/{prj}/evaluations?model_version={models['merged']['id']}")
+        results = s.api("GET", f"/evaluations/{evr}/results")
+        primary = next((r for r in results if r["primary"] and r["metric"] == "loss"), None)
+        if primary is None or primary["n"] != 50 or not math.isfinite(primary["value"]):
+            raise StackError(f"evaluation {evr} has no complete loss result: {results}")
+        listed = s.api("GET", f"/projects/{prj}/evaluations?model_version={model}")
         if evr not in {e["id"] for e in listed["items"]}:
-            raise StackError("the evaluation is not listed for the merged model version")
-
-    def evaluate_in_process(self, evr: str, reason: str, models: dict) -> None:
-        """The platform evaluation failed only because the node can't install the lm-eval
-        environment (a source-only dependency, an item for A1): score the base and the exported
-        merged model with the same P32 engine in process, on the same items."""
-        out = self.stack.work / "lmeval-pair.json"
-        env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
-        cmd = ["uv", "run", "--project", str(LMEVAL), "--locked", "python"]
-        cmd += [str(HERE / "lmeval_pair.py"), str(self.stack.work / "models" / L2_NAME)]
-        cmd += [str(models["folder"]), str(EVAL_FIXTURE), str(out)]
-        done = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, check=False)
-        if done.returncode != 0:
-            raise StackError(f"the in-process evaluation failed: {done.stderr[-2000:]}")
-        pair = json.loads(out.read_text(encoding="utf-8"))
-        losses = (pair["loss_before"], pair["loss_after"])
-        if pair["n"] != 50 or not all(math.isfinite(x) for x in losses):
-            raise StackError(f"the in-process evaluation is incomplete: {pair}")
-        self.step("evaluate", platform=evr, platform_blocked=reason[:300], in_process=pair)
+            raise StackError(f"evaluation {evr} is not listed for model version {model}")
+        return float(primary["value"])
 
     def registry(self, prj: str, run: str, models: dict) -> None:
         """The adapter and merged versions are in the project's model registry, and the

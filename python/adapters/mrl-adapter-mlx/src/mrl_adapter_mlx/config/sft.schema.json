@@ -3,6 +3,20 @@
     "CommonBlock": {
       "description": "The keys of the platform's common block (mrl.dev/config/common/v1) this engine reads.",
       "properties": {
+        "max_steps": {
+          "anyOf": [
+            {
+              "maximum": 10000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Steps"
+        },
         "precision": {
           "default": "auto",
           "enum": [
@@ -443,6 +457,7 @@
     "common": {
       "$ref": "#/$defs/CommonBlock",
       "default": {
+        "max_steps": null,
         "precision": "auto",
         "seed": 0,
         "update": {
