@@ -1,0 +1,29 @@
+# P39 notices: shown before an AI provider's answers become training signal or training data.
+# Raise `version` whenever the text changes: everyone sees the notice again.
+notices:
+  - id: distillation
+    version: 1
+    title: Check this provider's terms before using it to train a model.
+    body:
+      - Training or improving another model with answers from closed models, like OpenAI, Anthropic or Google, may break their terms.
+      - This can count as model distillation.
+      - Unless you have permission, your account may be suspended or banned.
+      - Permission can come from your job, like an authorized employee, or from a specific agreement.
+      - MasterRL can't check this for you.
+    actions:
+      read_terms: Read the provider's terms
+      accept: I understand, continue
+      use_local: Use a local open-weight model instead
+  - id: subscription_cli
+    version: 1
+    title: Using a subscription through a command-line tool may break its terms.
+    body:
+      - This provider runs a command on this computer, like a tool from a service you subscribe to.
+      - Many consumer subscriptions allow only personal use in their own apps.
+      - Using them from another program, or to make training data, may break that service's terms.
+      - Your account may be suspended or banned.
+      - MasterRL can't check this for you.
+    actions:
+      read_terms: Read the service's terms
+      accept: I understand, continue
+      use_local: Use a local open-weight model instead

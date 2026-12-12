@@ -1,8 +1,72 @@
 //! Size-rotated log files: `name.log`, then `name.log.1` (newest old file) up to `name.log.N`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+/// A credential to mask before writing command output.
+pub struct LogMask {
+    key: Vec<u8>,
+    fallback: Vec<usize>,
+    seen: AtomicBool,
+}
+
+impl std::fmt::Debug for LogMask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LogMask(<redacted>)")
+    }
+}
+
+impl LogMask {
+    /// Build the streaming match table for a nonempty credential.
+    pub fn new(key: &str) -> Option<Self> {
+        if key.is_empty() {
+            return None;
+        }
+        let key = key.as_bytes().to_vec();
+        let mut fallback = vec![0; key.len()];
+        for i in 1..key.len() {
+            let mut prefix = fallback[i - 1];
+            while prefix != 0 && key[prefix] != key[i] {
+                prefix = fallback[prefix - 1];
+            }
+            fallback[i] = prefix + usize::from(key[prefix] == key[i]);
+        }
+        Some(Self {
+            key,
+            fallback,
+            seen: AtomicBool::new(false),
+        })
+    }
+
+    /// Whether either output stream printed the credential.
+    pub fn was_seen(&self) -> bool {
+        self.seen.load(Ordering::Relaxed)
+    }
+
+    // Withhold a possible prefix until the next read resolves it.
+    fn push(&self, prefix: &mut usize, input: &[u8], output: &mut Vec<u8>) {
+        for &byte in input {
+            while *prefix != 0 && self.key[*prefix] != byte {
+                let keep = self.fallback[*prefix - 1];
+                output.extend_from_slice(&self.key[..*prefix - keep]);
+                *prefix = keep;
+            }
+            if self.key[*prefix] != byte {
+                output.push(byte);
+                continue;
+            }
+            *prefix += 1;
+            if *prefix == self.key.len() {
+                self.seen.store(true, Ordering::Relaxed);
+                // 0xff never occurs in a UTF-8 credential. Keep the original byte count.
+                output.resize(output.len() + *prefix, 0xff);
+                *prefix = 0;
+            }
+        }
+    }
+}
 
 /// A log file that rotates when it reaches `max_bytes`, keeping `keep` old files.
 #[derive(Debug)]
@@ -84,14 +148,33 @@ impl RotatingLog {
     }
 
     /// Copies `reader` into the log until it ends.
-    pub async fn pump(mut self, mut reader: impl AsyncRead + Unpin) -> std::io::Result<()> {
+    pub async fn pump(self, reader: impl AsyncRead + Unpin) -> std::io::Result<()> {
+        self.pump_masked(reader, None).await
+    }
+
+    pub(super) async fn pump_masked(
+        mut self,
+        mut reader: impl AsyncRead + Unpin,
+        mask: Option<&LogMask>,
+    ) -> std::io::Result<()> {
         let mut buf = vec![0u8; 16 * 1024];
+        let mut output = Vec::new();
+        let mut prefix = 0;
         loop {
             let n = reader.read(&mut buf).await?;
             if n == 0 {
                 break;
             }
-            self.write(&buf[..n]).await?;
+            if let Some(mask) = mask {
+                mask.push(&mut prefix, &buf[..n], &mut output);
+                self.write(&output).await?;
+                output.clear();
+            } else {
+                self.write(&buf[..n]).await?;
+            }
+        }
+        if let Some(mask) = mask {
+            self.write(&mask.key[..prefix]).await?;
         }
         self.file.flush().await?;
         self.file.sync_all().await
@@ -101,6 +184,28 @@ impl RotatingLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn masks_a_credential_across_reads_without_changing_the_byte_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stdout.log");
+        let mask = LogMask::new("canary-canary").unwrap();
+        let first = &b"prefix canary-"[..];
+        let second = &b"canary and canary-not-canary can"[..];
+        RotatingLog::open(path.clone(), 1024, 0)
+            .await
+            .unwrap()
+            .pump_masked(tokio::io::AsyncReadExt::chain(first, second), Some(&mask))
+            .await
+            .unwrap();
+        let bytes = tokio::fs::read(&path).await.unwrap();
+        let mut expected = b"prefix ".to_vec();
+        expected.extend_from_slice(&[0xff; 13]);
+        expected.extend_from_slice(b" and canary-not-canary can");
+        assert_eq!(bytes, expected);
+        assert_eq!(bytes.len(), first.len() + second.len());
+        assert!(mask.was_seen());
+    }
 
     #[tokio::test]
     async fn rotates_and_keeps_the_newest_files() {

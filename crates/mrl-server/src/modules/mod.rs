@@ -66,5 +66,7 @@ pub mod guardian;
 pub mod safety;
 // <mrl:modules P38> P38 `pub mod` lines go right below this line.
 // <mrl:modules P39> P39 `pub mod` lines go right below this line.
+pub mod feedback;
+pub mod providers;
 // <mrl:modules P40> P40 `pub mod` lines go right below this line.
 // </mrl:modules>

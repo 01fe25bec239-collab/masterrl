@@ -2,6 +2,7 @@
 
 use super::{api, store, work, Datasets};
 use crate::app::AppState;
+use crate::db::Tx;
 use crate::error::{ApiError, ErrorCode, FieldError};
 use crate::modules::artifacts::{self, Idempotency, InputFile};
 use crate::modules::builtin::BuiltinGrant;
@@ -56,6 +57,9 @@ fn schema_ok(id: &str) -> bool {
 pub enum DatasetVersionSource {
     /// One or more completed uploads in this project.
     Upload {
+        /// MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        minhash_threshold: Option<f64>,
         /// Canonical dataset schema.
         schema_id: String,
         /// Completed upload IDs.
@@ -63,6 +67,9 @@ pub enum DatasetVersionSource {
     },
     /// A pinned snapshot of a Hugging Face dataset repository.
     Hub {
+        /// MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        minhash_threshold: Option<f64>,
         /// Canonical dataset schema.
         schema_id: String,
         /// Hub repository, owner/name.
@@ -78,6 +85,9 @@ pub enum DatasetVersionSource {
     },
     /// A snapshot of an HTTPS file.
     Remote {
+        /// MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        minhash_threshold: Option<f64>,
         /// Canonical dataset schema.
         schema_id: String,
         /// HTTPS file URL.
@@ -85,6 +95,9 @@ pub enum DatasetVersionSource {
     },
     /// A declarative transformation of a version in this project.
     Transform {
+        /// MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        minhash_threshold: Option<f64>,
         /// Parent dataset version ID.
         parent_version_id: String,
         /// The transform/v1 specification.
@@ -328,6 +341,17 @@ fn transform_spec(spec: &Value) -> Result<&str, JobsError> {
         })
 }
 
+pub(crate) fn minhash_threshold(value: Option<f64>) -> Result<f64, JobsError> {
+    let threshold = value.unwrap_or(0.85);
+    if !(threshold > 0.0 && threshold <= 1.0) {
+        return Err(bad(
+            "/minhash_threshold",
+            "Use a MinHash threshold above 0 and at most 1.",
+        ));
+    }
+    Ok(threshold)
+}
+
 async fn prepare(
     state: &AppState,
     svc: &Datasets,
@@ -335,8 +359,24 @@ async fn prepare(
     owner: (Uuid, Uuid),
     source: DatasetVersionSource,
 ) -> Result<Prepared, JobsError> {
+    let threshold = minhash_threshold(match &source {
+        DatasetVersionSource::Upload {
+            minhash_threshold, ..
+        }
+        | DatasetVersionSource::Hub {
+            minhash_threshold, ..
+        }
+        | DatasetVersionSource::Remote {
+            minhash_threshold, ..
+        }
+        | DatasetVersionSource::Transform {
+            minhash_threshold, ..
+        } => *minhash_threshold,
+    })?;
     let mut plan = match source {
-        DatasetVersionSource::Upload { schema_id, uploads } => Prepared {
+        DatasetVersionSource::Upload {
+            schema_id, uploads, ..
+        } => Prepared {
             schema: schema_id.clone(),
             source: "upload",
             provenance: json!({"uploads": uploads}),
@@ -353,6 +393,7 @@ async fn prepare(
             config,
             split,
             secret_id,
+            ..
         } => {
             let revision = revision.unwrap_or_else(|| "main".into());
             let mut inputs = json!({"source":"hub","repo":repo,"revision":revision,"config":config,"split":split});
@@ -372,7 +413,7 @@ async fn prepare(
                 grants,
             }
         }
-        DatasetVersionSource::Remote { schema_id, url } => {
+        DatasetVersionSource::Remote { schema_id, url, .. } => {
             let mut safe = reqwest::Url::parse(&url)
                 .ok()
                 .filter(|u| {
@@ -403,9 +444,10 @@ async fn prepare(
         DatasetVersionSource::Transform {
             parent_version_id,
             transform_spec: spec,
+            ..
         } => {
             let parent =
-                api::authorized_version(state, &svc.db, ctx, &parent_version_id, "datasets.read")
+                api::authorized_preview(state, &svc.db, ctx, &parent_version_id, "datasets.read")
                     .await?;
             if (parent.org_id, parent.project_id) != owner {
                 return Err(JobsError::not_found("dataset version"));
@@ -436,8 +478,10 @@ async fn prepare(
             .map(|file| &file.sha256)
             .collect::<Vec<_>>());
     }
+    plan.provenance["minhash_threshold"] = json!(threshold);
     if matches!(plan.source, "upload" | "transform") {
-        work::eval_inputs(&svc.db, owner, &mut plan.inputs, &mut plan.files).await?;
+        plan.inputs["minhash_threshold"] = json!(threshold);
+        work::eval_inputs(svc.db.pool(), owner, &mut plan.inputs, &mut plan.files).await?;
     }
     Ok(plan)
 }
@@ -470,13 +514,7 @@ pub async fn create_version(
     scope::no_nul(&serde_json::to_value(&source).map_err(work::seam)?)?;
     let p = prepare(&state, &svc, &ctx, owner, source).await?;
     let mut tx = svc.db.begin().await?;
-    let (seq,): (i32,) = sqlx::query_as(
-        "SELECT next_seq FROM datasets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(dataset.id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| JobsError::not_found("dataset"))?;
+    let seq = lock_next_seq(&mut tx, &dataset).await?;
     if let Some(key) = &idem {
         if let Some(id) = earlier(&mut tx, dataset.id, &ctx.principal.id, key).await? {
             tx.rollback().await.map_err(crate::db::DbError::from)?;
@@ -484,6 +522,66 @@ pub async fn create_version(
         }
     }
     let id = state.seams.ids.new_uuid();
+    insert_version(&mut tx, &state, &ctx, &dataset, (id, seq), p, idem.as_ref()).await?;
+    tx.commit().await.map_err(crate::db::DbError::from)?;
+    accepted(&svc, id).await
+}
+
+async fn lock_next_seq(tx: &mut Tx, dataset: &store::DatasetRow) -> Result<i32, JobsError> {
+    sqlx::query_scalar(
+        "SELECT next_seq FROM datasets WHERE id=$1 AND org_id=$2 AND project_id=$3
+         AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(dataset.id)
+    .bind(dataset.org_id)
+    .bind(dataset.project_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| JobsError::not_found("dataset"))
+}
+
+/// Stages a generated version and its DATA_PREP job in the caller's transaction.
+/// The caller authorizes the dataset and commits its own provenance and lineage together with it.
+pub(crate) async fn create_generated_version_in(
+    tx: &mut Tx,
+    state: &AppState,
+    ctx: &RequestContext,
+    dataset: &store::DatasetRow,
+    (schema_id, threshold): (&str, f64),
+    provenance: Value,
+    files: Vec<InputFile>,
+) -> Result<Uuid, JobsError> {
+    if !schema_ok(schema_id) {
+        return Err(bad("/schema_id", "Choose a canonical dataset schema."));
+    }
+    let seq = lock_next_seq(tx, dataset).await?;
+    let mut p = Prepared {
+        schema: schema_id.into(),
+        source: "generated",
+        provenance,
+        parent: None,
+        spec: None,
+        inputs: json!({"schema_id": schema_id, "minhash_threshold": threshold}),
+        files,
+        grants: vec![],
+    };
+    let owner = (dataset.org_id, dataset.project_id);
+    work::eval_inputs(&mut **tx, owner, &mut p.inputs, &mut p.files).await?;
+    let id = state.seams.ids.new_uuid();
+    insert_version(tx, state, ctx, dataset, (id, seq), p, None).await?;
+    Ok(id)
+}
+
+async fn insert_version(
+    tx: &mut Tx,
+    state: &AppState,
+    ctx: &RequestContext,
+    dataset: &store::DatasetRow,
+    (id, seq): (Uuid, i32),
+    p: Prepared,
+    idem: Option<&Idempotency>,
+) -> Result<(), JobsError> {
+    let owner = (dataset.org_id, dataset.project_id);
     let (purpose, task, status) = match p.source {
         "hub" | "remote_ref" => ("fetch", ("IMPORT", "import_dataset"), "INGESTING"),
         "transform" => ("prepare", ("DATA_PREP", "transform"), "VALIDATING"),
@@ -506,14 +604,14 @@ pub async fn create_version(
     .bind(p.parent.map(|(id, _)| id))
     .bind(p.spec)
     .bind(&ctx.principal.id)
-    .bind(idem.as_ref().map(|k| &k.key))
-    .bind(idem.as_ref().map(|k| &k.request_sha256))
+    .bind(idem.map(|k| &k.key))
+    .bind(idem.map(|k| &k.request_sha256))
     .bind(p.parent.is_some_and(|(_, restricted)| restricted))
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    work::originals(&mut tx, id, owner.0, &p.files).await?;
+    work::originals(tx, id, owner.0, &p.files).await?;
     let job = work::queue(
-        &mut tx,
+        tx,
         id,
         purpose,
         work::job(
@@ -530,23 +628,22 @@ pub async fn create_version(
     sqlx::query("UPDATE dataset_versions SET job_id=$1 WHERE id=$2")
         .bind(job)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     sqlx::query("UPDATE datasets SET next_seq=next_seq+1 WHERE id=$1")
         .bind(dataset.id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     scope::audit(
-        &mut tx,
-        &state,
-        &ctx,
+        tx,
+        state,
+        ctx,
         owner,
         "datasets.version.create",
         DatasetVersionId::from_uuid(id).to_string(),
     )
     .await?;
-    tx.commit().await.map_err(crate::db::DbError::from)?;
-    accepted(&svc, id).await
+    Ok(())
 }
 
 async fn earlier(
@@ -692,7 +789,7 @@ pub async fn transform_preview(
     req: DatasetTransformPreviewRequest,
     idem: Option<Idempotency>,
 ) -> Result<Response, JobsError> {
-    let v = api::authorized_version(state, &svc.db, ctx, dsv, "datasets.import").await?;
+    let v = api::authorized_preview(state, &svc.db, ctx, dsv, "datasets.import").await?;
     api::ready(&v)?;
     transform_spec(&req.transform_spec)?;
     let files = work::dataset_inputs(&svc.db, v.id, "parent").await?;
@@ -725,7 +822,7 @@ pub async fn tokenize(
     req: DatasetTokenizeRequest,
     idem: Option<Idempotency>,
 ) -> Result<Response, JobsError> {
-    let v = api::authorized_version(state, &svc.db, ctx, dsv, "datasets.read").await?;
+    let v = api::authorized_preview(state, &svc.db, ctx, dsv, "datasets.read").await?;
     api::ready(&v)?;
     let org = storage_org(v.org_id);
     let mut context_length = req.context_length;
@@ -959,7 +1056,7 @@ pub async fn result(
     ctx: RequestContext,
     Path((dsv, job)): Path<(String, String)>,
 ) -> Result<Json<DatasetWorkResult>, JobsError> {
-    let v = api::authorized_version(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
+    let v = api::authorized_preview(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
     let id: JobId = scope::parse_id(&job, "dataset operation")?;
     let row: Option<(String, Option<Value>, Option<String>, String)> = sqlx::query_as(
         "SELECT w.purpose,w.result,w.failure,j.state FROM dataset_work w JOIN jobs j ON j.id=w.job_id

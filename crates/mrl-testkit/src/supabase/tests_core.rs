@@ -1121,6 +1121,74 @@ async fn every_route_answers_by_role_in_team_mode() {
     }
     // <mrl:roles-seed P38> P38 seed data for the role table goes right below this line.
     // <mrl:roles-seed P39> P39 seed data for the role table goes right below this line.
+    // P39 routes: a closed OpenAI-style provider on a closed local port (its test fails at the
+    // address step: a team core never calls private addresses) and one to delete.
+    let p39_body = json!({"name": "rbac-closed", "kind": "openai_compatible",
+        "base_url": "http://127.0.0.1:9/v1", "model": "m"});
+    let mut p39_ids = Vec::new();
+    for body in [
+        p39_body.clone(),
+        json!({"name": "rbac-gone", "kind": "local", "server": "ollama", "model": "m"}),
+    ] {
+        let r = core
+            .call(
+                Method::POST,
+                &format!("/api/v1/projects/{prj}/providers"),
+                &Auth::Bearer(seed_jwt.clone()),
+                Some(body),
+            )
+            .await;
+        assert_eq!(r.status, 201, "{}", r.text());
+        p39_ids.push(r.json()["id"].as_str().unwrap().to_owned());
+    }
+    let (p39_prv, p39_gone) = (p39_ids[0].clone(), p39_ids[1].clone());
+
+    // P39 feedback: a pairwise task with one item that everyone may label (overlap 10), one
+    // to add items to, one to close, and an empty dataset for exports.
+    let mut p39_tasks = Vec::new();
+    for (name, n) in [("rbac-pairs", 1), ("rbac-more", 0), ("rbac-close", 0)] {
+        let items: Vec<Value> = (0..n)
+            .map(|_| json!({"prompt": "q", "response_a": "x", "response_b": "y"}))
+            .collect();
+        let r = core
+            .call(
+                Method::POST,
+                &format!("/api/v1/projects/{prj}/feedback/tasks"),
+                &Auth::Bearer(seed_jwt.clone()),
+                Some(
+                    json!({"name": name, "kind": "pairwise", "guidelines": "Pick the better one.",
+                    "config": {"overlap": 10}, "items": items}),
+                ),
+            )
+            .await;
+        assert_eq!(r.status, 201, "{}", r.text());
+        p39_tasks.push(r.json()["id"].as_str().unwrap().to_owned());
+    }
+    let (p39_ft, p39_more, p39_close) = (
+        p39_tasks[0].clone(),
+        p39_tasks[1].clone(),
+        p39_tasks[2].clone(),
+    );
+    let p39_fi: String = {
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "SELECT i.id FROM feedback_items i JOIN feedback_tasks t ON t.id = i.task_id
+              WHERE t.name = 'rbac-pairs'",
+        )
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+        mrl_server::modules::feedback::item_id_text(id)
+    };
+    let p39_ds = mrl_domain::ids::DatasetId::new();
+    core.db
+        .seed(&format!(
+            "INSERT INTO datasets (id, org_id, project_id, name, created_by)
+             VALUES ('{d}', '{o}', '{p}', 'rbac-feedback', 'seed');",
+            d = p39_ds.as_uuid(),
+            o = org.as_uuid(),
+            p = prj.as_uuid()
+        ))
+        .await;
     // <mrl:roles-seed P40> P40 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
         &core.db,
@@ -2225,6 +2293,168 @@ async fn every_route_answers_by_role_in_team_mode() {
         ),
         // <mrl:roles-routes P38> P38 role-table rows go right below this line.
         // <mrl:roles-routes P39> P39 role-table rows go right below this line.
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/providers"),
+            Action::TenancyRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/providers"),
+            Action::SecretsManage,
+            Some(json!({"name": "rbac-new", "kind": "local", "server": "vllm", "model": "m"})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/providers/{p39_prv}"),
+            Action::TenancyRead,
+            None,
+        ),
+        row(
+            Method::PUT,
+            format!("/api/v1/providers/{p39_prv}"),
+            Action::SecretsManage,
+            Some(p39_body.clone()),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/providers/{p39_prv}:test"),
+            Action::SecretsManage,
+            Some(json!({"node_id": node})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/providers/{p39_prv}:generate"),
+            Action::DatasetsImport,
+            Some(json!({"use": "synthetic_data", "node_id": node, "prompts": ["Example"]})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/providers/{p39_prv}/notice?use=ai_labels"),
+            Action::TenancyRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/providers/{p39_prv}/notice:acknowledge"),
+            Action::FeedbackManage,
+            Some(json!({"use": "ai_labels", "notice": "distillation", "version": 1})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/providers/{p39_prv}/uses"),
+            Action::TenancyRead,
+            None,
+        ),
+        row(
+            Method::DELETE,
+            format!("/api/v1/providers/{p39_gone}"),
+            Action::SecretsManage,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/feedback/tasks"),
+            Action::FeedbackReadAssigned,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/projects/{prj}/feedback/tasks"),
+            Action::FeedbackManage,
+            Some(json!({"name": "rbac-new", "kind": "thumbs"})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/feedback/tasks/{p39_ft}"),
+            Action::FeedbackReadAssigned,
+            None,
+        ),
+        row(
+            Method::PUT,
+            format!("/api/v1/feedback/tasks/{p39_more}/members/{p22_annotator}"),
+            Action::TenancyManageProjects,
+            Some(json!({"member":true})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{p39_more}/items"),
+            Action::FeedbackManage,
+            Some(json!({"items": [{"prompt": "q", "response_a": "x", "response_b": "y"}]})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{p39_more}/guidelines"),
+            Action::FeedbackManage,
+            Some(json!({"body": "Pick the more helpful answer."})),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{p39_ft}/next-item"),
+            Action::FeedbackAnnotate,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/feedback/items/{p39_fi}"),
+            Action::FeedbackReadAssigned,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/feedback/items/{p39_fi}/records"),
+            Action::FeedbackAnnotate,
+            Some(json!({"value": {"choice": "left"}})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/feedback/items/{p39_fi}/records"),
+            Action::FeedbackRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/feedback/items/{p39_fi}:resolve"),
+            Action::FeedbackManage,
+            Some(json!({"value": {"choice": "a"}})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/feedback/tasks/{p39_ft}/agreement"),
+            Action::FeedbackRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{p39_ft}:export"),
+            Action::FeedbackManage,
+            Some(json!({"dataset_id": p39_ds.to_string()})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/feedback/tasks/{p39_ft}/exports"),
+            Action::FeedbackRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{p39_ft}:label"),
+            Action::FeedbackManage,
+            Some(json!({"provider_id": p39_prv, "node_id": node})),
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/feedback/tasks/{p39_ft}/labelings"),
+            Action::FeedbackRead,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/feedback/tasks/{p39_close}:close"),
+            Action::FeedbackManage,
+            None,
+        ),
         // <mrl:roles-routes P40> P40 role-table rows go right below this line.
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
@@ -2377,6 +2607,32 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("PUT", p) if p.ends_with("/guardian") => &[200],
             // <mrl:roles-expected P38> P38 expected-status arms go right below this line.
             // <mrl:roles-expected P39> P39 expected-status arms go right below this line.
+            // P39 routes: the first allowed role adds the provider, later ones meet its name
+            // (409 MRL-CONFLICT-390); deleting is 204. HTTP connection checks are queued.
+            ("POST", p) if p.starts_with("/api/v1/projects/") && p.ends_with("/providers") => {
+                &[201, 409]
+            }
+            ("PUT", p) if p.starts_with("/api/v1/providers/") => &[200],
+            ("DELETE", p) if p.starts_with("/api/v1/providers/") => &[204],
+            ("POST", p) if p.starts_with("/api/v1/providers/") && p.ends_with(":generate") => {
+                &[409]
+            }
+            ("POST", p) if p.starts_with("/api/v1/providers/") && p.ends_with(":test") => &[202],
+            ("POST", p) if p.starts_with("/api/v1/providers/") => &[200],
+            // P39 feedback: each role is handed the one shared item, sees it and labels it.
+            // The first allowed role starts AI labelling; later ones find the provider busy
+            // (409 MRL-CONFLICT-392). Every export is a new dataset version (202).
+            ("POST", p) if p.starts_with("/api/v1/projects/") && p.ends_with("/feedback/tasks") => {
+                &[201, 409]
+            }
+            ("PUT", p) if p.starts_with("/api/v1/feedback/tasks/") => &[204],
+            ("POST", p) if p.starts_with("/api/v1/feedback/") && p.ends_with("/items") => &[201],
+            ("POST", p) if p.starts_with("/api/v1/feedback/") && p.ends_with("/records") => &[201],
+            ("POST", p) if p.starts_with("/api/v1/feedback/") && p.ends_with(":export") => &[202],
+            ("POST", p) if p.starts_with("/api/v1/feedback/") && p.ends_with(":label") => {
+                &[202, 409]
+            }
+            ("POST", p) if p.starts_with("/api/v1/feedback/") => &[200],
             // <mrl:roles-expected P40> P40 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],
             ("DELETE", "/api/v1/auth/session") => &[204],
@@ -2434,21 +2690,39 @@ async fn every_route_answers_by_role_in_team_mode() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        if role == Role::Annotator {
+            let grant = core
+                .call(
+                    Method::PUT,
+                    &format!(
+                        "/api/v1/feedback/tasks/{p39_ft}/members/{}",
+                        UserId::from_uuid(user)
+                    ),
+                    &Auth::Bearer(seed_jwt.clone()),
+                    Some(json!({"member": true})),
+                )
+                .await;
+            assert_eq!(grant.status, 204, "{}", grant.text());
+        }
+        let mut lease = Value::Null;
         for (method, path, action, body) in &routes {
             if *method == Method::POST && path == "/api/v1/auth/logout" {
                 continue; // checked last: it would end nothing here, but keep the table honest
             }
             let key = key_for(method, path);
             restore().await;
+            let mut body = body.clone();
+            if *method == Method::POST
+                && path == &format!("/api/v1/feedback/items/{p39_fi}/records")
+            {
+                body.as_mut().unwrap()["lease_id"] = lease.clone();
+            }
             let r = core
-                .call_with(
-                    method.clone(),
-                    path,
-                    &Auth::Bearer(jwt.clone()),
-                    body.clone(),
-                    key,
-                )
+                .call_with(method.clone(), path, &Auth::Bearer(jwt.clone()), body, key)
                 .await;
+            if path.ends_with("/next-item") && r.status == 200 {
+                lease = r.json()["lease_id"].clone();
+            }
             let refused = r.status == 403 && r.json()["code"] == "MRL-PERM-001";
             // Creating orgs needs the platform grant, which no org role gives.
             let platform = *method == Method::POST && path == "/api/v1/orgs";

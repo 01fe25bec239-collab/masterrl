@@ -893,6 +893,230 @@ export interface paths {
     patch: operations['update_experiment'];
     trace?: never;
   };
+  '/api/v1/feedback/items/{fi}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_feedback_item'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/items/{fi}:resolve': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['resolve_feedback_item'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/items/{fi}/records': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_feedback_records'];
+    put?: never;
+    post: operations['create_feedback_record'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_feedback_task'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}:close': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['close_feedback_task'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}:export': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['export_feedback_task'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}:label': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['label_feedback_task'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}/agreement': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_feedback_agreement'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}/exports': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_feedback_exports'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}/guidelines': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['update_feedback_guidelines'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}/items': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['add_feedback_items'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}/labelings': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_feedback_labelings'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}/members/{user}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['set_feedback_member'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/feedback/tasks/{ft}/next-item': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['next_feedback_item'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/guided/plan': {
     parameters: {
       query?: never;
@@ -1768,6 +1992,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/feedback/tasks': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_feedback_tasks'];
+    put?: never;
+    post: operations['create_feedback_task'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/models': {
     parameters: {
       query?: never;
@@ -1852,6 +2092,22 @@ export interface paths {
     get: operations['list_promotions'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/providers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_ai_providers'];
+    put?: never;
+    post: operations['create_ai_provider'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1957,6 +2213,102 @@ export interface paths {
     put?: never;
     /** Rejects a requested promotion. */
     post: operations['reject_promotion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_ai_provider'];
+    put: operations['replace_ai_provider'];
+    post?: never;
+    delete: operations['delete_ai_provider'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}:generate': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['generate_with_ai_provider'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}:test': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['test_ai_provider'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}/notice': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_ai_provider_notice'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}/notice:acknowledge': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['acknowledge_ai_provider_notice'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/providers/{p}/uses': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_ai_provider_uses'];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -3544,7 +3896,7 @@ export interface components {
     DatasetContamination: {
       /** @description `dsv_…` of the evaluation set. */
       eval_dataset_version_id: string;
-      /** @description `exact`. */
+      /** @description `exact` across all rows or `minhash` on sampled prompts. */
       method: string;
       /**
        * Format: double
@@ -3883,6 +4235,11 @@ export interface components {
     /** @description The source for a new dataset version. */
     DatasetVersionSource:
       | {
+          /**
+           * Format: double
+           * @description MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+           */
+          minhash_threshold?: number | null;
           /** @description Canonical dataset schema. */
           schema_id: string;
           /** @enum {string} */
@@ -3893,6 +4250,11 @@ export interface components {
       | {
           /** @description Optional repository config. */
           config?: string | null;
+          /**
+           * Format: double
+           * @description MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+           */
+          minhash_threshold?: number | null;
           /** @description Hub repository, owner/name. */
           repo: string;
           /** @description Branch, tag or commit. Defaults to main. */
@@ -3907,6 +4269,11 @@ export interface components {
           split?: string | null;
         }
       | {
+          /**
+           * Format: double
+           * @description MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+           */
+          minhash_threshold?: number | null;
           /** @description Canonical dataset schema. */
           schema_id: string;
           /** @enum {string} */
@@ -3915,6 +4282,11 @@ export interface components {
           url: string;
         }
       | {
+          /**
+           * Format: double
+           * @description MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+           */
+          minhash_threshold?: number | null;
           /** @description Parent dataset version ID. */
           parent_version_id: string;
           /** @enum {string} */
@@ -4785,6 +5157,536 @@ export interface components {
       secret_id?: string | null;
       /** @description `s3://bucket/prefix` (s3). */
       url?: string | null;
+    };
+    /** @description `GET /feedback/tasks/{ft}/agreement`. */
+    FeedbackAgreement: {
+      /** @description AI labels: labelled, and dropped as inconsistent or unreadable. */
+      ai: components['schemas']['FeedbackAiCounts'];
+      /**
+       * Format: double
+       * @description Krippendorff's alpha over people's labels (none for corrections or without overlap).
+       */
+      alpha?: number | null;
+      /** @description People. */
+      annotators: components['schemas']['FeedbackAnnotatorQuality'][];
+      /**
+       * Format: int64
+       * @description Items with at least `overlap` labels from people.
+       */
+      complete: number;
+      /** @description Items with no clear majority and no decision yet (`fbi_…`, at most 200). */
+      disputed: string[];
+      /**
+       * Format: int64
+       * @description Items in the task.
+       */
+      items: number;
+      /**
+       * Format: double
+       * @description Mean Cohen's κ over pairs of people who share at least 5 items.
+       */
+      kappa?: number | null;
+      /**
+       * Format: int64
+       * @description Pairs of people that κ averages.
+       */
+      kappa_pairs: number;
+    };
+    /** @description AI labels of the task. */
+    FeedbackAiCounts: {
+      /**
+       * Format: int64
+       * @description Dropped: the two orders disagreed.
+       */
+      inconsistent: number;
+      /**
+       * Format: int64
+       * @description Dropped: the answer couldn't be read.
+       */
+      invalid: number;
+      /**
+       * Format: int64
+       * @description Usable labels.
+       */
+      labelled: number;
+    };
+    /** @description One person's numbers. */
+    FeedbackAnnotatorQuality: {
+      /** @description The person's id for project maintainers; otherwise "Labeller N". */
+      annotator: string;
+      /** @description Below the task's minimum with at least 3 gold labels. */
+      fails_gold: boolean;
+      /**
+       * Format: double
+       * @description Share of gold items matched (none before the first gold label).
+       */
+      gold_accuracy?: number | null;
+      /**
+       * Format: int64
+       * @description Gold items labelled, and how many matched.
+       */
+      gold_labelled: number;
+      /**
+       * Format: int64
+       * @description Labels given (skips not counted).
+       */
+      labels: number;
+      /**
+       * Format: double
+       * @description Median seconds per label.
+       */
+      median_seconds?: number | null;
+      /**
+       * Format: int64
+       * @description Items skipped.
+       */
+      skipped: number;
+      /** @description Much faster than everyone else (median under a quarter of the task's). */
+      too_fast: boolean;
+    };
+    /** @description `POST /feedback/tasks/{ft}:export` answer. */
+    FeedbackExport: {
+      /**
+       * Format: double
+       * @description Krippendorff's alpha at export time.
+       */
+      agreement?: number | null;
+      /** @description The new dataset version, `dsv_…` (P27 checks it, then it becomes READY). */
+      dataset_version_id: string;
+      /** @description Items left out, by reason. */
+      dropped: components['schemas']['FeedbackExportDropped'];
+      /** @description The gate was overridden. */
+      overridden: boolean;
+      /**
+       * Format: int64
+       * @description Rows written.
+       */
+      rows: number;
+      /** @description The dataset schema. */
+      schema_id: string;
+    };
+    /** @description Why items were left out. */
+    FeedbackExportDropped: {
+      /**
+       * Format: int64
+       * @description Dropped by a maintainer's decision.
+       */
+      discarded: number;
+      /**
+       * Format: int64
+       * @description Labels left out because their person failed gold.
+       */
+      failing_gold_labels: number;
+      /**
+       * Format: int64
+       * @description Gold items.
+       */
+      gold: number;
+      /**
+       * Format: int64
+       * @description Fewer usable votes than the task requires.
+       */
+      insufficient_overlap?: number;
+      /**
+       * Format: int64
+       * @description No majority, or a pairwise tie.
+       */
+      no_majority: number;
+      /**
+       * Format: int64
+       * @description No labels from the chosen source.
+       */
+      unlabelled: number;
+    };
+    /** @description `POST /feedback/tasks/{ft}:export`. */
+    FeedbackExportInput: {
+      /** @description The dataset that gets the new version, `ds_…` (same project). */
+      dataset_id: string;
+      /** @description Leave out people below the task's gold minimum. */
+      exclude_failing_gold?: boolean;
+      /**
+       * Format: double
+       * @description DATA_PREP MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+       */
+      minhash_threshold?: number | null;
+      /**
+       * @description Export below the task's agreement or overlap minimum (maintainers; recorded in the
+       *     audit log).
+       */
+      override_gate?: boolean;
+      /** @description `human`, `ai` or `both`. */
+      source?: string;
+    };
+    /** @description `GET /feedback/tasks/{ft}/exports`. */
+    FeedbackExportList: {
+      /** @description Newest first: `{dataset_version_id, filters, provenance, created_by, created_at}`. */
+      items: {
+        [key: string]: unknown;
+      }[];
+    };
+    /** @description Generate feedback items from a registered prompt dataset using local HF models. */
+    FeedbackGenerationInput: {
+      /** @description READY rl.prompt.v1 version in this project. */
+      dataset_version_id: string;
+      /**
+       * Format: int32
+       * @description Maximum new tokens, 1–2048 (default 128).
+       */
+      max_tokens?: number | null;
+      /** @description One or two distinct READY, full-weight causal language models. */
+      model_version_ids: string[];
+      /** @description Samples per model and prompt, 1–8. Defaults to two for a single-model pair, else one. */
+      samples?: number | null;
+      /**
+       * Format: int32
+       * @description Reproducible CPU sampling seed (default 0).
+       */
+      seed?: number | null;
+      /**
+       * Format: double
+       * @description Sampling temperature, 0–2 (default 0.7). Zero selects greedy decoding.
+       */
+      temperature?: number | null;
+    };
+    /** @description `POST /feedback/tasks/{ft}/guidelines`. */
+    FeedbackGuidelinesInput: {
+      /** @description The new text (Markdown, up to 64 KiB). Records keep the version their person saw. */
+      body: string;
+    };
+    /**
+     * @description An item as a person labelling it sees it. Pairwise answers are "left" and "right"; which
+     *     one came from where stays on the server.
+     */
+    FeedbackItem: {
+      /**
+       * Format: date-time
+       * @description Your assignment ends (then the item goes back to the queue).
+       */
+      expires_at?: string | null;
+      /**
+       * Format: int32
+       * @description The guideline version shown.
+       */
+      guideline_version: number;
+      /** @description The guidelines for this assignment. */
+      guidelines: string;
+      /** @description `fbi_…`. */
+      id: string;
+      /** @description The task's kind. */
+      kind: string;
+      /** @description Send this lease with each label or skip. It changes on reassignment. */
+      lease_id?: string | null;
+      /** @description Pairwise: the left answer. */
+      left?: string | null;
+      /** @description The request. */
+      prompt: string;
+      /** @description The answer (thumbs, rating, correction). */
+      response?: string | null;
+      /** @description Pairwise: the right answer. */
+      right?: string | null;
+      /**
+       * Format: int64
+       * @description Rating scale.
+       */
+      scale_max: number;
+      /**
+       * Format: int64
+       * @description Rating scale.
+       */
+      scale_min: number;
+      /**
+       * Format: int32
+       * @description Its number in the task.
+       */
+      seq: number;
+      /** @description `fbt_…`. */
+      task_id: string;
+    };
+    /** @description One item to label. */
+    FeedbackItemInput: {
+      /** @description A gold item's expected label, in the task's label shape. */
+      gold?: unknown;
+      /**
+       * @description Set `sensitivity` to `restricted-pii` for prompts that require queue clearance.
+       *     Where the answers came from, like `{"model_a": "mv_…", "made_by": "usr_…"}`.
+       */
+      origin?: {
+        [key: string]: unknown;
+      } | null;
+      /** @description The request the answers respond to. */
+      prompt: string;
+      /** @description The answer (thumbs, rating, correction) or the first of two (pairwise). */
+      response_a: string;
+      /** @description Pairwise: the second answer. */
+      response_b?: string | null;
+    };
+    /** @description `POST /feedback/tasks/{ft}/items` answer. */
+    FeedbackItemsAdded: {
+      /** @description The new items' ids, in order. */
+      ids: string[];
+    };
+    /** @description `POST /feedback/tasks/{ft}/items`. */
+    FeedbackItemsInput: {
+      /** @description Up to 2000 items. */
+      items: components['schemas']['FeedbackItemInput'][];
+    };
+    /** @description An AI labelling run. */
+    FeedbackLabeling: {
+      /** @description `{labelled, inconsistent, invalid_output, call_failed}`. */
+      counts: {
+        [key: string]: unknown;
+      };
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Id. */
+      id: string;
+      /**
+       * Format: int64
+       * @description Pairs to label.
+       */
+      items: number;
+      /** @description The built-in job, `job_…` (none when the core runs a custom command). */
+      job_id?: string | null;
+      /** @description `prv_…`. */
+      provider_id: string;
+      /** @description Why it failed. */
+      reason?: {
+        [key: string]: unknown;
+      } | null;
+      /** @description `RUNNING`, `DONE` or `FAILED`. */
+      state: string;
+    };
+    /** @description `GET /feedback/tasks/{ft}/labelings`. */
+    FeedbackLabelingList: {
+      /** @description Newest first (at most 50). */
+      items: components['schemas']['FeedbackLabeling'][];
+    };
+    /** @description `POST /feedback/tasks/{ft}:label`. */
+    FeedbackLabelInput: {
+      /** @description The selected machine for HTTP providers. Omit for a Solo custom command. */
+      node_id?: string | null;
+      /** @description The provider, `prv_…` (same project). */
+      provider_id: string;
+    };
+    /** @description A maintainer grants queue access and, separately, clearance for restricted prompts. */
+    FeedbackMemberInput: {
+      /** @description False removes this grant and cancels any open assignment. */
+      member: boolean;
+      /** @description May see prompts marked `restricted-pii`. Defaults to false. */
+      pii_allowed?: boolean;
+    };
+    /** @description One record as people who read feedback see it. */
+    FeedbackRecord: {
+      /**
+       * @description The person's id for project maintainers; otherwise a pseudonym (`ann_…`). AI labels
+       *     show `ai:prv_…`.
+       */
+      annotator: string;
+      /** @description `human` or `ai_judge`. */
+      annotator_kind: string;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /**
+       * Format: int32
+       * @description Guideline version seen.
+       */
+      guideline_version: number;
+      /** @description `fbr_…`. */
+      id: string;
+      /** @description Why it was skipped or dropped. */
+      skip_reason?: string | null;
+      /** @description `human_pref` or `ai_pref`. */
+      source: string;
+      /** @description The record it replaces. */
+      supersedes_id?: string | null;
+      /**
+       * Format: int32
+       * @description Milliseconds spent.
+       */
+      time_ms?: number | null;
+      /** @description The label in stored terms (`a` is the item's first answer). */
+      value?: {
+        [key: string]: unknown;
+      } | null;
+    };
+    /** @description `POST /feedback/items/{fi}/records`. */
+    FeedbackRecordInput: {
+      /** @description A key you choose; sending the same request again with it answers the same record. */
+      client_key?: string | null;
+      /** @description The lease from next-item, including on retries and edits. */
+      lease_id: string;
+      /** @description Why you skip (up to 200 characters). */
+      skip_reason?: string | null;
+      /** @description Your earlier record of this item that this one replaces, `fbr_…`. */
+      supersedes_id?: string | null;
+      /**
+       * Format: int32
+       * @description Milliseconds you spent.
+       */
+      time_ms?: number | null;
+      /**
+       * @description The label: `{"thumb": "up"}`, `{"rating": 4}`, `{"choice": "left" | "right" | "tie"}`
+       *     or `{"text": "…"}`. Leave it out to skip.
+       */
+      value?: {
+        [key: string]: unknown;
+      } | null;
+    };
+    /** @description `GET /feedback/items/{fi}/records`. */
+    FeedbackRecordList: {
+      /** @description Oldest first. */
+      items: components['schemas']['FeedbackRecord'][];
+      /** @description The latest decision, when there is one. */
+      resolution?: {
+        [key: string]: unknown;
+      } | null;
+    };
+    /** @description A record as its maker sees it. */
+    FeedbackRecordReceipt: {
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description `fbr_…`. */
+      id: string;
+      /** @description `fbi_…`. */
+      item_id: string;
+      /** @description Skipped instead of labelled. */
+      skipped: boolean;
+      /** @description The record it replaces. */
+      supersedes_id?: string | null;
+    };
+    /** @description `POST /feedback/items/{fi}:resolve`. */
+    FeedbackResolveInput: {
+      /** @description Leave the item out of exports instead. */
+      discard?: boolean;
+      /** @description The label that counts. Pairwise choices can use the displayed left/right or the stored a/b. */
+      value?: {
+        [key: string]: unknown;
+      } | null;
+    };
+    /** @description A task as the API shows it. */
+    FeedbackTask: {
+      /**
+       * Format: int64
+       * @description Items with at least `overlap` people's labels.
+       */
+      complete: number;
+      /** @description Settings. */
+      config: components['schemas']['FeedbackTaskConfig'];
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who made it. */
+      created_by: string;
+      /** @description Returned to the submitter on creation for generated tasks. */
+      generation_job_id?: string | null;
+      /**
+       * Format: int32
+       * @description The guidelines' current version.
+       */
+      guideline_version: number;
+      /** @description The guidelines (Markdown). */
+      guidelines: string;
+      /** @description `fbt_…`. */
+      id: string;
+      /**
+       * Format: int64
+       * @description Items in the task.
+       */
+      items: number;
+      /** @description `thumbs`, `rating`, `pairwise` or `correction`. */
+      kind: string;
+      /**
+       * Format: int64
+       * @description Items you labelled.
+       */
+      labelled_by_you: number;
+      /** @description Name. */
+      name: string;
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description `OPEN` or `CLOSED`. */
+      state: string;
+    };
+    /** @description How a task hands out and checks work. */
+    FeedbackTaskConfig: {
+      /**
+       * Format: int32
+       * @description Seconds a person has for an assigned item before it goes back to the queue (60–86400).
+       * @default 1800
+       */
+      assignment_ttl_seconds: number;
+      /**
+       * Format: double
+       * @description Target share of gold assignments per person (0–0.5) while both pools have items.
+       * @default 0
+       */
+      gold_ratio: number;
+      /**
+       * Format: double
+       * @description The export gate: Krippendorff's alpha must reach this (when at least 2 people labelled
+       *     the same items). 0 turns the gate off.
+       * @default 0
+       */
+      min_agreement: number;
+      /**
+       * Format: double
+       * @description People below this gold accuracy (with at least 3 gold labels) are left out of
+       *     exports when asked.
+       * @default 0.7
+       */
+      min_gold_accuracy: number;
+      /**
+       * @description People never label items whose answers they made (`origin.made_by`).
+       * @default true
+       */
+      no_self_review: boolean;
+      /**
+       * Format: int32
+       * @description How many people label each item (1–10).
+       * @default 1
+       */
+      overlap: number;
+      /**
+       * Format: int64
+       * @description Ratings: the highest score (scale_min+1 to 10).
+       * @default 5
+       */
+      scale_max: number;
+      /**
+       * Format: int64
+       * @description Ratings: the lowest score (0–10).
+       * @default 1
+       */
+      scale_min: number;
+    };
+    /** @description `POST /projects/{prj}/feedback/tasks`. */
+    FeedbackTaskInput: {
+      config?: components['schemas']['FeedbackTaskConfig'] | null;
+      generate?: components['schemas']['FeedbackGenerationInput'] | null;
+      /** @description What labellers read first (Markdown, up to 64 KiB). */
+      guidelines?: string;
+      /** @description Items to label (up to 2000; more can be added later). */
+      items?: components['schemas']['FeedbackItemInput'][];
+      /** @description `thumbs`, `rating`, `pairwise` or `correction`. */
+      kind: string;
+      /** @description Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1–64). */
+      name: string;
+    };
+    /** @description `GET /projects/{prj}/feedback/tasks`. */
+    FeedbackTaskList: {
+      /** @description Newest first (at most 200). */
+      items: components['schemas']['FeedbackTask'][];
     };
     /** @description One field problem inside a 422 response. */
     FieldError: {
@@ -7478,6 +8380,349 @@ export interface components {
     PromotionRequest: {
       /** @description Why this version should be promoted. */
       note?: string;
+    };
+    /** @description A provider as the API shows it. It never holds a key. */
+    Provider: {
+      /** @description The API address (none for custom commands). */
+      base_url?: string | null;
+      command?: components['schemas']['ProviderCommand'] | null;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description Who made it. */
+      created_by: string;
+      /** @description An optional display label. */
+      display_name?: string | null;
+      /** @description `prv_…`. */
+      id: string;
+      /** @description Kind. */
+      kind: string;
+      /** @description Limits. */
+      limits: components['schemas']['ProviderLimits'];
+      /** @description Model. */
+      model: string;
+      /** @description Served model version, `mv_…`. */
+      model_version_id?: string | null;
+      /** @description Name. */
+      name: string;
+      /** @description Open weights: no terms notice needed. */
+      open_weight: boolean;
+      /** @description `prj_…`. */
+      project_id: string;
+      /** @description The secret holding the key, `sec_…`. */
+      secret_id?: string | null;
+      /** @description Local server. */
+      server?: string | null;
+      /** @description The provider's terms page. */
+      terms_url?: string | null;
+      /**
+       * Format: date-time
+       * @description Last change.
+       */
+      updated_at: string;
+    };
+    /** @description An open-weight provider of the project, offered instead of a closed one. */
+    ProviderAlternative: {
+      /** @description `prv_…`. */
+      id: string;
+      /** @description Kind. */
+      kind: string;
+      /** @description Model. */
+      model: string;
+      /** @description Name. */
+      name: string;
+    };
+    /**
+     * @description A custom command: `program` with `args` runs in the agent's `command` sandbox. It reads
+     *     the prompt on standard input and prints the answer on standard output. No shell runs it;
+     *     the only placeholder is `{model}`, which replaces a whole argument.
+     */
+    ProviderCommand: {
+      /** @description Arguments, passed as they are. */
+      args?: string[];
+      /** @description Let the command use the network (off by default). */
+      network?: boolean;
+      /**
+       * Format: int64
+       * @description Most bytes it may print (1 KiB – 1 MiB, default 1 MiB).
+       */
+      output_limit_bytes?: number;
+      /** @description An absolute path to the program, like `/usr/local/bin/my-ai`. */
+      program: string;
+      /** @description Extra folders it may read (absolute), like the tool's install folder. */
+      read_paths?: string[];
+      /**
+       * Format: int32
+       * @description Seconds one answer may take (1–600, default 60).
+       */
+      timeout_seconds?: number;
+    };
+    /** @description The fields of schemas/provider/v1.schema.json. The checked-in schema validates their values. */
+    ProviderDocument: {
+      api_key_ref?: string | null;
+      base_url?: string | null;
+      command?: components['schemas']['ProviderDocumentCommand'] | null;
+      display_name: string;
+      id: string;
+      limits?: components['schemas']['ProviderDocumentLimits'] | null;
+      model_version_id?: string | null;
+      models?: string[] | null;
+      open_weight: boolean;
+      schema_version: string;
+      type: string;
+    };
+    /** @description Command and timeout in a provider/v1 document. */
+    ProviderDocumentCommand: {
+      argv: string[];
+      /** Format: int32 */
+      timeout_s: number;
+    };
+    /** @description A portable document with local settings that cannot travel with it. */
+    ProviderDocumentImport: {
+      /** @description The provider/v1 document. */
+      provider: components['schemas']['ProviderDocument'];
+      /** @description Local endpoints, model selection, credentials and prices. */
+      setup: components['schemas']['ProviderDocumentSetup'];
+    };
+    /** @description Request and spend limits in a provider/v1 document. */
+    ProviderDocumentLimits: {
+      /** Format: int32 */
+      max_requests_per_minute?: number | null;
+      /** Format: double */
+      max_spend_per_run_usd?: number | null;
+    };
+    /** @description Local configuration for an imported provider. Canonical limits take precedence. */
+    ProviderDocumentSetup: {
+      /** @description Machine-specific API address, such as the address serving a MasterRL version. */
+      base_url?: string | null;
+      limits?: components['schemas']['ProviderLimits'] | null;
+      /** @description One model to use. Defaults to the first model in the document. */
+      model?: string | null;
+      /** @description An absolute program path if the document names a command without one. */
+      program?: string | null;
+      /** @description The locally stored key to bind to the document's credential reference. */
+      secret_id?: string | null;
+      /** @description The local-server software when its address uses a nondefault port. */
+      server?: string | null;
+    };
+    /** @description One selected machine and the prompts it will send to a provider. */
+    ProviderGenerate: {
+      node_id: string;
+      prompts: string[];
+      /** @description `teacher_outputs` or `synthetic_data`. */
+      use: string;
+    };
+    /** @description `POST /projects/{prj}/providers` and `PUT /providers/{p}`. */
+    ProviderInput: {
+      /** @description The API address. Defaults: Anthropic, Gemini and each local server have one. */
+      base_url?: string | null;
+      command?: components['schemas']['ProviderCommand'] | null;
+      /** @description The display label from a provider/v1 document. */
+      display_name?: string | null;
+      /**
+       * @description `openai_compatible`, `anthropic`, `gemini`, `local`, `masterrl_model` or
+       *     `custom_command`.
+       */
+      kind: string;
+      limits?: components['schemas']['ProviderLimits'] | null;
+      /** @description The model name the provider knows, like `llama3.2:1b`. */
+      model?: string;
+      /** @description MasterRL model versions: the served version, `mv_…`. */
+      model_version_id?: string | null;
+      /** @description Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1–64). */
+      name: string;
+      /**
+       * @description The model's weights are open and it runs where you control it, so its terms notice
+       *     is not needed. Defaults: true for local servers and MasterRL models, else false.
+       */
+      open_weight?: boolean | null;
+      /** @description The secret holding the API key, `sec_…`. It must allow the `ai_provider` use. */
+      secret_id?: string | null;
+      /** @description Local servers: `ollama`, `lm_studio`, `vllm`, `llama_cpp` or `mlx`. */
+      server?: string | null;
+      /** @description The provider's terms page. */
+      terms_url?: string | null;
+    };
+    /** @description A request accepted on the selected machine. Read its result through the Jobs API. */
+    ProviderJob: {
+      job_id: string;
+    };
+    /** @description Request and spending limits. */
+    ProviderLimits: {
+      /**
+       * @description Answer identical requests from a cache instead of calling again.
+       * @default true
+       */
+      cache: boolean;
+      /**
+       * Format: int32
+       * @description Requests at once (1–64).
+       * @default 4
+       */
+      max_concurrency: number;
+      /**
+       * Format: double
+       * @description Stop a job once it has spent this much, in US dollars. Needs the prices and a
+       *     provider that reports token usage.
+       * @default null
+       */
+      max_spend_usd_per_job: number | null;
+      /**
+       * Format: double
+       * @description Price per million input tokens, US dollars.
+       * @default null
+       */
+      price_in_per_mtok: number | null;
+      /**
+       * Format: double
+       * @description Price per million output tokens, US dollars.
+       * @default null
+       */
+      price_out_per_mtok: number | null;
+      /**
+       * Format: int32
+       * @description Requests per minute (1–10000).
+       * @default 60
+       */
+      requests_per_minute: number;
+      /**
+       * Format: int32
+       * @description Seconds one request may take (1–600).
+       * @default 60
+       */
+      timeout_seconds: number;
+    };
+    /** @description `GET /projects/{prj}/providers`. */
+    ProviderList: {
+      /** @description Custom commands can run on this computer (Linux with bubblewrap, Solo core). */
+      commands_available: boolean;
+      /** @description The project's providers, oldest first. */
+      items: components['schemas']['Provider'][];
+    };
+    /** @description What must be accepted before using the provider for this use. */
+    ProviderNotice: {
+      /** @description The project's open-weight providers, for "Use a local open-weight model instead". */
+      alternatives: components['schemas']['ProviderAlternative'][];
+      /** @description True while a notice is still to be accepted: the use is blocked until then. */
+      blocked: boolean;
+      /**
+       * @description The notices this use needs (none for open-weight providers or uses that make no
+       *     training signal).
+       */
+      notices: components['schemas']['ProviderNoticeStatus'][];
+      /** @description `prv_…`. */
+      provider_id: string;
+      /** @description The provider's terms page. */
+      terms_url?: string | null;
+      /** @description The use asked about. */
+      use: string;
+    };
+    /** @description `POST /providers/{p}/notice:acknowledge`. */
+    ProviderNoticeAcknowledge: {
+      /** @description The notice, `distillation` or `subscription_cli`. */
+      notice: string;
+      /** @description The use, like `ai_labels`. */
+      use: string;
+      /**
+       * Format: int32
+       * @description The version that was shown. An older version is refused: the text changed.
+       */
+      version: number;
+    };
+    /** @description A notice with whether this person has accepted its current text. */
+    ProviderNoticeStatus: {
+      /** @description Accepted for this provider and use, in this version and text. */
+      acknowledged: boolean;
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      acknowledged_at?: string | null;
+      /** @description The notice. */
+      notice: components['schemas']['ProviderNoticeText'];
+    };
+    /** @description One notice as the catalog has it. */
+    ProviderNoticeText: {
+      /** @description Button and link labels: `accept`, `read_terms`, `use_local`. */
+      accept: string;
+      /** @description Paragraphs. */
+      body: string[];
+      /** @description `distillation` or `subscription_cli`. */
+      id: string;
+      /** @description The terms link label. */
+      read_terms?: string | null;
+      /** @description SHA-256 of the title and body, hex. */
+      text_sha256: string;
+      /** @description The heading. */
+      title: string;
+      /** @description The local-model shortcut label. */
+      use_local?: string | null;
+      /**
+       * Format: int32
+       * @description Raised whenever the text changes.
+       */
+      version: number;
+    };
+    /** @description A provider entry or a portable provider/v1 document with optional local setup. */
+    ProviderRegistration:
+      | components['schemas']['ProviderInput']
+      | components['schemas']['ProviderDocumentImport']
+      | components['schemas']['ProviderDocument'];
+    /** @description The machine for an HTTP connection check. */
+    ProviderTest: {
+      node_id?: string | null;
+    };
+    /** @description A connection test's result. */
+    ProviderTestResult: {
+      /** @description The failure's code, like `MRL-LINK-390`. */
+      code?: string | null;
+      /**
+       * Format: int64
+       * @description How long the answer took, milliseconds.
+       */
+      latency_ms?: number | null;
+      /** @description Every step worked. */
+      ok: boolean;
+      /** @description Reserved. Connection tests do not return provider output. */
+      sample?: string | null;
+      /** @description The steps, in order; the first failed one ends the test. */
+      steps: components['schemas']['ProviderTestStep'][];
+    };
+    /** @description One step of a connection test. */
+    ProviderTestStep: {
+      /** @description What happened, in plain words. */
+      detail: string;
+      /** @description It worked. */
+      ok: boolean;
+      /** @description `address`, `models`, `sandbox` or `answer`. */
+      step: string;
+    };
+    /** @description One recorded use of a provider. */
+    ProviderUse: {
+      /**
+       * Format: date-time
+       * @description When.
+       */
+      created_at: string;
+      /** @description The feedback task, `fbt_…`. */
+      feedback_task_id?: string | null;
+      /** @description The job, `job_…`. */
+      job_id?: string | null;
+      /** @description The notices accepted for it: `[{notice, version, text_sha256}]`. */
+      notices: Record<string, never>[];
+      /** @description The provider as it was then (kind, address, model). */
+      provider: Record<string, never>;
+      /** @description What it was used for. */
+      use: string;
+      /** @description Who. */
+      used_by: string;
+    };
+    /** @description `GET /providers/{p}/uses`. */
+    ProviderUseList: {
+      /** @description Newest first (at most 200). */
+      items: components['schemas']['ProviderUse'][];
     };
     /** @description A copy was saved. */
     Pushed: {
@@ -10855,6 +12100,668 @@ export interface operations {
       };
     };
   };
+  get_feedback_item: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Item id, `fbi_…`. */
+        fi: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The item, as labellers see it. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackItem'];
+        };
+      };
+      /** @description No such item, or not assigned to you. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  resolve_feedback_item: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry the same request. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Item id, `fbi_…`. */
+        fi: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackResolveInput'];
+      };
+    };
+    responses: {
+      /** @description The item's records and the new decision. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackRecordList'];
+        };
+      };
+      /** @description No such item. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The label doesn't fit the task (MRL-VAL-391). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_feedback_records: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Item id, `fbi_…`. */
+        fi: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Every record of the item (append-only) and the latest decision. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackRecordList'];
+        };
+      };
+      /** @description No such item. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_feedback_record: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry a submission. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Item id, `fbi_…`. */
+        fi: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackRecordInput'];
+      };
+    };
+    responses: {
+      /** @description The same request again with the same key: the first answer. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackRecordReceipt'];
+        };
+      };
+      /** @description Your label is saved. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackRecordReceipt'];
+        };
+      };
+      /** @description No such item, or not assigned to you. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The task is closed or the assignment ran out (MRL-STATE-392). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The label doesn't fit the task (MRL-VAL-391), or the key was used for another request (MRL-IDEM-002). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_feedback_task: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The task and its guidelines. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackTask'];
+        };
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  close_feedback_task: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The task, closed (also when it already was). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackTask'];
+        };
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  export_feedback_task: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry an export. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackExportInput'];
+      };
+    };
+    responses: {
+      /** @description A new dataset version; P27 checks it next. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackExport'];
+        };
+      };
+      /** @description You may not add versions to the dataset, or override the gate. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such task or dataset. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Agreement is below the task's minimum (MRL-STATE-393). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No usable labels, or fields to change (MRL-VAL-391). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  label_feedback_task: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry a labelling run. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackLabelInput'];
+      };
+    };
+    responses: {
+      /** @description AI labelling started. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackLabeling'];
+        };
+      };
+      /** @description This queue needs clearance for restricted prompts. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such task or provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Accept the provider's notice first (MRL-STATE-390), another run uses the provider (MRL-CONFLICT-392), a team server never runs commands (MRL-STATE-391), or commands need Linux with bubblewrap (MRL-CAP-390). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Only pairwise tasks, and only pairs without a label from this provider (MRL-VAL-391). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_feedback_agreement: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Agreement, gold accuracy, disputed items and fast labellers. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackAgreement'];
+        };
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_feedback_exports: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The task's exports, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackExportList'];
+        };
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  update_feedback_guidelines: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry the same request. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackGuidelinesInput'];
+      };
+    };
+    responses: {
+      /** @description The task with its new guideline version. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackTask'];
+        };
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Too long (MRL-VAL-391). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  add_feedback_items: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry the same request. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackItemsInput'];
+      };
+    };
+    responses: {
+      /** @description The new items. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackItemsAdded'];
+        };
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The task is closed (MRL-STATE-392). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Fields to change (MRL-VAL-391). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_feedback_labelings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description AI labelling runs, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackLabelingList'];
+        };
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  set_feedback_member: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Task id. */
+        ft: string;
+        /** @description User id, or local-owner in Solo. */
+        user: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackMemberInput'];
+      };
+    };
+    responses: {
+      /** @description Queue grant updated. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  next_feedback_item: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry the same request. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Task id, `fbt_…`. */
+        ft: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Your next item (the same one until you answer it or it runs out). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackItem'];
+        };
+      };
+      /** @description Nothing is left for you in this task. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such task. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The task is closed (MRL-STATE-392). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   plan_guided: {
     parameters: {
       query?: never;
@@ -13120,6 +15027,95 @@ export interface operations {
       };
     };
   };
+  list_feedback_tasks: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's feedback tasks. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackTaskList'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_feedback_task: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key to retry creation, including generation. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FeedbackTaskInput'];
+      };
+    };
+    responses: {
+      /** @description The new task. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FeedbackTask'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-391). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Fields to change (MRL-VAL-391). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_models: {
     parameters: {
       query?: {
@@ -13400,6 +15396,92 @@ export interface operations {
       };
       /** @description No such project. */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_ai_providers: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's providers. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderList'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  create_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProviderRegistration'];
+      };
+    };
+    responses: {
+      /** @description The new provider. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Provider'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-390), or a custom command on a team server (MRL-STATE-391). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Fields to change (MRL-VAL-390). */
+      422: {
         headers: {
           [name: string]: unknown;
         };
@@ -13756,6 +15838,357 @@ export interface operations {
       };
       /** @description It was decided already (MRL-STATE-324). */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The provider. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Provider'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  replace_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProviderRegistration'];
+      };
+    };
+    responses: {
+      /** @description The provider with its new settings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Provider'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The name is taken (MRL-CONFLICT-390). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Fields to change (MRL-VAL-390); the kind can't change. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  delete_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Removed (also when already removed). Records that name it keep it. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  generate_with_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key when retrying the request. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Provider id */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProviderGenerate'];
+      };
+    };
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderJob'];
+        };
+      };
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  test_ai_provider: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Reuse this key when retrying the request. */
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ProviderTest'] | null;
+      };
+    };
+    responses: {
+      /** @description Each step of the command test, with plain diagnostics (MRL-LINK-390, MRL-QUOTA-390, MRL-CAP-390 when one fails). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderTestResult'];
+        };
+      };
+      /** @description HTTP check queued on the selected machine. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderJob'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  get_ai_provider_notice: {
+    parameters: {
+      query: {
+        /**
+         * @description `judge_rewards`, `ai_labels`, `teacher_outputs`, `synthetic_data`, `evaluation` or
+         *     `candidates`.
+         */
+        use: string;
+      };
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The notices this use needs and whether you accepted them. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderNotice'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Unknown use (MRL-VAL-390). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  acknowledge_ai_provider_notice: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProviderNoticeAcknowledge'];
+      };
+    };
+    responses: {
+      /** @description The notice state after accepting. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderNotice'];
+        };
+      };
+      /** @description You may not make this kind of training signal in the project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The notice changed since it was shown (MRL-STATE-390): read it again. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description Unknown use or a notice this use doesn't need (MRL-VAL-390). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  list_ai_provider_uses: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Provider id, `prv_…`. */
+        p: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Jobs and feedback tasks that used the provider, newest first. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderUseList'];
+        };
+      };
+      /** @description No such provider. */
+      404: {
         headers: {
           [name: string]: unknown;
         };

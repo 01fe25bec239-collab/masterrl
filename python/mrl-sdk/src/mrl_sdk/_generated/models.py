@@ -764,7 +764,7 @@ class DatasetContamination(TypedDict):
     """`dsv_…` of the evaluation set."""
 
     method: str
-    """`exact`."""
+    """`exact` across all rows or `minhash` on sampled prompts."""
 
     overlap_ratio: float
     """Share of this version's records that share a prompt with it (0-1)."""
@@ -2194,6 +2194,504 @@ class ExportTarget(TypedDict):
 
     url: NotRequired[str | None]
     """`s3://bucket/prefix` (s3)."""
+
+
+class FeedbackAgreement(TypedDict):
+    """`GET /feedback/tasks/{ft}/agreement`."""
+
+    ai: FeedbackAiCounts
+    """AI labels: labelled, and dropped as inconsistent or unreadable."""
+
+    alpha: NotRequired[float | None]
+    """Krippendorff's alpha over people's labels (none for corrections or without overlap)."""
+
+    annotators: list[FeedbackAnnotatorQuality]
+    """People."""
+
+    complete: int
+    """Items with at least `overlap` labels from people."""
+
+    disputed: list[str]
+    """Items with no clear majority and no decision yet (`fbi_…`, at most 200)."""
+
+    items: int
+    """Items in the task."""
+
+    kappa: NotRequired[float | None]
+    """Mean Cohen's κ over pairs of people who share at least 5 items."""
+
+    kappa_pairs: int
+    """Pairs of people that κ averages."""
+
+
+class FeedbackAiCounts(TypedDict):
+    """AI labels of the task."""
+
+    inconsistent: int
+    """Dropped: the two orders disagreed."""
+
+    invalid: int
+    """Dropped: the answer couldn't be read."""
+
+    labelled: int
+    """Usable labels."""
+
+
+class FeedbackAnnotatorQuality(TypedDict):
+    """One person's numbers."""
+
+    annotator: str
+    """The person's id for project maintainers; otherwise "Labeller N"."""
+
+    fails_gold: bool
+    """Below the task's minimum with at least 3 gold labels."""
+
+    gold_accuracy: NotRequired[float | None]
+    """Share of gold items matched (none before the first gold label)."""
+
+    gold_labelled: int
+    """Gold items labelled, and how many matched."""
+
+    labels: int
+    """Labels given (skips not counted)."""
+
+    median_seconds: NotRequired[float | None]
+    """Median seconds per label."""
+
+    skipped: int
+    """Items skipped."""
+
+    too_fast: bool
+    """Much faster than everyone else (median under a quarter of the task's)."""
+
+
+class FeedbackExport(TypedDict):
+    """`POST /feedback/tasks/{ft}:export` answer."""
+
+    agreement: NotRequired[float | None]
+    """Krippendorff's alpha at export time."""
+
+    dataset_version_id: str
+    """The new dataset version, `dsv_…` (P27 checks it, then it becomes READY)."""
+
+    dropped: FeedbackExportDropped
+    """Items left out, by reason."""
+
+    overridden: bool
+    """The gate was overridden."""
+
+    rows: int
+    """Rows written."""
+
+    schema_id: str
+    """The dataset schema."""
+
+
+class FeedbackExportDropped(TypedDict):
+    """Why items were left out."""
+
+    discarded: int
+    """Dropped by a maintainer's decision."""
+
+    failing_gold_labels: int
+    """Labels left out because their person failed gold."""
+
+    gold: int
+    """Gold items."""
+
+    insufficient_overlap: NotRequired[int]
+    """Fewer usable votes than the task requires."""
+
+    no_majority: int
+    """No majority, or a pairwise tie."""
+
+    unlabelled: int
+    """No labels from the chosen source."""
+
+
+class FeedbackExportInput(TypedDict):
+    """`POST /feedback/tasks/{ft}:export`."""
+
+    dataset_id: str
+    """The dataset that gets the new version, `ds_…` (same project)."""
+
+    exclude_failing_gold: NotRequired[bool]
+    """Leave out people below the task's gold minimum."""
+
+    minhash_threshold: NotRequired[float | None]
+    """DATA_PREP MinHash similarity cutoff in (0, 1]. Defaults to 0.85."""
+
+    override_gate: NotRequired[bool]
+    """Export below the task's agreement or overlap minimum (maintainers; recorded in the"""
+
+    source: NotRequired[str]
+    """`human`, `ai` or `both`."""
+
+
+class FeedbackExportList(TypedDict):
+    """`GET /feedback/tasks/{ft}/exports`."""
+
+    items: list[dict[str, Any]]
+    """Newest first: `{dataset_version_id, filters, provenance, created_by, created_at}`."""
+
+
+class FeedbackGenerationInput(TypedDict):
+    """Generate feedback items from a registered prompt dataset using local HF models."""
+
+    dataset_version_id: str
+    """READY rl.prompt.v1 version in this project."""
+
+    max_tokens: NotRequired[int | None]
+    """Maximum new tokens, 1-2048 (default 128)."""
+
+    model_version_ids: list[str]
+    """One or two distinct READY, full-weight causal language models."""
+
+    samples: NotRequired[int | None]
+    """Samples per model and prompt, 1-8. Defaults to two for a single-model pair, else one."""
+
+    seed: NotRequired[int | None]
+    """Reproducible CPU sampling seed (default 0)."""
+
+    temperature: NotRequired[float | None]
+    """Sampling temperature, 0-2 (default 0.7). Zero selects greedy decoding."""
+
+
+class FeedbackGuidelinesInput(TypedDict):
+    """`POST /feedback/tasks/{ft}/guidelines`."""
+
+    body: str
+    """The new text (Markdown, up to 64 KiB). Records keep the version their person saw."""
+
+
+class FeedbackItem(TypedDict):
+    """An item as a person labelling it sees it. Pairwise answers are "left" and "right"; which"""
+
+    expires_at: NotRequired[str | None]
+    """Your assignment ends (then the item goes back to the queue)."""
+
+    guideline_version: int
+    """The guideline version shown."""
+
+    guidelines: str
+    """The guidelines for this assignment."""
+
+    id: str
+    """`fbi_…`."""
+
+    kind: str
+    """The task's kind."""
+
+    lease_id: NotRequired[str | None]
+    """Send this lease with each label or skip. It changes on reassignment."""
+
+    left: NotRequired[str | None]
+    """Pairwise: the left answer."""
+
+    prompt: str
+    """The request."""
+
+    response: NotRequired[str | None]
+    """The answer (thumbs, rating, correction)."""
+
+    right: NotRequired[str | None]
+    """Pairwise: the right answer."""
+
+    scale_max: int
+    """Rating scale."""
+
+    scale_min: int
+    """Rating scale."""
+
+    seq: int
+    """Its number in the task."""
+
+    task_id: str
+    """`fbt_…`."""
+
+
+class FeedbackItemInput(TypedDict):
+    """One item to label."""
+
+    gold: NotRequired[dict[str, Any]]
+    """A gold item's expected label, in the task's label shape."""
+
+    origin: NotRequired[dict[str, Any] | None]
+    """Set `sensitivity` to `restricted-pii` for prompts that require queue clearance."""
+
+    prompt: str
+    """The request the answers respond to."""
+
+    response_a: str
+    """The answer (thumbs, rating, correction) or the first of two (pairwise)."""
+
+    response_b: NotRequired[str | None]
+    """Pairwise: the second answer."""
+
+
+class FeedbackItemsAdded(TypedDict):
+    """`POST /feedback/tasks/{ft}/items` answer."""
+
+    ids: list[str]
+    """The new items' ids, in order."""
+
+
+class FeedbackItemsInput(TypedDict):
+    """`POST /feedback/tasks/{ft}/items`."""
+
+    items: list[FeedbackItemInput]
+    """Up to 2000 items."""
+
+
+class FeedbackLabelInput(TypedDict):
+    """`POST /feedback/tasks/{ft}:label`."""
+
+    node_id: NotRequired[str | None]
+    """The selected machine for HTTP providers. Omit for a Solo custom command."""
+
+    provider_id: str
+    """The provider, `prv_…` (same project)."""
+
+
+class FeedbackLabeling(TypedDict):
+    """An AI labelling run."""
+
+    counts: dict[str, Any]
+    """`{labelled, inconsistent, invalid_output, call_failed}`."""
+
+    created_at: str
+    """When."""
+
+    id: str
+    """Id."""
+
+    items: int
+    """Pairs to label."""
+
+    job_id: NotRequired[str | None]
+    """The built-in job, `job_…` (none when the core runs a custom command)."""
+
+    provider_id: str
+    """`prv_…`."""
+
+    reason: NotRequired[dict[str, Any] | None]
+    """Why it failed."""
+
+    state: str
+    """`RUNNING`, `DONE` or `FAILED`."""
+
+
+class FeedbackLabelingList(TypedDict):
+    """`GET /feedback/tasks/{ft}/labelings`."""
+
+    items: list[FeedbackLabeling]
+    """Newest first (at most 50)."""
+
+
+class FeedbackMemberInput(TypedDict):
+    """A maintainer grants queue access and, separately, clearance for restricted prompts."""
+
+    member: bool
+    """False removes this grant and cancels any open assignment."""
+
+    pii_allowed: NotRequired[bool]
+    """May see prompts marked `restricted-pii`. Defaults to false."""
+
+
+class FeedbackRecord(TypedDict):
+    """One record as people who read feedback see it."""
+
+    annotator: str
+    """The person's id for project maintainers; otherwise a pseudonym (`ann_…`). AI labels"""
+
+    annotator_kind: str
+    """`human` or `ai_judge`."""
+
+    created_at: str
+    """When."""
+
+    guideline_version: int
+    """Guideline version seen."""
+
+    id: str
+    """`fbr_…`."""
+
+    skip_reason: NotRequired[str | None]
+    """Why it was skipped or dropped."""
+
+    source: str
+    """`human_pref` or `ai_pref`."""
+
+    supersedes_id: NotRequired[str | None]
+    """The record it replaces."""
+
+    time_ms: NotRequired[int | None]
+    """Milliseconds spent."""
+
+    value: NotRequired[dict[str, Any] | None]
+    """The label in stored terms (`a` is the item's first answer)."""
+
+
+class FeedbackRecordInput(TypedDict):
+    """`POST /feedback/items/{fi}/records`."""
+
+    client_key: NotRequired[str | None]
+    """A key you choose; sending the same request again with it answers the same record."""
+
+    lease_id: str
+    """The lease from next-item, including on retries and edits."""
+
+    skip_reason: NotRequired[str | None]
+    """Why you skip (up to 200 characters)."""
+
+    supersedes_id: NotRequired[str | None]
+    """Your earlier record of this item that this one replaces, `fbr_…`."""
+
+    time_ms: NotRequired[int | None]
+    """Milliseconds you spent."""
+
+    value: NotRequired[dict[str, Any] | None]
+    """The label: `{"thumb": "up"}`, `{"rating": 4}`, `{"choice": "left" | "right" | "tie"}`"""
+
+
+class FeedbackRecordList(TypedDict):
+    """`GET /feedback/items/{fi}/records`."""
+
+    items: list[FeedbackRecord]
+    """Oldest first."""
+
+    resolution: NotRequired[dict[str, Any] | None]
+    """The latest decision, when there is one."""
+
+
+class FeedbackRecordReceipt(TypedDict):
+    """A record as its maker sees it."""
+
+    created_at: str
+    """When."""
+
+    id: str
+    """`fbr_…`."""
+
+    item_id: str
+    """`fbi_…`."""
+
+    skipped: bool
+    """Skipped instead of labelled."""
+
+    supersedes_id: NotRequired[str | None]
+    """The record it replaces."""
+
+
+class FeedbackResolveInput(TypedDict):
+    """`POST /feedback/items/{fi}:resolve`."""
+
+    discard: NotRequired[bool]
+    """Leave the item out of exports instead."""
+
+    value: NotRequired[dict[str, Any] | None]
+    """The label that counts. Pairwise choices can use the displayed left/right or the stored a/b."""
+
+
+class FeedbackTask(TypedDict):
+    """A task as the API shows it."""
+
+    complete: int
+    """Items with at least `overlap` people's labels."""
+
+    config: FeedbackTaskConfig
+    """Settings."""
+
+    created_at: str
+    """When."""
+
+    created_by: str
+    """Who made it."""
+
+    generation_job_id: NotRequired[str | None]
+    """Returned to the submitter on creation for generated tasks."""
+
+    guideline_version: int
+    """The guidelines' current version."""
+
+    guidelines: str
+    """The guidelines (Markdown)."""
+
+    id: str
+    """`fbt_…`."""
+
+    items: int
+    """Items in the task."""
+
+    kind: str
+    """`thumbs`, `rating`, `pairwise` or `correction`."""
+
+    labelled_by_you: int
+    """Items you labelled."""
+
+    name: str
+    """Name."""
+
+    project_id: str
+    """`prj_…`."""
+
+    state: str
+    """`OPEN` or `CLOSED`."""
+
+
+class FeedbackTaskConfig(TypedDict):
+    """How a task hands out and checks work."""
+
+    assignment_ttl_seconds: NotRequired[int]
+    """Seconds a person has for an assigned item before it goes back to the queue (60-86400)."""
+
+    gold_ratio: NotRequired[float]
+    """Target share of gold assignments per person (0-0.5) while both pools have items."""
+
+    min_agreement: NotRequired[float]
+    """The export gate: Krippendorff's alpha must reach this (when at least 2 people labelled"""
+
+    min_gold_accuracy: NotRequired[float]
+    """People below this gold accuracy (with at least 3 gold labels) are left out of"""
+
+    no_self_review: NotRequired[bool]
+    """People never label items whose answers they made (`origin.made_by`)."""
+
+    overlap: NotRequired[int]
+    """How many people label each item (1-10)."""
+
+    scale_max: NotRequired[int]
+    """Ratings: the highest score (scale_min+1 to 10)."""
+
+    scale_min: NotRequired[int]
+    """Ratings: the lowest score (0-10)."""
+
+
+class FeedbackTaskInput(TypedDict):
+    """`POST /projects/{prj}/feedback/tasks`."""
+
+    config: NotRequired[dict[str, Any]]
+
+    generate: NotRequired[dict[str, Any]]
+
+    guidelines: NotRequired[str]
+    """What labellers read first (Markdown, up to 64 KiB)."""
+
+    items: NotRequired[list[FeedbackItemInput]]
+    """Items to label (up to 2000; more can be added later)."""
+
+    kind: str
+    """`thumbs`, `rating`, `pairwise` or `correction`."""
+
+    name: str
+    """Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1-64)."""
+
+
+class FeedbackTaskList(TypedDict):
+    """`GET /projects/{prj}/feedback/tasks`."""
+
+    items: list[FeedbackTask]
+    """Newest first (at most 200)."""
 
 
 class FieldError(TypedDict):
@@ -4164,6 +4662,411 @@ class PromotionRequest(TypedDict):
     """Why this version should be promoted."""
 
 
+class Provider(TypedDict):
+    """A provider as the API shows it. It never holds a key."""
+
+    base_url: NotRequired[str | None]
+    """The API address (none for custom commands)."""
+
+    command: NotRequired[dict[str, Any]]
+
+    created_at: str
+    """When."""
+
+    created_by: str
+    """Who made it."""
+
+    display_name: NotRequired[str | None]
+    """An optional display label."""
+
+    id: str
+    """`prv_…`."""
+
+    kind: str
+    """Kind."""
+
+    limits: ProviderLimits
+    """Limits."""
+
+    model: str
+    """Model."""
+
+    model_version_id: NotRequired[str | None]
+    """Served model version, `mv_…`."""
+
+    name: str
+    """Name."""
+
+    open_weight: bool
+    """Open weights: no terms notice needed."""
+
+    project_id: str
+    """`prj_…`."""
+
+    secret_id: NotRequired[str | None]
+    """The secret holding the key, `sec_…`."""
+
+    server: NotRequired[str | None]
+    """Local server."""
+
+    terms_url: NotRequired[str | None]
+    """The provider's terms page."""
+
+    updated_at: str
+    """Last change."""
+
+
+class ProviderAlternative(TypedDict):
+    """An open-weight provider of the project, offered instead of a closed one."""
+
+    id: str
+    """`prv_…`."""
+
+    kind: str
+    """Kind."""
+
+    model: str
+    """Model."""
+
+    name: str
+    """Name."""
+
+
+class ProviderCommand(TypedDict):
+    """A custom command: `program` with `args` runs in the agent's `command` sandbox. It reads"""
+
+    args: NotRequired[list[str]]
+    """Arguments, passed as they are."""
+
+    network: NotRequired[bool]
+    """Let the command use the network (off by default)."""
+
+    output_limit_bytes: NotRequired[int]
+    """Most bytes it may print (1 KiB - 1 MiB, default 1 MiB)."""
+
+    program: str
+    """An absolute path to the program, like `/usr/local/bin/my-ai`."""
+
+    read_paths: NotRequired[list[str]]
+    """Extra folders it may read (absolute), like the tool's install folder."""
+
+    timeout_seconds: NotRequired[int]
+    """Seconds one answer may take (1-600, default 60)."""
+
+
+class ProviderDocument(TypedDict):
+    """The fields of schemas/provider/v1.schema.json. The checked-in schema validates their values."""
+
+    api_key_ref: NotRequired[str | None]
+
+    base_url: NotRequired[str | None]
+
+    command: NotRequired[dict[str, Any]]
+
+    display_name: str
+
+    id: str
+
+    limits: NotRequired[dict[str, Any]]
+
+    model_version_id: NotRequired[str | None]
+
+    models: NotRequired[list[str] | None]
+
+    open_weight: bool
+
+    schema_version: str
+
+    type: str
+
+
+class ProviderDocumentCommand(TypedDict):
+    """Command and timeout in a provider/v1 document."""
+
+    argv: list[str]
+
+    timeout_s: int
+
+
+class ProviderDocumentImport(TypedDict):
+    """A portable document with local settings that cannot travel with it."""
+
+    provider: ProviderDocument
+    """The provider/v1 document."""
+
+    setup: ProviderDocumentSetup
+    """Local endpoints, model selection, credentials and prices."""
+
+
+class ProviderDocumentLimits(TypedDict):
+    """Request and spend limits in a provider/v1 document."""
+
+    max_requests_per_minute: NotRequired[int | None]
+
+    max_spend_per_run_usd: NotRequired[float | None]
+
+
+class ProviderDocumentSetup(TypedDict):
+    """Local configuration for an imported provider. Canonical limits take precedence."""
+
+    base_url: NotRequired[str | None]
+    """Machine-specific API address, such as the address serving a MasterRL version."""
+
+    limits: NotRequired[dict[str, Any]]
+
+    model: NotRequired[str | None]
+    """One model to use. Defaults to the first model in the document."""
+
+    program: NotRequired[str | None]
+    """An absolute program path if the document names a command without one."""
+
+    secret_id: NotRequired[str | None]
+    """The locally stored key to bind to the document's credential reference."""
+
+    server: NotRequired[str | None]
+    """The local-server software when its address uses a nondefault port."""
+
+
+class ProviderGenerate(TypedDict):
+    """One selected machine and the prompts it will send to a provider."""
+
+    node_id: str
+
+    prompts: list[str]
+
+    use: str
+    """`teacher_outputs` or `synthetic_data`."""
+
+
+class ProviderInput(TypedDict):
+    """`POST /projects/{prj}/providers` and `PUT /providers/{p}`."""
+
+    base_url: NotRequired[str | None]
+    """The API address. Defaults: Anthropic, Gemini and each local server have one."""
+
+    command: NotRequired[dict[str, Any]]
+
+    display_name: NotRequired[str | None]
+    """The display label from a provider/v1 document."""
+
+    kind: str
+    """`openai_compatible`, `anthropic`, `gemini`, `local`, `masterrl_model` or"""
+
+    limits: NotRequired[dict[str, Any]]
+
+    model: NotRequired[str]
+    """The model name the provider knows, like `llama3.2:1b`."""
+
+    model_version_id: NotRequired[str | None]
+    """MasterRL model versions: the served version, `mv_…`."""
+
+    name: str
+    """Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1-64)."""
+
+    open_weight: NotRequired[bool | None]
+    """The model's weights are open and it runs where you control it, so its terms notice"""
+
+    secret_id: NotRequired[str | None]
+    """The secret holding the API key, `sec_…`. It must allow the `ai_provider` use."""
+
+    server: NotRequired[str | None]
+    """Local servers: `ollama`, `lm_studio`, `vllm`, `llama_cpp` or `mlx`."""
+
+    terms_url: NotRequired[str | None]
+    """The provider's terms page."""
+
+
+class ProviderJob(TypedDict):
+    """A request accepted on the selected machine. Read its result through the Jobs API."""
+
+    job_id: str
+
+
+class ProviderLimits(TypedDict):
+    """Request and spending limits."""
+
+    cache: NotRequired[bool]
+    """Answer identical requests from a cache instead of calling again."""
+
+    max_concurrency: NotRequired[int]
+    """Requests at once (1-64)."""
+
+    max_spend_usd_per_job: NotRequired[float | None]
+    """Stop a job once it has spent this much, in US dollars. Needs the prices and a"""
+
+    price_in_per_mtok: NotRequired[float | None]
+    """Price per million input tokens, US dollars."""
+
+    price_out_per_mtok: NotRequired[float | None]
+    """Price per million output tokens, US dollars."""
+
+    requests_per_minute: NotRequired[int]
+    """Requests per minute (1-10000)."""
+
+    timeout_seconds: NotRequired[int]
+    """Seconds one request may take (1-600)."""
+
+
+class ProviderList(TypedDict):
+    """`GET /projects/{prj}/providers`."""
+
+    commands_available: bool
+    """Custom commands can run on this computer (Linux with bubblewrap, Solo core)."""
+
+    items: list[Provider]
+    """The project's providers, oldest first."""
+
+
+class ProviderNotice(TypedDict):
+    """What must be accepted before using the provider for this use."""
+
+    alternatives: list[ProviderAlternative]
+    """The project's open-weight providers, for "Use a local open-weight model instead"."""
+
+    blocked: bool
+    """True while a notice is still to be accepted: the use is blocked until then."""
+
+    notices: list[ProviderNoticeStatus]
+    """The notices this use needs (none for open-weight providers or uses that make no"""
+
+    provider_id: str
+    """`prv_…`."""
+
+    terms_url: NotRequired[str | None]
+    """The provider's terms page."""
+
+    use: str
+    """The use asked about."""
+
+
+class ProviderNoticeAcknowledge(TypedDict):
+    """`POST /providers/{p}/notice:acknowledge`."""
+
+    notice: str
+    """The notice, `distillation` or `subscription_cli`."""
+
+    use: str
+    """The use, like `ai_labels`."""
+
+    version: int
+    """The version that was shown. An older version is refused: the text changed."""
+
+
+class ProviderNoticeStatus(TypedDict):
+    """A notice with whether this person has accepted its current text."""
+
+    acknowledged: bool
+    """Accepted for this provider and use, in this version and text."""
+
+    acknowledged_at: NotRequired[str | None]
+    """When."""
+
+    notice: ProviderNoticeText
+    """The notice."""
+
+
+class ProviderNoticeText(TypedDict):
+    """One notice as the catalog has it."""
+
+    accept: str
+    """Button and link labels: `accept`, `read_terms`, `use_local`."""
+
+    body: list[str]
+    """Paragraphs."""
+
+    id: str
+    """`distillation` or `subscription_cli`."""
+
+    read_terms: NotRequired[str | None]
+    """The terms link label."""
+
+    text_sha256: str
+    """SHA-256 of the title and body, hex."""
+
+    title: str
+    """The heading."""
+
+    use_local: NotRequired[str | None]
+    """The local-model shortcut label."""
+
+    version: int
+    """Raised whenever the text changes."""
+
+
+ProviderRegistration = dict[str, Any]
+"""A provider entry or a portable provider/v1 document with optional local setup."""
+
+
+class ProviderTest(TypedDict):
+    """The machine for an HTTP connection check."""
+
+    node_id: NotRequired[str | None]
+
+
+class ProviderTestResult(TypedDict):
+    """A connection test's result."""
+
+    code: NotRequired[str | None]
+    """The failure's code, like `MRL-LINK-390`."""
+
+    latency_ms: NotRequired[int | None]
+    """How long the answer took, milliseconds."""
+
+    ok: bool
+    """Every step worked."""
+
+    sample: NotRequired[str | None]
+    """Reserved. Connection tests do not return provider output."""
+
+    steps: list[ProviderTestStep]
+    """The steps, in order; the first failed one ends the test."""
+
+
+class ProviderTestStep(TypedDict):
+    """One step of a connection test."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    ok: bool
+    """It worked."""
+
+    step: str
+    """`address`, `models`, `sandbox` or `answer`."""
+
+
+class ProviderUse(TypedDict):
+    """One recorded use of a provider."""
+
+    created_at: str
+    """When."""
+
+    feedback_task_id: NotRequired[str | None]
+    """The feedback task, `fbt_…`."""
+
+    job_id: NotRequired[str | None]
+    """The job, `job_…`."""
+
+    notices: list[dict[str, Any]]
+    """The notices accepted for it: `[{notice, version, text_sha256}]`."""
+
+    provider: dict[str, Any]
+    """The provider as it was then (kind, address, model)."""
+
+    use: str
+    """What it was used for."""
+
+    used_by: str
+    """Who."""
+
+
+class ProviderUseList(TypedDict):
+    """`GET /providers/{p}/uses`."""
+
+    items: list[ProviderUse]
+    """Newest first (at most 200)."""
+
+
 class PushRequest(TypedDict):
     """`POST /sync/push` body (optional)."""
 
@@ -5829,6 +6732,32 @@ __all__ = [
     "ExperimentPatch",
     "ExportModel",
     "ExportTarget",
+    "FeedbackAgreement",
+    "FeedbackAiCounts",
+    "FeedbackAnnotatorQuality",
+    "FeedbackExport",
+    "FeedbackExportDropped",
+    "FeedbackExportInput",
+    "FeedbackExportList",
+    "FeedbackGenerationInput",
+    "FeedbackGuidelinesInput",
+    "FeedbackItem",
+    "FeedbackItemInput",
+    "FeedbackItemsAdded",
+    "FeedbackItemsInput",
+    "FeedbackLabelInput",
+    "FeedbackLabeling",
+    "FeedbackLabelingList",
+    "FeedbackMemberInput",
+    "FeedbackRecord",
+    "FeedbackRecordInput",
+    "FeedbackRecordList",
+    "FeedbackRecordReceipt",
+    "FeedbackResolveInput",
+    "FeedbackTask",
+    "FeedbackTaskConfig",
+    "FeedbackTaskInput",
+    "FeedbackTaskList",
     "FieldError",
     "GpuView",
     "Graph",
@@ -5938,6 +6867,29 @@ __all__ = [
     "PromotionPolicy",
     "PromotionPolicySpec",
     "PromotionRequest",
+    "Provider",
+    "ProviderAlternative",
+    "ProviderCommand",
+    "ProviderDocument",
+    "ProviderDocumentCommand",
+    "ProviderDocumentImport",
+    "ProviderDocumentLimits",
+    "ProviderDocumentSetup",
+    "ProviderGenerate",
+    "ProviderInput",
+    "ProviderJob",
+    "ProviderLimits",
+    "ProviderList",
+    "ProviderNotice",
+    "ProviderNoticeAcknowledge",
+    "ProviderNoticeStatus",
+    "ProviderNoticeText",
+    "ProviderRegistration",
+    "ProviderTest",
+    "ProviderTestResult",
+    "ProviderTestStep",
+    "ProviderUse",
+    "ProviderUseList",
     "PushRequest",
     "Pushed",
     "Readiness",

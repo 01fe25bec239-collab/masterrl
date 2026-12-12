@@ -1,0 +1,93 @@
+name: ci-feedback
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  provider-command:
+    name: provider command (Linux, bubblewrap)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - name: Install bubblewrap
+        run: |
+          # Bubblewrap comes from Ubuntu. The runner's extra repositories can fail independently.
+          ubuntu_sources=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${ubuntu_sources[@]}" update
+          sudo apt-get "${ubuntu_sources[@]}" install -y --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Test the command provider in its sandbox
+        env:
+          MRL_TEST_PROVIDER_SANDBOX: "1"
+        run: |
+          cargo test --locked -p mrl-server --lib \
+            -- --ignored --exact modules::providers::command::tests::bubblewrap_provider_runs_with_stdin_network_and_output_limits
+
+  feedback-worker:
+    name: feedback generation and export (CPU, PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16.16-alpine3.24
+        env:
+          POSTGRES_USER: mrl
+          POSTGRES_PASSWORD: mrl-dev-only
+          POSTGRES_DB: masterrl
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U mrl -d masterrl"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgres://mrl:mrl-dev-only@127.0.0.1:5432/masterrl
+      UV_PYTHON: "3.12"
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      MRL_REQUIRE_FEEDBACK_WORKER: "1"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.28"
+      - name: Install the pinned CPU worker and verify the local HF fixture
+        run: |
+          worker="$RUNNER_TEMP/feedback-cpu"
+          uv venv "$worker"
+          uv pip install --python "$worker/bin/python" --only-binary :all: --require-hashes \
+            --torch-backend cpu -r python/adapters/mrl-adapter-trl/runtimes/trainer.lock
+          uv pip install --python "$worker/bin/python" --no-deps -e python/mrl-runtime -e python/mrl-rewards
+          "$worker/bin/python" tools/fixtures/make_fixtures.py --check
+          echo "MRL_TEST_FEEDBACK_PYTHON=$worker/bin/python" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=$PWD/tools/fixtures" >> "$GITHUB_ENV"
+      - name: Run local generation, queue and DATA_PREP against PostgreSQL
+        run: cargo test --locked -p mrl-testkit --lib p39_feedback::generation_tests -- --ignored --nocapture
+
+  feedback-browser:
+    name: feedback label and export in browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter desktop exec playwright install --with-deps chromium
+      - run: pnpm --filter desktop exec playwright test -c ../../tests/e2e/feedback/playwright.config.mjs

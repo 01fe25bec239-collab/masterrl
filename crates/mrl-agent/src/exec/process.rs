@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 
-use super::logs::RotatingLog;
+use super::logs::{LogMask, RotatingLog};
 use super::{ExecSpec, Execution, Executor, ExitReport, LimitSupport};
 use crate::config::ExecConfig;
 use crate::{AgentError, Result};
@@ -28,6 +28,7 @@ pub struct ProcessExecutor {
     env_allow: Vec<String>,
     log_max_bytes: u64,
     log_keep: u32,
+    log_mask: Option<Arc<LogMask>>,
     #[cfg(target_os = "linux")]
     cgroups: Result<super::cgroup::Cgroups, String>,
 }
@@ -40,9 +41,16 @@ impl ProcessExecutor {
             env_allow: config.env_allow.clone(),
             log_max_bytes: config.log_max_bytes,
             log_keep: config.log_keep,
+            log_mask: None,
             #[cfg(target_os = "linux")]
             cgroups: super::cgroup::Cgroups::open(config.cgroup_root.as_deref()),
         })
+    }
+
+    /// Mask a credential from both output streams before writing either log.
+    pub fn with_log_mask(mut self, mask: Arc<LogMask>) -> Self {
+        self.log_mask = Some(mask);
+        self
     }
 
     fn env_for(&self, spec: &ExecSpec) -> Vec<(String, String)> {
@@ -224,10 +232,16 @@ impl Executor for ProcessExecutor {
         // Nothing below can fail: the job is running and owned by the execution.
         let mut pumps = Vec::new();
         if let Some(out) = child.stdout.take() {
-            pumps.push(tokio::spawn(out_log.pump(out)));
+            let mask = self.log_mask.clone();
+            pumps.push(tokio::spawn(async move {
+                out_log.pump_masked(out, mask.as_deref()).await
+            }));
         }
         if let Some(err) = child.stderr.take() {
-            pumps.push(tokio::spawn(err_log.pump(err)));
+            let mask = self.log_mask.clone();
+            pumps.push(tokio::spawn(async move {
+                err_log.pump_masked(err, mask.as_deref()).await
+            }));
         }
         let pid = child.id();
         // Without a cgroup, descendants are found by parent links (see `tree`).
@@ -440,6 +454,28 @@ mod tests {
     #[cfg(unix)]
     fn shell(dir: &Path, name: &str, script: &str) -> ExecSpec {
         ExecSpec::new(name, "/bin/sh", &["-c", script], dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn masks_both_process_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = shell(
+            dir.path(),
+            "masked",
+            r#"printf %s "$CANARY"; printf %s "$CANARY" >&2"#,
+        );
+        let mut spec = spec;
+        spec.env.insert("CANARY".into(), "test-key-12345".into());
+        let log_dir = spec.log_dir.clone();
+        let mask = Arc::new(LogMask::new("test-key-12345").unwrap());
+        let executor = executor().with_log_mask(mask.clone());
+        let report = executor.spawn(spec).await.unwrap().wait().await.unwrap();
+        assert_eq!(report.code, Some(0));
+        for file in ["stdout.log", "stderr.log"] {
+            assert_eq!(std::fs::read(log_dir.join(file)).unwrap(), [0xff; 14]);
+        }
+        assert!(mask.was_seen());
     }
 
     #[cfg(unix)]

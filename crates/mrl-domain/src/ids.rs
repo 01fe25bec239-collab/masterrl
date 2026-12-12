@@ -185,6 +185,8 @@ ids! {
     PolicyVersionId => "pv",
     /// A batch of rollouts (`rb_`).
     RolloutBatchId => "rb",
+    /// An AI provider (`prv_`).
+    ProviderId => "prv",
     /// A feedback task (`fbt_`).
     FeedbackTaskId => "fbt",
     /// A feedback record (`fbr_`).
@@ -225,7 +227,7 @@ mod tests {
             assert!(seen.insert(*p), "duplicate prefix {p}");
             assert!(p.chars().all(|c| c.is_ascii_lowercase()), "{p}");
         }
-        assert_eq!(PREFIXES.len(), 35);
+        assert_eq!(PREFIXES.len(), 36);
     }
 
     #[test]

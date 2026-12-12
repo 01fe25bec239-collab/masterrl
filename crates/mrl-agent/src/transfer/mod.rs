@@ -275,6 +275,54 @@ impl TransferClient {
         })
     }
 
+    /// Only this fixed transfer endpoint may receive the agent's Solo header. A
+    /// separate HTTPS origin supplied by the core receives only the attempt grant.
+    pub(crate) async fn provider_permit(
+        &self,
+        origin: Option<&str>,
+        key: &str,
+        request: serde_json::Value,
+    ) -> u16 {
+        const PATH: &str = "/api/v1/transfer/provider-permit";
+        let now = self.live.current();
+        let Some(base) = origin.or(now.server_url.as_deref()) else {
+            return 503;
+        };
+        let Ok(url) = reqwest::Url::parse(base) else {
+            return 503;
+        };
+        if url.scheme() != "https"
+            && !(url.scheme() == "http"
+                && matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")))
+        {
+            return 503;
+        }
+        let Ok(mut grant) = reqwest::header::HeaderValue::from_str(key) else {
+            return 403;
+        };
+        grant.set_sensitive(true);
+        let mut req = self
+            .private
+            .post(format!("{}{PATH}", base.trim_end_matches('/')))
+            .header("x-mrl-provider-admission", grant)
+            .header("content-type", "application/json")
+            .body(request.to_string());
+        if origin.is_none() {
+            if let Some(file) = &now.server_launch_secret_file {
+                if solo_base(Some(base), file).is_err() {
+                    return 503;
+                }
+                let Ok(secret) = self.launch_secret.current(file) else {
+                    return 503;
+                };
+                req = req.header("x-mrl-launch-secret", secret);
+            }
+        }
+        req.send()
+            .await
+            .map_or(503, |response| response.status().as_u16())
+    }
+
     fn moved(&self, t: &TransferTicket, used: &TransferEndpoint) -> bool {
         if used.secret.is_none() {
             return false;

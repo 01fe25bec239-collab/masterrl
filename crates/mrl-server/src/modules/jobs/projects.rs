@@ -177,6 +177,24 @@ impl RehomeLocalRows {
                 split_part(dedup_key, ':', 2) = scope_id::text))",
             // <mrl:rehome P38> P38 statements go right below this line.
             // <mrl:rehome P39> P39 statements go right below this line.
+            "UPDATE feedback_tasks SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE annotation_guidelines SET org_id = $1 WHERE org_id = $3
+               AND task_id IN (SELECT id FROM feedback_tasks WHERE project_id = ANY($2))",
+            "UPDATE feedback_items SET org_id = $1 WHERE org_id = $3
+               AND task_id IN (SELECT id FROM feedback_tasks WHERE project_id = ANY($2))",
+            "UPDATE feedback_assignments SET org_id = $1 WHERE org_id = $3
+               AND task_id IN (SELECT id FROM feedback_tasks WHERE project_id = ANY($2))",
+            "UPDATE feedback_records SET org_id = $1 WHERE org_id = $3
+               AND task_id IN (SELECT id FROM feedback_tasks WHERE project_id = ANY($2))",
+            "UPDATE feedback_resolutions SET org_id = $1 WHERE org_id = $3
+               AND task_id IN (SELECT id FROM feedback_tasks WHERE project_id = ANY($2))",
+            "UPDATE feedback_exports SET org_id = $1 WHERE org_id = $3
+               AND task_id IN (SELECT id FROM feedback_tasks WHERE project_id = ANY($2))",
+            "UPDATE feedback_labelings SET org_id = $1 WHERE org_id = $3
+               AND task_id IN (SELECT id FROM feedback_tasks WHERE project_id = ANY($2))",
+            "UPDATE ai_providers SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE provider_notice_acks SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE provider_uses SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
             // <mrl:rehome P40> P40 statements go right below this line.
         ] {
             sqlx::query(sql)

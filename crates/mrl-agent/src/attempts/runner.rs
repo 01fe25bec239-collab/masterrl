@@ -253,6 +253,7 @@ pub struct Runner {
     rec: AttemptRecord,
     secrets: Vec<(String, Secret)>,
     server: Option<WorkerServer>,
+    provider_relay: tokio::task::JoinSet<()>,
     inbound_tx: mpsc::Sender<Inbound>,
     inbound_rx: mpsc::Receiver<Inbound>,
     exits_tx: mpsc::Sender<WorkerExit>,
@@ -394,6 +395,7 @@ impl Runner {
             rec,
             secrets,
             server: None,
+            provider_relay: tokio::task::JoinSet::new(),
             inbound_tx,
             inbound_rx,
             exits_tx,
@@ -987,6 +989,15 @@ impl Runner {
             self.inbound_tx.clone(),
         )
         .await?;
+        if !self.rec.cancel_requested && !self.lease_over() {
+            super::provider::start(
+                &mut self.rec.spec,
+                self.sh.ctx.transfer.clone(),
+                attempt_token(&self.rec.nonce),
+                &mut self.provider_relay,
+            )
+            .await?;
+        }
         self.server = Some(server);
         Ok(())
     }
@@ -1241,6 +1252,7 @@ impl Runner {
                 biased;
                 () = tokio::time::sleep_until(lease_at), if self.lease.is_some() && !self.self_fenced => {
                     self.self_fenced = true;
+                    self.provider_relay.abort_all();
                     self.abort_transfers().await;
                     self.stop_all().await;
                 }
@@ -2193,6 +2205,7 @@ impl Runner {
                 reason,
             } => {
                 self.rec.cancel_requested = true;
+                self.provider_relay.abort_all();
                 let body = AgentBody::Cancel(CancelRequest {
                     request_id,
                     grace_s,

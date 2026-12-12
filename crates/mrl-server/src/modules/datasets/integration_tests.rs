@@ -1428,6 +1428,15 @@ impl Env {
     }
 }
 
+async fn assert_threshold(env: &Env, job: Uuid, expected: f64) {
+    let inputs: Value = sqlx::query_scalar("SELECT inputs FROM builtin_jobs WHERE job_id=$1")
+        .bind(job)
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(inputs["minhash_threshold"], expected, "{inputs}");
+}
+
 fn uuid_job(value: &Value) -> Uuid {
     value["job_id"]
         .as_str()
@@ -1482,7 +1491,7 @@ async fn upload_to_ready_and_transform_use_int6_and_retry_unregistered_outputs()
         200
     );
 
-    let body = json!({"source":"upload","schema_id":"sft.messages.v1","uploads":[upload]});
+    let body = json!({"source":"upload","schema_id":"sft.messages.v1","uploads":[upload],"minhash_threshold":0.74});
     let path = format!("/api/v1/datasets/{ds}/versions");
     let post = || {
         env.core.call_with(
@@ -1498,6 +1507,7 @@ async fn upload_to_ready_and_transform_use_int6_and_retry_unregistered_outputs()
     let created = response.json();
     let version = created["id"].as_str().unwrap();
     let job = uuid_job(&created);
+    assert_threshold(&env, job, 0.74).await;
     assert_eq!(post().await.json()["id"], version);
     let mut tx = env.core.db.db().begin().await.unwrap();
     let mut row = JobTransitions::lock(&mut tx, env.org.as_uuid(), job)
@@ -1588,10 +1598,11 @@ async fn upload_to_ready_and_transform_use_int6_and_retry_unregistered_outputs()
             &env.owner,
             Method::POST,
             &format!("/datasets/{ds}/versions"),
-            Some(json!({"source":"transform","parent_version_id":version,"transform_spec":spec})),
+            Some(json!({"source":"transform","parent_version_id":version,"transform_spec":spec,"minhash_threshold":0.93})),
         )
         .await;
     assert_eq!(status, 202, "{child}");
+    assert_threshold(&env, uuid_job(&child), 0.93).await;
     env.worker_outputs(uuid_job(&child), env.publish("filtered").await)
         .await;
     let child = env
@@ -1607,19 +1618,31 @@ async fn upload_to_ready_and_transform_use_int6_and_retry_unregistered_outputs()
 async fn hub_pinned_revision_reaches_prep_and_registered_output_sets_invalid() {
     let env = Env::start().await;
     let ds = env.dataset("int6 hub", json!({})).await;
+    for invalid in [0.0, -0.1, 1.01] {
+        let (status, problem) = env
+            .call(
+                &env.owner,
+                Method::POST,
+                &format!("/datasets/{ds}/versions"),
+                Some(json!({"source":"remote","schema_id":"sft.messages.v1",
+                "url":"https://example.org/data","minhash_threshold":invalid})),
+            )
+            .await;
+        assert_eq!(status, 422, "{problem}");
+    }
     let (status, created) = env
         .call(
             &env.owner,
             Method::POST,
             &format!("/datasets/{ds}/versions"),
-            Some(json!({"source":"hub","repo":"openai/gsm8k","schema_id":"sft.messages.v1"})),
+            Some(json!({"source":"hub","repo":"openai/gsm8k","schema_id":"sft.messages.v1","minhash_threshold":0.78})),
         )
         .await;
     assert_eq!(status, 202, "{created}");
     let fetch = uuid_job(&created);
     let version = created["id"].as_str().unwrap();
     let sha = "a".repeat(40);
-    let report = json!({"source":"hub","repo":"openai/gsm8k","revision":"main","sha":sha});
+    let report = json!({"source":"hub","repo":"openai/gsm8k","revision":"main","sha":sha,"minhash_threshold":0.1});
     let report = serde_json::to_vec(&report).unwrap();
     let files: &[(&str, &[u8])] = &[("import.json", &report), ("files/train.jsonl", b"{}\n")];
     env.worker_outputs(fetch, env.blob_manifest(files).await)
@@ -1628,6 +1651,8 @@ async fn hub_pinned_revision_reaches_prep_and_registered_output_sets_invalid() {
     assert_eq!(checking["source_ref"]["sha"], sha);
     let prep = uuid_job(&checking);
     assert_ne!(prep, fetch);
+    assert_threshold(&env, prep, 0.78).await;
+    assert_eq!(checking["source_ref"]["minhash_threshold"], 0.78);
     let staged: Value = sqlx::query_scalar("SELECT files FROM builtin_jobs WHERE job_id=$1")
         .bind(prep)
         .fetch_one(env.core.db.pool())
@@ -1637,6 +1662,27 @@ async fn hub_pinned_revision_reaches_prep_and_registered_output_sets_invalid() {
     env.worker_outputs(prep, env.publish("invalid").await).await;
     let invalid = env.version_until(version, "INVALID").await;
     assert_eq!(invalid["state_reason"]["code"], "MRL-DATA-001");
+
+    let (status, remote) = env
+        .call(
+            &env.owner,
+            Method::POST,
+            &format!("/datasets/{ds}/versions"),
+            Some(json!({"source":"remote","schema_id":"sft.messages.v1",
+            "url":"https://example.org/data","minhash_threshold":0.91})),
+        )
+        .await;
+    assert_eq!(status, 202, "{remote}");
+    let files: &[(&str, &[u8])] = &[
+        ("import.json", br#"{"source":"remote"}"#),
+        ("files/train.jsonl", b"{}\n"),
+    ];
+    env.worker_outputs(uuid_job(&remote), env.blob_manifest(files).await)
+        .await;
+    let checking = env
+        .version_until(remote["id"].as_str().unwrap(), "VALIDATING")
+        .await;
+    assert_threshold(&env, uuid_job(&checking), 0.91).await;
 
     let missing = env.call(&env.outsider, Method::POST, &format!("/datasets/{ds}/versions"),
         Some(json!({"source":"remote","schema_id":"sft.messages.v1","url":"https://example.org/data"}))).await;

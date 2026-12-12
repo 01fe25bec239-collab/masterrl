@@ -49,4 +49,6 @@ spec:
     # <mrl:job-kinds P37> P37 job kinds go right below this line.
     # <mrl:job-kinds P38> P38 job kinds go right below this line.
     # <mrl:job-kinds P39> P39 job kinds go right below this line.
+    - kind: GENERATE
+      sandbox: fetch       # calls the AI provider directly with its granted key; no GPU
     # <mrl:job-kinds P40> P40 job kinds go right below this line.

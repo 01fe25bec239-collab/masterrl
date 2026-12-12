@@ -17,6 +17,7 @@ pub mod error;
 pub mod exit;
 pub mod files;
 pub mod local;
+mod provider;
 pub mod record;
 pub mod runner;
 pub mod service;

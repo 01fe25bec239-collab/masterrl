@@ -139,5 +139,13 @@ export const navRegistry: readonly NavEntry[] = [
   },
   // <mrl:entries P38> P38 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.
+  {
+    id: 'feedback',
+    label: 'Feedback',
+    path: '/feedback',
+    icon: 'list',
+    section: 'project',
+    load: () => import('../features/feedback/FeedbackPage'),
+  },
   // <mrl:entries P40> P40 entries go right below this line.
 ];

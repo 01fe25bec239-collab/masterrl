@@ -123,6 +123,12 @@ mod p37_guardian;
 mod p37_sf2;
 // <mrl:testkit P38> P38 `pub mod` lines go right below this line.
 // <mrl:testkit P39> P39 `pub mod` lines go right below this line.
+#[cfg(test)]
+#[path = "../../mrl-server/src/modules/feedback/integration_tests.rs"]
+mod p39_feedback;
+#[cfg(test)]
+#[path = "../../mrl-server/src/modules/providers/integration_tests.rs"]
+mod p39_providers;
 // <mrl:testkit P40> P40 `pub mod` lines go right below this line.
 
 #[cfg(test)]

@@ -5,3 +5,5 @@
 55ce4190fc3a47e9e80970e73bed2b4211e735ab:crates/mrl-cli/src/auth/mod.rs:generic-api-key:563
 # P16 sync test used a fake Authorization header (later built at run time). No secret.
 259152a0f77ece44acb7084f720ee9473d14c01d:crates/mrl-server/src/modules/sync/mod.rs:curl-auth-header:1320
+# P39 used a synthetic header canary for the loopback mock judge. The test now generates it at runtime.
+db07f505f400254624f85a02d59f9cf70aa8e2c9:python/mrl-runtime/src/mrl_runtime/providers/tests/test_judge_tasks.py:generic-api-key:23
