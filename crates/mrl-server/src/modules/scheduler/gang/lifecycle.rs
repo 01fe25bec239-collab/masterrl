@@ -1,7 +1,7 @@
 //! Keep all holds, rank order and barrier commands in PostgreSQL across leader changes.
-use super::{requested, Member, Plan};
+use super::{devices, requested, Member, Plan};
 use crate::db::{Db, Tx};
-use crate::modules::compute::ComputeProvider;
+use crate::modules::compute::{ComputeProvider, GpuSlot};
 use crate::modules::jobs::{AttemptRow, JobRow, JobTransitions};
 use crate::modules::nodes::commands::{CommandSender, NewCommand};
 use crate::modules::scheduler::{
@@ -133,10 +133,10 @@ async fn fit_locked(
     } else {
         None
     };
-    let range = estimate
-        .as_ref()
-        .and_then(|e| crate::modules::estimates::RunEstimate::of(e).per_gpu_memory_gib);
-    let floor = super::plan::floor(role.min_vram_bytes.unwrap_or_default(), range);
+    let measurement = devices::Measurement::load(tx, estimate.as_ref()).await?;
+    if gpu && measurement.is_none() {
+        return Ok(None);
+    }
     let rows: Vec<(Uuid,Option<serde_json::Value>)>=sqlx::query_as(
         "SELECT r.node_id,n.inventory FROM resource_reservations r JOIN compute_nodes n
          ON n.id=r.node_id AND n.pool_id=r.pool_id
@@ -147,7 +147,7 @@ async fn fit_locked(
     if rows.len() != role.node_ids.len() {
         return Ok(None);
     }
-    let mut all_bf16 = true;
+    let mut held = Vec::new();
     for (node, inv) in rows {
         if !role.node_ids.contains(&node)
             || super::plan::inventory(&inv.unwrap_or_default(), gpu).is_err()
@@ -155,21 +155,30 @@ async fn fit_locked(
             return Ok(None);
         }
         if gpu {
-            let chosen:Option<(i64,String)>=sqlx::query_as(
-                "SELECT d.vram_total_bytes,d.arch FROM gpu_devices d JOIN reservation_devices h
+            let chosen:Option<(Uuid,i32,String,i64,String)>=sqlx::query_as(
+                "SELECT d.id,d.index_on_node,d.model,d.vram_total_bytes,d.arch FROM gpu_devices d JOIN reservation_devices h
                  ON h.gpu_device_id=d.id AND h.active JOIN resource_reservations r ON r.id=h.reservation_id
                  WHERE r.attempt_id=$1 AND r.node_id=$2 AND d.node_id=r.node_id
                  AND d.index_on_node=(r.placement #>> '{trainer,0}')::integer AND d.vendor='nvidia'
                  AND d.health='OK' AND d.present AND d.mig_profile IS NULL AND d.parent_device_id IS NULL
                  FOR UPDATE OF d,h")
                 .bind(a.id).bind(node).fetch_optional(&mut **tx).await?;
-            let (Some(minimum), Some((bytes, arch))) = (floor, chosen) else {
+            let Some((id, index, model, bytes, arch)) = chosen else {
                 return Ok(None);
             };
-            if u64::try_from(bytes).unwrap_or_default() < minimum {
-                return Ok(None);
-            }
-            all_bf16 &= super::plan::supports_bf16(&arch);
+            held.push((
+                node,
+                GpuSlot {
+                    id,
+                    index: index as u32,
+                    model,
+                    vendor: "nvidia".into(),
+                    arch,
+                    vram_bytes: u64::try_from(bytes).unwrap_or_default(),
+                    nvlink_peers: vec![],
+                    free: false,
+                },
+            ));
         }
         if prepared {
             let granted:Option<bool>=sqlx::query_scalar(
@@ -185,21 +194,27 @@ async fn fit_locked(
             }
         }
     }
-    if let Some(estimate) = estimate {
-        return Ok(super::plan::measured_precision(tx, estimate.id, all_bf16).await?);
-    }
-    let explicit: Option<String> = sqlx::query_scalar(
-        "SELECT resolved #>> '{common,precision}' FROM run_configs WHERE run_id=$1",
+    let (requested, minimum) = if let Some(m) = &measurement {
+        (m.requested.clone(), m.minimum)
+    } else {
+        let explicit: Option<String> = sqlx::query_scalar(
+            "SELECT resolved #>> '{common,precision}' FROM run_configs WHERE run_id=$1",
+        )
+        .bind(job.run_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten();
+        (explicit.unwrap_or_else(|| "auto".into()), 0)
+    };
+    Ok(devices::select(
+        held.iter().map(|(node, gpu)| (*node, gpu)),
+        role,
+        &requested,
+        minimum,
     )
-    .bind(job.run_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten();
-    Ok(match explicit.as_deref().unwrap_or("auto") {
-        "auto" | "fp32" => Some("fp32"),
-        "bf16" => Some("bf16"),
-        _ => None,
-    })
+    .and_then(|s| s.verified(measurement.as_ref()))
+    .ok()
+    .map(|s| s.precision))
 }
 
 /// Choose the distributed worker only for attempts with an authoritative placement.

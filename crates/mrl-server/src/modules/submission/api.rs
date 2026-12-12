@@ -5,7 +5,7 @@
 //! connected machine (60 s), the estimate and the Guardian preflight.
 
 use super::codes;
-use super::probe::{self, NewProbe, Outcome, ProbeSpec};
+use super::probe::{NewProbe, Outcome, ProbeSpec};
 use super::resolve::{self, Resolved};
 use super::{policy, Ctx};
 use crate::app::AppState;
@@ -255,6 +255,7 @@ async fn check_with_inventory(
     let mut checked = "l0";
     let mut ok = true;
     let mut estimate = RunEstimate::unknown("No machine checked these settings.");
+    let mut measured = None;
     let inventory;
     let all = match snapshot {
         Some(all) => all,
@@ -300,6 +301,7 @@ async fn check_with_inventory(
                 estimates::latest(&ctx.db, org, project, &estimates::inputs_sha256(&spec)).await?
             {
                 estimate = RunEstimate::of(&previous);
+                measured = Some(previous);
             }
         }
         (Some(m), Some(engine)) => {
@@ -314,9 +316,9 @@ async fn check_with_inventory(
                 resolved: config.clone(),
             };
             let budget = Duration::from_secs(ctx.config.probe_timeout_seconds);
-            let (id, job) = probe::start(
+            let (id, outcome) = crate::modules::gang::probe_and_wait(
                 &ctx.db,
-                &NewProbe {
+                NewProbe {
                     org,
                     project,
                     created_by: &req.principal.id,
@@ -330,19 +332,17 @@ async fn check_with_inventory(
                         "unknown",
                     ),
                     inputs_sha256,
-                    target_device: probe::target_device(
-                        &ctx.db,
-                        &eligible.iter().map(|n| n.as_uuid()).collect::<Vec<_>>(),
-                        &resources,
-                    )
-                    .await?,
+                    target_device: None,
                     node_ids: eligible,
                     timeout_seconds: budget.as_secs(),
                     max_runtime_seconds: i64::try_from(budget.as_secs() * 2).unwrap_or(120),
                 },
+                &resources,
+                &placement,
+                budget,
             )
             .await?;
-            match probe::wait(&ctx.db, id, job, budget).await? {
+            match outcome {
                 Outcome::Answered { ok: worker_ok, issues: found } => {
                     checked = "l1";
                     ok = worker_ok;
@@ -362,6 +362,7 @@ async fn check_with_inventory(
                     let row = if worker_ok { estimates::ready(&ctx.db, id).await? } else { None };
                     if let Some(row) = row {
                         estimate = RunEstimate::of(&row);
+                        measured = Some(row);
                     }
                 }
                 Outcome::Failed(why) => issues.push(ValidateIssue::new(
@@ -383,7 +384,15 @@ async fn check_with_inventory(
         }
         _ => {}
     }
-    let all = crate::modules::gang::after_probe(&resources, &estimate, all, &mut issues);
+    let all = crate::modules::gang::after_probe(
+        &ctx.db,
+        &resources,
+        &placement,
+        measured.as_ref(),
+        all,
+        &mut issues,
+    )
+    .await?;
     // The Guardian preflight.
     let input = PreflightInput {
         resources: &resources,
@@ -393,7 +402,7 @@ async fn check_with_inventory(
         supports_qlora: method.as_ref().is_some_and(resolve::Method::supports_qlora),
         probe_steps: ctx.config.probe_steps,
     };
-    let (mut pre, mut adjusted) = preflight::decide(&input, all, &ctx.config.headroom);
+    let (mut pre, mut adjusted) = preflight::decide(&input, &all, &ctx.config.headroom);
     if !pre.changes.is_empty() {
         let mut adjusted_spec = spec;
         adjusted_spec.resolved = adjusted.clone();

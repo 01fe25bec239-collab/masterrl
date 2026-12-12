@@ -1,9 +1,10 @@
 //! Check the requested machines at submission and again when choosing devices.
+use super::devices::{self, Measurement};
 use crate::db::Db;
 use crate::modules::compute::{ComputeProvider, LocalAgentPool, NodeCapacity};
 use crate::modules::doctor::link;
-use crate::modules::estimates::{self, EstimateRange, RunEstimate};
-use crate::modules::jobs::{JobSpec, JobValidator, Rejection, Verdict};
+use crate::modules::estimates::{self, EstimateRow};
+use crate::modules::jobs::{JobSpec, JobValidator, JobsError, Rejection, Verdict};
 use crate::modules::preflight::MachineFacts;
 use crate::modules::scheduler::{
     codes,
@@ -18,11 +19,12 @@ use crate::modules::submission::{
     api::{IssueSeverity, ValidateIssue},
 };
 use crate::seams::SeamError;
+use mrl_domain::capability::matcher::Placement as EnginePlacement;
 use mrl_domain::ids::NodeId;
 use mrl_domain::resources::{GpuVendor, ResourceRequest, WorkloadRole};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, net::IpAddr, time::Duration};
+use std::{borrow::Cow, collections::BTreeSet, net::IpAddr, time::Duration};
 use uuid::Uuid;
 
 const MAX_NODES: usize = 16;
@@ -43,6 +45,9 @@ pub enum Refusal {
         "Choose full TRL SFT with DDP or FSDP and one NVIDIA GPU per machine. CPU tests use DDP."
     )]
     Method,
+    /// CPU runs have no FP16 scaler.
+    #[error("CPU DDP does not support FP16. Choose auto, FP32 or BF16.")]
+    CpuPrecision,
     /// Existing inventory or selected hardware cannot run this group.
     #[error(
         "A Mac and an NVIDIA machine cannot train together. Use Linux or WSL2 on every machine."
@@ -101,6 +106,9 @@ fn check(spec: &JobSpec) -> Result<(), Refusal> {
         || (role.gpu_count == 0 && common["parallelism"] != "ddp")
     {
         return Err(Refusal::Method);
+    }
+    if role.gpu_count == 0 {
+        devices::cpu_precision(common["precision"].as_str().unwrap_or("auto"))?;
     }
     if role.gpu_count == 1 && role.gpu.min_vram_bytes.unwrap_or_default() == 0 {
         return Err(Refusal::Memory);
@@ -260,162 +268,58 @@ async fn routes(
     Ok((members, port, wifi))
 }
 
-// The final digit is the minor capability, e.g. sm_120 is 12.0.
-pub(crate) fn supports_bf16(arch: &str) -> bool {
-    arch.strip_prefix("sm_")
-        .and_then(|digits| digits.parse::<u32>().ok())
-        .is_some_and(|capability| capability >= 80)
-}
-
-// One device per pin, preferring free devices in index order just like
-// SingleNodePacking. The worker needs the group's common precision and floor.
-pub(crate) async fn probe_target(
-    db: &Db,
-    machines: &[Uuid],
-    role: &mrl_domain::resources::RoleRequest,
-) -> Result<Option<Value>, sqlx::Error> {
-    let ids: Vec<_> = role.node_ids.iter().map(|id| id.as_uuid()).collect();
-    if ids.len() != role.replicas as usize || !ids.iter().all(|id| machines.contains(id)) {
-        return Ok(None);
-    }
-    let gpus: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT DISTINCT ON (g.node_id) g.model, g.arch, g.vram_total_bytes
-         FROM gpu_devices g WHERE g.node_id=ANY($1) AND g.vendor='nvidia'
-           AND g.present AND g.health='OK' AND g.mig_profile IS NULL AND g.parent_device_id IS NULL
-           AND g.vram_total_bytes >= $2
-         ORDER BY g.node_id, EXISTS(SELECT FROM reservation_devices d
-             WHERE d.gpu_device_id=g.id AND d.active), g.index_on_node",
-    )
-    .bind(&ids)
-    .bind(i64::try_from(role.gpu.min_vram_bytes.unwrap_or_default()).unwrap_or(i64::MAX))
-    .fetch_all(db.pool())
-    .await?;
-    if gpus.len() != ids.len() {
-        return Ok(None);
-    }
-    let bf16 = gpus.iter().all(|(_, arch, _)| supports_bf16(arch));
-    Ok(gpus
-        .iter()
-        .min_by_key(|(_, _, bytes)| *bytes)
-        .map(|(model, _, bytes)| {
-            serde_json::json!({"kind":"cuda","name":model,"bf16":bf16,
-            "memory_gib": *bytes as f64 / f64::from(1u32 << 30)})
-        }))
-}
-
-// The probe job persists exactly the target the TRL estimator received.
-// Never reinterpret its memory result at a different precision.
-pub(super) async fn measured_precision(
-    conn: &mut sqlx::PgConnection,
-    estimate: Uuid,
-    all_bf16: bool,
-) -> Result<Option<&'static str>, sqlx::Error> {
-    let (requested, target): (Option<String>, Option<bool>) = sqlx::query_as(
-        "SELECT e.probe_spec #>> '{resolved,common,precision}',
-                (j.subject_ref #>> '{launch_spec,target_device,bf16}')::boolean
-         FROM resource_estimates e JOIN jobs j ON j.id=e.job_id AND j.org_id=e.org_id
-         WHERE e.id=$1 AND j.subject_ref #>> '{launch_spec,target_device,kind}'='cuda'",
-    )
-    .bind(estimate)
-    .fetch_optional(conn)
-    .await?
-    .unwrap_or_default();
-    Ok(match (requested.as_deref().unwrap_or("auto"), target) {
-        ("auto", Some(measured)) if measured == all_bf16 => {
-            Some(if measured { "bf16" } else { "fp16" })
-        }
-        ("bf16", Some(true)) if all_bf16 => Some("bf16"),
-        ("fp16", Some(_)) => Some("fp16"),
-        ("fp32", Some(_)) => Some("fp32"),
-        _ => None,
-    })
-}
-
-impl Plan {
-    async fn matches_probe(&self, db: &Db, estimate: Uuid) -> Result<bool, SchedError> {
-        let bf16 = self
-            .placements
-            .iter()
-            .flat_map(|p| &p.roles)
-            .flat_map(|(_, gpus)| gpus)
-            .all(|gpu| supports_bf16(&gpu.arch));
-        Ok(
-            measured_precision(&mut *db.pool().acquire().await?, estimate, bf16)
-                .await?
-                .is_some(),
-        )
-    }
-}
-
-/// Apply P28's calibrated expectation to every discrete GPU, even when
-/// the request did not specify a vendor.
-pub(super) fn floor(requested: u64, range: Option<EstimateRange>) -> Option<u64> {
-    let expected = range?.expected;
-    if !expected.is_finite() || expected <= 0.0 {
-        return None;
-    }
-    Some(requested.max((expected * f64::from(1u32 << 30)).ceil() as u64))
-}
-
 // P28 normally chooses the best machine. A trainer group needs all pins,
 // so run Guardian against the smallest eligible device among the pins.
-pub(crate) fn after_probe<'a>(
+pub(crate) async fn after_probe<'a>(
+    db: &Db,
     resources: &ResourceRequest,
-    estimate: &RunEstimate,
+    engine: &EnginePlacement,
+    estimate: Option<&EstimateRow>,
     all: &'a [MachineFacts],
     issues: &mut Vec<ValidateIssue>,
-) -> &'a [MachineFacts] {
-    let [role] = resources.roles.as_slice() else {
-        return all;
-    };
-    if role.role != WorkloadRole::Trainer || role.replicas < 2 || role.gpu_count != 1 {
-        return all;
+) -> Result<Cow<'a, [MachineFacts]>, JobsError> {
+    if !devices::gpu_group(resources) {
+        return Ok(Cow::Borrowed(all));
     }
-    let required = floor(
-        role.gpu.min_vram_bytes.unwrap_or_default(),
-        estimate.per_gpu_memory_gib,
+    let mut reason = Refusal::Estimate;
+    let measurement = Measurement::load(&mut *db.pool().acquire().await?, estimate).await?;
+    if let Some(measure) = measurement {
+        let ids: Vec<_> = all.iter().map(|m| m.node_id).collect();
+        let selected = devices::group(
+            db,
+            &ids,
+            resources,
+            engine,
+            &measure.requested,
+            measure.minimum,
+        )
+        .await?;
+        match selected.and_then(|s| s.verified(Some(&measure))) {
+            Ok(group) => {
+                if let Some((node, gpu)) = group.weakest() {
+                    if let Some(machine) = all.iter().find(|m| m.node_id == *node) {
+                        let mut weakest = machine.clone();
+                        weakest.gpus = vec![(gpu.vendor.clone(), gpu.vram_bytes as i64)];
+                        return Ok(Cow::Owned(vec![weakest]));
+                    }
+                }
+            }
+            Err(e) => reason = e,
+        }
+    }
+    let rejection = Rejection::new(
+        submission::codes::DOES_NOT_FIT,
+        Some("/resources/roles"),
+        reason.to_string(),
     );
-    let weakest = role
-        .node_ids
-        .iter()
-        .map(|pin| {
-            let machine = all.iter().find(|m| m.node_id == pin.as_uuid());
-            let bytes = machine
-                .and_then(|m| {
-                    m.gpus
-                        .iter()
-                        .filter(|(v, _)| v == "nvidia")
-                        .map(|(_, size)| *size)
-                        .max()
-                })
-                .unwrap_or_default();
-            (bytes, machine)
-        })
-        .min_by_key(|(bytes, _)| *bytes);
-    if required.is_none()
-        || weakest.is_none_or(|(bytes, _)| (bytes.max(0) as u64) < required.unwrap_or_default())
-    {
-        let reason = if required.is_some() {
-            Refusal::Memory
-        } else {
-            Refusal::Estimate
-        };
-        let rejection = Rejection::new(
-            submission::codes::DOES_NOT_FIT,
-            Some("/resources/roles"),
-            reason.to_string(),
-        );
-        issues.push(ValidateIssue {
-            severity: IssueSeverity::Error,
-            code: rejection.code,
-            path: rejection.path,
-            message: rejection.message,
-            hint: rejection.hint,
-        });
-    }
-    weakest
-        .and_then(|(_, m)| m)
-        .map_or(&[], std::slice::from_ref)
+    issues.push(ValidateIssue {
+        severity: IssueSeverity::Error,
+        code: rejection.code,
+        path: rejection.path,
+        message: rejection.message,
+        hint: rejection.hint,
+    });
+    Ok(Cow::Borrowed(&[]))
 }
 
 pub(crate) async fn plan_for_run(
@@ -425,35 +329,19 @@ pub(crate) async fn plan_for_run(
     nodes: &[NodeCapacity],
     run: Option<Uuid>,
 ) -> Result<Result<Plan, Fit>, SchedError> {
-    let mut adjusted = demand.clone();
-    let mut probe = None;
-    if let [role] = adjusted.roles.as_mut_slice() {
-        if role.gpu_count == 1 {
-            let Some(run) = run else {
-                return Ok(Err(Refusal::Estimate.into()));
-            };
-            let mut conn = db.pool().acquire().await?;
-            let estimate = estimates::estimate_for_run(&mut conn, run).await?;
-            probe = estimate.as_ref().map(|e| e.id);
-            let range = estimate
-                .as_ref()
-                .and_then(|e| RunEstimate::of(e).per_gpu_memory_gib);
-            let Some(bytes) = floor(role.min_vram_bytes.unwrap_or_default(), range) else {
-                return Ok(Err(Refusal::Estimate.into()));
-            };
-            role.min_vram_bytes = Some(bytes);
+    let mut measurement = None;
+    if matches!(demand.roles.as_slice(),[r] if r.gpu_count==1) {
+        let Some(run) = run else {
+            return Ok(Err(Refusal::Estimate.into()));
+        };
+        let mut conn = db.pool().acquire().await?;
+        let estimate = estimates::estimate_for_run(&mut conn, run).await?;
+        measurement = Measurement::load(&mut conn, estimate.as_ref()).await?;
+        if measurement.is_none() {
+            return Ok(Err(Refusal::Estimate.into()));
         }
     }
-    let mut result = plan(db, pool, &adjusted, nodes).await?;
-    if let Ok(plan) = &mut result {
-        if let Some(id) = probe {
-            if !plan.matches_probe(db, id).await? {
-                return Ok(Err(Refusal::Estimate.into()));
-            }
-        }
-        plan.demand.roles[0].min_vram_bytes = demand.roles[0].min_vram_bytes;
-    }
-    Ok(result)
+    plan_at(db, pool, demand, nodes, measurement.as_ref()).await
 }
 
 /// Resolve only a complete, reachable group. Never return a partial placement.
@@ -463,13 +351,23 @@ pub async fn plan(
     demand: &Demand,
     nodes: &[NodeCapacity],
 ) -> Result<Result<Plan, Fit>, SchedError> {
+    plan_at(db, pool, demand, nodes, None).await
+}
+
+async fn plan_at(
+    db: &Db,
+    pool: &PoolInfo,
+    demand: &Demand,
+    nodes: &[NodeCapacity],
+    measurement: Option<&Measurement>,
+) -> Result<Result<Plan, Fit>, SchedError> {
     if pool.provider_kind == "ephemeral" {
         return Ok(Err(Refusal::Provisioner.into()));
     }
     let [role] = demand.roles.as_slice() else {
         return Ok(Err(Refusal::Topology.into()));
     };
-    let split = match topology(role) {
+    let mut split = match topology(role) {
         Ok(d) => d,
         Err(e) => return Ok(Err(e.into())),
     };
@@ -489,22 +387,19 @@ pub async fn plan(
         inv.as_ref()
             .is_some_and(|v| v["platform"] == "PLATFORM_MACOS")
     });
-    for (node, inv) in rows {
+    for (_, inv) in rows {
         if let Err(e) = inventory(&inv.unwrap_or_default(), role.gpu_count == 1) {
             return Ok(Err(e.into()));
         }
-        if role.gpu_count == 1
-            && !nodes
-                .iter()
-                .filter(|n| n.node_id == node && n.pool_id == pool.id)
-                .flat_map(|n| &n.gpus)
-                .any(|g| {
-                    g.vendor == "nvidia" && g.vram_bytes >= role.min_vram_bytes.unwrap_or_default()
-                })
-        {
-            return Ok(Err(Refusal::Memory.into()));
-        }
     }
+    let (requested, minimum) =
+        measurement.map_or(("auto", 0), |m| (m.requested.as_str(), m.minimum));
+    let selected = match devices::select(devices::slots(nodes), role, requested, minimum)
+        .and_then(|s| s.verified(measurement))
+    {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(e.into())),
+    };
     let (members, port, wifi) =
         match routes(db, pool.org_id, &role.node_ids, role.gpu_count == 1).await {
             Ok(route) => route,
@@ -514,12 +409,25 @@ pub async fn plan(
     if local_only && members.iter().any(|m| !m.address.is_loopback()) {
         return Ok(Err(Refusal::Hardware.into()));
     }
+    // The GPU assignment is final. P35 only needs to check the remaining
+    // platform, CPU, RAM and availability requirements on the pinned nodes.
+    for rank in &mut split.roles {
+        rank.gpu_count = 0;
+    }
     let mut placements = match roles::across_nodes(&split, nodes, &PlacementHints::default(), true)
     {
         Ok(p) => p,
         Err(why) => return Ok(Err(why)),
     };
     placements.sort_by_key(|p| role.node_ids.iter().position(|id| *id == p.node_id));
+    for (p, (_, gpu)) in placements.iter_mut().zip(selected.devices) {
+        if !gpu.free {
+            return Ok(Err(Fit::Busy(
+                "Waiting for the selected trainer GPUs to be free.".into(),
+            )));
+        }
+        p.roles[0].1.push(gpu);
+    }
     let mut demand = demand.clone();
     // Runtime fit is derived by P21, not serialized in resource_request.
     demand.roles[0].engine_fit = None;
@@ -535,25 +443,20 @@ pub async fn plan(
 /// The submission and admission checks share the same inventory and measured-link policy.
 pub struct Preflight(pub Db);
 
-async fn available(
-    db: &Db,
-    pool: &PoolInfo,
-    request: &Value,
-    run: Option<Uuid>,
-) -> Result<Result<Plan, Fit>, SchedError> {
-    let Some(d) = Demand::from_request(request) else {
-        return Ok(Err(Refusal::Topology.into()));
-    };
-    let nodes = LocalAgentPool::new(db.clone()).capacity(pool.id).await?;
-    plan_for_run(db, pool, &d, &nodes, run).await
-}
-
 #[async_trait::async_trait]
 impl JobValidator for Preflight {
     fn name(&self) -> &'static str {
         "distributed_sft"
     }
     async fn validate(&self, spec: &JobSpec) -> Result<Verdict, SeamError> {
+        self.validate_for_placement(spec, &mut EnginePlacement::new())
+            .await
+    }
+    async fn validate_for_placement(
+        &self,
+        spec: &JobSpec,
+        engine: &mut EnginePlacement,
+    ) -> Result<Verdict, SeamError> {
         let ResourceRequest { roles } = &spec.resources;
         if spec.algorithm_id == "sft"
             && matches!(
@@ -602,13 +505,10 @@ impl JobValidator for Preflight {
         let Some(pool) = crate::modules::scheduler::pool_info(&self.0, pool).await? else {
             return Ok(refuse(Refusal::Topology.to_string()));
         };
-        let request = serde_json::to_value(&spec.resources)
-            .map_err(|e| SeamError::new("gang", e.to_string()))?;
-        let Some(mut demand) = Demand::from_request(&request) else {
+        let Some(demand) = devices::demand(&spec.resources, engine) else {
             return Ok(refuse(Refusal::Topology.to_string()));
         };
-        let mut missing = false;
-        let mut probe = None;
+        let mut measurement = None;
         if roles[0].gpu_count == 1 {
             let estimate = estimates::latest(
                 &self.0,
@@ -618,24 +518,16 @@ impl JobValidator for Preflight {
             )
             .await
             .map_err(SchedError::from)?;
-            let range = estimate
-                .as_ref()
-                .and_then(|e| RunEstimate::of(e).per_gpu_memory_gib);
-            probe = estimate.as_ref().map(|e| e.id);
-            let role = &mut demand.roles[0];
-            if let Some(bytes) = floor(role.min_vram_bytes.unwrap_or_default(), range) {
-                role.min_vram_bytes = Some(bytes);
-            } else {
-                missing = true;
-            }
+            let mut conn = self.0.pool().acquire().await.map_err(SchedError::from)?;
+            measurement = Measurement::load(&mut conn, estimate.as_ref())
+                .await
+                .map_err(SchedError::from)?;
         }
+        let missing = roles[0].gpu_count == 1 && measurement.is_none();
         let nodes = LocalAgentPool::new(self.0.clone())
             .capacity(pool.id)
             .await?;
-        let fit = plan(&self.0, &pool, &demand, &nodes).await?;
-        if let (Ok(plan), Some(id)) = (&fit, probe) {
-            missing |= !plan.matches_probe(&self.0, id).await?;
-        }
+        let fit = plan_at(&self.0, &pool, &demand, &nodes, measurement.as_ref()).await?;
         // The validation route replaces pre-probe memory verdicts after L1.
         // Submit has no probe and must reject missing estimates immediately.
         let memory = |why: Refusal| {
@@ -649,6 +541,9 @@ impl JobValidator for Preflight {
             Err(Fit::Never(reason)) if reason == Refusal::Memory.to_string() => {
                 memory(Refusal::Memory)
             }
+            Err(Fit::Never(reason)) if reason == Refusal::Estimate.to_string() => {
+                memory(Refusal::Estimate)
+            }
             Err(Fit::Never(reason)) => refuse(reason),
             _ if missing => memory(Refusal::Estimate),
             _ => Verdict::Abstain,
@@ -661,62 +556,15 @@ impl AdmissionPolicy for Preflight {
     fn name(&self) -> &'static str {
         "gang"
     }
-    async fn admit(&self, q: &QueuedJob, pool: &PoolInfo) -> Result<Admission, SchedError> {
+    async fn admit(&self, _q: &QueuedJob, pool: &PoolInfo) -> Result<Admission, SchedError> {
         if pool.provider_kind == "ephemeral" {
             return Ok(Admission::Hold {
                 code: codes::NEVER_FITS.to_string(),
                 message: Refusal::Provisioner.to_string(),
             });
         }
-        if !requested(&q.job.resource_request) {
-            return Ok(Admission::Admit);
-        }
-        match available(&self.0, pool, &q.job.resource_request, q.job.run_id).await? {
-            Err(Fit::Never(message)) => Ok(Admission::Hold {
-                code: codes::NEVER_FITS.to_string(),
-                message,
-            }),
-            Err(Fit::Busy(message)) => Ok(Admission::Hold {
-                code: codes::WAITING_FOR_MACHINE.to_string(),
-                message,
-            }),
-            _ => Ok(Admission::Admit),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn first_probe_is_limited_by_the_smallest_pinned_gpu() {
-        let nodes = [4, 6].map(|gib| MachineFacts {
-            node_id: Uuid::now_v7(),
-            hostname: "trainer".into(),
-            gpus: vec![("nvidia".into(), gib << 30)],
-            ram_bytes: None,
-            unified_bytes: None,
-        });
-        let mut request: ResourceRequest = serde_json::from_value(json!({"roles":[{
-            "role":"trainer","replicas":2,"gpu_count":1,"gpu":{"min_vram_bytes":1},
-            "node_ids":nodes.each_ref().map(|n|NodeId::from_uuid(n.node_id)),
-            "cpu_millis":100,"mem_bytes":1<<20
-        }]}))
-        .unwrap();
-        let mut estimate = RunEstimate::unknown("no probe");
-        let mut issues = vec![];
-        after_probe(&request, &estimate, &nodes, &mut issues);
-        assert!(issues.pop().unwrap().message.contains("estimate"));
-        estimate.per_gpu_memory_gib = Some(EstimateRange::analytic(6.0, 6.0));
-        let checked = after_probe(&request, &estimate, &nodes, &mut issues);
-        assert_eq!(checked[0].node_id, nodes[0].node_id);
-        assert!(issues.pop().unwrap().message.contains("smallest"));
-        request.roles[0].replicas = 1;
-        assert_eq!(
-            after_probe(&request, &estimate, &nodes, &mut issues).len(),
-            2
-        );
-        assert!(issues.is_empty());
+        // P21 immediately runs plan_for_run with the pinned engine placement.
+        // Admission has no engine inventory and must not choose devices.
+        Ok(Admission::Admit)
     }
 }

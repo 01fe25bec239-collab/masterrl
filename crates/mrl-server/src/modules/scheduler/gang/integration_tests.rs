@@ -108,6 +108,8 @@ impl Lab {
             self.db.db(),
             &self.ids,
             &serde_json::from_value(self.request.clone()).unwrap(),
+            &Default::default(),
+            "auto",
         )
         .await
         .unwrap()

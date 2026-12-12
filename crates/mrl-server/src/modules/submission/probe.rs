@@ -96,7 +96,9 @@ pub async fn target_device(
     db: &Db,
     machines: &[Uuid],
     resources: &mrl_domain::resources::ResourceRequest,
-) -> Result<Option<Value>, sqlx::Error> {
+    engine: &mrl_domain::capability::matcher::Placement,
+    precision: &str,
+) -> Result<Option<Value>, JobsError> {
     use mrl_domain::resources::GpuVendor;
     let Some(role) = crate::modules::preflight::main_role(resources) else {
         return Ok(None);
@@ -105,7 +107,8 @@ pub async fn target_device(
         && role.replicas > 1
         && role.gpu_count == 1
     {
-        return crate::modules::gang::probe_target(db, machines, role).await;
+        return crate::modules::gang::probe_target(db, machines, resources, engine, precision)
+            .await;
     }
     let vendor = role.gpu.vendor.map(|v| match v {
         GpuVendor::Nvidia => "nvidia",
