@@ -558,17 +558,101 @@ async fn deliver_cancel(
     Ok(())
 }
 
+// Unsupported or refused safety pause. Keep PAUSING (and the reservation)
+// until the attempt exits or is fenced. The command and its receipt commit
+// together so each tick, including after a restart, waits for the same save.
+async fn request_safety_save(
+    core: &Core,
+    tx: &mut crate::db::Tx,
+    job: &JobRow,
+    attempt: &crate::modules::jobs::AttemptRow,
+    node: Uuid,
+    why: &str,
+) -> Result<(), SchedError> {
+    if control::fallback_command(job).is_some() {
+        return Ok(());
+    }
+    let trainer: Option<Uuid> =
+        sqlx::query_scalar("SELECT trainer FROM rollout_attempt_links WHERE attempt_id=$1")
+            .bind(attempt.id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let reference = attempt_ref(attempt);
+    let epoch = reference.fencing_epoch;
+    let seconds = core.cfg.pause_deadline_seconds;
+    let cmd = NewCommand::new(Kind::CheckpointAttempt(
+        mrl_proto::agent::v1::CheckpointAttempt {
+            attempt: Some(reference),
+            request_id: format!("safety-{}-{epoch}", attempt.id),
+            reason: "SAFETY".into(),
+            deadline_s: seconds,
+        },
+    ))
+    .attempt(AttemptId::from_uuid(attempt.id), epoch)
+    .deadline(Duration::from_secs(seconds.into()));
+    let sent = core
+        .sender
+        .send_in(tx, NodeId::from_uuid(trainer.unwrap_or(node)), cmd)
+        .await?;
+    sqlx::query(
+        "UPDATE jobs SET state_reason = state_reason || $3, version = version + 1, updated_at = now()
+         WHERE id = $1 AND org_id = $2"
+    ).bind(job.id).bind(job.org_id)
+    .bind(json!({"safety_checkpoint_command":sent.id.to_string(),"pause_refusal":why}))
+    .execute(&mut **tx).await?;
+    Ok(())
+}
+
 async fn deliver_pause(
     core: &Core,
     job: &JobRow,
     attempt: &crate::modules::jobs::AttemptRow,
     nodes: &[Uuid],
 ) -> Result<(), SchedError> {
+    let source = crate::modules::guardian::stop_source(job);
+    if let Some(command) = control::fallback_command(job) {
+        // Match the P23 receipt, including engines that do not echo request ids.
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM agent_commands c
+             WHERE c.id=$1 AND c.attempt_id=$2 AND c.epoch=$3 AND c.kind='CheckpointAttempt'
+               AND c.deadline_at > now() AND c.state IN ('PENDING','SENT','RECEIVED','COMPLETED')
+               AND (c.result->>'accepted') IS DISTINCT FROM 'false'
+               AND NOT EXISTS (SELECT FROM checkpoints k WHERE k.job_id=$4 AND k.attempt_id=$2
+                   AND k.attempt_epoch=$3 AND k.state='COMMITTED'
+                   AND ($5=ANY(k.request_ids) OR (k.request_ids='{}' AND k.created_at>=c.created_at))))"
+        ).bind(command).bind(attempt.id).bind(attempt.epoch).bind(job.id)
+        .bind(format!("safety-{}-{}", attempt.id, attempt.epoch))
+        .fetch_one(core.db.pool()).await?;
+        if !waiting {
+            return deliver_cancel(core, job, attempt, nodes).await;
+        }
+        return Ok(());
+    }
     let refuse = |why: String| async move {
         let mut tx = core.db.begin().await?;
         let row = lock_job(&mut tx, job.org_id, job.id).await?;
-        if row.job_state()? == JobState::Pausing && row.state_version == job.state_version {
-            refuse_pause(&mut tx, &row, &why).await?;
+        if row.job_state()? == JobState::Pausing
+            && row.state_version == job.state_version
+            && row.current_attempt_id == Some(attempt.id)
+            && row.epoch == attempt.epoch
+        {
+            match source {
+                "SAFETY" => {
+                    request_safety_save(core, &mut tx, &row, attempt, nodes[0], &why).await?
+                }
+                // A hard resource stop may already be executing on the machine.
+                "GUARD" if crate::modules::guardian::hard_guard_pause(&row) => {
+                    JobTransitions::safety_stop(
+                        &mut tx,
+                        &row,
+                        row.state_reason.clone().unwrap_or_default(),
+                    )
+                    .await?;
+                }
+                _ => {
+                    refuse_pause(&mut tx, &row, &why).await?;
+                }
+            }
             core.audit_job(&mut tx, &row, "scheduler.pause_refused")
                 .await?;
         }
@@ -576,10 +660,11 @@ async fn deliver_pause(
         Ok::<(), SchedError>(())
     };
     if !core.pipeline.can_pause(job).await? {
-        return refuse(
-            "This training method can't pause, so the run keeps going. Cancel it to stop it."
-                .into(),
-        )
+        return refuse(if source == "USER" {
+            "This training method can't pause, so the run keeps going. Cancel it to stop it.".into()
+        } else {
+            "This training method can't pause.".into()
+        })
         .await;
     }
     let epoch = u64::try_from(attempt.epoch).unwrap_or(0);

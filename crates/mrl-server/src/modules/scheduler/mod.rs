@@ -282,6 +282,7 @@ pub static KINDS: &[CommandKind] = &[
     CommandKind::UpdateCredentials,
     CommandKind::CancelAttempt,
     CommandKind::PauseAttempt,
+    CommandKind::CheckpointAttempt,
 ];
 
 /// `pg_notify` channel that wakes the scheduler leader on any replica.

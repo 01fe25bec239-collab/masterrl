@@ -483,9 +483,14 @@ impl Reports {
         let state = job.job_state()?;
         let should_stop = hard
             && (current_reading(report.time.as_ref(), time::OffsetDateTime::now_utc())
-                || report.message == "guard_stop_accepted")
+                || matches!(
+                    report.message.as_str(),
+                    "guard_stop_intent" | "guard_stop_accepted"
+                ))
             && (state == JobState::Running
-                || (state == JobState::Pausing && signal == GuardSignal::DiskFree));
+                || (state == JobState::Pausing
+                    && signal == GuardSignal::DiskFree
+                    && stop_source(&job) != "SAFETY"));
         let smaller_batch: Option<(Uuid, i64)> = if should_stop && signal == GuardSignal::GpuMemory
         {
             sqlx::query_as(
@@ -543,6 +548,7 @@ impl Reports {
             "resume_batch_size": smaller_batch.map(|(_, batch)| batch),
             "eta_seconds": eta,
             "signal": signal.as_str_name(),
+            "local_stop_requested": hard && report.message == "guard_stop_intent",
             "local_stop_accepted": hard && report.message == "guard_stop_accepted",
             "reading": report.value,
             "threshold": report.threshold,
@@ -800,6 +806,17 @@ pub(crate) fn stop_source(job: &JobRow) -> &'static str {
         Some("SAFETY") => "SAFETY",
         _ => "USER",
     }
+}
+
+// Only a local hard stop can race the worker's own pause/cancel exit.
+pub(crate) fn hard_guard_pause(job: &JobRow) -> bool {
+    stop_source(job) == "GUARD"
+        && job.state_reason.as_ref().is_some_and(|r| {
+            r["checkpoint"] == "save"
+                && job
+                    .current_attempt_id
+                    .is_some_and(|id| r["attempt_id"] == AttemptId::from_uuid(id).to_string())
+        })
 }
 
 pub(crate) fn pause_message(job: &JobRow) -> Option<&str> {

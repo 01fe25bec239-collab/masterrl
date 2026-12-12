@@ -229,6 +229,13 @@ async fn boot(
     let transfer = Transfer::new(store.clone(), artifacts.secrets(), secrets.clone());
     let nodes = NodesModule::new(db.db().clone(), &cfg, secrets.clone(), lanes.clone());
     let gw = nodes.gateway();
+    mrl_server::modules::guardian::GuardianModule::with_router(
+        db.db().clone(),
+        &lanes,
+        Arc::new(mrl_server::modules::audit::PgAuditSink::new(
+            db.db().clone(),
+        )),
+    );
     let chains = Chains::new(
         vec![Arc::new(FakeEngine)],
         vec![Arc::new(VerifyAll)],
@@ -1716,6 +1723,159 @@ async fn a_pause_that_expired_while_the_machine_was_away_is_sent_again() {
         .map(|(s, _)| s)
         .collect();
     assert_eq!(states.len(), 2, "{states:?}");
+    w.invariants().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_guard_restart_reconciles_disk_stop_before_cancelled_exit() {
+    use mrl_proto::agent::v1::{GuardAction, GuardEvent, GuardLevel, GuardSignal};
+    let w = World::start(true).await;
+    let mut m = w.agent(1).await;
+    let job = w
+        .queue_with(
+            json!({"roles":[{"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":100,"mem_bytes":1048576}]}),
+            Some(w.run().await),
+        )
+        .await;
+    let attempt = w.running(job).await;
+    m.disconnect().await;
+    let reference = m.script.launches()[0].attempt.clone().unwrap();
+    m.script
+        .link
+        .send_control(Msg::Guard(GuardEvent {
+            attempt: Some(reference.clone()),
+            signal: GuardSignal::DiskFree as i32,
+            level: GuardLevel::Hard as i32,
+            action: GuardAction::Pause as i32,
+            message: "guard_stop_intent".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    // Only the startup snapshot survives the local cancellation.
+    m.script.running.lock().unwrap().clear();
+    m.script.publish();
+    for _ in 0..2 {
+        m.script
+            .link
+            .send_control(Msg::Reconcile(ReconcileReport {
+                attempts: vec![status(
+                    &reference,
+                    AttemptPhase::Exited,
+                    ExitKind::Cancelled,
+                    None,
+                )],
+                commands_through: m.script.link.commands_through(),
+                ..Default::default()
+            }))
+            .unwrap();
+    }
+    m.reconnect();
+    let row = w.wait_state(job, "CANCELLED").await;
+    assert_eq!(row.failure_class.as_deref(), Some("SAFETY_HALT"));
+    let reason = row.state_reason.unwrap();
+    assert_eq!(reason["source"], "GUARD");
+    assert_eq!(reason["code"], "MRL-ENV-372");
+    assert_eq!(reason["epoch"], reference.fencing_epoch);
+    assert_eq!(reason["attempt_id"], reference.attempt_id);
+    assert_eq!(w.attempt_state(attempt).await, "KILLED");
+    assert_eq!(w.reservations(job).await[0].0, "RELEASED");
+    w.invariants().await;
+}
+
+async fn safety_pause(w: &World, job: Uuid, attempt: Uuid) -> Value {
+    let mut tx = w.db.db().begin().await.unwrap();
+    let row = JobTransitions::lock(&mut tx, w.org, job)
+        .await
+        .unwrap()
+        .unwrap();
+    let reason = json!({"source":"SAFETY", "code":"MRL-ENV-373", "message":"Detector fired",
+        "attempt_id":AttemptId::from_uuid(attempt).to_string(), "epoch":row.epoch, "checkpoint":"save"});
+    JobTransitions::apply(
+        &mut tx,
+        &row,
+        JobEvent::RequestPause,
+        Owner::Jobs,
+        JobChange {
+            reason: Some(reason.clone()),
+            failure: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    reason
+}
+
+struct RefuseSafetyPause;
+
+#[async_trait::async_trait]
+impl CommandHandler for RefuseSafetyPause {
+    async fn handle(&self, _: Command) -> Result<(), Failure> {
+        Err(Failure {
+            message: "Cannot pause here".into(),
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_safety_pause_unsupported_or_refused_requests_one_save_then_halts() {
+    for supported in [false, true] {
+        let w = World::start(supported).await;
+        let m = w.agent(1).await;
+        let job = w
+            .queue_with(
+                json!({"roles":[{"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":100,"mem_bytes":1048576}]}),
+                Some(w.run().await),
+            )
+            .await;
+        let attempt = w.running(job).await;
+        m.script
+            .link
+            .register("PauseAttempt", Arc::new(RefuseSafetyPause));
+        m.script
+            .link
+            .register("CheckpointAttempt", Arc::new(RefuseSafetyPause));
+        let reason = safety_pause(&w, job, attempt).await;
+        let row = w.wait_state(job, "FAILED").await;
+        assert_eq!(row.failure_class.as_deref(), Some("SAFETY_HALT"));
+        let saved = row.state_reason.unwrap();
+        for (key, value) in reason.as_object().unwrap() {
+            assert_eq!(&saved[key], value);
+        }
+        assert_eq!(
+            w.commands(attempt, "PauseAttempt").await.len(),
+            usize::from(supported)
+        );
+        assert_eq!(w.commands(attempt, "CheckpointAttempt").await.len(), 1);
+        assert_eq!(m.script.cancels()[0].reason, "SAFETY");
+        assert_eq!(w.reservations(job).await[0].0, "RELEASED");
+        assert!(w
+            .events(job)
+            .await
+            .iter()
+            .all(|e| e != "job.pause_refused" && e != "job.interrupted"));
+        w.invariants().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
+async fn p37_safety_pause_lease_expiry_keeps_the_original_attempt_and_never_retries() {
+    let w = World::start(true).await;
+    let mut m = w.agent(1).await;
+    let job = w.queue(1).await;
+    let attempt = w.running(job).await;
+    m.disconnect().await;
+    let reason = safety_pause(&w, job, attempt).await;
+    let row = w.wait_state(job, "FAILED").await;
+    assert_eq!(row.failure_class.as_deref(), Some("SAFETY_HALT"));
+    assert_eq!(row.state_reason, Some(reason));
+    assert_eq!(row.epoch, 2);
+    assert_eq!(w.attempt_state(attempt).await, "LOST");
+    assert_eq!(w.reservations(job).await[0].0, "QUARANTINED");
     w.invariants().await;
 }
 

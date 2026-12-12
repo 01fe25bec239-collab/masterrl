@@ -191,7 +191,8 @@ pub(crate) async fn on_status(
         return Ok(());
     };
     let state = attempt.attempt_state()?;
-    let stale = i64::try_from(r.fencing_epoch).ok() != Some(attempt.epoch);
+    let stale = i64::try_from(r.fencing_epoch).ok() != Some(attempt.epoch)
+        || r.job_id != mrl_domain::ids::JobId::from_uuid(attempt.job_id).to_string();
     if (stale || is_ended(state)) && live {
         // Leave the inbox entry replayable until the cancel is saved. This branch does
         // not apply any attempt state, so it needs no status watermark.
@@ -414,6 +415,24 @@ async fn apply_live_status(
             }
             let report = Some(exit_report(s));
             match kind {
+                _ if job.job_state()? == JobState::Pausing
+                    && crate::modules::guardian::stop_source(&job) == "SAFETY"
+                    && (kind != ExitKind::Paused || fallback_command(&job).is_some()) =>
+                {
+                    let failure = FailureCode::class_only(FailureClass::SafetyHalt);
+                    JobTransitions::apply_attempt(
+                        tx,
+                        &a,
+                        JobAttemptEvent::ExitError,
+                        AttemptChange {
+                            exit_report: report,
+                            last_step: step,
+                            failure: Some(failure),
+                        },
+                    )
+                    .await?;
+                    fate(core, tx, &a, failure, "The safety pause did not complete.").await?;
+                }
                 ExitKind::Completed | ExitKind::DryRunOk => {
                     let change = AttemptChange {
                         exit_report: report,
@@ -537,6 +556,13 @@ pub(crate) async fn lock_job(
         .ok_or_else(|| SchedError::internal(format!("job {job} of an attempt is missing")))
 }
 
+pub(crate) fn fallback_command(job: &crate::modules::jobs::JobRow) -> Option<Uuid> {
+    job.state_reason.as_ref()?["safety_checkpoint_command"]
+        .as_str()?
+        .parse()
+        .ok()
+}
+
 pub(crate) async fn refuse_pause(
     tx: &mut Tx,
     job: &crate::modules::jobs::JobRow,
@@ -560,6 +586,26 @@ pub(crate) async fn fate(
 ) -> Result<(), SchedError> {
     let mut row = lock_job(tx, attempt.org_id, attempt.job_id).await?;
     if row.job_state()? == JobState::Pausing {
+        // Lease loss has already bumped the job epoch. The PAUSING row still
+        // belongs to the ending attempt. Keep the detector and original fence.
+        let source = crate::modules::guardian::stop_source(&row);
+        if source == "SAFETY"
+            || (crate::modules::guardian::hard_guard_pause(&row)
+                && failure.class() == FailureClass::Preempted)
+        {
+            JobTransitions::apply(
+                tx,
+                &row,
+                JobEvent::Fail,
+                Owner::Jobs,
+                JobChange {
+                    reason: row.state_reason.clone(),
+                    failure: Some(FailureCode::class_only(FailureClass::SafetyHalt)),
+                },
+            )
+            .await?;
+            return Ok(());
+        }
         row = refuse_pause(tx, &row, message).await?;
     }
     if matches!(

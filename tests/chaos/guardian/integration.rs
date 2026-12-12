@@ -91,8 +91,15 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
         .await
         .unwrap();
     assert_eq!(state, "RUNNING");
-    sink.deliver(item(s.node, 1, 0, 42)).await.unwrap();
-    sink.deliver(item(s.node, 1, 0, 42)).await.unwrap();
+    // A restart can delay this report past the freshness window. The durable
+    // intent still precedes the exit and is idempotent on redelivery.
+    for _ in 0..2 {
+        let mut intent = item(s.node, 1, 600, 42);
+        if let Some(Body::Guard(report)) = &mut intent.message.body {
+            report.message = "guard_stop_intent".into();
+        }
+        sink.deliver(intent).await.unwrap();
+    }
     let (state, reason): (String, String) =
         sqlx::query_as("SELECT state, state_reason->>'message' FROM jobs WHERE id = $1")
             .bind(s.job)
@@ -109,6 +116,7 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
     assert_eq!(count, 1);
     assert!(!title.contains("untrusted"));
     assert_eq!(details["message"], reason);
+    assert_eq!(details["local_stop_requested"], true);
     assert_eq!(details["resume_batch_size"], 2);
     assert_eq!(
         details["resume_checkpoint_id"],
