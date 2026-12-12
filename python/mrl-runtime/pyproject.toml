@@ -83,7 +83,7 @@ generate = "mrl_runtime.providers.tasks.generate:GENERATE"
 # <mrl:builtin-tasks P42> P42 tasks go right below this line.
 # <mrl:builtin-tasks P43> P43 tasks go right below this line.
 # <mrl:builtin-tasks P44> P44 tasks go right below this line.
-consolidate = "mrl_runtime.builtin.consolidate:CONSOLIDATE"
+consolidate = "mrl_runtime.checkpoint.sharded.consolidate:CONSOLIDATE"
 # <mrl:builtin-tasks P45> P45 tasks go right below this line.
 
 [dependency-groups]

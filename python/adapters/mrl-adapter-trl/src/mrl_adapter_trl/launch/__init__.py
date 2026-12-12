@@ -19,6 +19,7 @@ from mrl_runtime.adapter import (
     CheckpointReady,
     EngineEvent,
     EngineManifest,
+    EngineWarning,
     Issue,
     JobContext,
     PreparedJob,
@@ -160,11 +161,17 @@ class DistributedSft(TrlSftEngine):
 
         os.environ.update(self.env)
         rank, world = ctx.allocation.node_rank, ctx.allocation.world_size
+        if rank == 0 and self.timeout == 600:
+            yield EngineWarning(
+                "Wi-Fi can slow training. Ethernet is recommended. Network timeouts were extended."
+            )
         cuda = bool(ctx.allocation.gpu_indices)
         device = torch.device("cuda", 0) if cuda else torch.device("cpu")
         if cuda:
             torch.cuda.set_device(device)
-        dist.init_process_group("nccl" if cuda else "gloo", timeout=timedelta(seconds=self.timeout if cuda else 20))
+        dist.init_process_group(
+            "nccl" if cuda else "gloo", timeout=timedelta(seconds=self.timeout if cuda else 20)
+        )
 
         class SyncControl(TrainerCallback):
             def on_step_end(self, args: Any, state: Any, control: Any, **kw: Any) -> None:

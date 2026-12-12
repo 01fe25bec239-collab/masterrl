@@ -1,0 +1,323 @@
+//! Keep all holds, rank order and barrier commands in PostgreSQL across leader changes.
+use super::{requested, Member, Plan};
+use crate::db::{Db, Tx};
+use crate::modules::compute::ComputeProvider;
+use crate::modules::jobs::{AttemptRow, JobRow, JobTransitions};
+use crate::modules::nodes::commands::{CommandSender, NewCommand};
+use crate::modules::scheduler::{
+    launch::{attempt_ref, role_gpus},
+    pipeline::{Demand, LaunchContributor, LaunchError, LaunchPlan, Placement, PoolInfo},
+    reservations::{self, NewReservation},
+    SchedError,
+};
+use mrl_domain::failure::FailureClass;
+use mrl_domain::ids::{AttemptId, JobId, NodeId};
+use mrl_domain::resources::ReservationOwner;
+use mrl_proto::agent::v1::{command::Kind, AttemptPhase, AttemptStatus, StartAttempt};
+use mrl_proto::worker::v1::ExitKind;
+use sqlx::types::Json;
+use std::time::Duration;
+use uuid::Uuid;
+
+impl Plan {
+    /// Consume the placement transaction after P21 has locked the job and pinned
+    /// its resume point. A lost race rolls back the new attempt and every hold.
+    /// The caller finishes policy assignment and the placement audit before commit.
+    pub async fn reserve(
+        &self,
+        mut tx: Tx,
+        provider: &dyn ComputeProvider,
+        pool: &PoolInfo,
+        attempt: &AttemptRow,
+    ) -> Result<Option<Tx>, SchedError> {
+        let Some(job) = JobTransitions::lock(&mut tx, attempt.org_id, attempt.job_id).await? else {
+            return Ok(None);
+        };
+        if job.current_attempt_id != Some(attempt.id)
+            || job.epoch != attempt.epoch
+            || job.state != "PREPARING"
+            || attempt.state != "PENDING"
+            || job.pool_id != Some(pool.id)
+            || pool.provider_kind != provider.kind()
+            || pool.org_id.is_some_and(|o| o != job.org_id)
+            || job.kind != "TRAIN"
+            || Demand::from_request(&job.resource_request).as_ref() != Some(&self.demand)
+        {
+            return Ok(None);
+        }
+        let mut ordered: Vec<_> = self.placements.iter().enumerate().collect();
+        ordered.sort_by_key(|(_, p)| p.node_id);
+        let seconds = if self.wifi { 1800 } else { 900 };
+        for (rank, p) in ordered {
+            let new = NewReservation {
+                id: Uuid::now_v7(),
+                org_id: job.org_id,
+                owner: ReservationOwner::Job(JobId::from_uuid(job.id)),
+                pool_id: pool.id,
+                node_id: p.node_id,
+                gpus: p.gpu_ids(),
+                roles: role_gpus(p),
+                cpu_millis: p.cpu_millis,
+                mem_bytes: p.mem_bytes,
+                epoch: attempt.epoch,
+                lease: pool.lease_ttl + Duration::from_secs(seconds),
+            };
+            let hold = match provider.place(&mut tx, &new).await {
+                Ok(Some(hold)) => hold,
+                Ok(None) => return Ok(None),
+                Err(e) if e.is_unique_violation("one_holder_per_gpu") => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            let inventory: Option<serde_json::Value> =
+                sqlx::query_scalar("SELECT inventory FROM compute_nodes WHERE id=$1")
+                    .bind(p.node_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if super::plan::inventory(&inventory.unwrap_or_default()).is_err() {
+                return Ok(None);
+            }
+            if let Some((_, gpus)) = p.roles.first() {
+                for gpu in gpus {
+                    let current: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT FROM gpu_devices WHERE node_id=$1 AND id=$2
+                         AND index_on_node=$3 AND vendor='nvidia' AND vram_total_bytes >= $4
+                         AND mig_profile IS NULL AND parent_device_id IS NULL)",
+                    )
+                    .bind(p.node_id)
+                    .bind(gpu.id)
+                    .bind(i64::from(gpu.index))
+                    .bind(gpu.vram_bytes as i64)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if !current {
+                        return Ok(None);
+                    }
+                }
+            }
+            reservations::activate(&mut tx, &hold, attempt.id, attempt.epoch).await?;
+            sqlx::query("INSERT INTO attempt_placements(attempt_id,node_id,org_id,node_rank,rank_lo,rank_hi,role)
+                VALUES ($1,$2,$3,$4,$4,$4,'trainer')")
+                .bind(attempt.id).bind(p.node_id).bind(job.org_id).bind(rank as i32).execute(&mut *tx).await?;
+        }
+        sqlx::query(
+            "INSERT INTO trainer_gangs(attempt_id,members,master_port,wifi,deadline)
+            VALUES ($1,$2,$3,$4,now()+make_interval(secs=>$5))",
+        )
+        .bind(attempt.id)
+        .bind(Json(&self.members))
+        .bind(i32::from(self.port))
+        .bind(self.wifi)
+        .bind(seconds as f64)
+        .execute(&mut *tx)
+        .await?;
+        Ok(Some(tx))
+    }
+}
+
+/// Choose the distributed worker only for attempts with an authoritative placement.
+pub struct Launch(pub Db);
+
+#[async_trait::async_trait]
+impl LaunchContributor for Launch {
+    fn name(&self) -> &'static str {
+        "distributed_sft"
+    }
+    async fn contribute(
+        &self,
+        job: &JobRow,
+        a: &AttemptRow,
+        p: &Placement,
+        plan: &mut LaunchPlan,
+    ) -> Result<(), LaunchError> {
+        if !requested(&job.resource_request) {
+            return Ok(());
+        }
+        let missing = || {
+            LaunchError::Fail(
+                FailureClass::UserConfig,
+                "The training group has no matching distributed TRL placement.".into(),
+            )
+        };
+        let (Json(members),port,wifi):(Json<Vec<Member>>,i32,bool)=sqlx::query_as(
+            "SELECT g.members,g.master_port,g.wifi FROM trainer_gangs g JOIN job_attempts a ON a.id=g.attempt_id
+             JOIN jobs j ON j.current_attempt_id=a.id AND a.job_id=j.id AND a.epoch=j.epoch
+             WHERE a.id=$1 AND a.org_id=$2 AND a.epoch=$3 AND j.id=$4 AND j.org_id=$2")
+            .bind(a.id).bind(job.org_id).bind(a.epoch).bind(job.id).fetch_optional(self.0.pool()).await
+            .map_err(|e|LaunchError::Transient(e.to_string()))?.ok_or_else(missing)?;
+        let rank = members
+            .iter()
+            .position(|m| m.node.as_uuid() == p.node_id)
+            .ok_or_else(missing)?;
+        if plan.launch.engine_name != "trl" {
+            return Err(missing());
+        }
+        let allocation = plan.launch.allocation.as_mut().ok_or_else(missing)?;
+        allocation.world_size = members.len() as u32;
+        allocation.node_rank = rank as u32;
+        allocation.role_endpoints.extend([
+            ("master_addr".into(), members[0].address.to_string()),
+            ("master_port".into(), port.to_string()),
+            ("local_addr".into(), members[rank].address.to_string()),
+            ("interface".into(), members[rank].interface.clone()),
+            ("wifi".into(), wifi.to_string()),
+            (
+                "peers".into(),
+                members
+                    .iter()
+                    .filter(|m| m.node.as_uuid() != p.node_id)
+                    .map(|m| m.address.to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+        ]);
+        plan.launch.barrier = true;
+        plan.launch.engine_name = "trl-distributed".into();
+        Ok(())
+    }
+}
+
+/// Result for P21's still-pending launch loop.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Barrier {
+    /// The attempt uses the normal launch protocol.
+    Single,
+    /// At least one member is still preparing.
+    Waiting,
+    /// All StartAttempt rows have been saved together.
+    Released,
+    /// Pass to P21 end_pending_locked to fence every delivered launch.
+    Failed(&'static str),
+}
+
+/// Advance the barrier in P21's locked launch transaction. No separate clock
+/// starts on replay, and the row lock serializes concurrent release attempts.
+pub async fn barrier(
+    tx: &mut Tx,
+    sender: &CommandSender,
+    a: &AttemptRow,
+) -> Result<Barrier, SchedError> {
+    let row: Option<(Json<Vec<Member>>, bool, bool)> = sqlx::query_as(
+        "SELECT g.members,g.released_at IS NOT NULL,g.deadline<=now() FROM trainer_gangs g
+         JOIN job_attempts a ON a.id=g.attempt_id JOIN jobs j ON j.id=a.job_id
+         WHERE a.id=$1 AND a.epoch=$2 AND a.org_id=$3 AND j.org_id=$3 AND j.current_attempt_id=a.id
+           AND a.job_id=$4 AND j.epoch=a.epoch AND j.state='PREPARING' AND a.state='PENDING'
+         FOR UPDATE OF g",
+    )
+    .bind(a.id)
+    .bind(a.epoch)
+    .bind(a.org_id)
+    .bind(a.job_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((Json(members), released, expired)) = row else {
+        return Ok(Barrier::Single);
+    };
+    if expired {
+        return Ok(Barrier::Failed(
+            "The machines did not start in time. Check the network and retry.",
+        ));
+    }
+    let mut ids: Vec<_> = members.iter().map(|m| m.node.as_uuid()).collect();
+    ids.sort_unstable();
+    let failed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM agent_commands WHERE attempt_id=$1 AND epoch=$2
+        AND kind IN ('StartAttempt','LaunchAttempt') AND (state IN ('EXPIRED','FAILED')
+        OR (state='COMPLETED' AND result->>'accepted' IS DISTINCT FROM 'true')))",
+    )
+    .bind(a.id)
+    .bind(a.epoch)
+    .fetch_one(&mut **tx)
+    .await?;
+    if failed {
+        return Ok(Barrier::Failed("One of the machines refused to start."));
+    }
+    if released {
+        return Ok(Barrier::Released);
+    }
+    let ready:i64=sqlx::query_scalar(
+        "SELECT count(DISTINCT r.node_id) FROM resource_reservations r
+         JOIN scheduler_attempt_reports s ON s.attempt_id=r.attempt_id AND s.node_id=r.node_id
+         JOIN agent_commands c ON c.attempt_id=r.attempt_id AND c.node_id=r.node_id AND c.epoch=r.epoch
+         WHERE r.attempt_id=$1 AND r.epoch=$2 AND r.state='ACTIVE' AND s.prepared
+           AND r.node_id=ANY($3) AND c.kind='LaunchAttempt' AND c.state='COMPLETED'
+           AND c.result->>'accepted'='true'")
+        .bind(a.id).bind(a.epoch).bind(&ids).fetch_one(&mut **tx).await?;
+    if ready != ids.len() as i64 {
+        return Ok(Barrier::Waiting);
+    }
+    for node in ids {
+        let reference = attempt_ref(a);
+        let epoch = reference.fencing_epoch;
+        sender
+            .send_in(
+                tx,
+                NodeId::from_uuid(node),
+                NewCommand::new(Kind::StartAttempt(StartAttempt {
+                    attempt: Some(reference),
+                }))
+                .attempt(AttemptId::from_uuid(a.id), epoch),
+            )
+            .await?;
+    }
+    sqlx::query("UPDATE trainer_gangs SET released_at=now() WHERE attempt_id=$1")
+        .bind(a.id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(Barrier::Released)
+}
+
+/// After P21 checks node, epoch and sequence, consume intermediate reports.
+/// All errors and self-fences fall through immediately to the existing whole-attempt
+/// failure path. Only the last successful exit can advance the job to FINALIZING.
+pub async fn hold_report(
+    tx: &mut Tx,
+    a: &AttemptRow,
+    node: Uuid,
+    status: &AttemptStatus,
+) -> Result<bool, SchedError> {
+    let row:Option<(bool,i32)>=sqlx::query_as(
+        "SELECT released_at IS NOT NULL,jsonb_array_length(members) FROM trainer_gangs WHERE attempt_id=$1")
+        .bind(a.id).fetch_optional(&mut **tx).await?;
+    let Some((released, count)) = row else {
+        return Ok(false);
+    };
+    let completed = status.phase == AttemptPhase::Exited as i32
+        && status.exit_kind == ExitKind::Completed as i32;
+    if !completed && status.phase != AttemptPhase::Running as i32 {
+        return Ok(matches!(
+            AttemptPhase::try_from(status.phase),
+            Ok(AttemptPhase::Staging
+                | AttemptPhase::Preparing
+                | AttemptPhase::Prepared
+                | AttemptPhase::Stopping)
+        ));
+    }
+    if !released {
+        return Ok(true);
+    }
+    let updated = sqlx::query(
+        "UPDATE scheduler_attempt_reports s SET trainer_running=true,
+            trainer_completed=trainer_completed OR $3
+         WHERE attempt_id=$1 AND node_id=$2 AND EXISTS(SELECT FROM agent_commands c
+           WHERE c.attempt_id=s.attempt_id AND c.node_id=s.node_id AND c.kind='StartAttempt'
+           AND c.epoch=$4 AND c.sent_at IS NOT NULL)",
+    )
+    .bind(a.id)
+    .bind(node)
+    .bind(completed)
+    .bind(a.epoch)
+    .execute(&mut **tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Ok(true);
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM scheduler_attempt_reports WHERE attempt_id=$1
+          AND CASE WHEN $2 THEN trainer_completed ELSE trainer_running END",
+    )
+    .bind(a.id)
+    .bind(completed)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(n < i64::from(count))
+}

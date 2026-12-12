@@ -73,5 +73,9 @@ pub mod providers;
 // <mrl:modules P42> P42 `pub mod` lines go right below this line.
 // <mrl:modules P43> P43 `pub mod` lines go right below this line.
 // <mrl:modules P44> P44 `pub mod` lines go right below this line.
+#[path = "compute/ephemeral/mod.rs"]
+pub mod ephemeral;
+#[path = "scheduler/gang/mod.rs"]
+pub mod gang;
 // <mrl:modules P45> P45 `pub mod` lines go right below this line.
 // </mrl:modules>

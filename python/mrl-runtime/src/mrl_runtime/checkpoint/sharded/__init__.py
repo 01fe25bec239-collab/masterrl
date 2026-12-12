@@ -203,4 +203,4 @@ def materialize(
         tmp.rename(destination)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return [WEIGHTS, *names]
+    return sorted(path.name for path in destination.iterdir())

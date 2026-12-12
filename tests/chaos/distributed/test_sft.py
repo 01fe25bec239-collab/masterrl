@@ -16,9 +16,10 @@ from transformers import AutoModelForCausalLM
 from mrl_adapter_trl.launch import environment
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
 from mrl_runtime.adapter import Allocation
-from mrl_runtime.builtin.consolidate import CONSOLIDATE
+from mrl_runtime.builtin.engine import discover_tasks
 from mrl_runtime.builtin.tasks import TaskContext
 from mrl_runtime.checkpoint.sharded import materialize
+from mrl_runtime.checkpoint.sharded.consolidate import CONSOLIDATE
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
@@ -139,6 +140,9 @@ def test_peer_lost_during_training_fails_the_attempt(tmp_path):
 
 
 def test_workers_resume_and_consolidate(tmp_path):
+    tasks, problems = discover_tasks()
+    assert not problems
+    assert tasks["consolidate"] is CONSOLIDATE
     first = asyncio.run(asyncio.wait_for(train(tmp_path / "first"), 125))
     assert set(first) == {1, 2}
     second = asyncio.run(asyncio.wait_for(train(tmp_path / "resume", first[1]), 125))
@@ -155,6 +159,16 @@ def test_workers_resume_and_consolidate(tmp_path):
     ).read_bytes()
     with pytest.raises(ValueError, match="original"):
         materialize(first[1], tmp_path / "changed", resume=(3, "ddp"))
+    rng = first[1] / "rng_state_1.pth"
+    saved = rng.rename(first[1] / "saved")
+    for broken in ("missing", "symlink"):
+        if broken == "symlink":
+            rng.symlink_to(saved)
+        with pytest.raises(ValueError, match="unsafe"):
+            materialize(first[1], tmp_path / broken, resume=(2, "ddp"))
+        assert not (tmp_path / broken).exists()
+    rng.unlink()
+    saved.rename(rng)
     shard = first[1] / "model-00002-of-00002.safetensors"
     shard.write_bytes(bytes(shard.stat().st_size))
     with pytest.raises(ValueError, match="hash"):
