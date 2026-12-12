@@ -200,7 +200,9 @@ def main():
                     print(file.read_text(encoding="utf-8")[-1800:])
             raise
         finally:
-            s.down()
+            # This stack only uses the temporary file store. Leave dev S3 alone.
+            s.stop_agent()
+            s.stop_core()
             subprocess.run(
                 [
                     "dropdb",
