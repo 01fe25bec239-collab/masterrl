@@ -281,10 +281,12 @@ impl CompletionWrite for Settle {
 
 /// Permanent errors in a committed output fail verification. A backend outage leaves
 /// the job in FINALIZING for another pass. Bound the read even if the blob changed.
-async fn labels_file(
+pub(super) async fn output_file(
     db: &Db,
     store: &ArtifactStore,
     job: &JobRow,
+    path: &str,
+    limit: u64,
 ) -> Result<Result<axum::body::Bytes, &'static str>, SeamError> {
     use mrl_storage::StorageError;
     let out = crate::modules::builtin::outputs(db, job.org_id, job.id)
@@ -297,17 +299,17 @@ async fn labels_file(
     };
     let Some(entry) = artifact.manifest["files"]
         .as_array()
-        .and_then(|files| files.iter().find(|f| f["path"] == OUTPUT))
+        .and_then(|files| files.iter().find(|f| f["path"] == path))
     else {
         return Ok(Err("is missing"));
     };
     if entry["size"]
         .as_u64()
-        .is_none_or(|size| size == 0 || size > MAX_OUTPUT)
+        .is_none_or(|size| size == 0 || size > limit)
     {
         return Ok(Err("is empty or too large"));
     }
-    let (key, file) = match store.download_source(&org, &artifact, OUTPUT).await {
+    let (key, file) = match store.download_source(&org, &artifact, path).await {
         Ok(source) => source,
         Err(e) if e.status().is_client_error() => return Ok(Err("is missing or damaged")),
         Err(e) => return Err(seam(e)),
@@ -379,7 +381,7 @@ impl CompletionVerifier for JudgeLabels {
             )
         };
         let store = store_for(&self.db).ok_or_else(|| seam("no object storage for feedback"))?;
-        let bytes = match labels_file(&self.db, &store, job).await? {
+        let bytes = match output_file(&self.db, &store, job, OUTPUT, MAX_OUTPUT).await? {
             Ok(b) => b,
             Err(why) => return Ok(failed(why)),
         };

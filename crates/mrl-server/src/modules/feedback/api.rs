@@ -1772,6 +1772,7 @@ async fn export_task(
 ) -> Result<Response, EvalsError> {
     let t = load_task(state, ctx, c, ft, MANAGE).await?;
     let input: ExportInput = read_body(raw)?;
+    let threshold = crate::modules::datasets::minhash_threshold(input.minhash_threshold)?;
     if !matches!(input.source.as_str(), "human" | "ai" | "both") {
         return Err(field(
             "/source",
@@ -1888,7 +1889,7 @@ async fn export_task(
     .map_err(JobsError::from)?;
     let until = labels.iter().map(|l| l.created_at).max();
     let task_text = FeedbackTaskId::from_uuid(t.id).to_string();
-    let filters = json!({"source": input.source, "exclude_failing_gold": input.exclude_failing_gold,
+    let filters = json!({"minhash_threshold": threshold, "source": input.source, "exclude_failing_gold": input.exclude_failing_gold,
         "min_agreement": cfg.min_agreement, "overlap": cfg.overlap, "override": overridden});
     let provenance = json!({"feedback_task": task_text, "rows": rows.len(), "dropped": dropped,
         "agreement": report.alpha, "guideline_version": guideline_version, "guideline_versions": versions,
@@ -1913,7 +1914,7 @@ async fn export_task(
         state,
         ctx,
         &dataset,
-        schema,
+        (schema, threshold),
         provenance.clone(),
         vec![file],
     )

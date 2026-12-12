@@ -18,8 +18,9 @@ def test_local_generation(tmp_path: Path, models: int, samples: int) -> None:
     make_fixtures.build_models(tmp_path)
     model = tmp_path / "tiny-llama"
     (tmp_path / "prompts.jsonl").write_text('"one two"\n"three four"\n', encoding="utf-8")
+    versions = ["mv_a", "mv_b"][:models]
     inputs = {
-        "model_version_ids": ["mv_a", "mv_b"][:models],
+        "model_version_ids": versions,
         "seed": 21,
         "temperature": 0.8,
         "samples": samples,
@@ -42,6 +43,16 @@ def test_local_generation(tmp_path: Path, models: int, samples: int) -> None:
         (n, i, j) for n in range(2) for i in range(models) for j in range(samples)
     }
     pq = importlib.import_module("pyarrow.parquet")
-    parquet = pq.read_table(tmp_path / paths[1]).to_pylist()
-    assert [r["completion"] for r in parquet] == [r["completion"] for r in rows]
+    table = pq.read_table(tmp_path / paths[1])
+    assert table.column_names == [
+        "prompt",
+        "model",
+        "sample",
+        "completion",
+        "model_version_id",
+        "tokens",
+        "finish",
+    ]
+    assert all(not field.nullable for field in table.schema)
+    assert table.to_pylist() == [row | {"model_version_id": versions[row["model"]]} for row in rows]
     assert all(r["completion"].strip() and "\x00" not in r["completion"] for r in rows)

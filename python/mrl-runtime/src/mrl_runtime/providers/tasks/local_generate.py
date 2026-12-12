@@ -82,21 +82,50 @@ def run(ctx: TaskContext) -> Iterator[TaskEvent]:
                         # Byte-level tokenizers can decode a NUL. PostgreSQL text cannot
                         # store one. Use the same replacement in both output formats.
                         answer = decoded.replace("\x00", "\ufffd")
-                        row = {"prompt": n, "model": i, "sample": j, "completion": answer}
+                        row = {
+                            "prompt": n,
+                            "model": i,
+                            "sample": j,
+                            "completion": answer,
+                            "tokens": tokens,
+                            "finish": finish,
+                        }
                         answers.write((json.dumps(row, ensure_ascii=False) + "\n").encode())
                         if answers.tell() > 32 << 20:
                             raise MrlError(
                                 TASK_INPUT_INVALID, "Use fewer prompts or shorter answers."
                             )
-                        rows.append(
-                            row | {"model_version_id": version, "tokens": tokens, "finish": finish}
-                        )
+                        rows.append(row | {"model_version_id": version})
                     yield Progress(step=len(rows), total_steps=total, phase="generate")
             del generate
     if len(rows) != total:
         raise MrlError(TASK_INPUT_INVALID, "The staged prompt count changed.")
     pa = importlib.import_module("pyarrow")
     pq = importlib.import_module("pyarrow.parquet")
-    pq.write_table(pa.Table.from_pylist(rows), ctx.output_dir / _PARQUET, compression="zstd")
+    # One required, plain page per column. The core derives this exact layout from
+    # the accepted answers without decompressing or parsing untrusted Parquet.
+    schema = pa.schema(
+        [
+            pa.field(name, dtype, nullable=False)
+            for name, dtype in (
+                ("prompt", pa.int64()),
+                ("model", pa.int64()),
+                ("sample", pa.int64()),
+                ("completion", pa.string()),
+                ("model_version_id", pa.string()),
+                ("tokens", pa.int64()),
+                ("finish", pa.string()),
+            )
+        ]
+    )
+    pq.write_table(
+        pa.Table.from_pylist(rows, schema=schema),
+        ctx.output_dir / _PARQUET,
+        compression=None,
+        use_dictionary=False,
+        write_statistics=False,
+        store_schema=False,
+        data_page_size=64 << 20,
+    )
     yield TaskOutput(path=_JSON, role="data", format="jsonl")
     yield TaskOutput(path=_PARQUET, role="data", format="parquet")

@@ -33,6 +33,47 @@ jobs:
           cargo test --locked -p mrl-server --lib \
             -- --ignored --exact modules::providers::command::tests::bubblewrap_provider_runs_with_stdin_network_and_output_limits
 
+  feedback-worker:
+    name: feedback generation and export (CPU, PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16.16-alpine3.24
+        env:
+          POSTGRES_USER: mrl
+          POSTGRES_PASSWORD: mrl-dev-only
+          POSTGRES_DB: masterrl
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U mrl -d masterrl"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgres://mrl:mrl-dev-only@127.0.0.1:5432/masterrl
+      UV_PYTHON: "3.12"
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      MRL_REQUIRE_FEEDBACK_WORKER: "1"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.28"
+      - name: Install the pinned CPU worker and verify the local HF fixture
+        run: |
+          worker="$RUNNER_TEMP/feedback-cpu"
+          uv venv "$worker"
+          uv pip install --python "$worker/bin/python" --only-binary :all: --require-hashes \
+            --torch-backend cpu -r python/adapters/mrl-adapter-trl/runtimes/trainer.lock
+          "$worker/bin/python" tools/fixtures/make_fixtures.py --check
+          echo "MRL_TEST_FEEDBACK_PYTHON=$worker/bin/python" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=$PWD/tools/fixtures:$PWD/python/mrl-runtime/src:$PWD/python/mrl-rewards/src" >> "$GITHUB_ENV"
+      - name: Run local generation, queue and DATA_PREP against PostgreSQL
+        run: cargo test --locked -p mrl-testkit --lib p39_feedback::generation_tests -- --ignored --nocapture
+
   feedback-browser:
     name: feedback label and export in browser
     runs-on: ubuntu-24.04

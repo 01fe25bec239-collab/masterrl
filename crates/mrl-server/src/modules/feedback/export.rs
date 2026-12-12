@@ -28,6 +28,9 @@ use uuid::Uuid;
 pub struct ExportInput {
     /// The dataset that gets the new version, `ds_…` (same project).
     pub dataset_id: String,
+    /// DATA_PREP MinHash similarity cutoff in (0, 1]. Defaults to 0.85.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minhash_threshold: Option<f64>,
     /// `human`, `ai` or `both`.
     #[serde(default = "human")]
     pub source: String,

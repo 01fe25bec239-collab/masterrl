@@ -17,7 +17,7 @@ pub mod launch;
 pub mod records;
 pub mod store;
 mod submit;
-pub(crate) use submit::create_generated_version_in;
+pub(crate) use submit::{create_generated_version_in, minhash_threshold};
 /// Dataset job registration and completion.
 pub mod work;
 

@@ -28,6 +28,8 @@ use std::sync::Arc;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+mod archive;
+
 const MAX_INPUT: usize = 16 << 20;
 const MAX_OUTPUT: u64 = 32 << 20;
 
@@ -291,6 +293,7 @@ struct Settings {
     dataset_version_id: DatasetVersionId,
     samples: usize,
     prompts: usize,
+    max_tokens: u32,
 }
 
 #[derive(Deserialize)]
@@ -300,6 +303,8 @@ struct Answer {
     model: usize,
     sample: usize,
     completion: String,
+    tokens: u32,
+    finish: String,
 }
 
 fn items(
@@ -308,7 +313,9 @@ fn items(
     s: &Settings,
     prompts: &[u8],
     answers: &[u8],
+    parquet: &[u8],
 ) -> Option<Vec<ItemInput>> {
+    let mut rows = Vec::new();
     let mut slots = std::collections::BTreeMap::new();
     for line in answers
         .strip_suffix(b"\n")
@@ -319,13 +326,25 @@ fn items(
         if a.prompt >= s.prompts
             || a.model >= s.model_version_ids.len()
             || a.sample >= s.samples
+            || !(1..=s.max_tokens).contains(&a.tokens)
+            || a.finish
+                != if a.tokens == s.max_tokens {
+                    "length"
+                } else {
+                    "stop"
+                }
             || slots
-                .insert((a.prompt, a.model, a.sample), a.completion)
+                .insert((a.prompt, a.model, a.sample), rows.len())
                 .is_some()
         {
             return None;
         }
+        rows.push(a);
     }
+    if rows.len() != s.prompts * s.samples * s.model_version_ids.len() {
+        return None;
+    }
+    archive::verify(&rows, s, parquet)?;
     let mut output = Vec::new();
     for (n, line) in prompts
         .strip_suffix(b"\n")?
@@ -338,7 +357,7 @@ fn items(
                 let Some(a) = slots.remove(&(n, idx, sample)) else {
                     continue;
                 };
-                let mut origin = json!({"generated_by":RunId::from_uuid(run),"dataset_version_id":s.dataset_version_id,
+                let mut origin = json!({"made_by":task.created_by,"generated_by":RunId::from_uuid(run),"dataset_version_id":s.dataset_version_id,
                     "prompt":n,"model_a": model,"sample_a":sample});
                 let mut b = None;
                 if task.kind == "pairwise" {
@@ -347,13 +366,14 @@ fn items(
                     } else {
                         (1, sample)
                     };
-                    b = Some(slots.remove(&(n, other, k))?);
+                    let second = slots.remove(&(n, other, k))?;
+                    b = Some(std::mem::take(&mut rows[second].completion));
                     origin["model_b"] = json!(s.model_version_ids[other]);
                     origin["sample_b"] = json!(k);
                 }
                 output.push(ItemInput {
                     prompt: text.clone(),
-                    response_a: a,
+                    response_a: std::mem::take(&mut rows[a].completion),
                     response_b: b,
                     origin: Some(origin),
                     gold: None,
@@ -510,35 +530,14 @@ impl CompletionVerifier for GeneratedItems {
         if input.size != prompts.len() as u64 || mrl_storage::sha256_hex(&prompts) != input.sha256 {
             return Ok(failed());
         }
-        let read = |path| {
-            crate::modules::evals::benchmarks::verifier::output_file(
-                &self.0,
-                &store,
-                (job.org_id, job.id),
-                path,
-                MAX_OUTPUT,
-            )
-        };
+        let read = |path| label::output_file(&self.0, &store, job, path, MAX_OUTPUT);
         let Ok(parquet) = read("generations.parquet").await? else {
             return Ok(failed());
         };
-        // The archive is opaque in the core. Check its framing and footer bounds.
-        // Only the strict JSONL rows below can create feedback items.
-        let Some(footer) = parquet
-            .strip_prefix(b"PAR1")
-            .and_then(|b| b.strip_suffix(b"PAR1"))
-            .and_then(|body| body.split_last_chunk::<4>())
-        else {
-            return Ok(failed());
-        };
-        let size = u32::from_le_bytes(*footer.1) as usize;
-        if size == 0 || size > footer.0.len() {
-            return Ok(failed());
-        }
         let Ok(bytes) = read("generations.jsonl").await? else {
             return Ok(failed());
         };
-        let Some(items) = items(&task, run, &s, &prompts, &bytes) else {
+        let Some(items) = items(&task, run, &s, &prompts, &bytes, &parquet) else {
             return Ok(failed());
         };
         let write = Publish {

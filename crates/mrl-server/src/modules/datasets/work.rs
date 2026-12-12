@@ -216,6 +216,7 @@ struct Pending {
     project_id: Uuid,
     version_id: Uuid,
     schema_id: String,
+    minhash_threshold: Option<f64>,
     purpose: String,
     state: String,
     state_version: i64,
@@ -274,7 +275,8 @@ async fn inspect(svc: &Datasets, p: &Pending) -> Result<Option<Decision>, Output
                     "The import did not report a dataset snapshot.".into(),
                 ));
             }
-            let mut inputs = json!({"schema_id": p.schema_id});
+            let mut inputs = json!({"schema_id": p.schema_id,
+                "minhash_threshold": p.minhash_threshold.unwrap_or(0.85)});
             let mut files = files;
             eval_inputs(
                 svc.db.pool(),
@@ -288,6 +290,7 @@ async fn inspect(svc: &Datasets, p: &Pending) -> Result<Option<Decision>, Output
             let mut source = source;
             if let Some(doc) = source.as_object_mut() {
                 doc.remove("url");
+                doc.remove("minhash_threshold");
             }
             Decision::FollowUp {
                 source,
@@ -472,6 +475,8 @@ pub(super) async fn originals(
 pub(super) async fn check_pending(svc: &Datasets, mode: Mode) -> Result<(), JobsError> {
     let pending: Vec<Pending> = sqlx::query_as(
         "SELECT w.job_id, j.org_id, j.project_id, w.version_id, v.schema_id, w.purpose,
+                CASE WHEN w.purpose='fetch' AND jsonb_typeof(v.source_ref->'minhash_threshold')='number'
+                    THEN (v.source_ref->>'minhash_threshold')::float8 END AS minhash_threshold,
                 j.state, j.state_version, j.state_reason, j.created_by
          FROM dataset_work w JOIN jobs j ON j.id=w.job_id
          JOIN dataset_versions v ON v.id=w.version_id AND v.org_id=j.org_id

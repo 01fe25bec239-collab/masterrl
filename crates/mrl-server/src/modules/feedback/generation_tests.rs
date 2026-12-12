@@ -23,7 +23,7 @@ async fn file(e: &Env, id: DatasetVersionId, path: &str, bytes: &[u8]) {
         .execute(e.core.db.pool()).await.unwrap();
 }
 
-async fn model(e: &Env, project: ProjectId) -> ModelVersionId {
+async fn model(e: &Env, project: ProjectId, real: bool) -> ModelVersionId {
     let id = ModelVersionId::new();
     let model = Uuid::now_v7();
     e.core.db.seed(&format!("INSERT INTO models (id,org_id,project_id,name,created_by)
@@ -36,7 +36,7 @@ async fn model(e: &Env, project: ProjectId) -> ModelVersionId {
         VALUES ('{org}','{project}','{model}','fixture',decode(repeat('cc',32),'hex'));
         ",v=id.as_uuid(),org=e.org.as_uuid(),project=project.as_uuid())).await;
     let tmp = tempfile::tempdir().unwrap();
-    if std::env::var_os("MRL_TEST_FEEDBACK_PYTHON").is_some() {
+    if real {
         python(
             tmp.path(),
             "import make_fixtures; from pathlib import Path; make_fixtures.build_models(Path('.'))",
@@ -171,13 +171,34 @@ fn python(dir: &Path, code: &str) {
     );
 }
 
+fn worker_available() -> bool {
+    if std::env::var_os("MRL_TEST_FEEDBACK_PYTHON").is_some() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("MRL_REQUIRE_FEEDBACK_WORKER").is_none(),
+        "Missing the required feedback worker"
+    );
+    eprintln!("SKIP: set MRL_TEST_FEEDBACK_PYTHON to the pinned CPU Python environment");
+    false
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
-async fn p39_generation_checks_scope_and_rejects_repeated_slots() {
+async fn p39_generation_checks_scope_and_rejects_repeated_slots_and_unrelated_parquet() {
+    generation(false).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL and MRL_TEST_FEEDBACK_PYTHON for local HF"]
+async fn p39_generation_local_hf_and_self_review() {
+    if worker_available() {
+        generation(true).await;
+    }
+}
+
+async fn generation(real: bool) {
     let e = Env::start().await;
-    let sibling = e.sibling_project().await;
-    let foreign = model(&e, sibling).await;
-    let foreign_data = e.eval_version(sibling, "sibling").await;
     let data = e.eval_version(e.prj, "prompts").await;
     file(
         &e,
@@ -207,22 +228,30 @@ async fn p39_generation_checks_scope_and_rejects_repeated_slots() {
             batch.as_uuid()
         ))
         .await;
-    let a = model(&e, e.prj).await;
-    let b = model(&e, e.prj).await;
+    let a = model(&e, e.prj, real).await;
     let path = format!("/api/v1/projects/{}/feedback/tasks", e.prj);
     let request = |name: &str, d: DatasetVersionId, ids: Vec<ModelVersionId>| {
-        json!({"name":name,"kind":"pairwise",
+        json!({"name":name,"kind":"pairwise","config":{"no_self_review":name != "two"},
         "generate":{"dataset_version_id":d,"model_version_ids":ids,"max_tokens":8,"seed":21}})
     };
-    for (body, status) in [
-        (request("foreign", data, vec![a, foreign]), 404),
-        (request("other", foreign_data, vec![a]), 404),
-        (request("repeated", data, vec![a, a]), 422),
-    ] {
-        let (s, v) = e.call(Method::POST, &path, &e.owner, Some(body)).await;
-        assert_eq!(s, status, "{v}");
-    }
-    for (name, ids) in [("bad", vec![a]), ("one", vec![a]), ("two", vec![a, b])] {
+    let cases = if real {
+        let b = model(&e, e.prj, true).await;
+        [("one", vec![a]), ("two", vec![a, b])]
+    } else {
+        let sibling = e.sibling_project().await;
+        let foreign = model(&e, sibling, false).await;
+        let foreign_data = e.eval_version(sibling, "sibling").await;
+        for (body, status) in [
+            (request("foreign", data, vec![a, foreign]), 404),
+            (request("other", foreign_data, vec![a]), 404),
+            (request("repeated", data, vec![a, a]), 422),
+        ] {
+            let (s, v) = e.call(Method::POST, &path, &e.owner, Some(body)).await;
+            assert_eq!(s, status, "{v}");
+        }
+        [("duplicate", vec![a]), ("unrelated", vec![a])]
+    };
+    for (name, ids) in cases {
         let body = request(name, if ids.len() == 2 { batch } else { data }, ids.clone());
         let headers = &[("Idempotency-Key", name)];
         let submit = || {
@@ -253,12 +282,21 @@ async fn p39_generation_checks_scope_and_rejects_repeated_slots() {
         let inputs = stage(&e, job.as_uuid(), tmp.path()).await;
         assert_eq!(inputs["model_version_ids"], json!(ids));
         assert_eq!(inputs["samples"], 2 / ids.len());
-        let bad = b"{\"prompt\":0,\"model\":0,\"sample\":0,\"completion\":\"yes\"}\n".repeat(2);
-        if name == "bad" || std::env::var_os("MRL_TEST_FEEDBACK_PYTHON").is_none() {
+        if !real {
+            let answers: String = [0, usize::from(name != "duplicate")]
+                .into_iter()
+                .map(|sample| {
+                    format!(
+                        "{}\n",
+                        json!({"prompt":0,"model":0,"sample":sample,
+                    "completion":"yes","tokens":1,"finish":"stop"})
+                    )
+                })
+                .collect();
             e.finish_files(
                 job.as_uuid(),
                 &[
-                    ("generations.jsonl", &bad),
+                    ("generations.jsonl", answers.as_bytes()),
                     (
                         "generations.parquet",
                         include_bytes!(
@@ -269,6 +307,7 @@ async fn p39_generation_checks_scope_and_rejects_repeated_slots() {
             )
             .await;
             wait_for(&e, job, "FAILED").await;
+            assert_eq!(e.core.db.count("feedback_items").await, 0);
             continue;
         }
         python(
@@ -311,6 +350,46 @@ list(GENERATE.run(TaskContext(json.loads(Path("inputs.json").read_text()),staged
         assert_eq!(origin["model_a"], a.to_string());
         assert_eq!(origin["model_b"], ids.last().unwrap().to_string());
         assert_eq!(origin["generated_by"], RunId::from_uuid(run).to_string());
+        assert_eq!(origin["made_by"], v["created_by"]);
+        let task = v["id"].as_str().unwrap();
+        let next = format!("/api/v1/feedback/tasks/{task}/next-item");
+        e.enroll(task, &e.owner, false).await;
+        let (status, item) = e.call(Method::POST, &next, &e.owner, None).await;
+        assert_eq!(status, if name == "one" { 204 } else { 200 }, "{item}");
+        if name == "one" {
+            let ann = e.person("other", e.org, Role::Annotator).await;
+            e.enroll(task, &ann, false).await;
+            assert_eq!(e.call(Method::POST, &next, &ann, None).await.0, 200);
+
+            // A real archive with exactly the right schema and slots but different text.
+            let body = request("mismatch", data, vec![a]);
+            let (status, other) = e.call(Method::POST, &path, &e.owner, Some(body)).await;
+            assert_eq!(status, 201, "{other}");
+            let other: JobId = other["generation_job_id"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let changed: String = String::from_utf8(answers)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    let mut row: Value = serde_json::from_str(line).unwrap();
+                    row["completion"] = json!("another answer");
+                    format!("{row}\n")
+                })
+                .collect();
+            e.finish_files(
+                other.as_uuid(),
+                &[
+                    ("generations.jsonl", changed.as_bytes()),
+                    ("generations.parquet", &parquet),
+                ],
+            )
+            .await;
+            wait_for(&e, other, "FAILED").await;
+            assert_eq!(e.core.db.count("feedback_items").await, 1);
+        }
         let edges: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM lineage_edges l JOIN feedback_tasks t ON t.id=l.from_id
             WHERE t.name=$1 AND l.relation='generated_by' AND l.to_kind IN ('mv','run')",
@@ -326,6 +405,9 @@ list(GENERATE.run(TaskContext(json.loads(Path("inputs.json").read_text()),staged
 #[tokio::test]
 #[ignore = "needs PostgreSQL and MRL_TEST_FEEDBACK_PYTHON for the worker"]
 async fn p39_feedback_export_exact_and_near_leakage() {
+    if !worker_available() {
+        return;
+    }
     let e = Env::start().await;
     let eval = e.eval_version(e.prj, "holdout").await;
     let foreign = e.eval_version(e.sibling_project().await, "other").await;
@@ -333,7 +415,8 @@ async fn p39_feedback_export_exact_and_near_leakage() {
         .map(|n| format!("word{n}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let near = prompt.replace("word79", "changed");
+    // A middle substitution changes five shingles (estimated similarity 0.8984375).
+    let near = prompt.replace("word40", "changed");
     let hash = mrl_storage::sha256_hex(prompt.as_bytes());
     for id in [eval, foreign] {
         file(&e, id, "content_hashes.txt", format!("{hash}\n").as_bytes()).await;
@@ -358,38 +441,52 @@ async fn p39_feedback_export_exact_and_near_leakage() {
     e.enroll(&task, &ann, false).await;
     assert_eq!(e.label_all(&task, &ann, prefer_x).await.len(), 2);
     let ds = e.dataset("answers").await;
-    let (status, export) = e
-        .call(
-            Method::POST,
-            &format!("/api/v1/feedback/tasks/{task}:export"),
-            &e.owner,
-            Some(json!({"dataset_id":ds})),
-        )
-        .await;
-    assert_eq!(status, 202, "{export}");
-    let dsv: DatasetVersionId = export["dataset_version_id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let job: Uuid = sqlx::query_scalar("SELECT job_id FROM dataset_versions WHERE id=$1")
-        .bind(dsv.as_uuid())
-        .fetch_one(e.core.db.pool())
-        .await
-        .unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let inputs = stage(&e, job, tmp.path()).await;
-    assert_eq!(inputs["against"], json!({"against_0":eval}));
-    assert_eq!(
-        inputs["eval_schemas"],
-        json!({"against_0":"pref.pairwise.v1"})
-    );
-    if std::env::var_os("MRL_TEST_FEEDBACK_PYTHON").is_none() {
-        return;
+    for invalid in [0.0, -0.2, 1.1] {
+        let (status, problem) = e
+            .call(
+                Method::POST,
+                &format!("/api/v1/feedback/tasks/{task}:export"),
+                &e.owner,
+                Some(json!({"dataset_id":ds, "minhash_threshold":invalid})),
+            )
+            .await;
+        assert_eq!(status, 422, "{problem}");
     }
-    python(
-        tmp.path(),
-        r#"
+    for strict in [false, true] {
+        let mut body = json!({"dataset_id":ds});
+        if strict {
+            body["minhash_threshold"] = json!(1.0);
+        }
+        let (status, export) = e
+            .call(
+                Method::POST,
+                &format!("/api/v1/feedback/tasks/{task}:export"),
+                &e.owner,
+                Some(body),
+            )
+            .await;
+        assert_eq!(status, 202, "{export}");
+        let dsv: DatasetVersionId = export["dataset_version_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let job: Uuid = sqlx::query_scalar("SELECT job_id FROM dataset_versions WHERE id=$1")
+            .bind(dsv.as_uuid())
+            .fetch_one(e.core.db.pool())
+            .await
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let inputs = stage(&e, job, tmp.path()).await;
+        assert_eq!(inputs["against"], json!({"against_0":eval}));
+        assert_eq!(
+            inputs["eval_schemas"],
+            json!({"against_0":"pref.pairwise.v1"})
+        );
+        assert_eq!(inputs["minhash_threshold"], if strict { 1.0 } else { 0.85 });
+        python(
+            tmp.path(),
+            r#"
 import json
 from pathlib import Path
 from mrl_runtime.builtin.tasks import TaskContext
@@ -400,54 +497,58 @@ assert not DATA_PREP.validate(inputs,staged)
 events=list(DATA_PREP.run(TaskContext(inputs,staged,Path("out"),lambda:False)))
 Path("paths.json").write_text(json.dumps([e.path for e in events if hasattr(e, "path")]))
 "#,
-    );
-    let result: Value =
-        serde_json::from_slice(&std::fs::read(tmp.path().join("out/dataset.json")).unwrap())
-            .unwrap();
-    assert_eq!(
-        result["leakage"][eval.to_string()]["records"],
-        1,
-        "{result}"
-    );
-    assert_eq!(
-        result["minhash"][eval.to_string()]["examples"],
-        json!([1, 2]),
-        "{result}"
-    );
+        );
+        let result: Value =
+            serde_json::from_slice(&std::fs::read(tmp.path().join("out/dataset.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            result["leakage"][eval.to_string()]["records"],
+            1,
+            "{result}"
+        );
+        assert_eq!(
+            result["minhash"][eval.to_string()]["examples"],
+            if strict { json!([2]) } else { json!([1, 2]) },
+            "{result}"
+        );
 
-    let names: Vec<String> =
-        serde_json::from_slice(&std::fs::read(tmp.path().join("paths.json")).unwrap()).unwrap();
-    let files: Vec<_> = names
-        .iter()
-        .map(|name| {
-            (
-                name.as_str(),
-                std::fs::read(tmp.path().join("out").join(name)).unwrap(),
-            )
-        })
-        .collect();
-    e.finish_files(
-        job,
-        &files
+        let names: Vec<String> =
+            serde_json::from_slice(&std::fs::read(tmp.path().join("paths.json")).unwrap()).unwrap();
+        let files: Vec<_> = names
             .iter()
-            .map(|(k, v)| (*k, v.as_slice()))
-            .collect::<Vec<_>>(),
-    )
-    .await;
-    wait_for(&e, JobId::from_uuid(job), "COMPLETED").await;
-    let url = format!("/api/v1/dataset-versions/{dsv}/validation");
-    let (status, report) = e.call(Method::GET, &url, &e.owner, None).await;
-    assert_eq!(status, 200, "{report}");
-    assert_eq!(
-        report["contamination"],
-        json!([
-            {"eval_dataset_version_id":eval,"method":"exact","overlapping_rows":1,"overlap_ratio":0.5},
-            {"eval_dataset_version_id":eval,"method":"minhash","overlapping_rows":2,"overlap_ratio":1.0}
-        ]),
-        "{report}"
-    );
-    e.core.db.seed(&format!("UPDATE datasets SET eval_set=false WHERE id=(SELECT dataset_id FROM dataset_versions WHERE id='{}')",eval.as_uuid())).await;
-    let (_, hidden) = e.call(Method::GET, &url, &e.owner, None).await;
-    assert!(!hidden.to_string().contains(&eval.to_string()), "{hidden}");
-    assert_eq!(hidden["report"]["check_passed"]["minhash"], Value::Null);
+            .map(|name| {
+                (
+                    name.as_str(),
+                    std::fs::read(tmp.path().join("out").join(name)).unwrap(),
+                )
+            })
+            .collect();
+        e.finish_files(
+            job,
+            &files
+                .iter()
+                .map(|(k, v)| (*k, v.as_slice()))
+                .collect::<Vec<_>>(),
+        )
+        .await;
+        wait_for(&e, JobId::from_uuid(job), "COMPLETED").await;
+        let url = format!("/api/v1/dataset-versions/{dsv}/validation");
+        let (status, report) = e.call(Method::GET, &url, &e.owner, None).await;
+        assert_eq!(status, 200, "{report}");
+        assert_eq!(
+            report["contamination"],
+            json!([
+                {"eval_dataset_version_id":eval,"method":"exact","overlapping_rows":1,"overlap_ratio":0.5},
+                {"eval_dataset_version_id":eval,"method":"minhash","overlapping_rows":if strict {1} else {2},"overlap_ratio":if strict {0.5} else {1.0}}
+            ]),
+            "{report}"
+        );
+        if !strict {
+            continue;
+        }
+        e.core.db.seed(&format!("UPDATE datasets SET eval_set=false WHERE id=(SELECT dataset_id FROM dataset_versions WHERE id='{}')",eval.as_uuid())).await;
+        let (_, hidden) = e.call(Method::GET, &url, &e.owner, None).await;
+        assert!(!hidden.to_string().contains(&eval.to_string()), "{hidden}");
+        assert_eq!(hidden["report"]["check_passed"]["minhash"], Value::Null);
+    }
 }
