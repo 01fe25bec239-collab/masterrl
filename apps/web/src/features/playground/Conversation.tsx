@@ -6,6 +6,7 @@ import { mrl, type Schemas } from '../../app/session';
 import { Failure, formValue, panel } from '../models/registry-ui';
 import { submitOnce } from '../models/submission';
 import { control } from '../providers/shared';
+import { comparison, pairwiseTask } from './feedback';
 
 type Model = Schemas['PlaygroundSession'] & { label: string };
 type SetOfPrompts = Schemas['PlaygroundPrompts'];
@@ -39,8 +40,7 @@ function PromptSets({
           onSubmit={(e) => {
             e.preventDefault();
             const name = formValue(new FormData(e.currentTarget), 'name');
-            const existing = sets.find((s) => s.name === name);
-            save.mutate({ name, prompts: [...new Set([...(existing?.prompts ?? []), prompt])] });
+            save.mutate({ name, prompts: [prompt] });
           }}
         >
           <label>
@@ -89,9 +89,15 @@ function Vote({ prj, round }: { prj: string; round: Round }) {
     tasks.data?.items.filter((t) => t.state === 'OPEN' && t.kind === 'pairwise') ?? [];
   const create = useMutation({
     mutationFn: async () => {
-      const body = { name: 'Playground comparisons', kind: 'pairwise' };
-      const receipt = await submitOnce('feedback-create:' + prj, body, (headers) =>
-        mrl().POST('/api/v1/projects/{prj}/feedback/tasks', { path: { prj }, body, headers }),
+      const receipt = await submitOnce(
+        'playground-feedback:' + prj,
+        { kind: 'pairwise' },
+        (headers) =>
+          mrl().POST('/api/v1/projects/{prj}/feedback/tasks', {
+            path: { prj },
+            body: pairwiseTask(headers['Idempotency-Key'] ?? crypto.randomUUID()),
+            headers,
+          }),
       );
       await receipt.acknowledge?.();
       await tasks.refetch();
@@ -101,20 +107,10 @@ function Vote({ prj, round }: { prj: string; round: Round }) {
     mutationFn: async (winner: Answer) => {
       const ft = task || choices[0]?.id;
       if (!ft) throw new Error('Choose an open pairwise feedback task.');
+      const me = await mrl().GET('/api/v1/auth/me');
       const items = round.answers
         .filter((a) => a !== winner && a.text.trim())
-        .map((other) => ({
-          prompt: round.prompt,
-          response_a: winner.text,
-          response_b: other.text,
-          origin: {
-            preferred: 'a',
-            model_a: winner.model.subject,
-            model_b: other.model.subject,
-            session_a: winner.model.id,
-            session_b: other.model.id,
-          },
-        }));
+        .map((other) => comparison(me, round.prompt, winner, other));
       const receipt = await submitOnce('playground-mark:' + ft, { items }, (headers) =>
         mrl().POST('/api/v1/feedback/tasks/{ft}/items', { path: { ft }, body: { items }, headers }),
       );
@@ -220,6 +216,7 @@ export function Conversation({
             const result = await mrl().POST('/api/v1/projects/{prj}/playground/chat', {
               path: { prj },
               body: { session_id: model.id, ...settings },
+              headers: { 'Idempotency-Key': crypto.randomUUID() },
             });
             return { model, text: result.text };
           } catch (error) {

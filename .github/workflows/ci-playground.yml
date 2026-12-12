@@ -28,6 +28,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
 
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -55,6 +58,8 @@ jobs:
 
       - name: Team access, key revocation and role table
         run: cargo test --locked -p mrl-testkit --lib -- --ignored p45_playground every_route_answers_by_role_in_team_mode
+
+      - run: uv run --locked pytest tests/e2e/playground/test_inference.py
 
       - name: OpenAI SDK and session lifecycle on two fresh stacks
         run: |

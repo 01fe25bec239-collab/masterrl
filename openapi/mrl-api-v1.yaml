@@ -4461,6 +4461,13 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -4501,6 +4508,13 @@ paths:
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
       requestBody:
         content:
           application/json:
@@ -16042,6 +16056,7 @@ components:
       - owner
       - warning
       - members
+      - version
       - idle_minutes
       properties:
         engine:
@@ -16063,17 +16078,24 @@ components:
           type: string
         subject:
           type: string
+        version:
+          type: integer
+          format: int32
         warning:
           type: boolean
     PlaygroundShare:
       type: object
       required:
       - members
+      - version
       properties:
         members:
           type: array
           items:
             type: string
+        version:
+          type: integer
+          format: int32
       additionalProperties: false
     PlaygroundStart:
       type: object

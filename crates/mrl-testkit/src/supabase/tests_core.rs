@@ -2472,7 +2472,7 @@ async fn every_route_answers_by_role_in_team_mode() {
         row(Method::POST, format!("{p45}/sessions"), Action::PlaygroundUse,
             Some(json!({"id":p45_id.to_string(),"node_id":"missing","engine":"hf-generate","subject":"missing"}))),
         row(Method::DELETE, format!("{p45}/sessions/{p45_id}"), Action::PlaygroundUse, None),
-        row(Method::PUT, format!("{p45}/sessions/{p45_id}"), Action::PlaygroundUse, Some(json!({"members":[]}))),
+        row(Method::PUT, format!("{p45}/sessions/{p45_id}"), Action::PlaygroundUse, Some(json!({"version":0,"members":[]}))),
         row(Method::POST, format!("{p45}/sessions/{p45_id}/token"), Action::PlaygroundUse, None),
         row(Method::POST, format!("{p45}/chat"), Action::PlaygroundUse, Some(json!({"session_id":p45_id.to_string(),"messages":[{"role":"user","content":"Hello"}]}))),
         row(Method::PUT, format!("{p45}/prompts"), Action::PlaygroundUse, Some(json!({"name":"Test","prompts":["Hello"]}))),

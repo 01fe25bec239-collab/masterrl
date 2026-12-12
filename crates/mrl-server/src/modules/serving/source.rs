@@ -52,6 +52,14 @@ impl Source {
     }
 }
 
+fn checkpoint_base(id: Uuid, kind: Option<&str>, base: Option<Uuid>) -> Result<Uuid> {
+    if kind == Some("adapter") {
+        base.ok_or_else(|| invalid("An adapter needs a base model."))
+    } else {
+        Ok(id)
+    }
+}
+
 impl Core {
     async fn version(&self, (org, project): Scope, id: Uuid) -> Result<store::VersionRow> {
         let v = gates::ready_in(&self.db, org, project, id)
@@ -175,11 +183,20 @@ impl Core {
                 })
                 .collect();
             let adapter = files.iter().any(|f| f.path == "adapter_config.json");
-            (files, adapter.then_some(base), v.chat_template_sha256)
+            let full = if adapter {
+                Some(checkpoint_base(
+                    base,
+                    v.kind.as_deref(),
+                    v.base_model_version_id,
+                )?)
+            } else {
+                None
+            };
+            (files, full, v.chat_template_sha256)
         };
         let groups = if let Some(base) = base {
             let v = self.version(scope, base).await?;
-            if v.kind.as_deref() != Some("full_weights") {
+            if v.kind.as_deref() != Some("full_weights") || v.quantization.is_some() {
                 return Err(invalid("Choose an adapter with a full base model."));
             }
             versions.push(base);
@@ -243,5 +260,25 @@ impl Core {
             versions,
             checkpoint,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continued_lora_checkpoint_uses_the_original_full_model() {
+        let model = Uuid::now_v7();
+        let adapter = Uuid::now_v7();
+        assert_eq!(
+            checkpoint_base(adapter, Some("adapter"), Some(model)).unwrap(),
+            model
+        );
+        assert!(checkpoint_base(adapter, Some("adapter"), None).is_err());
+        assert_eq!(
+            checkpoint_base(model, Some("full_weights"), None).unwrap(),
+            model
+        );
     }
 }

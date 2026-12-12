@@ -21,10 +21,11 @@ use crate::modules::{
 use crate::{
     ApiError, AppState, Config, Db, ErrorCode, RequestContext, Role, ServerModule, Task, Tx,
 };
-use axum::{Extension, Router};
+use axum::{http::HeaderMap, Extension, Router};
 use mrl_agent::serving::Operation;
 use mrl_domain::ids::{NodeId, ProjectId};
 use mrl_proto::agent::v1::{command::Kind, LaunchDeployment};
+use sha2::{Digest, Sha256};
 use std::{
     sync::{atomic::AtomicU16, Arc},
     time::Duration,
@@ -56,6 +57,58 @@ pub(crate) struct Core {
 
 pub(crate) type Scope = (Uuid, Uuid);
 
+pub(crate) struct Access {
+    pub scope: Scope,
+    pub who: String,
+}
+
+pub(crate) struct Retry(Option<(String, Vec<u8>)>);
+impl Retry {
+    pub fn new(headers: &HeaderMap, route: &str, body: &impl serde::Serialize) -> Result<Self> {
+        // The shared HTTP layer validates keys before dispatch to handler-owned routes.
+        let key = headers
+            .get(crate::http::idempotency::IDEMPOTENCY_KEY)
+            .and_then(|h| h.to_str().ok());
+        let Some(key) = key else {
+            return Ok(Self(None));
+        };
+        let bytes = serde_json::to_vec(&(route, body)).map_err(unavailable)?;
+        Ok(Self(Some((key.to_owned(), Sha256::digest(bytes).to_vec()))))
+    }
+
+    async fn claim(&self, tx: &mut Tx, access: &Access, id: Uuid) -> Result<Option<Uuid>> {
+        let Some((key, hash)) = &self.0 else {
+            return Ok(None);
+        };
+        let (org, project) = access.scope;
+        let inserted=sqlx::query("INSERT INTO playground_requests(org_id,project_id,owner_id,key,request_sha256,result_id)
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+            .bind(org).bind(project).bind(&access.who).bind(key).bind(hash).bind(id)
+            .execute(&mut **tx).await?;
+        if inserted.rows_affected() == 1 {
+            return Ok(None);
+        }
+        let (digest, result): (Vec<u8>, Uuid) = sqlx::query_as(
+            "SELECT request_sha256,result_id FROM playground_requests
+            WHERE org_id=$1 AND project_id=$2 AND owner_id=$3 AND key=$4",
+        )
+        .bind(org)
+        .bind(project)
+        .bind(&access.who)
+        .bind(key)
+        .fetch_one(&mut **tx)
+        .await?;
+        if digest != *hash {
+            return Err(ApiError::new(
+                ErrorCode::IdempotencyMismatch,
+                "Use a new Idempotency-Key for a different request.",
+            )
+            .into());
+        }
+        Ok(Some(result))
+    }
+}
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct Session {
     pub id: Uuid,
@@ -70,6 +123,7 @@ pub(crate) struct Session {
     pub idle_minutes: i32,
     pub warning: bool,
     pub members: Vec<String>,
+    pub version: i32,
     lease_until: time::OffsetDateTime,
     last_seq: i64,
     training_template: Option<String>,
@@ -82,8 +136,8 @@ impl Session {
     pub fn allows(&self, who: &str) -> bool {
         self.owner_id == who || self.members.iter().any(|m| m == who)
     }
-    pub fn owner(&self, ctx: &RequestContext) -> Result<()> {
-        if self.owner_id == ctx.principal.id {
+    pub fn owner(&self, access: &Access) -> Result<()> {
+        if self.owner_id == access.who {
             Ok(())
         } else {
             Err(JobsError::not_found("session"))
@@ -97,17 +151,19 @@ impl Core {
         state: &AppState,
         ctx: &RequestContext,
         project: &str,
-    ) -> Result<Scope> {
-        project_scope(state, ctx, &self.projects, project, "playground.use").await
+    ) -> Result<Access> {
+        let scope = project_scope(state, ctx, &self.projects, project, "playground.use").await?;
+        let user = crate::modules::tenancy::acting_user(&self.db, &ctx.principal)
+            .await?
+            .ok_or_else(|| JobsError::not_found("user"))?;
+        Ok(Access {
+            scope,
+            who: user.to_string(),
+        })
     }
 
-    pub async fn locked(
-        &self,
-        tx: &mut Tx,
-        (org, prj): Scope,
-        ctx: &RequestContext,
-        id: Uuid,
-    ) -> Result<Session> {
+    pub async fn locked(&self, tx: &mut Tx, access: &Access, id: Uuid) -> Result<Session> {
+        let (org, prj) = access.scope;
         sqlx::query_as::<_, Session>(
             "SELECT * FROM playground_sessions WHERE id=$1 AND org_id=$2 AND project_id=$3 FOR
              UPDATE",
@@ -117,7 +173,7 @@ impl Core {
         .bind(prj)
         .fetch_optional(&mut **tx)
         .await?
-        .filter(|s| s.allows(&ctx.principal.id))
+        .filter(|s| s.allows(&access.who))
         .ok_or_else(|| JobsError::not_found("session"))
     }
 

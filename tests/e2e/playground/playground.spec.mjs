@@ -25,6 +25,8 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   const sets = [];
   const calls = [];
   let items = [];
+  const versions = [];
+  const keys = [];
   const models = ['Base', 'Candidate', 'Step 100', 'Step 200'].map((label, i) => ({
     label,
     id: 'mv_' + i,
@@ -36,7 +38,12 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
     const reply = (json) => route.fulfill({ json });
     const body = () => request.postDataJSON();
     if (path === '/auth/me')
-      return reply({ principal_kind: 'user', roles: [], sign_in: 'not_configured' });
+      return reply({
+        principal_kind: 'user',
+        user: { id: 'usr_author' },
+        roles: [],
+        sign_in: 'not_configured',
+      });
     if (path === '/me/scopes')
       return reply({
         orgs: [
@@ -59,10 +66,13 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
           { id: 'vllm', label: 'NVIDIA', unavailable: 'NVIDIA serving is paused.' },
         ],
       });
+    if (path.endsWith('/sessions') || path.endsWith('/chat'))
+      keys.push(request.headers()['idempotency-key']);
     if (path.endsWith('/sessions')) {
       sessions.push({
         ...body(),
         owner: true,
+        version: 0,
         state: 'READY',
         members: [],
         warning: sessions.length === 1,
@@ -74,7 +84,10 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
       return route.fulfill({ status: 204 });
     }
     if (path.includes('/sessions/') && request.method() === 'PUT') {
-      sessions.find((s) => path.endsWith(s.id)).members = body().members;
+      const session = sessions.find((s) => path.endsWith(s.id));
+      versions.push(body().version);
+      session.members = body().members;
+      session.version++;
       return route.fulfill({ status: 204 });
     }
     if (path.endsWith('/chat')) {
@@ -153,5 +166,9 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   }
   expect(items.map((item) => item.origin.model_a)).toEqual(['mv_0', 'mv_0', 'mv_0']);
   expect(items.map((item) => item.origin.model_b)).toEqual(['mv_1', 'mv_2', 'mv_3']);
+  expect.soft(tasks[0].name).toMatch(/^playground-[a-f0-9-]{36}$/);
+  expect.soft(items.map((item) => item.origin.made_by)).toEqual(Array(3).fill('usr_author'));
+  expect.soft(versions).toEqual([0, 1]);
+  expect.soft(keys.every(Boolean)).toBeTruthy();
   await accessible(page);
 });

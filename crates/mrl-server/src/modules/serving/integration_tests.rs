@@ -101,7 +101,7 @@ async fn only_named_members_can_issue_keys_and_revocation_is_immediate() {
                 Method::PUT,
                 &path,
                 &owner,
-                Some(json!({"members":[user.to_string()]})),
+                Some(json!({"version":0,"members":[user.to_string()]})),
             )
             .await;
         assert_eq!(r.status, status, "{}", r.text());
@@ -110,8 +110,60 @@ async fn only_named_members_can_issue_keys_and_revocation_is_immediate() {
         core.call(Method::DELETE, &path, &peer, None).await.status,
         404
     );
-    let r = core.call(Method::POST, &token, &peer, None).await;
+    let pat = |auth, scope: &'static str| {
+        let core = &core;
+        async move {
+            let r=core.call(Method::POST,"/api/v1/auth/tokens",auth,Some(json!({"name":"Playground","scopes":[scope],"project_id":project.to_string()}))).await;
+            assert_eq!(r.status, 201, "{}", r.text());
+            Auth::Bearer(r.json()["token"].as_str().unwrap().to_owned())
+        }
+    };
+    let own_pat = pat(&owner, "*").await;
+    let peer_pat = pat(&peer, "*").await;
+    let narrow = pat(&owner, "metrics_logs:read").await;
+    let base = format!("/api/v1/projects/{project}/playground");
+    assert_ne!(
+        core.call(Method::GET, &base, &narrow, None).await.status,
+        200
+    );
+    for (auth, is_owner) in [(&own_pat, true), (&peer_pat, false)] {
+        let result = core.call(Method::GET, &base, auth, None).await;
+        assert_eq!(
+            result.json()["sessions"][0]["owner"],
+            is_owner,
+            "{}",
+            result.text()
+        );
+    }
+    let prompts = format!("{base}/prompts");
+    let add = |auth, text: &'static str| {
+        core.call(
+            Method::PUT,
+            &prompts,
+            auth,
+            Some(json!({"name":"Ideas","prompts":[text]})),
+        )
+    };
+    let (a, b) = tokio::join!(add(&owner, "one"), add(&own_pat, "two"));
+    assert_eq!((a.status, b.status), (204, 204));
+    assert_eq!(add(&owner, "one").await.status, 204);
+    let sets = core.call(Method::GET, &base, &owner, None).await.json();
+    let saved = sets["prompt_sets"][0]["prompts"].as_array().unwrap();
+    assert!(saved.len() == 2 && saved.contains(&json!("one")) && saved.contains(&json!("two")));
+    let r = core.call(Method::POST, &token, &peer_pat, None).await;
     assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(
+        core.call_with(
+            Method::POST,
+            &token,
+            &peer,
+            None,
+            &[("Idempotency-Key", "secret")]
+        )
+        .await
+        .status,
+        400
+    );
     let reply = r.json();
     let url = format!("{}/completions", reply["base_url"].as_str().unwrap());
     let key = reply["key"].as_str().unwrap();
@@ -135,9 +187,14 @@ async fn only_named_members_can_issue_keys_and_revocation_is_immediate() {
         404
     );
     assert_eq!(
-        core.call(Method::PUT, &path, &owner, Some(json!({"members":[]})))
-            .await
-            .status,
+        core.call(
+            Method::PUT,
+            &path,
+            &own_pat,
+            Some(json!({"version":1,"members":[]}))
+        )
+        .await
+        .status,
         204
     );
     assert_eq!(
@@ -147,6 +204,23 @@ async fn only_named_members_can_issue_keys_and_revocation_is_immediate() {
     assert_eq!(
         core.call(Method::POST, &token, &peer, None).await.status,
         404
+    );
+    let stale = json!({"version":0,"members":[member.to_string()]});
+    assert_eq!(
+        core.call(Method::PUT, &path, &owner, Some(stale))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(
+        core.call(Method::POST, &token, &peer, None).await.status,
+        404
+    );
+    assert_eq!(
+        core.call(Method::DELETE, &path, &own_pat, None)
+            .await
+            .status,
+        204
     );
     core.stop().await;
 }

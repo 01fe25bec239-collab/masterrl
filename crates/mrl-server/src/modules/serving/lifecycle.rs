@@ -39,9 +39,11 @@ impl Core {
         &self,
         state: &AppState,
         ctx: &RequestContext,
-        scope @ (org, project): Scope,
+        access: Access,
         body: playground::PlaygroundStart,
+        retry: Retry,
     ) -> Result<Uuid> {
+        let scope @ (org, project) = access.scope;
         let id = body
             .id
             .parse::<Uuid>()
@@ -79,6 +81,9 @@ impl Core {
             .into_iter()
             .find(|n| n.node_id == node);
         let mut tx = self.db.begin().await?;
+        if let Some(existing) = retry.claim(&mut tx, &access, id).await? {
+            return Ok(existing);
+        }
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,45))")
             .bind(id.to_string())
             .execute(&mut *tx)
@@ -89,7 +94,7 @@ impl Core {
                 .fetch_optional(&mut *tx)
                 .await?
         {
-            if s.scope() != scope || s.owner_id != ctx.principal.id {
+            if s.scope() != scope || s.owner_id != access.who {
                 return Err(JobsError::not_found("session"));
             }
             if s.node_id != node
@@ -103,6 +108,7 @@ impl Core {
                 )
                 .into());
             }
+            tx.commit().await?;
             return Ok(id);
         }
         source.recheck(&mut tx, scope).await?;
@@ -168,6 +174,11 @@ impl Core {
                 runtime_ref: reference,
             },
             inputs: source.inputs,
+            limits: mrl_agent::exec::Limits {
+                cpu_millis: Some(new.cpu_millis),
+                memory_bytes: Some(new.mem_bytes),
+                pids: None,
+            },
             until: held.lease_expires_at.unix_timestamp(),
             headroom,
             battery: battery as u32,
@@ -178,7 +189,7 @@ impl Core {
              playground_sessions(id,org_id,project_id,owner_id,subject,engine,node_id,reservation_id,launch_id,idle_minutes,state,lease_until,training_template)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'STARTING',$11,$12)",
         )
-            .bind(id).bind(org).bind(project).bind(&ctx.principal.id).bind(body.subject).bind(body.engine).bind(node).bind(held.id).bind(launch).bind(idle)
+            .bind(id).bind(org).bind(project).bind(&access.who).bind(body.subject).bind(body.engine).bind(node).bind(held.id).bind(launch).bind(idle)
             .bind(held.lease_expires_at).bind(source.training_template).execute(&mut *tx).await?;
         scope::audit(
             &mut tx,
@@ -246,9 +257,16 @@ impl Core {
     }
 
     pub(super) async fn tick(&self, state: &AppState) -> Result<()> {
-        sqlx::query("DELETE FROM playground_generations WHERE expires_at<now()")
+        sqlx::query("DELETE FROM playground_requests WHERE expires_at<=now()")
             .execute(self.db.pool())
             .await?;
+        sqlx::query(
+            "DELETE FROM playground_generations g WHERE g.expires_at<now()
+            AND (g.completion_tokens IS NULL AND NOT g.rejected OR NOT EXISTS (
+                SELECT 1 FROM playground_requests r WHERE r.result_id=g.id))",
+        )
+        .execute(self.db.pool())
+        .await?;
         sqlx::query(
             "UPDATE agent_commands SET payload=''::bytea WHERE kind='LaunchDeployment' AND state
              IN ('COMPLETED','FAILED','EXPIRED') AND octet_length(payload)>0",
@@ -297,7 +315,7 @@ impl Core {
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-        if s.lease_until + time::Duration::seconds(10) < now {
+        if fenced(s.lease_until, now) {
             finish(&mut tx, state, &s, s.state == "STOPPING").await?;
         } else if s.state != "STOPPING" && s.lease_until > now {
             if dead || idle {
@@ -333,6 +351,19 @@ impl Core {
         }
         tx.commit().await?;
         Ok(())
+    }
+}
+
+// The gateway permits 30 seconds of clock skew. Allow another ten for teardown.
+fn fenced(expiry: OffsetDateTime, now: OffsetDateTime) -> bool {
+    expiry + time::Duration::seconds(40) < now
+}
+
+fn delta(frame: &Frame) -> std::result::Result<&str, ()> {
+    if frame.error.is_some() || frame.text.contains('\0') || frame.text.len() > 65536 {
+        Err(())
+    } else {
+        Ok(&frame.text)
     }
 }
 
@@ -427,29 +458,36 @@ impl Reports {
             Phase::Serving
                 if s.state != "STOPPING" && s.lease_until > OffsetDateTime::now_utc() =>
             {
-                let Ok(frame) = serde_json::from_str::<Frame>(&status.endpoint) else {
-                    return Ok(());
-                };
-                if let Some(request) = frame.id {
-                    let Ok(req) = request.parse::<Uuid>() else {
-                        return Ok(());
-                    };
-                    if s.state != "READY" || frame.text.contains('\0') || frame.text.len() > 65536 {
-                        return Ok(());
-                    }
-                    let done = frame.completion_tokens.is_some() || frame.error.is_some();
+                let frame =
+                    serde_json::from_str::<Frame>(&status.endpoint).unwrap_or_else(|_| Frame {
+                        error: Some("Invalid output".into()),
+                        ..Default::default()
+                    });
+                if s.state == "READY"
+                    && (frame.id.is_some()
+                        || frame.error.is_some()
+                        || !frame.text.is_empty()
+                        || frame.completion_tokens.is_some())
+                {
+                    let req = frame.id.as_deref().and_then(|v| v.parse::<Uuid>().ok());
+                    let text = delta(&frame);
+                    let rejected = text.is_err() || req.is_none();
+                    let done = frame.completion_tokens.is_some() || rejected;
+                    // Never feed NUL to PostgreSQL. A rejected answer is terminal: a
+                    // later completion must not turn a partial answer into success.
                     sqlx::query(
                         "UPDATE playground_generations SET
-                         content=content||$3,prompt_tokens=$4,completion_tokens=$5,rejected=$6
-                         WHERE id=$1 AND session_id=$2 AND NOT rejected AND completion_tokens IS
-                         NULL AND octet_length(content)+octet_length($3::text)<=262144",
+                         content=CASE WHEN octet_length(content||$3::text)<=262144 THEN content||$3 ELSE content END,
+                         prompt_tokens=$4,completion_tokens=$5,
+                         rejected=$6 OR octet_length(content||$3::text)>262144
+                         WHERE ($1::uuid IS NULL OR id=$1) AND session_id=$2 AND NOT rejected AND completion_tokens IS NULL",
                     )
                     .bind(req)
                     .bind(id)
-                    .bind(frame.text)
+                    .bind(text.unwrap_or_default())
                     .bind(frame.prompt_tokens.map(|v| v.min(8192) as i32))
                     .bind(frame.completion_tokens.map(|v| v.min(1024) as i32))
-                    .bind(frame.error.is_some())
+                    .bind(rejected)
                     .execute(&mut *tx)
                     .await?;
                     if done {
@@ -458,7 +496,7 @@ impl Reports {
                             .execute(&mut *tx)
                             .await?;
                     }
-                } else if s.state == "STARTING" {
+                } else if s.state == "STARTING" && frame.error.is_none() && frame.id.is_none() {
                     let warn =
                         s.training_template.is_some() && frame.template != s.training_template;
                     sqlx::query(
@@ -491,5 +529,30 @@ impl Reports {
         }
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_agent_keeps_its_reservation_until_fenced() {
+        let expiry = OffsetDateTime::now_utc();
+        for after in [11, 20, 30] {
+            assert!(!fenced(expiry, expiry + time::Duration::seconds(after)));
+        }
+        assert!(fenced(expiry, expiry + time::Duration::seconds(41)));
+    }
+
+    #[test]
+    fn invalid_deltas_fail_the_entire_answer() {
+        for text in ["\0".to_owned(), "a".repeat(65537)] {
+            let f = Frame {
+                text,
+                ..Default::default()
+            };
+            assert!(delta(&f).is_err());
+        }
     }
 }

@@ -127,7 +127,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/projects/{prj}/playground/chat",
         ("prj",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "checkpoint_run": Operation(
@@ -1946,7 +1946,7 @@ OPERATIONS: dict[str, Operation] = {
         "/api/v1/projects/{prj}/playground/sessions",
         ("prj",),
         (),
-        (),
+        ("Idempotency-Key",),
         True,
     ),
     "start_session": Operation(

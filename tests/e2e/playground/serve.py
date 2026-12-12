@@ -1,7 +1,9 @@
 """A private core, agent and real OpenAI SDK. Pass --mlx on an Apple silicon Mac."""
 
 import argparse
+import hashlib
 import importlib
+import json
 import os
 import shutil
 import subprocess
@@ -13,11 +15,38 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tests/mac"), str(ROOT / "tests/e2e/m1")]
-from e2e1 import Run  # noqa: E402  # pyright: ignore[reportMissingImports]
+from e2e1 import Run, submission  # noqa: E402  # pyright: ignore[reportMissingImports]
 from e2e_mac import MacRun, MacStack  # noqa: E402  # pyright: ignore[reportMissingImports]
 from stack import PG  # noqa: E402  # pyright: ignore[reportMissingImports]
 
 sdk = importlib.import_module("openai")
+
+
+def check_overflow(s, client, session):
+    # Put the next generation at the output limit before its first real delta.
+    column = "ALTER TABLE playground_generations ALTER COLUMN content SET DEFAULT "
+    s.sql(column + "repeat('x',262144)")
+    try:
+        for stream in (False, True):
+            try:
+                answer = client.completions.create(
+                    model=session,
+                    prompt="What is two plus two?",
+                    max_tokens=12,
+                    temperature=0,
+                    stream=stream,
+                )
+                if stream:
+                    list(answer)
+            except sdk.APIError as err:
+                if stream and "Generation stopped" not in str(err):
+                    raise
+                if not stream and getattr(err, "status_code", None) != 422:
+                    raise
+                continue
+            raise AssertionError("Reported a truncated generation as successful")
+    finally:
+        s.sql(column + "''")
 
 
 def exercise(s, api, session, key):
@@ -31,6 +60,13 @@ def exercise(s, api, session, key):
         except sdk.AuthenticationError:
             continue
         raise AssertionError("An invalid key worked")
+    for bad in ({"temperature": 1e-50}, {"top_p": 1e-50}):
+        try:
+            client.completions.create(model=session, prompt=prompt, **bad)
+        except sdk.UnprocessableEntityError:
+            continue
+        raise AssertionError("Accepted an unusable sampling value")
+    check_overflow(s, client, session)
     begin = time.monotonic()
     response = client.chat.completions.create(
         model=session, messages=msgs, max_tokens=16, temperature=0
@@ -55,27 +91,31 @@ def exercise(s, api, session, key):
 
 def feedback(s, prj, path, session):
     message = {"role": "user", "content": "Hello"}
-    reply = s.api(
-        "POST", f"{path}/chat", {"session_id": session, "messages": [message], "max_tokens": 16}
-    )
+    request = {"session_id": session, "messages": [message], "max_tokens": 16}
+    reply = s.api("POST", f"{path}/chat", request, "first-chat")
+    assert s.api("POST", f"{path}/chat", request, "first-chat") == reply
+    s.api("POST", f"{path}/chat", {**request, "max_tokens": 12}, "first-chat", ok=(422,))
     assert reply["warning"]
-    task = s.api(
-        "POST", f"/projects/{prj}/feedback/tasks", {"name": "playground", "kind": "pairwise"}
+    # Exercise the UI payload builders directly against P39, including solo identity.
+    script = """
+        import {pairwiseTask,comparison} from './apps/web/src/features/playground/feedback.ts';
+        const [me,model,answer] = JSON.parse(process.argv[1]);
+        const item = comparison(me, 'Hello', {model,text:answer}, {model,text:'Goodbye'});
+        console.log(JSON.stringify([pairwiseTask(crypto.randomUUID()),{items:[item]}]));
+    """
+    model = next(row for row in s.api("GET", path)["sessions"] if row["id"] == session)
+    args = json.dumps([s.api("GET", "/auth/me"), model, reply["text"]])
+    task_body, body = json.loads(
+        subprocess.check_output(
+            ["node", "--input-type=module", "-e", script, args], cwd=ROOT, text=True
+        )
     )
-    body = {
-        "items": [
-            {
-                "prompt": "Hello",
-                "response_a": reply["text"],
-                "response_b": "Goodbye",
-                "origin": {"preferred": "a", "session_a": session},
-            }
-        ]
-    }
+    task = s.api("POST", f"/projects/{prj}/feedback/tasks", task_body)
     route = f"/feedback/tasks/{task['id']}/items"
     ids = s.api("POST", route, body, "mark-better")["ids"]
     assert len(ids) == 1
     assert s.api("POST", route, body, "mark-better")["ids"] == ids
+    s.api("POST", f"/feedback/tasks/{task['id']}/next-item", ok=(204,))
 
 
 def import_model(s, prj, source):
@@ -89,11 +129,115 @@ def import_model(s, prj, source):
     return version
 
 
-def test_stack(s, mlx, source):
+def kill_agent(s):
+    """Keep the worker alive at signal time to test the parent-death fence."""
+
+    def workers():
+        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,comm="], text=True)
+        entries = [row.split(None, 2) for row in rows.splitlines() if row.strip()]
+        found = {str(agent.pid)}
+        while True:
+            children = {pid for pid, ppid, _ in entries if ppid in found}
+            if children <= found:
+                return {
+                    pid
+                    for pid, _, cmd in entries
+                    if pid in found
+                    and "python" in cmd.lower()
+                    and " -I -u -c "
+                    in subprocess.run(
+                        ["ps", "-ww", "-p", pid, "-o", "command="],
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    ).stdout
+                }
+            found.update(children)
+
+    agent = s.agent
+    pids = workers()
+    assert len(pids) == 1, pids
+    agent.kill()
+    agent.wait(timeout=10)
+    s.agent = None
+
+    def gone():
+        running = subprocess.check_output(["ps", "-axo", "pid="], text=True)
+        return pids.isdisjoint(running.split())
+
+    s.wait(gone, 15, "the orphaned Python process to exit")
+
+
+def seed(s, mlx, source):
     s.up(set())
-    prj, version, _ = Run(s).seed()
+    prj, version, dataset = Run(s).seed()
+    base = version
     if source:
         version = import_model(s, prj, source)
+    template = None
+    if not mlx and not source:
+        fixture = s.work / "named"
+        shutil.copytree(ROOT / "tests/fixtures/models/.cache/tiny-llama", fixture)
+        cfg = fixture / "tokenizer_config.json"
+        tokenizer = json.loads(cfg.read_text(encoding="utf-8"))
+        template = tokenizer["chat_template"]
+        tokenizer["chat_template"] = [
+            {"name": "default", "template": template},
+            {"name": "other", "template": "other"},
+        ]
+        cfg.write_text(json.dumps(tokenizer), encoding="utf-8")
+        generation = fixture / "generation_config.json"
+        generation.write_text(
+            json.dumps({**json.loads(generation.read_text(encoding="utf-8")), "num_beams": 2}),
+            encoding="utf-8",
+        )
+        version = import_model(s, prj, fixture)
+    return prj, version, template, base, dataset
+
+
+def continued_lora(s, prj, base, dataset):
+    def train(model):
+        body = submission(model, dataset)
+        body["config"]["engine"].update(max_steps=2, save_steps=2)
+        run = s.api("POST", f"/projects/{prj}/runs", body, str(uuid.uuid4()))
+        return s.wait_run(run["id"], {"COMPLETED"})["final_checkpoint_id"]
+
+    s.wait_for_engines({"trl"}, 600)
+    checkpoint = train(base)
+    promoted = s.api("POST", f"/checkpoints/{checkpoint}:promote")["id"]
+    s.wait_version(promoted)
+    MacRun(s).accept_license(promoted)
+    return train(promoted)
+
+
+def restart_core(s, path, session):
+    s.stop_core(kill=True)
+    s.start_core()
+    s.wait(
+        lambda: s.sql("SELECT status FROM compute_nodes LIMIT 1") == "ONLINE", 60, "agent reconnect"
+    )
+    retry = {
+        "session_id": session,
+        "messages": [{"role": "user", "content": "Hello"}],
+        "max_tokens": 16,
+    }
+    original = s.sql("SELECT count(*) FROM playground_requests WHERE key='first-chat'")
+    assert original == "1"
+    assert s.api("POST", f"{path}/chat", retry, "first-chat")["warning"]
+    answer = s.api(
+        "POST",
+        f"{path}/chat",
+        {
+            "session_id": session,
+            "messages": [{"role": "user", "content": "Still here?"}],
+            "max_tokens": 4,
+        },
+    )
+    assert answer["warning"]
+
+
+def test_stack(s, mlx, source):
+    prj, version, template, base, dataset = seed(s, mlx, source)
     path = f"/projects/{prj}/playground"
     catalog = s.api("GET", path)
     assert version in [m["id"] for m in catalog["models"]]
@@ -101,20 +245,22 @@ def test_stack(s, mlx, source):
     s.api("PUT", f"{path}/prompts", prompts)
     assert s.api("GET", path)["prompt_sets"] == [prompts]
 
-    def start():
+    def start(template="changed", subject=version):
         session = str(uuid.uuid4())
         body = {
             "id": session,
             "node_id": s.node_id,
-            "subject": version,
+            "subject": subject,
             "engine": "mlx" if mlx else "hf-generate",
         }
         begin = time.monotonic()
         for _ in range(2):
-            assert s.api("POST", f"{path}/sessions", body)["id"] == session
+            assert s.api("POST", f"{path}/sessions", body, session)["id"] == session
+        s.api("POST", f"{path}/sessions", {**body, "id": str(uuid.uuid4())}, session, ok=(422,))
         s.sql(
-            "UPDATE playground_sessions SET training_template='changed' WHERE id=:'sid'",
+            "UPDATE playground_sessions SET training_template=:'template' WHERE id=:'sid'",
             sid=session,
+            template=template,
         )
 
         def ready():
@@ -147,19 +293,36 @@ def test_stack(s, mlx, source):
     key = s.api("POST", f"{path}/sessions/{session}/token")["key"]
     exercise(s, path, session, key)
     feedback(s, prj, path, session)
-    s.stop_core(kill=True)
-    s.start_core()
+    restart_core(s, path, session)
     s.sql("UPDATE playground_sessions SET used_at=now()-interval '31 minutes'")
     released()
+    assert s.sql("SELECT state FROM playground_sessions WHERE id=:'sid'", sid=session) == "STOPPED"
     session = start()
-    s.stop_agent(kill=True)
+    kill_agent(s)
     s.start_agent()
     released()
-    session = start()
+    session = start(hashlib.sha256(template.encode()).hexdigest() if template else "changed")
+    if template:
+        assert not next(row for row in s.api("GET", path)["sessions"] if row["id"] == session)[
+            "warning"
+        ]
     s.api("DELETE", f"{path}/sessions/{session}")
     released()
     print("Idle stop, restart, agent crash and explicit stop released all reservations.")
     if not mlx:
+        session = start(subject=continued_lora(s, prj, base, dataset))
+        s.api(
+            "POST",
+            f"{path}/chat",
+            {
+                "session_id": session,
+                "messages": [{"role": "user", "content": "Hi"}],
+                "max_tokens": 4,
+            },
+        )
+        s.api("DELETE", f"{path}/sessions/{session}")
+        released()
+        print("Served a continued LoRA checkpoint.")
         # Exercise the owner script against the disposable local node before laptop day.
         subprocess.run(
             [

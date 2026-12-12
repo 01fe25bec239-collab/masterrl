@@ -1,10 +1,11 @@
 # The two engines live in separate environments.
 # ruff: noqa: PLC0415
-"""An offline, one-model service. The only transport is the agent's private pipes."""
+"""An offline, one-model service. The only transport is the agent's private socket."""
 
 import hashlib
 import json
 import os
+import socket
 import sys
 import threading
 from pathlib import Path
@@ -36,7 +37,7 @@ def check_files(folder):
 
 def load_hf():
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
+    from transformers import AutoModelForCausalLM, AutoTokenizer, TextStreamer
 
     torch.set_num_threads(1)
     model = AutoModelForCausalLM.from_pretrained(
@@ -51,35 +52,32 @@ def load_hf():
     model.eval()
     tok = AutoTokenizer.from_pretrained(MODEL, local_files_only=True, trust_remote_code=False)
 
-    def generate(ids, request):
-        streamer = TextIteratorStreamer(tok, skip_prompt=True, skip_special_tokens=True, timeout=60)
+    def generate(ids, request, emit):
+        class Stream(TextStreamer):
+            def on_finalized_text(self, text, stream_end=False):
+                if text:
+                    emit(text)
+
         tokens = torch.tensor([ids])
         sample = request["temperature"] > 0
         options = (
             {"temperature": request["temperature"], "top_p": request["top_p"]} if sample else {}
         )
-        result = []
-
-        def run():
-            with torch.inference_mode():
-                generated = model.generate(
-                    input_ids=tokens,
-                    attention_mask=torch.ones_like(tokens),
-                    max_new_tokens=request["max_tokens"],
-                    do_sample=sample,
-                    streamer=streamer,
-                    pad_token_id=tok.eos_token_id,
-                    **options,
-                )
-                result.append(generated.shape[-1] - len(ids))
-
-        thread = threading.Thread(target=run, daemon=True)
-        thread.start()
-        for piece in streamer:
-            if piece:
-                send(text=piece)
-        thread.join()
-        return result[0]
+        # Generate synchronously so failures propagate directly to this request.
+        with torch.inference_mode():
+            generated = model.generate(
+                input_ids=tokens,
+                attention_mask=torch.ones_like(tokens),
+                max_new_tokens=request["max_tokens"],
+                do_sample=sample,
+                num_beams=1,
+                num_return_sequences=1,
+                return_dict_in_generate=False,
+                streamer=Stream(tok, skip_prompt=True, skip_special_tokens=True),
+                pad_token_id=tok.eos_token_id,
+                **options,
+            )
+        return generated.shape[-1] - len(ids)
 
     return tok, generate, getattr(model.config, "max_position_embeddings", 2048)
 
@@ -94,7 +92,7 @@ def load_mlx():
     model, tok, config, _ = _fused(ADAPTER, MODEL) if ADAPTER.exists() else _fused(MODEL, None)
     mx.eval(model.parameters())
 
-    def generate(ids, request):
+    def generate(ids, request, emit):
         sampler = make_sampler(temp=request["temperature"], top_p=request["top_p"])
         count = 0
         for response in stream_generate(
@@ -102,14 +100,10 @@ def load_mlx():
         ):
             count = response.generation_tokens
             if response.text:
-                send(text=response.text)
+                emit(response.text)
         return count
 
     return tok, generate, config.get("max_position_embeddings", 2048)
-
-
-def send(**frame):
-    print(json.dumps(frame), flush=True)
 
 
 def watch_parent(parent):
@@ -119,17 +113,39 @@ def watch_parent(parent):
     os._exit(1)
 
 
-def serve():
-    threading.Thread(target=watch_parent, args=(int(sys.argv[2]),), daemon=True).start()
-    check_files(MODEL)
-    check_files(ADAPTER)
-    tok, generate, context = load_mlx() if sys.argv[1] == "mlx" else load_hf()
-    template = getattr(tok, "chat_template", None)
+def respond(tok, generate, context, requests, output):
+    def send(**frame):
+        print(json.dumps(frame, ensure_ascii=False), file=output, flush=True)
+
+    try:
+        template = tok.get_chat_template()
+    except (AttributeError, ValueError):
+        template = getattr(tok, "chat_template", None)
     digest = hashlib.sha256(template.encode()).hexdigest() if isinstance(template, str) else None
-    send(ready=True, template=digest)
-    for line in sys.stdin:
-        request = json.loads(line)
+    send(ready=True, template=digest, nonce=os.environ.pop("MRL_SERVICE_NONCE", ""))
+
+    def emit(text):
+        nonlocal size
+        size += len(text.encode())
+        if (
+            "\0" in text
+            or size > 262144
+            or len(json.dumps(text, ensure_ascii=False).encode()) > 65000
+        ):
+            raise ValueError("Invalid model output")
+        send(text=text)
+
+    for line in requests:
+        size = 0
         try:
+            request = json.loads(line)
+            temp = request["temperature"]
+            if (
+                (temp != 0 and not 0.0001 <= temp <= 2)
+                or not 0.0001 <= request["top_p"] <= 1
+                or not 1 <= request["max_tokens"] <= 1024
+            ):
+                raise ValueError("Invalid sampling settings")
             if request["prompt"] is not None:
                 ids = tok.encode(request["prompt"])
             elif template:
@@ -140,15 +156,33 @@ def serve():
             else:
                 plain = "".join(f"{m['role']}: {m['content']}\n" for m in request["messages"])
                 ids = tok.encode(plain + "assistant: ")
+            if not ids or len(ids) + request["max_tokens"] > min(context or 2048, 8192):
+                raise ValueError("Prompt too long or empty")
+            count = generate(ids, request, emit)
+            send(prompt_tokens=len(ids), completion_tokens=count)
         except Exception:
-            # Tokenizer templates may require a particular order of roles.
-            send(error="The model cannot format this message. Check the conversation.")
-            continue
-        if not ids or len(ids) + request["max_tokens"] > min(context or 2048, 8192):
-            send(error="This prompt is too long or empty. Try a shorter message.")
-            continue
-        count = generate(ids, request)
-        send(prompt_tokens=len(ids), completion_tokens=count)
+            send(error="Generation failed. Check the prompt and sampling settings.")
+
+
+def serve():
+    parent = int(sys.argv[2])
+    if parent:
+        threading.Thread(target=watch_parent, args=(parent,), daemon=True).start()
+    address = sys.argv[3]
+    if os.name == "nt":
+        channel = socket.create_connection(("127.0.0.1", int(address)))
+    else:
+        channel = socket.socket(socket.AF_UNIX)
+        channel.connect(address)
+    with (
+        channel,
+        channel.makefile("r", encoding="utf-8") as requests,
+        channel.makefile("w", encoding="utf-8") as output,
+    ):
+        check_files(MODEL)
+        check_files(ADAPTER)
+        engine = load_mlx() if sys.argv[1] == "mlx" else load_hf()
+        respond(*engine, requests, output)
 
 
 if __name__ == "__main__":

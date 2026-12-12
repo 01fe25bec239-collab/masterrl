@@ -1,31 +1,49 @@
 //! Staging, process supervision and local fencing for a single deployment.
-use super::{failed, now, report, runtime, Frame, Generation};
+use super::{failed, report, runtime, Frame, Generation, Lease};
 use crate::attempts::{
     files::stage_inputs,
     record::private_dir,
     spec::{safe_name, AttemptId, AttemptSpec, InputSpec, RoleSpec, RuntimeSpec},
 };
 use crate::envs::Envs;
+use crate::exec::{ExecSpec, Execution, LimitSupport, Limits};
+use crate::guard::{host_pressure, power};
+use crate::sandbox::{self, SandboxBackend};
 use crate::session::Link;
 use crate::{AgentContext, AgentError};
 use mrl_proto::{agent::v1::DeploymentPhase as Phase, common::v1::Failure};
 use std::{
     path::PathBuf,
-    process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdout, Command},
     sync::{mpsc, watch},
 };
 use tokio_util::sync::CancellationToken;
 
-// P37 keeps its hardware reader private to the training guard.
-#[allow(clippy::duplicate_mod)]
-#[path = "../guard/power.rs"]
-mod power;
+fn memory_limit(mem: &crate::hw::cpu::MemoryInfo, pressure: Option<f64>, headroom: f64) -> bool {
+    host_pressure(mem, pressure).is_some_and(|p| p >= 1. - headroom)
+}
+
+fn sandboxed(
+    backend: &dyn SandboxBackend,
+    mut spec: ExecSpec,
+    limits: Limits,
+    allowed: &[PathBuf],
+    support: &LimitSupport,
+) -> crate::Result<ExecSpec> {
+    spec.limits = limits;
+    sandbox::profiles::wrap(backend, &sandbox::worker(), spec, allowed, support)
+}
+
+#[cfg(unix)]
+fn socket_dir(root: &std::path::Path, holder: &str) -> PathBuf {
+    let mut path = crate::attempts::runner::socket_path(root, holder);
+    path.pop();
+    path
+}
 
 pub(super) struct Service {
     ctx: Arc<AgentContext>,
@@ -80,6 +98,8 @@ pub(super) fn recover(ctx: &AgentContext) -> crate::Result<()> {
             std::fs::remove_file(entry.path()).map_err(|e| AgentError::state(entry.path(), e))?;
         }
         if holder.starts_with("serve-") && safe_name(&holder) {
+            #[cfg(unix)]
+            let _ = std::fs::remove_dir_all(socket_dir(ctx.state.root(), &holder));
             envs.unpin_all(&holder)
                 .map_err(|e| AgentError::exec("serving", e))?;
             std::fs::remove_dir_all(entry.path())
@@ -102,12 +122,14 @@ fn input_ok(i: &InputSpec) -> bool {
 }
 
 impl Service {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         ctx: Arc<AgentContext>,
         id: String,
         engine: String,
         role: RoleSpec,
         inputs: Vec<InputSpec>,
+        limits: Limits,
         headroom: f64,
         battery: u32,
     ) -> Result<Self, Failure> {
@@ -115,6 +137,8 @@ impl Service {
             || !role.primary
             || role.count != 1
             || runtime(&engine).as_ref() != Some(&role.runtime_ref)
+            || limits.cpu_millis.unwrap_or_default() == 0
+            || limits.memory_bytes.unwrap_or_default() == 0
             || inputs.is_empty()
             || inputs.len() > 4096
             || !inputs.iter().all(input_ok)
@@ -151,7 +175,7 @@ impl Service {
             roles: vec![role],
             inputs,
             secrets: vec![],
-            limits: Default::default(),
+            limits,
             lease_s: 90,
             barrier: false,
             dry_run: false,
@@ -174,7 +198,7 @@ impl Service {
         })
     }
 
-    async fn start(&self) -> Result<Child, Failure> {
+    async fn start(&self, address: &str, nonce: &str) -> Result<Box<dyn Execution>, Failure> {
         let holder = &self.spec.attempt.attempt_id;
         let env = self
             .envs
@@ -184,7 +208,7 @@ impl Service {
                 eprintln!("mrl-agent: serving environment: {e}");
                 failed()
             })?;
-        stage_inputs(&self.ctx, &self.spec, &self.folder, holder)
+        stage_inputs(&self.ctx, &self.spec, &self.folder.join("work"), holder)
             .await
             .map_err(|_| failed())?;
         let python = env.dir.join(if cfg!(windows) {
@@ -192,34 +216,55 @@ impl Service {
         } else {
             "bin/python"
         });
-        let mut cmd = Command::new(python);
-        cmd.env_clear()
-            .env("HF_HUB_OFFLINE", "1")
-            .env("HF_HOME", &self.folder)
-            .env("TOKENIZERS_PARALLELISM", "false")
-            .env("CUDA_VISIBLE_DEVICES", "")
-            .env("OMP_NUM_THREADS", "1")
-            .env("HOME", &self.folder);
-        for name in ["PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP"] {
-            if let Some(value) = std::env::var_os(name) {
-                cmd.env(name, value);
-            }
-        }
-        cmd.current_dir(&self.folder)
-            .args([
+        let backend = sandbox::select(&self.ctx.config.sandbox).map_err(|_| failed())?;
+        // Bubblewrap has its own PID namespace and uses --die-with-parent.
+        let parent = if backend.isolates() {
+            0
+        } else {
+            std::process::id()
+        };
+        let mut spec = ExecSpec::new(
+            holder,
+            python.to_str().ok_or_else(failed)?,
+            &[
                 "-I",
                 "-u",
                 "-c",
                 include_str!("inference.py"),
                 &self.spec.engine,
-                &std::process::id().to_string(),
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| failed())
+                &parent.to_string(),
+                address,
+            ],
+            &self.folder,
+        );
+        spec.gpus = self.spec.roles[0].gpus.iter().map(u32::to_string).collect();
+        let home = spec.staging_dir.display().to_string();
+        for (k, v) in [
+            ("HF_HUB_OFFLINE", "1"),
+            ("HF_HOME", &home),
+            ("HOME", &home),
+            ("TOKENIZERS_PARALLELISM", "false"),
+            ("OMP_NUM_THREADS", "1"),
+            ("MRL_SERVICE_NONCE", nonce),
+        ] {
+            spec.env.insert(k.into(), v.into());
+        }
+        let allowed = env.read_paths;
+        #[cfg(unix)]
+        let allowed = {
+            let mut dirs = allowed;
+            dirs.push(socket_dir(self.ctx.state.root(), holder));
+            dirs
+        };
+        let command = sandboxed(
+            backend.as_ref(),
+            spec,
+            self.spec.worker_limits(&self.spec.roles[0].role_id),
+            &allowed,
+            &self.ctx.executor.limit_support(),
+        )
+        .map_err(|_| failed())?;
+        self.ctx.executor.spawn(command).await.map_err(|_| failed())
     }
 
     async fn guard(&self) {
@@ -228,9 +273,7 @@ impl Service {
         let mut inhibitor = None;
         loop {
             let mem = crate::hw::cpu::memory();
-            let pressure = crate::hw::apple::memory_pressure()
-                .unwrap_or_else(|| 1. - mem.available_bytes as f64 / mem.total_bytes.max(1) as f64);
-            if pressure >= 1. - self.headroom {
+            if memory_limit(&mem, crate::hw::apple::memory_pressure(), self.headroom) {
                 return;
             }
             match power::power() {
@@ -276,7 +319,7 @@ impl Service {
         self,
         link: &Link,
         cancel: CancellationToken,
-        expiry: watch::Receiver<i64>,
+        expiry: watch::Receiver<Lease>,
         inbox: mpsc::Receiver<Generation>,
     ) -> Phase {
         let mut process = None;
@@ -284,13 +327,19 @@ impl Service {
             biased;
             ()=cancel.cancelled()=>Phase::Stopped,
             ()=self.guard()=>Phase::Failed,
-            ()=async{while now()<*expiry.borrow(){tokio::time::sleep(Duration::from_secs(1)).await;}}=>Phase::Failed,
+            ()=async{while !expiry.borrow().expired(){tokio::time::sleep(Duration::from_secs(1)).await;}}=>Phase::Failed,
             _=self.serve(link,inbox,&mut process)=>Phase::Failed,
         };
         if let Some(mut child) = process {
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
+        #[cfg(unix)]
+        let _ = tokio::fs::remove_dir_all(socket_dir(
+            self.ctx.state.root(),
+            &self.spec.attempt.attempt_id,
+        ))
+        .await;
         if self.envs.unpin_all(&self.spec.attempt.attempt_id).is_ok() {
             let _ = tokio::fs::remove_dir_all(&self.folder).await;
         }
@@ -301,13 +350,38 @@ impl Service {
         &self,
         link: &Link,
         mut inbox: mpsc::Receiver<Generation>,
-        process: &mut Option<Child>,
+        process: &mut Option<Box<dyn Execution>>,
     ) -> Result<(), Failure> {
-        let child = process.insert(self.start().await?);
-        let mut input = child.stdin.take().ok_or_else(failed)?;
-        let mut out = BufReader::new(child.stdout.take().ok_or_else(failed)?);
+        // The executor owns stdout/stderr. Keep prompts and answers off its logs.
+        #[cfg(unix)]
+        let (listener, address) = {
+            let dir = socket_dir(self.ctx.state.root(), &self.spec.attempt.attempt_id);
+            private_dir(&dir).map_err(|_| failed())?;
+            let path = dir.join("w.sock");
+            (
+                tokio::net::UnixListener::bind(&path).map_err(|_| failed())?,
+                path.display().to_string(),
+            )
+        };
+        #[cfg(not(unix))]
+        let (listener, address) = {
+            let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .map_err(|_| failed())?;
+            let addr = socket.local_addr().map_err(|_| failed())?;
+            (socket, addr.port().to_string())
+        };
+        let nonce = crate::attempts::runner::new_nonce().map_err(|_| failed())?;
+        let child = process.insert(self.start(&address, &nonce).await?);
+        let (channel, _) = tokio::select! {
+            _=child.wait()=>return Err(failed()),
+            result=listener.accept()=>result.map_err(|_|failed())?,
+        };
+        drop(listener);
+        let (reader, mut input) = tokio::io::split(channel);
+        let mut out = BufReader::new(reader);
         let ready = read(&mut out).await?;
-        if ready["ready"] != true {
+        if ready["ready"] != true || ready["nonce"] != nonce {
             return Err(failed());
         }
         let template = ready["template"].as_str().map(ToOwned::to_owned);
@@ -347,7 +421,9 @@ impl Service {
     }
 }
 
-async fn read(out: &mut BufReader<ChildStdout>) -> Result<serde_json::Value, Failure> {
+async fn read(
+    out: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
+) -> Result<serde_json::Value, Failure> {
     let mut bytes = vec![];
     out.take(65536)
         .read_until(b'\n', &mut bytes)
@@ -362,6 +438,45 @@ async fn read(out: &mut BufReader<ChildStdout>) -> Result<serde_json::Value, Fai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_uses_the_worker_sandbox_with_reserved_limits() {
+        let limits = Limits {
+            cpu_millis: Some(1000),
+            memory_bytes: Some(2 << 30),
+            pids: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let spec = ExecSpec::new("serve-test", "python", &[], dir.path());
+        let backend = crate::sandbox::bwrap::Bubblewrap::new(Some("/bin/bwrap".into()));
+        let cmd = sandboxed(
+            &backend,
+            spec,
+            limits,
+            &["/model".into()],
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(cmd.limits, limits);
+        assert!(cmd.args.iter().any(|a| a == "--unshare-all"));
+        assert!(!cmd.args.iter().any(|a| a == "--share-net"));
+        assert!(cmd.args.iter().any(|a| a == "/model"));
+    }
+
+    #[test]
+    fn serving_obeys_swap_pressure_on_fixed_swap_systems() {
+        let memory = crate::hw::cpu::MemoryInfo {
+            total_bytes: 100,
+            available_bytes: 30,
+            swap_total_bytes: 100,
+            swap_used_bytes: 98,
+        };
+        assert_eq!(
+            memory_limit(&memory, None, 0.08),
+            !cfg!(target_os = "macos")
+        );
+        assert!(memory_limit(&memory, Some(0.95), 0.08));
+    }
 
     #[test]
     fn stopped_or_replayed_launch_cannot_start_again_after_restart() {

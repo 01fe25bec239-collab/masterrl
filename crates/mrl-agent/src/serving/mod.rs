@@ -13,6 +13,7 @@ use mrl_proto::common::v1::{Failure, FailureClass};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -57,6 +58,8 @@ pub enum Operation {
         role: RoleSpec,
         /// Verified input files.
         inputs: Vec<InputSpec>,
+        /// CPU and memory assigned by the reservation.
+        limits: crate::exec::Limits,
         /// Absolute expiry, in seconds.
         until: i64,
         /// Guardian memory reserve.
@@ -112,9 +115,31 @@ fn failed() -> Failure {
     Failure { class:FailureClass::EngineError as i32, message:"The model service could not accept the request. Check its status and the installed runtime.".into(), ..Default::default() }
 }
 
+// Never run for more than the grant, even if the wall clock moves backwards.
+#[derive(Clone, Copy)]
+struct Lease {
+    until: i64,
+    deadline: Instant,
+}
+impl Lease {
+    fn new(until: i64, wall: i64, instant: Instant) -> Result<Self, Failure> {
+        let remaining = until.saturating_sub(wall);
+        if !(1..=120).contains(&remaining) {
+            return Err(failed());
+        }
+        Ok(Self {
+            until,
+            deadline: instant + Duration::from_secs(remaining.min(90) as u64),
+        })
+    }
+    fn expired(&self) -> bool {
+        now() >= self.until || Instant::now() >= self.deadline
+    }
+}
+
 struct Live {
     cancel: CancellationToken,
-    lease: watch::Sender<i64>,
+    lease: watch::Sender<Lease>,
     requests: mpsc::Sender<Generation>,
 }
 
@@ -157,18 +182,19 @@ impl CommandHandler for Handler {
             return Err(failed());
         }
         let op: Operation = serde_json::from_str(&start.config_json).map_err(|_| failed())?;
-        let valid = |until| (now() + 1..=now() + 120).contains(&until);
         match op {
             Operation::Renew { until } => {
                 let Some(live) = sessions.get(&id) else {
                     worker::mark_once(self.ctx.state.root(), &id)?;
                     return report(&link, &id, DeploymentPhase::Failed, Frame::default());
                 };
-                if !valid(until) || *live.lease.borrow() <= now() {
+                let grant = Lease::new(until, now(), Instant::now())?;
+                if live.lease.borrow().expired() {
                     return Err(failed());
                 }
-                live.lease
-                    .send_modify(|expiry| *expiry = until.max(*expiry));
+                if until > live.lease.borrow().until {
+                    live.lease.send_replace(grant);
+                }
             }
             Operation::Generate(request) => {
                 let live = sessions.get(&id).ok_or_else(failed)?;
@@ -178,12 +204,13 @@ impl CommandHandler for Handler {
                 engine,
                 role,
                 inputs,
+                limits,
                 until,
                 headroom,
                 battery,
             } => {
-                if !valid(until)
-                    || sessions.contains_key(&id)
+                let grant = Lease::new(until, now(), Instant::now())?;
+                if sessions.contains_key(&id)
                     || role.gpus != start.gpu_indices
                     || role.runtime_ref != start.environment_digest
                     || !worker::mark_once(self.ctx.state.root(), &id)?
@@ -196,10 +223,11 @@ impl CommandHandler for Handler {
                     engine,
                     role,
                     inputs,
+                    limits,
                     headroom,
                     battery,
                 )?;
-                let (lease, expiry) = watch::channel(until);
+                let (lease, expiry) = watch::channel(grant);
                 let (requests, inbox) = mpsc::channel(1);
                 let cancel = self.shutdown.child_token();
                 sessions.insert(
@@ -256,4 +284,15 @@ impl AgentService for ServingService {
         while workers.join_next().await.is_some() {}
         Ok(())
     }
+}
+
+#[test]
+fn a_slow_wall_clock_cannot_extend_the_grant() {
+    let start = Instant::now();
+    let skewed = Lease::new(90, -20, start).unwrap();
+    assert_eq!(skewed.deadline, start + Duration::from_secs(90));
+    assert_eq!(
+        Lease::new(90, 30, start).unwrap().deadline,
+        start + Duration::from_secs(60)
+    );
 }

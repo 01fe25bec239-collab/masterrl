@@ -3,14 +3,14 @@ use super::{
     jobs::scope,
     serving::{
         engines::{PlaygroundEngine, ENGINES},
-        invalid, Core, Result, Session,
+        invalid, Core, Result, Retry, Session,
     },
     tenancy,
 };
 use crate::{AppState, Mode, RequestContext};
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{delete, get, post, put},
     Extension, Json, Router,
 };
@@ -35,6 +35,7 @@ struct PlaygroundSession {
     owner: bool,
     warning: bool,
     members: Vec<String>,
+    version: i32,
     idle_minutes: i32,
 }
 #[derive(Deserialize, Serialize, ToSchema, sqlx::FromRow)]
@@ -52,7 +53,7 @@ struct PlaygroundCatalog {
     prompt_sets: Vec<PlaygroundPrompts>,
     team: bool,
 }
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlaygroundStart {
     pub id: String,
@@ -69,6 +70,7 @@ struct PlaygroundStarted {
 #[serde(deny_unknown_fields)]
 struct PlaygroundShare {
     members: Vec<String>,
+    version: i32,
 }
 #[derive(Serialize, ToSchema)]
 pub(crate) struct PlaygroundToken {
@@ -81,7 +83,7 @@ pub(crate) struct PlaygroundMessage {
     pub role: String,
     pub content: String,
 }
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlaygroundChat {
     pub session_id: String,
@@ -141,9 +143,10 @@ async fn catalog(
     ctx: RequestContext,
     Path(prj): Path<String>,
 ) -> Result<Json<PlaygroundCatalog>> {
-    let (org, project) = core.scope(&app, &ctx, &prj).await?;
+    let access = core.scope(&app, &ctx, &prj).await?;
+    let (org, project) = access.scope;
     let db = core.db.pool();
-    let who = &ctx.principal.id;
+    let who = &access.who;
     let sessions = sqlx::query_as::<_, Session>(
         "SELECT * FROM playground_sessions WHERE org_id=$1 AND project_id=$2 AND (owner_id=$3 OR
          $3=ANY(members))
@@ -166,6 +169,7 @@ async fn catalog(
             state: s.state,
             warning: s.warning,
             owner,
+            version: s.version,
             members: if owner { s.members } else { vec![] },
             idle_minutes: s.idle_minutes,
         }
@@ -247,16 +251,18 @@ async fn catalog(
     }))
 }
 
-#[utoipa::path(post,path="/projects/{prj}/playground/sessions",operation_id="start_playground_session",params(("prj"=String,Path)),request_body=PlaygroundStart,responses((status=200,body=PlaygroundStarted)))]
+#[utoipa::path(post,path="/projects/{prj}/playground/sessions",operation_id="start_playground_session",params(("prj"=String,Path),("Idempotency-Key"=Option<String>,Header)),request_body=PlaygroundStart,responses((status=200,body=PlaygroundStarted)))]
 async fn start(
     State(app): State<AppState>,
     Extension(core): Extension<Core>,
     ctx: RequestContext,
     Path(prj): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<PlaygroundStart>,
 ) -> Result<Json<PlaygroundStarted>> {
-    let scope = core.scope(&app, &ctx, &prj).await?;
-    let id = core.start(&app, &ctx, scope, body).await?;
+    let access = core.scope(&app, &ctx, &prj).await?;
+    let retry = Retry::new(&headers, "start", &body)?;
+    let id = core.start(&app, &ctx, access, body, retry).await?;
     Ok(Json(PlaygroundStarted { id: id.to_string() }))
 }
 
@@ -267,12 +273,12 @@ async fn stop(
     ctx: RequestContext,
     Path((prj, id)): Path<(String, String)>,
 ) -> Result<StatusCode> {
-    let scope = core.scope(&app, &ctx, &prj).await?;
+    let access = core.scope(&app, &ctx, &prj).await?;
     let mut tx = core.db.begin().await?;
     let s = core
-        .locked(&mut tx, scope, &ctx, scope::parse_id(&id, "session")?)
+        .locked(&mut tx, &access, scope::parse_id(&id, "session")?)
         .await?;
-    s.owner(&ctx)?;
+    s.owner(&access)?;
     core.stop(&mut tx, &app, &ctx, &s).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -286,7 +292,8 @@ async fn share(
     Path((prj, id)): Path<(String, String)>,
     Json(mut body): Json<PlaygroundShare>,
 ) -> Result<StatusCode> {
-    let sc @ (org, project) = core.scope(&app, &ctx, &prj).await?;
+    let access = core.scope(&app, &ctx, &prj).await?;
+    let sc @ (org, project) = access.scope;
     if app.config.server.mode != Mode::Team || body.members.len() > 100 {
         return Err(invalid("Choose up to 100 members in Team mode."));
     }
@@ -315,13 +322,16 @@ async fn share(
     body.members.dedup();
     let mut tx = core.db.begin().await?;
     let s = core
-        .locked(&mut tx, sc, &ctx, scope::parse_id(&id, "session")?)
+        .locked(&mut tx, &access, scope::parse_id(&id, "session")?)
         .await?;
-    s.owner(&ctx)?;
+    s.owner(&access)?;
     if s.state != "READY" {
         return Err(super::jobs::JobsError::illegal("Share a ready session."));
     }
-    sqlx::query("UPDATE playground_sessions SET members=$2 WHERE id=$1")
+    if s.version != body.version {
+        return Err(super::jobs::JobsError::changed("member list"));
+    }
+    sqlx::query("UPDATE playground_sessions SET members=$2,version=version+1 WHERE id=$1")
         .bind(s.id)
         .bind(&body.members)
         .execute(&mut *tx)
@@ -331,7 +341,7 @@ async fn share(
          member_id=ANY($3)",
     )
     .bind(s.id)
-    .bind(&ctx.principal.id)
+    .bind(&access.who)
     .bind(&body.members)
     .execute(&mut *tx)
     .await?;
@@ -346,27 +356,31 @@ async fn token(
     Extension(core): Extension<Core>,
     ctx: RequestContext,
     Path((prj, id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<([(&'static str, &'static str); 1], Json<PlaygroundToken>)> {
-    let scope = core.scope(&app, &ctx, &prj).await?;
+    let access = core.scope(&app, &ctx, &prj).await?;
+    super::auth::no_replay(&headers)?;
     Ok((
         [("cache-control", "no-store")],
         Json(
-            core.token(&app, &ctx, scope, scope::parse_id(&id, "session")?)
+            core.token(&app, &ctx, access, scope::parse_id(&id, "session")?)
                 .await?,
         ),
     ))
 }
 
-#[utoipa::path(post,path="/projects/{prj}/playground/chat",operation_id="chat_playground",params(("prj"=String,Path)),request_body=PlaygroundChat,responses((status=200,body=PlaygroundReply)))]
+#[utoipa::path(post,path="/projects/{prj}/playground/chat",operation_id="chat_playground",params(("prj"=String,Path),("Idempotency-Key"=Option<String>,Header)),request_body=PlaygroundChat,responses((status=200,body=PlaygroundReply)))]
 async fn chat(
     State(app): State<AppState>,
     Extension(core): Extension<Core>,
     ctx: RequestContext,
     Path(prj): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<PlaygroundChat>,
 ) -> Result<Json<PlaygroundReply>> {
-    let scope = core.scope(&app, &ctx, &prj).await?;
-    Ok(Json(core.chat(&app, &ctx, scope, body).await?))
+    let access = core.scope(&app, &ctx, &prj).await?;
+    let retry = Retry::new(&headers, "chat", &body)?;
+    Ok(Json(core.chat(&app, &ctx, access, body, retry).await?))
 }
 
 #[utoipa::path(put,path="/projects/{prj}/playground/prompts",operation_id="save_playground_prompts",params(("prj"=String,Path)),request_body=PlaygroundPrompts,responses((status=204)))]
@@ -377,7 +391,8 @@ async fn save(
     Path(prj): Path<String>,
     Json(body): Json<PlaygroundPrompts>,
 ) -> Result<StatusCode> {
-    let sc @ (org, project) = core.scope(&app, &ctx, &prj).await?;
+    let access = core.scope(&app, &ctx, &prj).await?;
+    let sc @ (org, project) = access.scope;
     if body.name.trim().is_empty()
         || body.name.len() > 80
         || body.name.contains('\0')
@@ -392,18 +407,24 @@ async fn save(
         ));
     }
     let mut tx = core.db.begin().await?;
-    sqlx::query(
+    let count:i32=sqlx::query_scalar(
         "INSERT INTO playground_prompts(org_id,project_id,owner_id,name,prompts) VALUES
-         ($1,$2,$3,$4,$5)
-         ON CONFLICT(org_id,project_id,owner_id,name) DO UPDATE SET prompts=excluded.prompts",
+         ($1,$2,$3,$4,ARRAY(SELECT p FROM unnest($5::text[]) WITH ORDINALITY a(p,n) GROUP BY p ORDER BY min(n)))
+         ON CONFLICT(org_id,project_id,owner_id,name) DO UPDATE SET prompts=ARRAY(
+           SELECT p FROM unnest(playground_prompts.prompts || excluded.prompts) WITH ORDINALITY a(p,n)
+           GROUP BY p ORDER BY min(n))
+         RETURNING cardinality(prompts)",
     )
     .bind(org)
     .bind(project)
-    .bind(&ctx.principal.id)
+    .bind(&access.who)
     .bind(body.name.trim())
     .bind(body.prompts)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+    if count > 50 {
+        return Err(invalid("This set holds 50 prompts. Choose another set."));
+    }
     scope::audit(
         &mut tx,
         &app,

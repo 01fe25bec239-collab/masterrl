@@ -81,7 +81,7 @@ function Share({ prj, session, refresh }: { prj: string; session: Session; refre
     mutationFn: (members: string[]) =>
       mrl().PUT('/api/v1/projects/{prj}/playground/sessions/{id}', {
         path: { prj, id: session.id },
-        body: { members },
+        body: { members, version: session.version },
       }),
     onSuccess: refresh,
   });
@@ -153,6 +153,7 @@ function Start({
       const receipt = await submitOnce('serve:' + prj, body, (headers) =>
         mrl().POST('/api/v1/projects/{prj}/playground/sessions', {
           path: { prj },
+          headers,
           body: { ...body, id: headers['Idempotency-Key'] ?? crypto.randomUUID() },
         }),
       );
@@ -321,7 +322,7 @@ function Workspace({ prj, runId }: { prj: string; runId?: string }) {
                 )}
                 {s.state === 'READY' && <Endpoint prj={prj} id={s.id} />}
                 {s.state === 'READY' && s.owner && data.team && (
-                  <Share prj={prj} session={s} refresh={refresh} />
+                  <Share key={s.version} prj={prj} session={s} refresh={refresh} />
                 )}
               </article>
             ))}

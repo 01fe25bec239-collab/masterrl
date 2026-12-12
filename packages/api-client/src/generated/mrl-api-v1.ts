@@ -8276,10 +8276,14 @@ export interface components {
       owner: boolean;
       state: string;
       subject: string;
+      /** Format: int32 */
+      version: number;
       warning: boolean;
     };
     PlaygroundShare: {
       members: string[];
+      /** Format: int32 */
+      version: number;
     };
     PlaygroundStart: {
       engine: string;
@@ -15477,7 +15481,9 @@ export interface operations {
   chat_playground: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         prj: string;
       };
@@ -15525,7 +15531,9 @@ export interface operations {
   start_playground_session: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
       path: {
         prj: string;
       };

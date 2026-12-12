@@ -2,8 +2,7 @@
 use super::*;
 use crate::{
     modules::tenancy,
-    seams::{Principal, PrincipalKind, RequestMeta, SeamError},
-    Mode,
+    seams::{RequestMeta, SeamError},
 };
 use axum::{
     body::{Body, Bytes},
@@ -31,27 +30,25 @@ fn unauthorized() -> JobsError {
     .into()
 }
 
+enum Client {
+    Local(Vec<u8>),
+    Signed(Retry),
+}
+
 impl Core {
     pub async fn token(
         &self,
         state: &AppState,
         ctx: &RequestContext,
-        scope: Scope,
+        access: Access,
         id: Uuid,
     ) -> Result<PlaygroundToken> {
         let port = self.port.load(Ordering::Acquire);
         if port == 0 {
             return Err(unavailable(()));
         }
-        if ctx.principal.kind == PrincipalKind::Service {
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "Sign in as a person to create a local token.",
-            )
-            .into());
-        }
         let mut tx = self.db.begin().await?;
-        let s = self.locked(&mut tx, scope, ctx, id).await?;
+        let s = self.locked(&mut tx, &access, id).await?;
         if s.state != "READY" {
             return Err(JobsError::illegal("Wait for the model to be ready."));
         }
@@ -63,7 +60,7 @@ impl Core {
             ON CONFLICT(session_id,member_id) DO UPDATE SET digest=excluded.digest",
         )
         .bind(id)
-        .bind(&ctx.principal.id)
+        .bind(&access.who)
         .bind(Sha256::digest(key.as_bytes()).to_vec())
         .execute(&mut *tx)
         .await?;
@@ -71,7 +68,7 @@ impl Core {
             &mut tx,
             state,
             ctx,
-            scope,
+            access.scope,
             "playground.issue_token",
             id.to_string(),
         )
@@ -87,7 +84,7 @@ impl Core {
         &self,
         state: &AppState,
         h: &HeaderMap,
-    ) -> Result<(RequestContext, Scope, Uuid, Vec<u8>)> {
+    ) -> Result<(RequestContext, Access, Uuid, Vec<u8>)> {
         let key = h
             .get("authorization")
             .and_then(|v| v.to_str().ok())
@@ -103,15 +100,11 @@ impl Core {
         .fetch_optional(self.db.pool())
         .await?
         .ok_or_else(unauthorized)?;
-        let principal = if who == "local-owner" && state.config.server.mode == Mode::Solo {
-            Principal::local_owner()
-        } else {
-            let user = who.parse::<UserId>().map_err(|_| unauthorized())?;
-            if !tenancy::is_active(&self.db, user).await? {
-                return Err(unauthorized());
-            }
-            tenancy::principal_for(&self.db, state.config.server.mode, user).await?
-        };
+        let user = who.parse::<UserId>().map_err(|_| unauthorized())?;
+        if !tenancy::is_active(&self.db, user).await? {
+            return Err(unauthorized());
+        }
+        let principal = tenancy::principal_for(&self.db, state.config.server.mode, user).await?;
         let ctx = RequestContext::new(
             principal,
             &RequestMeta {
@@ -122,7 +115,7 @@ impl Core {
         let scope = self
             .scope(state, &ctx, &ProjectId::from_uuid(project).to_string())
             .await?;
-        if scope.0 != org {
+        if scope.scope.0 != org {
             return Err(unauthorized());
         }
         Ok((ctx, scope, id, digest))
@@ -132,8 +125,9 @@ impl Core {
         &self,
         state: &AppState,
         ctx: &RequestContext,
-        scope: Scope,
+        access: Access,
         body: PlaygroundChat,
+        retry: Retry,
     ) -> Result<PlaygroundReply> {
         let id = scope::parse_id(&body.session_id, "session")?;
         let request = Request {
@@ -146,7 +140,14 @@ impl Core {
             stream: None,
         };
         let job = self
-            .dispatch(state, ctx, scope, id, request.input(true)?, None)
+            .dispatch(
+                state,
+                ctx,
+                access,
+                id,
+                request.input(true)?,
+                Client::Signed(retry),
+            )
             .await?;
         let output = job.wait().await?;
         Ok(PlaygroundReply {
@@ -159,20 +160,32 @@ impl Core {
         &self,
         state: &AppState,
         ctx: &RequestContext,
-        scope: Scope,
+        access: Access,
         id: Uuid,
         request: Generation,
-        digest: Option<Vec<u8>>,
+        client: Client,
     ) -> Result<Pending> {
         let mut tx = self.db.begin().await?;
-        let s = self.locked(&mut tx, scope, ctx, id).await?;
-        if let Some(hash) = digest {
+        let s = self.locked(&mut tx, &access, id).await?;
+        let rid = request.id.parse::<Uuid>().map_err(unavailable)?;
+        let limit = request.max_tokens;
+        if let Client::Signed(retry) = &client {
+            if let Some(existing) = retry.claim(&mut tx, &access, rid).await? {
+                return Ok(Pending {
+                    db: self.db.clone(),
+                    rid: existing,
+                    warning: s.warning,
+                    limit,
+                });
+            }
+        }
+        if let Client::Local(hash) = client {
             if !sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM playground_keys WHERE session_id=$1 AND member_id=$2
                  AND digest=$3)",
             )
             .bind(id)
-            .bind(&ctx.principal.id)
+            .bind(&access.who)
             .bind(hash)
             .fetch_one(&mut *tx)
             .await?
@@ -185,8 +198,6 @@ impl Core {
                 "The model is not ready. Check the serving session.",
             ));
         }
-        let rid = request.id.parse::<Uuid>().map_err(unavailable)?;
-        let limit = request.max_tokens;
         let command = self
             .send(
                 &mut tx,
@@ -220,7 +231,7 @@ impl Core {
             &mut tx,
             state,
             ctx,
-            scope,
+            access.scope,
             "playground.generate",
             id.to_string(),
         )
@@ -266,10 +277,10 @@ impl Request {
                     || m.content.contains('\0')
             })
             || !(1..=1024).contains(&max_tokens)
-            || !(0.0..=2.0).contains(&temperature)
-            || !(0.0 < top_p && top_p <= 1.)
+            || (temperature != 0. && !(0.0001..=2.0).contains(&temperature))
+            || !(0.0001..=1.).contains(&top_p)
         {
-            return Err(invalid("Send a prompt or up to 64 chat messages, 1–1024 new tokens, temperature 0–2 and top p above 0 through 1."));
+            return Err(invalid("Send a prompt or up to 64 chat messages, 1–1024 new tokens, temperature 0 or 0.0001–2 and top p 0.0001–1."));
         }
         Ok(Generation {
             id: Uuid::now_v7().to_string(),
@@ -300,25 +311,25 @@ impl Pending {
     async fn read(&self) -> Result<Output> {
         let row = sqlx::query_as::<_, Output>(
             "SELECT g.content,g.prompt_tokens,g.completion_tokens,g.rejected,
-             s.state<>'READY' OR c.state IN ('FAILED','EXPIRED') AS failed FROM
+             g.completion_tokens IS NULL AND (s.state<>'READY' OR c.state IN ('FAILED','EXPIRED')) AS failed FROM
              playground_generations g
              JOIN playground_sessions s ON s.id=g.session_id JOIN agent_commands c ON
              c.id=g.command_id
-             WHERE g.id=$1 AND g.expires_at>now()",
+             WHERE g.id=$1 AND (g.expires_at>now() OR g.completion_tokens IS NOT NULL OR g.rejected)",
         )
         .bind(self.rid)
         .fetch_optional(self.db.pool())
         .await?
         .ok_or_else(|| unavailable(()))?;
         if row.rejected || row.failed || row.completion_tokens.is_some() {
-            sqlx::query("DELETE FROM playground_generations WHERE id=$1")
+            sqlx::query("DELETE FROM playground_generations WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM playground_requests WHERE result_id=$1)")
                 .bind(self.rid)
                 .execute(self.db.pool())
                 .await?;
         }
         if row.rejected {
             return Err(invalid(
-                "The message is empty or exceeds the model's context. Try a shorter message.",
+                "Generation failed. Check your message and sampling settings, then try again.",
             ));
         }
         if row.failed {
@@ -421,7 +432,14 @@ async fn request(
         let chat = path.path() == "/v1/chat/completions";
         let stream = request.stream.unwrap_or(false);
         let job = core
-            .dispatch(&state, &ctx, scope, id, request.input(chat)?, Some(digest))
+            .dispatch(
+                &state,
+                &ctx,
+                scope,
+                id,
+                request.input(chat)?,
+                Client::Local(digest),
+            )
             .await?;
         if stream {
             return Ok(job.stream(chat, model));
@@ -474,4 +492,26 @@ pub(super) async fn listen(
         .with_graceful_shutdown(cancel.cancelled_owned())
         .await
         .map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_unusable_sampling_on_both_routes() {
+        for chat in [true, false] {
+            for field in ["temperature", "top_p"] {
+                let mut body = if chat {
+                    json!({"model":"x","messages":[{"role":"user","content":"hi"}]})
+                } else {
+                    json!({"model":"x","prompt":"hi"})
+                };
+                body[field] = json!(1e-50);
+                assert!(serde_json::from_value::<Request>(body)
+                    .unwrap()
+                    .input(chat)
+                    .is_err());
+            }
+        }
+    }
 }

@@ -4412,11 +4412,15 @@ class PlaygroundSession(TypedDict):
 
     subject: str
 
+    version: int
+
     warning: bool
 
 
 class PlaygroundShare(TypedDict):
     members: list[str]
+
+    version: int
 
 
 class PlaygroundStart(TypedDict):
