@@ -15,6 +15,7 @@ from mrl_runtime.adapter import (
     CheckpointReady,
     EngineEvent,
     JobContext,
+    Metrics,
     PolicyVersion,
     Progress,
     RewardStats,
@@ -82,6 +83,52 @@ def test_completed_run_reports_everything(tmp_path: Path) -> None:
     assert kinds[0] == "prepared"
     assert kinds[-1] == "exit"
     assert r.agent.protocol_errors == []
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["constant", "fallback"])
+def test_reward_batch_replaces_checkpoint_and_exit_metrics(tmp_path: Path, fallback: bool) -> None:
+    attribution = {
+        "rl/reward/normalized_mean": 0.5,
+        "rl/reward/component/exact/mean": 0.5,
+        "rl/reward/component/exact/primary": 1.0,
+        "rl/reward/component/exact/weight_share": 1.0,
+    }
+    correlation = "rl/completion/reward_length_spearman"
+    first = {
+        "rl/reward/failure_rate": 0.0,
+        "rl/reward/mean": 5.0,
+        correlation: -1.0,
+        **attribution,
+    }
+    latest = {
+        "rl/reward/failure_rate": float(fallback),
+        "rl/reward/mean": 0.0,
+        "rl/reward/frac_zero_std_groups": 1.0,
+    }
+    if not fallback:
+        latest.update(attribution)
+        latest["rl/reward/normalized_mean"] = 0.0
+        latest["rl/reward/component/exact/mean"] = 0.0
+    placement = {"rl/policy/lag": 0.0}
+    trainer = {"train/loss": 2.0}
+
+    class Engine(FakeEngine):
+        def run(self, ctx: JobContext) -> Iterator[EngineEvent]:
+            yield Metrics(1, placement)
+            yield Metrics(1, first)
+            yield CheckpointReady(1, self._write(ctx, 1, seed=0))
+            yield Metrics(2, latest)
+            yield Metrics(2, trainer)
+            yield CheckpointReady(2, self._write(ctx, 2, seed=0))
+
+    script = AgentScript(job_spec=job_spec(ALGO, {"steps": 2}), staging_dir=tmp_path)
+    result = asyncio.run(run_in_process(Engine(), manifest(), script))
+    assert result.exit_report is not None
+    assert result.exit_report.kind == pb.EXIT_KIND_COMPLETED
+    earlier, current = [m.checkpoint_staged for m in result.agent.of("checkpoint_staged")]
+    assert dict(earlier.metrics_at_step) == first | placement
+    assert dict(current.metrics_at_step) == latest | placement | trainer
+    assert dict(result.exit_report.final_metrics) == latest | placement | trainer
 
 
 def test_pause_checkpoints_then_exits_paused(tmp_path: Path) -> None:

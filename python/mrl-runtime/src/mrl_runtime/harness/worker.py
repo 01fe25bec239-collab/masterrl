@@ -603,8 +603,17 @@ class Harness:
             case Metrics():
                 self._step(event.step)
                 batch = mapper.batch(event)
-                for point in batch.points:
-                    self._metrics[point.name] = point.value
+                readings = {point.name: point.value for point in batch.points}
+                # Each reward batch reports its failure rate, even when it has no scores.
+                # Optional evidence from a previous batch must not carry forward.
+                if "rl/reward/failure_rate" in readings:
+                    self._metrics = {
+                        name: value
+                        for name, value in self._metrics.items()
+                        if not name.startswith("rl/reward/")
+                        and name != "rl/completion/reward_length_spearman"
+                    }
+                self._metrics.update(readings)
                 self._watch_divergence(batch)
                 add_resource_peaks(batch, event.step, event.split)
                 if primary:
