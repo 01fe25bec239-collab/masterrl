@@ -2,6 +2,7 @@
 use super::{devices, requested, Member, Plan};
 use crate::db::{Db, Tx};
 use crate::modules::compute::{ComputeProvider, GpuSlot};
+use crate::modules::engines::store::{enabled_classes, machine_from_row};
 use crate::modules::jobs::{AttemptRow, JobRow, JobTransitions};
 use crate::modules::nodes::commands::{CommandSender, NewCommand};
 use crate::modules::scheduler::{
@@ -11,12 +12,13 @@ use crate::modules::scheduler::{
     SchedError,
 };
 use crate::seams::{AuditEvent, AuditOutcome, AuditSink};
+use mrl_domain::capability::manifest::{EngineManifest, HardwareClass};
 use mrl_domain::failure::FailureClass;
 use mrl_domain::ids::{AttemptId, JobId, NodeId, ProjectId};
 use mrl_domain::resources::ReservationOwner;
 use mrl_proto::agent::v1::{command::Kind, AttemptPhase, AttemptStatus, StartAttempt};
 use mrl_proto::worker::v1::ExitKind;
-use sqlx::types::Json;
+use sqlx::{types::Json, Row};
 use uuid::Uuid;
 
 impl Plan {
@@ -120,7 +122,7 @@ async fn fit_locked(
     a: &AttemptRow,
     job: &JobRow,
     prepared: bool,
-) -> Result<Option<&'static str>, SchedError> {
+) -> Result<Option<String>, SchedError> {
     let Some(demand) = Demand::from_request(&job.resource_request) else {
         return Ok(None);
     };
@@ -128,15 +130,34 @@ async fn fit_locked(
         return Ok(None);
     };
     let gpu = role.gpu_count == 1;
-    let estimate = if let Some(run) = job.run_id.filter(|_| gpu) {
-        crate::modules::estimates::estimate_for_run(tx, run).await?
+    let (precision, minimum, manifest) = if gpu {
+        let Some(run) = job.run_id else {
+            return Ok(None);
+        };
+        let Some(pin) = devices::Measurement::load(tx, run).await? else {
+            return Ok(None);
+        };
+        let Some((Json(manifest),probes)) = sqlx::query_as::<_,(Json<EngineManifest>,serde_json::Value)>(
+            "SELECT ev.manifest,ev.probe_results FROM engine_versions ev JOIN training_engines te ON te.id=ev.engine_id
+             WHERE ev.id=$1 AND te.listed AND ev.status IN ('PROBING','ENABLED') FOR SHARE OF ev,te")
+            .bind(pin.engine).fetch_optional(&mut **tx).await? else{return Ok(None)};
+        if !enabled_classes(&probes).contains(&HardwareClass::Nvidia) {
+            return Ok(None);
+        }
+        (pin.precision, pin.minimum, Some(manifest))
     } else {
-        None
+        let explicit: Option<String> = sqlx::query_scalar(
+            "SELECT resolved #>> '{common,precision}' FROM run_configs WHERE run_id=$1",
+        )
+        .bind(job.run_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten();
+        let Ok(precision) = devices::cpu_precision(explicit.as_deref().unwrap_or("auto")) else {
+            return Ok(None);
+        };
+        (precision.into(), 0, None)
     };
-    let measurement = devices::Measurement::load(tx, estimate.as_ref()).await?;
-    if gpu && measurement.is_none() {
-        return Ok(None);
-    }
     let rows: Vec<(Uuid,Option<serde_json::Value>)>=sqlx::query_as(
         "SELECT r.node_id,n.inventory FROM resource_reservations r JOIN compute_nodes n
          ON n.id=r.node_id AND n.pool_id=r.pool_id
@@ -154,27 +175,44 @@ async fn fit_locked(
         {
             return Ok(None);
         }
-        if gpu {
-            let chosen:Option<(Uuid,i32,String,i64,String)>=sqlx::query_as(
-                "SELECT d.id,d.index_on_node,d.model,d.vram_total_bytes,d.arch FROM gpu_devices d JOIN reservation_devices h
+        if let Some(manifest) = &manifest {
+            // Only the locked GPU can satisfy the pinned runtime. Another
+            // compatible GPU on the same machine must not mask a downgrade.
+            let chosen=sqlx::query(
+                "SELECT n.id,n.inventory,d.index_on_node,d.model,d.arch,
+                 jsonb_build_array(jsonb_build_object('id',d.id,'vendor',d.vendor,
+                    'memory',d.vram_total_bytes,'index',d.index_on_node)) AS devices
+                 FROM gpu_devices d JOIN compute_nodes n ON n.id=d.node_id JOIN reservation_devices h
                  ON h.gpu_device_id=d.id AND h.active JOIN resource_reservations r ON r.id=h.reservation_id
                  WHERE r.attempt_id=$1 AND r.node_id=$2 AND d.node_id=r.node_id
                  AND d.index_on_node=(r.placement #>> '{trainer,0}')::integer AND d.vendor='nvidia'
                  AND d.health='OK' AND d.present AND d.mig_profile IS NULL AND d.parent_device_id IS NULL
                  FOR UPDATE OF d,h")
                 .bind(a.id).bind(node).fetch_optional(&mut **tx).await?;
-            let Some((id, index, model, bytes, arch)) = chosen else {
+            let Some(row) = chosen else { return Ok(None) };
+            let machine = machine_from_row(&row)?;
+            let [gpu] = machine.devices.as_slice() else {
                 return Ok(None);
             };
+            let arch: String = row.try_get("arch")?;
+            if role.platform.is_some_and(|p| machine.platform != Some(p))
+                || !machine.supports(manifest, HardwareClass::Nvidia)
+                || gpu
+                    .compute_capability
+                    .as_ref()
+                    .is_none_or(|cc| format!("sm_{}", cc.replace('.', "")) != arch)
+            {
+                return Ok(None);
+            }
             held.push((
                 node,
                 GpuSlot {
-                    id,
-                    index: index as u32,
-                    model,
+                    id: gpu.id.as_uuid(),
+                    index: row.try_get::<i32, _>("index_on_node")? as u32,
+                    model: row.try_get("model")?,
                     vendor: "nvidia".into(),
                     arch,
-                    vram_bytes: u64::try_from(bytes).unwrap_or_default(),
+                    vram_bytes: gpu.memory,
                     nvlink_peers: vec![],
                     free: false,
                 },
@@ -194,27 +232,14 @@ async fn fit_locked(
             }
         }
     }
-    let (requested, minimum) = if let Some(m) = &measurement {
-        (m.requested.clone(), m.minimum)
-    } else {
-        let explicit: Option<String> = sqlx::query_scalar(
-            "SELECT resolved #>> '{common,precision}' FROM run_configs WHERE run_id=$1",
-        )
-        .bind(job.run_id)
-        .fetch_optional(&mut **tx)
-        .await?
-        .flatten();
-        (explicit.unwrap_or_else(|| "auto".into()), 0)
-    };
     Ok(devices::select(
         held.iter().map(|(node, gpu)| (*node, gpu)),
         role,
-        &requested,
+        &precision,
         minimum,
     )
-    .and_then(|s| s.verified(measurement.as_ref()))
     .ok()
-    .map(|s| s.precision))
+    .map(|_| precision))
 }
 
 /// Choose the distributed worker only for attempts with an authoritative placement.

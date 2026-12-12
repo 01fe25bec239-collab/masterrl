@@ -4,10 +4,10 @@ pub(crate) use convert::{model_metadata, shard_name};
 
 pub use convert::{consolidate, ConvertedModel, DistributedModule};
 mod devices;
-pub(crate) use devices::{probe_and_wait, probe_target, supports_bf16};
+pub(crate) use devices::{gpu_group, probe_target, publish, supports_bf16, Probe};
 mod lifecycle;
 mod plan;
-pub(crate) use plan::{after_probe, plan_for_run};
+pub(crate) use plan::plan_for_run;
 
 pub use lifecycle::{barrier, hold_report, Barrier, Launch};
 pub use plan::{plan, requested, Member, Plan, Preflight, Refusal};

@@ -65,7 +65,8 @@ impl Lab {
             )
             .bind(n)
             .bind(pool.id)
-            .bind(json!({"platform":"PLATFORM_LINUX","cpu_cores":4,"ram_bytes":8589934592_u64}))
+            .bind(json!({"platform":"PLATFORM_LINUX","arch":"x86_64","cpu_cores":4,"ram_bytes":8589934592_u64,
+                "gpus":[{"index":0,"compute_capability":"8.0","driver_version":"550.0"}]}))
             .execute(db.pool())
             .await
             .unwrap();
@@ -125,8 +126,30 @@ impl Lab {
         mrl_server::modules::engines::store::register(db, &[&bundle], false)
             .await
             .unwrap();
+        self.db.seed(r#"UPDATE engine_versions SET status='ENABLED',probe_results='{"nvidia":{"status":"ENABLED"},"cpu":{"status":"ENABLED"}}'"#).await;
+        sqlx::query(
+            "UPDATE runs SET engine_version_id=(SELECT id FROM engine_versions LIMIT 1)
+            WHERE id=(SELECT run_id FROM jobs WHERE id=$1)",
+        )
+        .bind(job)
+        .execute(db.pool())
+        .await
+        .unwrap();
         let estimate = Uuid::now_v7();
         let target = self.target().await;
+        let mut resolved = resolved.clone();
+        if self.request["roles"][0]["gpu_count"] == 1
+            && matches!(
+                resolved["common"]["precision"].as_str(),
+                None | Some("auto")
+            )
+        {
+            resolved["common"]["precision"] = if target["bf16"] == true {
+                json!("bf16")
+            } else {
+                json!("fp16")
+            };
+        }
         sqlx::query("UPDATE jobs SET subject_ref=$2 WHERE id=$1")
             .bind(job)
             .bind(json!({"launch_spec":{"target_device":target}}))
@@ -419,6 +442,62 @@ async fn a_different_device_cannot_change_the_measured_precision() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn mixed_gang_locks_recheck_the_pinned_engine_on_the_held_gpu() {
+    for before_reservation in [true, false] {
+        for (arch, capability) in [("sm_61", Some("6.1")), ("", None)] {
+            let lab = Lab::new().await;
+            lab.link().await;
+            lab.db.seed("UPDATE gpu_devices SET arch='sm_75'; UPDATE compute_nodes SET inventory=jsonb_set(inventory,'{gpus,0,compute_capability}',to_jsonb('7.5'::text))").await;
+            let job = lab.unestimated().await;
+            lab.pin_estimate(
+                job,
+                &json!({"common":{"precision":"fp16"}}),
+                vec![0; 32],
+                3.0,
+            )
+            .await;
+            let plan = lab.plan().await.unwrap();
+            let attempt = if before_reservation {
+                None
+            } else {
+                let a = lab.place(job, &plan, true).await.unwrap();
+                for n in lab.ids {
+                    lab.prepare(&a, n).await;
+                }
+                Some(a)
+            };
+            sqlx::query("UPDATE gpu_devices SET arch=$1 WHERE node_id=$2")
+                .bind(arch)
+                .bind(lab.ids[1])
+                .execute(lab.db.pool())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE compute_nodes SET inventory=jsonb_set(inventory,'{gpus,0,compute_capability}',$1) WHERE id=$2")
+            .bind(json!(capability)).bind(lab.ids[1]).execute(lab.db.pool()).await.unwrap();
+            if let Some(a) = attempt {
+                assert!(
+                    matches!(lab.advance(&a, true).await, Barrier::Failed(_)),
+                    "{arch}"
+                );
+                assert_eq!(
+                    lab.count("SELECT count(*) FROM agent_commands WHERE kind='StartAttempt'")
+                        .await,
+                    0
+                );
+            } else {
+                assert!(lab.place(job, &plan, false).await.is_none());
+                assert_eq!(
+                    lab.count("SELECT count(*) FROM reservation_devices WHERE active")
+                        .await,
+                    0
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn blackwell_probe_uses_the_full_compute_capability() {
     let mut lab = Lab::new().await;
     lab.db.seed("UPDATE gpu_devices SET arch='sm_120'").await;
@@ -440,6 +519,14 @@ async fn automatic_precision_stays_bound_to_the_selected_devices() {
     ] {
         let mut lab = Lab::new().await;
         if let Some(arch) = arch {
+            let cc = match arch {
+                "sm_75" => "7.5",
+                "sm_86" => "8.6",
+                "sm_120" => "12.0",
+                _ => unreachable!(),
+            };
+            sqlx::query("UPDATE compute_nodes SET inventory=jsonb_set(inventory,'{gpus,0,compute_capability}',$1) WHERE id=$2")
+                .bind(json!(cc)).bind(lab.ids[1]).execute(lab.db.pool()).await.unwrap();
             sqlx::query("UPDATE gpu_devices SET arch=$1 WHERE node_id=$2")
                 .bind(arch)
                 .bind(lab.ids[1])
@@ -763,10 +850,7 @@ async fn estimated_memory_is_required_on_each_pinned_gpu_even_without_vendor() {
     };
     let job = lab.unestimated().await;
     let result = gang::Preflight(db.clone()).validate(&spec).await.unwrap();
-    assert!(
-        matches!(result,Verdict::Reject(ref reasons) if reasons[0].message.contains("estimate")),
-        "{result:?}"
-    );
+    assert!(matches!(result, Verdict::Abstain), "{result:?}");
     assert!(lab
         .place(job, &lab.plan().await.unwrap(), true)
         .await
@@ -774,10 +858,9 @@ async fn estimated_memory_is_required_on_each_pinned_gpu_even_without_vendor() {
     lab.pin_estimate(job, &spec.resolved, estimates::inputs_sha256(&spec), 6.0)
         .await;
     let result = gang::Preflight(db.clone()).validate(&spec).await.unwrap();
-    assert!(
-        matches!(result,Verdict::Reject(ref reasons) if reasons[0].message.contains("smallest")),
-        "{result:?}"
-    );
+    // L0 checks host and link constraints. Only a new private probe can
+    // decide the fit, and reservation still requires a valid run pin.
+    assert!(matches!(result, Verdict::Abstain), "{result:?}");
     assert!(lab
         .place(job, &lab.plan().await.unwrap(), true)
         .await

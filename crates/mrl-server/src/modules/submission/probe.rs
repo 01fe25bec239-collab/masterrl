@@ -3,8 +3,8 @@
 //! staged inputs and the hardware, estimates the memory, answers `Prepared` and exits
 //! `DRY_RUN_OK`.
 //!
-//! - [`start`]: the probe job (QUEUED at top priority, no retries) and its PENDING
-//!   `resource_estimates` row, in one transaction. `subject_ref.launch_spec` carries the
+//! - [`start`]: the probe job (QUEUED at top priority, no retries) and its pending
+//!   `resource_estimates` row (ISOLATED for GPU groups), in one transaction. `subject_ref.launch_spec` carries the
 //!   model and dataset ids and the GPU the run will get ([`target_device`]); the scheduler
 //!   puts them at the top of the job spec before any launch contributor runs.
 //! - [`ProbeLaunch`] (launch chain): adds the resolved config and engine runtime to a
@@ -162,7 +162,7 @@ pub async fn target_device(
     Ok(None)
 }
 
-/// Creates the probe job (QUEUED) and its PENDING estimate. Returns `(estimate, job)`.
+/// Creates the probe job (QUEUED) and its pending or isolated estimate. Returns `(estimate, job)`.
 pub async fn start(db: &Db, p: &NewProbe<'_>) -> Result<(Uuid, Uuid), JobsError> {
     let estimate = Uuid::now_v7();
     // One CPU core and 4 GiB on any machine; no retries (a failed probe is reported).
@@ -219,7 +219,7 @@ pub async fn start(db: &Db, p: &NewProbe<'_>) -> Result<(Uuid, Uuid), JobsError>
     sqlx::query(
         "INSERT INTO resource_estimates (id, org_id, project_id, job_id, inputs_sha256,
            engine_version_id, algorithm_id, calibration_key, estimator_version, probe_spec, state, deadline)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING',
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $12 THEN 'ISOLATED' ELSE 'PENDING' END,
                  clock_timestamp() + make_interval(secs => $11))",
     )
     .bind(estimate)
@@ -233,6 +233,7 @@ pub async fn start(db: &Db, p: &NewProbe<'_>) -> Result<(Uuid, Uuid), JobsError>
     .bind(&p.estimator_version)
     .bind(serde_json::to_value(p.spec).unwrap_or_else(|_| json!({})))
     .bind(p.timeout_seconds as f64)
+    .bind(p.spec.target_resources.as_ref().is_some_and(crate::modules::gang::gpu_group))
     .execute(&mut *tx)
     .await?;
     super::audit(
@@ -284,7 +285,7 @@ pub async fn wait(
     let deadline = tokio::time::Instant::now() + budget;
     loop {
         let row = sqlx::query(
-            "SELECT e.state, e.ok, e.issues, e.deadline <= clock_timestamp() AS past_deadline, j.state AS job_state, j.state_reason
+            "SELECT e.state, e.ok, e.issues, e.decided_at IS NOT NULL AS answered, e.deadline <= clock_timestamp() AS past_deadline, j.state AS job_state, j.state_reason
                FROM resource_estimates e JOIN jobs j ON j.id = e.job_id WHERE e.id = $1",
         )
         .bind(estimate)
@@ -292,7 +293,13 @@ pub async fn wait(
         .await?
         .ok_or_else(|| JobsError::not_found("estimate"))?;
         let state: String = row.try_get("state")?;
-        if state == "READY" {
+        if state == "ISOLATED"
+            && row.try_get::<bool, _>("answered")?
+            && row.try_get::<Option<bool>, _>("ok")?.is_none()
+        {
+            return Ok(Outcome::TimedOut);
+        }
+        if state == "READY" || (state == "ISOLATED" && row.try_get::<bool, _>("answered")?) {
             let issues: Value = row.try_get("issues")?;
             return Ok(Outcome::Answered {
                 ok: row.try_get::<Option<bool>, _>("ok")?.unwrap_or(false),
@@ -334,8 +341,9 @@ pub async fn stop(db: &Db, job: Uuid) -> Result<(), JobsError> {
         return Ok(());
     };
     let closed = sqlx::query(
-        "UPDATE resource_estimates SET state = 'EXPIRED', decided_at = clock_timestamp()
-         WHERE job_id = $1 AND state = 'PENDING'",
+        "UPDATE resource_estimates SET state = CASE WHEN state='ISOLATED' THEN state ELSE 'EXPIRED' END,
+             decided_at = clock_timestamp()
+         WHERE job_id = $1 AND state IN ('PENDING','ISOLATED') AND decided_at IS NULL",
     )
     .bind(job)
     .execute(&mut *tx)
@@ -364,7 +372,7 @@ pub async fn stop(db: &Db, job: Uuid) -> Result<(), JobsError> {
 pub async fn sweep(db: &Db) -> Result<usize, JobsError> {
     let jobs: Vec<Uuid> = sqlx::query_scalar(
         "SELECT j.id FROM resource_estimates e JOIN jobs j ON j.id = e.job_id
-          WHERE e.state = 'PENDING' AND e.deadline <= clock_timestamp()
+          WHERE e.state IN ('PENDING','ISOLATED') AND e.decided_at IS NULL AND e.deadline <= clock_timestamp()
           ORDER BY e.deadline LIMIT 100",
     )
     .fetch_all(db.pool())
@@ -372,6 +380,14 @@ pub async fn sweep(db: &Db) -> Result<usize, JobsError> {
     for j in &jobs {
         stop(db, *j).await?;
     }
+    // A crash can leave an answered probe without a deciding transaction.
+    sqlx::query(
+        "DELETE FROM resource_estimates e
+        WHERE e.state='ISOLATED' AND e.deadline<=clock_timestamp() AND e.decided_at IS NOT NULL
+        AND NOT EXISTS(SELECT FROM run_configs c WHERE c.estimate_id=e.id)",
+    )
+    .execute(db.pool())
+    .await?;
     Ok(jobs.len())
 }
 
@@ -701,11 +717,12 @@ impl PreparedSink {
                                 WHERE p.attempt_id = a.id AND p.node_id = $3)
                  FOR UPDATE OF j
              )
-             UPDATE resource_estimates e SET state = 'READY', node_id = $3, ok = $4, issues = $5,
+             UPDATE resource_estimates e SET state = CASE WHEN e.state='ISOLATED' THEN e.state ELSE 'READY' END,
+                 node_id = $3, ok = $4, issues = $5,
                  gpu_mem_lo_gib = $6, gpu_mem_hi_gib = $7, total_steps = $8,
                  wall_lo_seconds = $9, wall_hi_seconds = $10, assumptions = $11,
                  decided_at = clock_timestamp()
-             FROM live WHERE e.job_id = live.id AND e.state = 'PENDING'
+             FROM live WHERE e.job_id = live.id AND e.state IN ('PENDING','ISOLATED') AND e.decided_at IS NULL
                AND e.deadline > clock_timestamp()
              RETURNING e.org_id, e.project_id, e.job_id, e.estimator_version, e.probe_spec",
         )

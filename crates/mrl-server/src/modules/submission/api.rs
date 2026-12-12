@@ -5,12 +5,13 @@
 //! connected machine (60 s), the estimate and the Guardian preflight.
 
 use super::codes;
-use super::probe::{NewProbe, Outcome, ProbeSpec};
+use super::probe::{self, NewProbe, Outcome, ProbeSpec};
 use super::resolve::{self, Resolved};
 use super::{policy, Ctx};
 use crate::app::AppState;
 use crate::error::{ApiError, ErrorCode, FieldError};
 use crate::modules::estimates::{self, RunEstimate, Verdict};
+use crate::modules::gang;
 use crate::modules::jobs::{scope, JobSpec, JobsError, Rejection, ResolveError, Validation};
 use crate::modules::preflight::{self, PreflightInput, RunPreflight};
 use crate::modules::runs::api::{default_resources, RunSubmission};
@@ -189,7 +190,7 @@ async fn check_with_inventory(
     };
     let picker = Some((ctx.capability.as_ref(), &spec));
     let Resolved {
-        config,
+        mut config,
         method,
         preset,
     } = match resolve::resolve(&ctx.db, Some(&sub.algorithm_id), &sub.config, picker, None).await {
@@ -255,7 +256,7 @@ async fn check_with_inventory(
     let mut checked = "l0";
     let mut ok = true;
     let mut estimate = RunEstimate::unknown("No machine checked these settings.");
-    let mut measured = None;
+    let mut selected = None;
     let inventory;
     let all = match snapshot {
         Some(all) => all,
@@ -296,15 +297,49 @@ async fn check_with_inventory(
                 "No machine is connected, so the settings were checked by the app alone and the memory is not estimated.",
             ));
         }
-        (Some(_), Some(_)) if snapshot.is_some() => {
+        (_, Some(engine)) if gang::gpu_group(&resources) && snapshot.is_none() => {
+            let probe = gang::Probe {
+                db: &ctx.db,
+                spec: &spec,
+                engine,
+                placement: &placement,
+                who: &req.principal.id,
+                sub,
+                timeout: ctx.config.probe_timeout_seconds,
+            };
+            match probe.decide(false).await? {
+                Ok(pin) => {
+                    checked = "l1";
+                    config = pin.resolved;
+                    estimate = RunEstimate::of(&pin.estimate);
+                    estimate.estimate_id = None;
+                    issues.extend(
+                        pin.issues
+                            .into_iter()
+                            .filter_map(|i| serde_json::from_value::<ValidateIssue>(i).ok()),
+                    );
+                    let (id, gpu) = pin.weakest;
+                    selected = all.iter().find(|m| m.node_id == id).cloned().map(|mut m| {
+                        m.gpus = vec![(gpu.vendor, gpu.vram_bytes as i64)];
+                        m
+                    });
+                }
+                Err(reason) => issues.push(ValidateIssue::new(
+                    IssueSeverity::Error,
+                    codes::DOES_NOT_FIT,
+                    Some("/resources/roles"),
+                    reason.to_string(),
+                )),
+            }
+        }
+        (Some(_), Some(_)) if snapshot.is_some() && !gang::gpu_group(&resources) => {
             if let Some(previous) =
                 estimates::latest(&ctx.db, org, project, &estimates::inputs_sha256(&spec)).await?
             {
                 estimate = RunEstimate::of(&previous);
-                measured = Some(previous);
             }
         }
-        (Some(m), Some(engine)) => {
+        (Some(m), Some(engine)) if !gang::gpu_group(&resources) => {
             let inputs_sha256 = estimates::inputs_sha256(&spec);
             let spec = ProbeSpec {
                 algorithm: sub.algorithm_id.clone(),
@@ -316,9 +351,9 @@ async fn check_with_inventory(
                 resolved: config.clone(),
             };
             let budget = Duration::from_secs(ctx.config.probe_timeout_seconds);
-            let (id, outcome) = crate::modules::gang::probe_and_wait(
+            let (id, job) = probe::start(
                 &ctx.db,
-                NewProbe {
+                &NewProbe {
                     org,
                     project,
                     created_by: &req.principal.id,
@@ -332,17 +367,21 @@ async fn check_with_inventory(
                         "unknown",
                     ),
                     inputs_sha256,
-                    target_device: None,
+                    target_device: probe::target_device(
+                        &ctx.db,
+                        &eligible.iter().map(|n| n.as_uuid()).collect::<Vec<_>>(),
+                        &resources,
+                        &placement,
+                        "auto",
+                    )
+                    .await?,
                     node_ids: eligible,
                     timeout_seconds: budget.as_secs(),
                     max_runtime_seconds: i64::try_from(budget.as_secs() * 2).unwrap_or(120),
                 },
-                &resources,
-                &placement,
-                budget,
             )
             .await?;
-            match outcome {
+            match probe::wait(&ctx.db,id,job,budget).await? {
                 Outcome::Answered { ok: worker_ok, issues: found } => {
                     checked = "l1";
                     ok = worker_ok;
@@ -362,7 +401,6 @@ async fn check_with_inventory(
                     let row = if worker_ok { estimates::ready(&ctx.db, id).await? } else { None };
                     if let Some(row) = row {
                         estimate = RunEstimate::of(&row);
-                        measured = Some(row);
                     }
                 }
                 Outcome::Failed(why) => issues.push(ValidateIssue::new(
@@ -384,15 +422,18 @@ async fn check_with_inventory(
         }
         _ => {}
     }
-    let all = crate::modules::gang::after_probe(
-        &ctx.db,
-        &resources,
-        &placement,
-        measured.as_ref(),
-        all,
-        &mut issues,
-    )
-    .await?;
+    if gang::gpu_group(&resources)
+        && selected.is_none()
+        && issues.iter().all(|i| i.severity != IssueSeverity::Error)
+    {
+        issues.push(ValidateIssue::new(
+            IssueSeverity::Error,
+            codes::DOES_NOT_FIT,
+            Some("/resources/roles"),
+            gang::Refusal::Estimate.to_string(),
+        ));
+    }
+    let all = selected.as_ref().map_or(all, std::slice::from_ref);
     // The Guardian preflight.
     let input = PreflightInput {
         resources: &resources,
@@ -402,7 +443,7 @@ async fn check_with_inventory(
         supports_qlora: method.as_ref().is_some_and(resolve::Method::supports_qlora),
         probe_steps: ctx.config.probe_steps,
     };
-    let (mut pre, mut adjusted) = preflight::decide(&input, &all, &ctx.config.headroom);
+    let (mut pre, mut adjusted) = preflight::decide(&input, all, &ctx.config.headroom);
     if !pre.changes.is_empty() {
         let mut adjusted_spec = spec;
         adjusted_spec.resolved = adjusted.clone();

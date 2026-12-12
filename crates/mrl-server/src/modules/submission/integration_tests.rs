@@ -1586,66 +1586,223 @@ async fn gang_request(w: &World, a: &Machine, b: &Machine) -> Value {
     body
 }
 
-async fn mixed_gang(gpus: &[(u64, &str)], expected: &[bool]) {
-    let w = World::start(60).await;
-    let a = w.machine_with_gpus(gpus, Answer::ByPrecision).await;
-    let b = w.machine(12, Answer::ByPrecision).await;
-    let body = gang_request(&w, &a, &b).await;
-    let v = w.validate(body.clone()).await;
-    assert_eq!(v["ok"], true, "{v}");
-    let (run, _, estimate) = submit(&w, body, "mixed-group").await;
-    assert_ne!(run["state"], "REJECTED", "{run}");
-    let target: Value = sqlx::query_scalar(
-        "SELECT j.subject_ref #> '{launch_spec,target_device}' FROM resource_estimates e
-         JOIN jobs j ON j.id=e.job_id WHERE e.id=$1",
-    )
-    .bind(estimate.unwrap())
-    .fetch_one(w.pool())
-    .await
-    .unwrap();
-    assert_eq!(target["bf16"], true, "{target}");
-    assert_eq!(target["memory_gib"], 12.0, "{target}");
-    // The scheduler can distribute probes over either agent.
-    let probes: Vec<bool> = sqlx::query_scalar(
-        "SELECT (j.subject_ref #>> '{launch_spec,target_device,bf16}')::boolean
-         FROM resource_estimates e JOIN jobs j ON j.id=e.job_id
-         WHERE e.probe_spec #>> '{target_resources,roles,0,replicas}'='2' ORDER BY e.decided_at",
-    )
-    .fetch_all(w.pool())
-    .await
-    .unwrap();
-    assert_eq!(probes, expected);
+async fn check_launch(
+    w: &World,
+    a: &Machine,
+    b: &Machine,
+    run: &Value,
+    precision: &str,
+    indices: [i32; 2],
+) {
     let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
-    until("both eligible GPUs reserved with the measured precision", || async {
-        sqlx::query_scalar("SELECT count(*)=2 FROM jobs j JOIN trainer_gangs g ON g.attempt_id=j.current_attempt_id
-             JOIN resource_reservations r ON r.attempt_id=g.attempt_id JOIN reservation_devices h ON h.reservation_id=r.id
-             JOIN gpu_devices d ON d.id=h.gpu_device_id WHERE j.run_id=$1 AND d.arch='sm_86' AND g.effective_precision='bf16'")
-            .bind(id.as_uuid()).fetch_one(w.pool()).await.unwrap()
-    }).await;
-    until("BF16 distributed launch received by both ranks", || async {
-        [&a, &b]
+    until("both ranks launched at the pinned precision", || async {
+        [a, b]
             .iter()
-            .all(|m| m.script.distributed_precision.lock().unwrap().as_deref() == Some("bf16"))
+            .all(|m| m.script.distributed_precision.lock().unwrap().as_deref() == Some(precision))
     })
     .await;
+    let reserved:Vec<i32>=sqlx::query_scalar(
+        "SELECT d.index_on_node FROM jobs j JOIN trainer_gangs g ON g.attempt_id=j.current_attempt_id
+         JOIN resource_reservations r ON r.attempt_id=g.attempt_id JOIN reservation_devices h ON h.reservation_id=r.id
+         JOIN gpu_devices d ON d.id=h.gpu_device_id WHERE j.run_id=$1 AND g.effective_precision=$2
+         ORDER BY r.node_id=$3 DESC")
+        .bind(id.as_uuid()).bind(precision).bind(a.node).fetch_all(w.pool()).await.unwrap();
+    assert_eq!(reserved, indices);
+}
+
+async fn mixed_gang(gpus: &[(u64, &str)], b_gib: u64, request: &str, expected: &str, index: i32) {
+    let w = World::start(60).await;
+    let a = w.machine_with_gpus(gpus, Answer::ByPrecision).await;
+    let b = w.machine(b_gib, Answer::ByPrecision).await;
+    let mut body = gang_request(&w, &a, &b).await;
+    body["config"]["common"]["precision"] = json!(request);
+    for m in [&a, &b] {
+        m.script.probes.lock().unwrap().clear();
+    }
+    let probes = || {
+        [&a, &b]
+            .iter()
+            .map(|m| m.script.probes.lock().unwrap().len())
+            .sum::<usize>()
+    };
+    let trials = if request == "auto" && expected == "fp16" {
+        2
+    } else {
+        1
+    };
+    let v = w.validate(body.clone()).await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["estimate"]["estimate_id"].is_null());
+    assert_eq!(probes(), trials);
+    let answers="SELECT count(*) FROM resource_estimates WHERE probe_spec #>> '{target_resources,roles,0,replicas}'='2'";
+    assert_eq!(w.count(answers).await, 0);
+    let (run, resolved, estimate) = submit(&w, body, "mixed-group").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    assert_eq!(probes(), 2 * trials);
+    assert_eq!(w.count(answers).await, 1);
+    assert_eq!(resolved["common"]["precision"], expected);
+    assert_eq!(v["resolved_config"], resolved);
+    assert!(estimate.is_some());
+    check_launch(&w, &a, &b, &run, expected, [index, 0]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
-async fn mixed_gang_reprobes_when_the_memory_floor_changes_precision() {
-    mixed_gang(&[(4, "7.5"), (12, "8.6")], &[false, true]).await;
+async fn mixed_gang_prefers_an_all_bf16_group_even_if_fp16_does_not_fit() {
+    mixed_gang(&[(4, "7.5"), (12, "8.6")], 6, "auto", "bf16", 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_explicit_precisions_filter_devices_before_placement() {
+    let a = [(8, "7.5"), (12, "8.6")];
+    mixed_gang(&a, 12, "bf16", "bf16", 1).await;
+    mixed_gang(&a, 12, "fp16", "fp16", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_explicit_bf16_never_falls_back_to_fp16() {
+    let w = World::start(60).await;
+    let a = w
+        .machine_with_gpus(&[(8, "7.5")], Answer::ByPrecision)
+        .await;
+    let b = w.machine(12, Answer::ByPrecision).await;
+    let mut body = gang_request(&w, &a, &b).await;
+    body["config"]["common"]["precision"] = json!("bf16");
+    let v = w.validate(body.clone()).await;
+    assert_eq!(v["ok"], false, "{v}");
+    assert!(
+        v["issues"].to_string().to_lowercase().contains("bf16"),
+        "{v}"
+    );
+    let (run, _, pin) = submit(&w, body, "unsupported-precision").await;
+    assert_eq!(run["state"], "REJECTED", "{run}");
+    assert!(pin.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
 async fn mixed_gang_skips_gpus_excluded_by_the_engine() {
-    mixed_gang(&[(8, "6.1"), (12, "8.6")], &[true]).await;
+    mixed_gang(&[(8, "6.1"), (12, "8.6")], 12, "auto", "bf16", 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
-async fn mixed_gang_keeps_the_floor_when_the_last_probe_gets_smaller() {
-    mixed_gang(&[(4, "8.6"), (6, "7.5"), (12, "8.6")], &[true, false, true]).await;
+async fn mixed_gang_falls_back_only_if_no_bf16_group_fits() {
+    mixed_gang(&[(4, "8.6"), (8, "7.5")], 12, "auto", "fp16", 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_availability_changes_cannot_unpin_bf16() {
+    let w = World::start(60).await;
+    let a = w
+        .machine_with_gpus(&[(8, "7.5"), (12, "8.6")], Answer::ByPrecision)
+        .await;
+    let b = w.machine(12, Answer::ByPrecision).await;
+    let body = gang_request(&w, &a, &b).await;
+    for m in [&a, &b] {
+        sqlx::query("WITH held AS (INSERT INTO resource_reservations
+            (id,org_id,owner_kind,deployment_revision_id,pool_id,node_id,state,epoch,lease_expires_at)
+            SELECT $1,(SELECT org_id FROM jobs LIMIT 1),'deployment',$1,id,$2,'HELD',0,now()+interval '5 minutes' FROM compute_pools WHERE id=$3 RETURNING id)
+            INSERT INTO reservation_devices SELECT held.id,d.id,true FROM held,gpu_devices d WHERE d.node_id=$2 AND d.index_on_node=0")
+            .bind(Uuid::now_v7()).bind(m.node).bind(w.pool).execute(w.pool()).await.unwrap();
+    }
+    let v = w.validate(body.clone()).await;
+    assert_eq!(v["ok"], true, "{v}");
+    let (run, _, _) = submit(&w, body, "busy-group").await;
+    assert_eq!(run["state"], "QUEUED", "{run}");
+    for m in [&a, &b] {
+        sqlx::query(
+            "UPDATE reservation_devices h SET active=false FROM resource_reservations r
+            WHERE h.reservation_id=r.id AND r.owner_kind='deployment' AND r.node_id=$1",
+        )
+        .bind(m.node)
+        .execute(w.pool())
+        .await
+        .unwrap();
+    }
+    assert_eq!(v["resolved_config"]["common"]["precision"], "bf16");
+    check_launch(&w, &a, &b, &run, "bf16", [1, 0]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_concurrent_validation_cannot_publish_or_replace_the_run_estimate() {
+    let w = World::start(60).await;
+    let a = w
+        .machine_with_gpus(&[(4, "7.5"), (12, "8.6")], Answer::ByPrecision)
+        .await;
+    let b = w.machine(12, Answer::ByPrecision).await;
+    let body = gang_request(&w, &a, &b).await;
+    let (v, (run, resolved, estimate)) =
+        tokio::join!(w.validate(body.clone()), submit(&w, body, "parallel-group"));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    let rows: Vec<(Uuid, String, Value)> = sqlx::query_as(
+        "SELECT id,state,probe_spec->'resolved' FROM resource_estimates
+        WHERE probe_spec #>> '{target_resources,roles,0,replicas}'='2'",
+    )
+    .fetch_all(w.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, vec![(estimate.unwrap(), "READY".into(), resolved)]);
+    assert_eq!(v["resolved_config"]["common"]["precision"], "bf16");
+    check_launch(&w, &a, &b, &run, "bf16", [1, 0]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_sweep_only_removes_expired_private_answers() {
+    let w = World::start(60).await;
+    let a = w.machine(8, Answer::ByPrecision).await;
+    let b = w.machine(12, Answer::ByPrecision).await;
+    let body = gang_request(&w, &a, &b).await;
+    let (run, _, pin) = submit(&w, body, "saved").await;
+    assert_ne!(run["state"], "REJECTED", "{run}");
+    // Model a crash immediately after the private answer was received.
+    sqlx::query("UPDATE resource_estimates SET state='ISOLATED' WHERE id<>$1")
+        .bind(pin.unwrap())
+        .execute(w.pool())
+        .await
+        .unwrap();
+    probe::sweep(w.db.db()).await.unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM resource_estimates").await, 2);
+    sqlx::query("UPDATE resource_estimates SET deadline=now()-interval '1 second'")
+        .execute(w.pool())
+        .await
+        .unwrap();
+    probe::sweep(w.db.db()).await.unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM resource_estimates").await, 1);
+    assert_eq!(w.count("SELECT count(*) FROM resource_estimates e JOIN run_configs c ON c.estimate_id=e.id WHERE e.state='READY'").await,1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
+async fn mixed_gang_stale_estimate_cannot_hide_expired_link() {
+    let w = World::start(60).await;
+    let a = w
+        .machine_with_gpus(&[(8, "7.5"), (12, "8.6")], Answer::ByPrecision)
+        .await;
+    let b = w.machine(12, Answer::ByPrecision).await;
+    let mut body = gang_request(&w, &a, &b).await;
+    let v = w.validate(body.clone()).await;
+    assert_eq!(v["ok"], true, "{v}");
+    let (_, resolved, previous) = submit(&w, body.clone(), "before-expiry").await;
+    assert!(previous.is_some());
+    body["config"] = resolved;
+    sqlx::query("UPDATE link_checks SET finished_at=now()-interval '8 days'")
+        .execute(w.pool())
+        .await
+        .unwrap();
+    body["resources"]["roles"][0]["gpu"]["min_vram_bytes"] = json!(10u64 << 30);
+    let v = w.validate(body.clone()).await;
+    assert_eq!(v["ok"], false, "{v}");
+    assert!(v["issues"].to_string().contains("Link Doctor"), "{v}");
+    let (run, _, estimate) = submit(&w, body, "expired-link").await;
+    assert_eq!(run["state"], "REJECTED", "{run}");
+    assert!(estimate.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1656,9 +1813,19 @@ async fn first_probe_is_limited_by_the_smallest_pinned_gpu() {
     let b = w.machine(6, Answer::Estimate(6.0, 6.0)).await;
     let mut body = gang_request(&w, &a, &b).await;
     body["resources"]["roles"][0]["gpu"] = json!({"min_vram_bytes":1});
-    let v = w.validate(body).await;
+    let v = w.validate(body.clone()).await;
     assert_eq!(v["ok"], false, "{v}");
     assert!(v["issues"].to_string().contains("smallest"), "{v}");
+    let (run, _, pin) = submit(&w, body.clone(), "under-sized").await;
+    assert_eq!(run["state"], "REJECTED", "{run}");
+    assert!(pin.is_none());
+    for m in [&a, &b] {
+        *m.script.answer.lock().unwrap() = Answer::Reject;
+    }
+    let (run, _, pin) = submit(&w, body, "unmeasured").await;
+    assert_eq!(run["state"], "REJECTED", "{run}");
+    assert!(pin.is_none());
+    assert_eq!(w.count("SELECT count(*) FROM resource_estimates WHERE probe_spec #>> '{target_resources,roles,0,replicas}'='2'").await,0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

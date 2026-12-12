@@ -3,9 +3,7 @@ use super::devices::{self, Measurement};
 use crate::db::Db;
 use crate::modules::compute::{ComputeProvider, LocalAgentPool, NodeCapacity};
 use crate::modules::doctor::link;
-use crate::modules::estimates::{self, EstimateRow};
-use crate::modules::jobs::{JobSpec, JobValidator, JobsError, Rejection, Verdict};
-use crate::modules::preflight::MachineFacts;
+use crate::modules::jobs::{JobSpec, JobValidator, Rejection, Verdict};
 use crate::modules::scheduler::{
     codes,
     pipeline::{
@@ -14,17 +12,13 @@ use crate::modules::scheduler::{
     },
     roles, SchedError,
 };
-use crate::modules::submission::{
-    self,
-    api::{IssueSeverity, ValidateIssue},
-};
 use crate::seams::SeamError;
 use mrl_domain::capability::matcher::Placement as EnginePlacement;
 use mrl_domain::ids::NodeId;
 use mrl_domain::resources::{GpuVendor, ResourceRequest, WorkloadRole};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{borrow::Cow, collections::BTreeSet, net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, net::IpAddr, time::Duration};
 use uuid::Uuid;
 
 const MAX_NODES: usize = 16;
@@ -58,9 +52,17 @@ pub enum Refusal {
     Mirrored,
     /// Missing or unusable P28 probe.
     #[error(
-        "Validate the run on a connected machine to get a GPU memory estimate before starting."
+        "The trainer did not return a usable GPU memory estimate. Check the agent connection and retry."
     )]
     Estimate,
+    /// A worker rejected the requested configuration.
+    #[error("The trainer could not validate this group. {0}")]
+    Probe(String),
+    /// At least one pin has no engine-compatible device for this precision.
+    #[error(
+        "Every selected machine needs a GPU that supports {0}. Choose auto or change the machines."
+    )]
+    Precision(String),
     /// Minimum applies per device.
     #[error("The training memory must fit on the smallest selected GPU. Lower the batch size or choose a larger GPU.")]
     Memory,
@@ -268,60 +270,6 @@ async fn routes(
     Ok((members, port, wifi))
 }
 
-// P28 normally chooses the best machine. A trainer group needs all pins,
-// so run Guardian against the smallest eligible device among the pins.
-pub(crate) async fn after_probe<'a>(
-    db: &Db,
-    resources: &ResourceRequest,
-    engine: &EnginePlacement,
-    estimate: Option<&EstimateRow>,
-    all: &'a [MachineFacts],
-    issues: &mut Vec<ValidateIssue>,
-) -> Result<Cow<'a, [MachineFacts]>, JobsError> {
-    if !devices::gpu_group(resources) {
-        return Ok(Cow::Borrowed(all));
-    }
-    let mut reason = Refusal::Estimate;
-    let measurement = Measurement::load(&mut *db.pool().acquire().await?, estimate).await?;
-    if let Some(measure) = measurement {
-        let ids: Vec<_> = all.iter().map(|m| m.node_id).collect();
-        let selected = devices::group(
-            db,
-            &ids,
-            resources,
-            engine,
-            &measure.requested,
-            measure.minimum,
-        )
-        .await?;
-        match selected.and_then(|s| s.verified(Some(&measure))) {
-            Ok(group) => {
-                if let Some((node, gpu)) = group.weakest() {
-                    if let Some(machine) = all.iter().find(|m| m.node_id == *node) {
-                        let mut weakest = machine.clone();
-                        weakest.gpus = vec![(gpu.vendor.clone(), gpu.vram_bytes as i64)];
-                        return Ok(Cow::Owned(vec![weakest]));
-                    }
-                }
-            }
-            Err(e) => reason = e,
-        }
-    }
-    let rejection = Rejection::new(
-        submission::codes::DOES_NOT_FIT,
-        Some("/resources/roles"),
-        reason.to_string(),
-    );
-    issues.push(ValidateIssue {
-        severity: IssueSeverity::Error,
-        code: rejection.code,
-        path: rejection.path,
-        message: rejection.message,
-        hint: rejection.hint,
-    });
-    Ok(Cow::Borrowed(&[]))
-}
-
 pub(crate) async fn plan_for_run(
     db: &Db,
     pool: &PoolInfo,
@@ -335,8 +283,7 @@ pub(crate) async fn plan_for_run(
             return Ok(Err(Refusal::Estimate.into()));
         };
         let mut conn = db.pool().acquire().await?;
-        let estimate = estimates::estimate_for_run(&mut conn, run).await?;
-        measurement = Measurement::load(&mut conn, estimate.as_ref()).await?;
+        measurement = Measurement::load(&mut conn, run).await?;
         if measurement.is_none() {
             return Ok(Err(Refusal::Estimate.into()));
         }
@@ -392,14 +339,6 @@ async fn plan_at(
             return Ok(Err(e.into()));
         }
     }
-    let (requested, minimum) =
-        measurement.map_or(("auto", 0), |m| (m.requested.as_str(), m.minimum));
-    let selected = match devices::select(devices::slots(nodes), role, requested, minimum)
-        .and_then(|s| s.verified(measurement))
-    {
-        Ok(s) => s,
-        Err(e) => return Ok(Err(e.into())),
-    };
     let (members, port, wifi) =
         match routes(db, pool.org_id, &role.node_ids, role.gpu_count == 1).await {
             Ok(route) => route,
@@ -409,6 +348,13 @@ async fn plan_at(
     if local_only && members.iter().any(|m| !m.address.is_loopback()) {
         return Ok(Err(Refusal::Hardware.into()));
     }
+    // Link and host checks never depend on a cached memory decision.
+    let (precision, minimum) =
+        measurement.map_or(("fp32", 0), |m| (m.precision.as_str(), m.minimum));
+    let selected = match devices::select(devices::slots(nodes), role, precision, minimum) {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(e.into())),
+    };
     // The GPU assignment is final. P35 only needs to check the remaining
     // platform, CPU, RAM and availability requirements on the pinned nodes.
     for rank in &mut split.roles {
@@ -508,44 +454,13 @@ impl JobValidator for Preflight {
         let Some(demand) = devices::demand(&spec.resources, engine) else {
             return Ok(refuse(Refusal::Topology.to_string()));
         };
-        let mut measurement = None;
-        if roles[0].gpu_count == 1 {
-            let estimate = estimates::latest(
-                &self.0,
-                spec.org_id,
-                spec.project_id,
-                &estimates::inputs_sha256(spec),
-            )
-            .await
-            .map_err(SchedError::from)?;
-            let mut conn = self.0.pool().acquire().await.map_err(SchedError::from)?;
-            measurement = Measurement::load(&mut conn, estimate.as_ref())
-                .await
-                .map_err(SchedError::from)?;
-        }
-        let missing = roles[0].gpu_count == 1 && measurement.is_none();
         let nodes = LocalAgentPool::new(self.0.clone())
             .capacity(pool.id)
             .await?;
-        let fit = plan_at(&self.0, &pool, &demand, &nodes, measurement.as_ref()).await?;
-        // The validation route replaces pre-probe memory verdicts after L1.
-        // Submit has no probe and must reject missing estimates immediately.
-        let memory = |why: Refusal| {
-            Verdict::Reject(vec![Rejection::new(
-                submission::codes::DOES_NOT_FIT,
-                Some("/resources/roles"),
-                why.to_string(),
-            )])
-        };
-        Ok(match fit {
-            Err(Fit::Never(reason)) if reason == Refusal::Memory.to_string() => {
-                memory(Refusal::Memory)
-            }
-            Err(Fit::Never(reason)) if reason == Refusal::Estimate.to_string() => {
-                memory(Refusal::Estimate)
-            }
+        // This pass checks topology and host constraints only. The caller
+        // probes the complete P24 placement before accepting a GPU group.
+        Ok(match plan(&self.0, &pool, &demand, &nodes).await? {
             Err(Fit::Never(reason)) => refuse(reason),
-            _ if missing => memory(Refusal::Estimate),
             _ => Verdict::Abstain,
         })
     }

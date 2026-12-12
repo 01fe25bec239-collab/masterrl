@@ -1,11 +1,12 @@
-//! One GPU per trainer. Only the memory floor may change between probe passes.
+//! Select the precision once, then place only compatible GPUs.
 use super::Refusal;
 use crate::db::Db;
 use crate::modules::compute::{ComputeProvider, GpuSlot, LocalAgentPool, NodeCapacity};
 use crate::modules::estimates::{self, EstimateRow, RunEstimate};
-use crate::modules::jobs::JobsError;
+use crate::modules::jobs::{JobSpec, JobsError};
+use crate::modules::runs::api::RunSubmission;
 use crate::modules::scheduler::pipeline::{Demand, RoleDemand};
-use crate::modules::submission::probe::{self, NewProbe, Outcome};
+use crate::modules::submission::probe::{self, NewProbe, Outcome, ProbeSpec};
 use crate::seams::SeamError;
 use mrl_domain::capability::matcher::Placement as EnginePlacement;
 use mrl_domain::ids::NodeId;
@@ -21,89 +22,63 @@ pub(crate) fn supports_bf16(arch: &str) -> bool {
         .is_some_and(|capability| capability >= 80)
 }
 
-fn precision(request: &str, bf16: bool) -> Result<&'static str, Refusal> {
-    match request {
-        "auto" if !bf16 => Ok("fp16"),
-        "auto" | "bf16" if bf16 => Ok("bf16"),
-        "fp16" => Ok("fp16"),
-        "fp32" => Ok("fp32"),
-        _ => Err(Refusal::Estimate),
-    }
-}
-
 fn floor(row: &EstimateRow) -> Option<u64> {
     let expected = RunEstimate::of(row).per_gpu_memory_gib?.expected;
     (expected.is_finite() && expected > 0.0)
         .then(|| (expected * f64::from(1u32 << 30)).ceil() as u64)
 }
 
+// Run configuration, engine and matching calibrated estimate form a single pin.
 pub(super) struct Measurement {
-    pub requested: String,
+    pub precision: String,
     pub minimum: u64,
-    pub precision: &'static str,
+    pub engine: Uuid,
 }
 
 impl Measurement {
-    // Use the worker's actual target. Never reinterpret an estimate at a
-    // different precision, even if availability changed since validation.
     pub async fn load(
         conn: &mut sqlx::PgConnection,
-        row: Option<&EstimateRow>,
+        run: Uuid,
     ) -> Result<Option<Self>, sqlx::Error> {
-        let Some(row) = row else { return Ok(None) };
-        let Some(minimum) = floor(row) else {
+        let Some(row) = estimates::estimate_for_run(conn, run).await? else {
             return Ok(None);
         };
-        let Some((requested, target)): Option<(String, Value)> = sqlx::query_as(
-            "SELECT COALESCE(e.probe_spec #>> '{resolved,common,precision}','auto'),
-                    j.subject_ref #> '{launch_spec,target_device}'
-             FROM resource_estimates e JOIN jobs j ON j.id=e.job_id AND j.org_id=e.org_id
-             WHERE e.id=$1 AND j.subject_ref #>> '{launch_spec,target_device,kind}'='cuda'",
+        let Some(minimum) = floor(&row) else {
+            return Ok(None);
+        };
+        let pin: Option<(String, Uuid)> = sqlx::query_as(
+            "SELECT c.resolved #>> '{common,precision}',r.engine_version_id
+             FROM run_configs c JOIN runs r ON r.id=c.run_id
+             JOIN resource_estimates e ON e.id=c.estimate_id AND e.engine_version_id=r.engine_version_id
+             WHERE c.run_id=$1 AND e.id=$2 AND c.resolved #>> '{common,precision}' IN ('fp16','bf16','fp32')",
         )
+        .bind(run)
         .bind(row.id)
         .fetch_optional(conn)
-        .await?
-        else {
-            return Ok(None);
-        };
-        let Some(precision) = target["bf16"]
-            .as_bool()
-            .and_then(|b| precision(&requested, b).ok())
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
-            requested,
-            minimum: minimum.max(target["floor_bytes"].as_u64().unwrap_or_default()),
+        .await?;
+        Ok(pin.map(|(precision, engine)| Self {
             precision,
+            minimum,
+            engine,
         }))
     }
 }
 
 pub(super) struct Selection {
     pub devices: Vec<(Uuid, GpuSlot)>,
-    pub precision: &'static str,
-    bf16: bool,
 }
 
 impl Selection {
-    pub fn verified(self, measurement: Option<&Measurement>) -> Result<Self, Refusal> {
-        if measurement.is_some_and(|m| m.precision != self.precision) {
-            return Err(Refusal::Estimate);
-        }
-        Ok(self)
-    }
-
-    pub fn weakest(&self) -> Option<&(Uuid, GpuSlot)> {
+    fn weakest(&self) -> Option<&(Uuid, GpuSlot)> {
         self.devices.iter().min_by_key(|(_, g)| g.vram_bytes)
     }
 
-    fn target(&self, minimum: u64) -> Option<Value> {
+    fn target(&self, precision: &str) -> Option<Value> {
         let (_, gpu) = self.weakest()?;
-        Some(json!({"kind":"cuda","name":gpu.model,
-            "bf16":self.bf16,
-            "memory_gib":gpu.vram_bytes as f64 / f64::from(1u32<<30),
-            "floor_bytes":minimum}))
+        Some(
+            json!({"kind":"cuda","name":gpu.model,"bf16":precision=="bf16",
+            "memory_gib":gpu.vram_bytes as f64 / f64::from(1u32<<30)}),
+        )
     }
 }
 
@@ -124,12 +99,7 @@ pub(super) fn select<'a>(
     minimum: u64,
 ) -> Result<Selection, Refusal> {
     if role.gpu_count == 0 {
-        let precision = cpu_precision(requested)?;
-        return Ok(Selection {
-            devices: vec![],
-            precision,
-            bf16: false,
-        });
+        return Ok(Selection { devices: vec![] });
     }
     let candidates: Vec<_> = machines
         .into_iter()
@@ -141,6 +111,16 @@ pub(super) fn select<'a>(
                     .is_none_or(|fit| fit.nodes.contains(&NodeId::from_uuid(*node)))
                 && gpu.vendor == "nvidia"
                 && role.accepts(gpu)
+                && match requested {
+                    "bf16" => supports_bf16(&gpu.arch),
+                    "fp16" => gpu
+                        .arch
+                        .strip_prefix("sm_")
+                        .and_then(|cc| cc.parse::<u32>().ok())
+                        .is_some_and(|cc| cc >= 53),
+                    "fp32" => true,
+                    _ => false,
+                }
                 && gpu.vram_bytes >= minimum
         })
         .collect();
@@ -153,13 +133,7 @@ pub(super) fn select<'a>(
             .ok_or(Refusal::Memory)?;
         devices.push((*node, (*gpu).clone()));
     }
-    let bf16 = devices.iter().all(|(_, g)| supports_bf16(&g.arch));
-    let precision = precision(requested, bf16)?;
-    Ok(Selection {
-        devices,
-        precision,
-        bf16,
-    })
+    Ok(Selection { devices })
 }
 
 pub(super) fn slots(nodes: &[NodeCapacity]) -> impl Iterator<Item = (Uuid, &GpuSlot)> {
@@ -177,40 +151,25 @@ pub(super) fn demand(resources: &ResourceRequest, engine: &EnginePlacement) -> O
     Some(demand)
 }
 
-pub(super) fn gpu_group(resources: &ResourceRequest) -> bool {
-    matches!(resources.roles.as_slice(),[r] if r.role==WorkloadRole::Trainer && r.replicas>1 && r.gpu_count==1)
+pub(crate) fn gpu_group(resources: &ResourceRequest) -> bool {
+    matches!(resources.roles.as_slice(), [r] if r.role == WorkloadRole::Trainer && r.replicas > 1 && r.gpu_count == 1)
 }
 
-pub(super) async fn group(
-    db: &Db,
-    machines: &[Uuid],
-    resources: &ResourceRequest,
-    engine: &EnginePlacement,
-    requested: &str,
-    minimum: u64,
-) -> Result<Result<Selection, Refusal>, JobsError> {
-    let Some(demand) = demand(resources, engine) else {
-        return Ok(Err(Refusal::Topology));
+async fn inventory(db: &Db, role: &RoleDemand) -> Result<Vec<NodeCapacity>, JobsError> {
+    let Some(node) = role.node_ids.first() else {
+        return Ok(vec![]);
     };
-    let role = &demand.roles[0];
-    if role.node_ids.len() < 2
-        || role.node_ids.len() != role.replicas as usize
-        || !role.node_ids.iter().all(|n| machines.contains(n))
-    {
-        return Ok(Err(Refusal::Topology));
-    }
     let Some(pool) = sqlx::query_scalar("SELECT pool_id FROM compute_nodes WHERE id=$1")
-        .bind(role.node_ids[0])
+        .bind(node)
         .fetch_optional(db.pool())
         .await?
     else {
-        return Ok(Err(Refusal::Topology));
+        return Ok(vec![]);
     };
-    let nodes = LocalAgentPool::new(db.clone())
+    Ok(LocalAgentPool::new(db.clone())
         .capacity(pool)
         .await
-        .map_err(SeamError::from)?;
-    Ok(select(slots(&nodes), role, requested, minimum))
+        .map_err(SeamError::from)?)
 }
 
 pub(crate) async fn probe_target(
@@ -220,61 +179,194 @@ pub(crate) async fn probe_target(
     engine: &EnginePlacement,
     requested: &str,
 ) -> Result<Option<Value>, JobsError> {
-    Ok(group(db, machines, resources, engine, requested, 0)
-        .await?
-        .ok()
-        .and_then(|s| s.target(0)))
+    let Some(d) = demand(resources, engine) else {
+        return Ok(None);
+    };
+    let role = &d.roles[0];
+    if !role.node_ids.iter().all(|id| machines.contains(id)) {
+        return Ok(None);
+    }
+    let nodes = inventory(db, role).await?;
+    let target = |p| {
+        select(slots(&nodes), role, p, 0)
+            .ok()
+            .and_then(|s| s.target(p))
+    };
+    Ok(if requested == "auto" {
+        target("bf16").or_else(|| target("fp16"))
+    } else {
+        target(requested)
+    })
 }
 
-// Two CUDA precisions, each with its own memory estimate. Keep the larger
-// floor. After both have been measured, at most one final probe is needed
-// to record the stable precision. The final selection is verified again
-// before Guardian, on submission and under the launch locks.
-pub(crate) async fn probe_and_wait(
-    db: &Db,
-    mut request: NewProbe<'_>,
-    resources: &ResourceRequest,
-    engine: &EnginePlacement,
-    budget: Duration,
-) -> Result<(Uuid, Outcome), JobsError> {
-    let machines: Vec<_> = request.node_ids.iter().map(|n| n.as_uuid()).collect();
-    let requested = request.spec.resolved["common"]["precision"]
-        .as_str()
-        .unwrap_or("auto");
-    request.target_device =
-        probe::target_device(db, &machines, resources, engine, requested).await?;
-    let deadline = tokio::time::Instant::now() + budget;
-    let mut minimum = 0;
-    let mut retries = 2;
-    loop {
-        let (id, job) = probe::start(db, &request).await?;
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let outcome = probe::wait(db, id, job, remaining).await?;
-        if !gpu_group(resources)
-            || requested != "auto"
-            || retries == 0
-            || !matches!(outcome, Outcome::Answered { ok: true, .. })
-        {
-            return Ok((id, outcome));
-        }
-        let Some(bytes) = estimates::ready(db, id).await?.as_ref().and_then(floor) else {
-            return Ok((id, outcome));
+pub(crate) struct Decision {
+    pub resolved: Value,
+    pub estimate: EstimateRow,
+    pub weakest: (Uuid, GpuSlot),
+    pub issues: Vec<Value>,
+}
+
+pub(crate) struct Probe<'a> {
+    pub db: &'a Db,
+    pub spec: &'a JobSpec,
+    pub engine: Uuid,
+    pub placement: &'a EnginePlacement,
+    pub who: &'a str,
+    pub sub: &'a RunSubmission,
+    pub timeout: u64,
+}
+
+impl Probe<'_> {
+    // Availability only determines when a run can start. A busy GPU is still
+    // a candidate for deciding which precision this pinned group can run.
+    pub async fn decide(&self, submit: bool) -> Result<Result<Decision, Refusal>, JobsError> {
+        let Some(d) = demand(&self.spec.resources, self.placement) else {
+            return Ok(Err(Refusal::Topology));
         };
-        minimum = minimum.max(bytes);
-        let Ok(next) = group(db, &machines, resources, engine, requested, minimum).await? else {
-            return Ok((id, outcome));
-        };
-        if request
-            .target_device
-            .as_ref()
-            .and_then(|t| t["bf16"].as_bool())
-            == Some(next.bf16)
-        {
-            return Ok((id, outcome));
+        let role = &d.roles[0];
+        if role.engine_fit.is_none() {
+            return Ok(Err(Refusal::Hardware));
         }
-        request.target_device = next.target(minimum);
-        retries -= 1;
+        let nodes = inventory(self.db, role).await?;
+        let requested = self.spec.resolved["common"]["precision"]
+            .as_str()
+            .unwrap_or("auto");
+        let candidate = |precision| self.measure(&nodes, role, precision, submit);
+        if requested != "auto" {
+            return candidate(requested).await;
+        }
+        match candidate("bf16").await? {
+            Err(Refusal::Memory | Refusal::Precision(_)) => candidate("fp16").await,
+            other => Ok(other),
+        }
     }
+
+    async fn measure(
+        &self,
+        nodes: &[NodeCapacity],
+        role: &RoleDemand,
+        precision: &str,
+        submit: bool,
+    ) -> Result<Result<Decision, Refusal>, JobsError> {
+        let Ok(group) = select(slots(nodes), role, precision, 0) else {
+            return Ok(Err(Refusal::Precision(precision.to_uppercase())));
+        };
+        let mut spec = self.spec.clone();
+        spec.resolved["common"]["precision"] = json!(precision);
+        let estimator: String = sqlx::query_scalar(
+            "SELECT te.name||'@'||ev.version FROM engine_versions ev
+             JOIN training_engines te ON te.id=ev.engine_id WHERE ev.id=$1",
+        )
+        .bind(self.engine)
+        .fetch_one(self.db.pool())
+        .await?;
+        let inputs_sha256 = estimates::inputs_sha256(&spec);
+        let probe_spec = ProbeSpec {
+            algorithm: spec.algorithm_id.clone(),
+            base_model_version_id: self.sub.base_model_version_id.to_string(),
+            dataset_version_ids: self
+                .sub
+                .dataset_version_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            reward_version_id: self.sub.reward_version_id.map(|v| v.to_string()),
+            target_resources: Some(spec.resources.clone()),
+            seeds: self
+                .sub
+                .seeds
+                .clone()
+                .unwrap_or_else(|| json!({"global":0})),
+            resolved: spec.resolved.clone(),
+        };
+        let (id, job) = probe::start(
+            self.db,
+            &NewProbe {
+                org: spec.org_id,
+                project: spec.project_id,
+                created_by: self.who,
+                spec: &probe_spec,
+                engine_version_id: self.engine,
+                calibration_key: estimates::calibration_key(
+                    &estimator,
+                    &spec.algorithm_id,
+                    &spec.resolved,
+                    "unknown",
+                ),
+                estimator_version: estimator,
+                inputs_sha256,
+                target_device: group.target(precision),
+                node_ids: spec.resources.roles[0].node_ids.clone(),
+                timeout_seconds: self.timeout,
+                max_runtime_seconds: (self.timeout * 2) as i64,
+            },
+        )
+        .await?;
+        let outcome = match probe::wait(self.db, id, job, Duration::from_secs(self.timeout)).await {
+            // The sweep can have removed this private answer at its deadline.
+            Err(JobsError::Api(e)) if matches!(e.code, crate::error::ErrorCode::NotFound) => {
+                return Ok(Err(Refusal::Estimate));
+            }
+            other => other?,
+        };
+        let mut tx = self.db.begin().await?;
+        let row = sqlx::query(
+            "SELECT * FROM resource_estimates
+             WHERE id=$1 AND state='ISOLATED' AND ok IS TRUE FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let decision = match (outcome, row) {
+            (Outcome::Answered { ok: true, issues }, Some(row)) => {
+                let estimate = estimates::row_to_estimate(&row)?;
+                floor(&estimate)
+                    .ok_or(Refusal::Estimate)
+                    .and_then(|minimum| select(slots(nodes), role, precision, minimum))
+                    .and_then(|g| g.weakest().cloned().ok_or(Refusal::Memory))
+                    .map(|weakest| Decision {
+                        resolved: spec.resolved,
+                        estimate,
+                        weakest,
+                        issues,
+                    })
+            }
+            (Outcome::Answered { ok: false, issues }, _) => Err(Refusal::Probe(
+                issues
+                    .iter()
+                    .find_map(|i| i["message"].as_str())
+                    .unwrap_or("Check the trainer settings.")
+                    .into(),
+            )),
+            _ => Err(Refusal::Estimate),
+        };
+        if !submit || decision.is_err() {
+            sqlx::query("DELETE FROM resource_estimates WHERE id=$1 AND state='ISOLATED'")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(decision)
+    }
+}
+
+pub(crate) async fn publish(tx: &mut crate::Tx, run: Uuid, id: Uuid) -> Result<(), JobsError> {
+    let result = sqlx::query(
+        "UPDATE resource_estimates e SET state='READY'
+         FROM runs r JOIN run_configs c ON c.run_id=r.id
+         WHERE r.id=$1 AND e.id=$2 AND c.estimate_id=e.id AND e.state='ISOLATED'
+           AND e.org_id=r.org_id AND e.project_id=r.project_id AND e.engine_version_id=r.engine_version_id
+           AND e.ok AND e.probe_spec->'resolved'=c.resolved",
+    )
+    .bind(run)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Err(JobsError::changed("training estimate"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
