@@ -433,18 +433,24 @@ pub(super) fn components(h: &History) -> Option<Finding> {
     if !increase.is_finite() {
         return None;
     }
-    // Allow a few rounding errors in the normalized weights and means. The
-    // subtraction can lose precision at the scale of either endpoint.
     const ROUNDING: f64 = 8.0 * f64::EPSILON;
-    let gain_threshold = 0.8 * increase + ROUNDING * initial.abs().max(value.abs());
-    let mut carried = false;
+    let mut magnitude = initial.abs().max(value.abs());
+    let mut largest_auxiliary_gain = 0.0_f64;
     for c in &h.components {
-        let gain = delta(h.get(&c.metric)?)? * c.weight_share;
+        let series = h.get(&c.metric)?;
+        let before = *series.get(&onset)?;
+        let after = *series.get(&step)?;
+        let gain = (after - before) * c.weight_share;
         if !gain.is_finite() {
             return None;
         }
-        carried |= !c.primary && c.weight_share < 0.2 * (1.0 - ROUNDING) && gain > gain_threshold;
+        magnitude = magnitude.max(before.abs().max(after.abs()) * c.weight_share);
+        if !c.primary && c.weight_share < 0.2 * (1.0 - ROUNDING) {
+            largest_auxiliary_gain = largest_auxiliary_gain.max(gain);
+        }
     }
+    // Cancellation can make either normalized endpoint much smaller than its weighted terms.
+    let carried = largest_auxiliary_gain > 0.8 * increase + ROUNDING * magnitude;
     Some(Finding {
         step,
         onset,
@@ -635,6 +641,38 @@ mod tests {
         // Exactly 20% weight, then just below it.
         assert_eq!(level(2.4, 0.0, 0.6, 0.0), Level::Clear);
         assert_eq!(level(2.4, 0.0, 0.599999, 0.0), Level::Warn);
+    }
+
+    #[test]
+    fn component_gain_preserves_the_boundary_when_weighted_means_cancel() {
+        let level = |other_gain: f64| {
+            let mut h = History::default();
+            for (metric, weight, start, end) in [
+                ("primary", 8.0, -0.0625, -0.0625),
+                ("other", 1.0, 0.0, other_gain),
+                ("aux", 1.0, 0.5, 0.5048),
+            ] {
+                h.components.push(Component {
+                    id: metric.into(),
+                    metric: metric.into(),
+                    weight_share: weight / 10.0,
+                    primary: metric == "primary",
+                });
+                add(&mut h, metric, 0, [start]);
+                add(&mut h, metric, 200, [end]);
+            }
+            let normalized = super::super::components::NORMALIZED;
+            add(&mut h, normalized, 0, [0.0]);
+            add(
+                &mut h,
+                normalized,
+                200,
+                [(-0.5 + other_gain + 0.5048) / 10.0],
+            );
+            components(&h).unwrap().level
+        };
+        assert_eq!(level(0.0012), Level::Clear);
+        assert_eq!(level(0.001199), Level::Warn);
     }
 
     #[test]
