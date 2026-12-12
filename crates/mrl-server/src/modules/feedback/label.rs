@@ -22,11 +22,11 @@ use crate::modules::artifacts::{ArtifactStore, InputFile};
 use crate::modules::checkpoints::service::storage_org;
 use crate::modules::events::{ConsumerError, Event, EventConsumer};
 use crate::modules::jobs::chains::{CompletionWrite, PreparedVerification};
-use crate::modules::jobs::{CompletionVerifier, JobRow, Verification};
+use crate::modules::jobs::{CompletionVerifier, JobRow, Rejection, Verification};
 use crate::modules::providers::api::{self as providers, Row as Provider};
 use crate::modules::providers::connect::CallError;
 use crate::modules::providers::limits::{Cache, Gate};
-use crate::seams::{SeamError, SecretStore};
+use crate::seams::{SeamError, Secret, SecretStore};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -104,7 +104,8 @@ pub async fn pending(
         "SELECT i.id, i.prompt, i.response_a, i.response_b FROM feedback_items i
           WHERE i.task_id = $1 AND i.response_b IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM feedback_records r
-                             WHERE r.item_id = i.id AND r.provider_id = $2)
+                             WHERE r.item_id = i.id AND r.provider_id = $2
+                               AND r.skip_reason IS DISTINCT FROM 'call_failed')
           ORDER BY i.seq LIMIT $3",
     )
     .bind(task)
@@ -175,8 +176,12 @@ pub fn read_output(bytes: &[u8], known: &HashMap<Uuid, ()>) -> (Vec<(Uuid, Verdi
         }
         let verdict = if v["error"].is_string() {
             Verdict::Dropped(judge::FAILED)
-        } else {
+        } else if v["ab"].is_string() && v["ba"].is_string() {
             judge::combine(pick(&v["ab"]), pick(&v["ba"]))
+        } else {
+            // A broken row cannot supply coverage or mask a later complete reply.
+            ignored += 1;
+            continue;
         };
         seen.insert(id, verdict);
     }
@@ -184,8 +189,9 @@ pub fn read_output(bytes: &[u8], known: &HashMap<Uuid, ()>) -> (Vec<(Uuid, Verdi
 }
 
 /// Inserts the AI records of `verdicts` and returns the counts.
-pub async fn record(
+async fn record(
     tx: &mut Tx,
+    labeling: Uuid,
     run: (Uuid, Uuid, Uuid),
     guideline_version: i32,
     verdicts: &[(Uuid, Verdict)],
@@ -197,12 +203,6 @@ pub async fn record(
             Verdict::Label(l) => (Some(l.clone()), None),
             Verdict::Dropped(why) => (None, Some((*why).to_owned())),
         };
-        *counts
-            .entry(match v {
-                Verdict::Label(_) => "labelled",
-                Verdict::Dropped(why) => why,
-            })
-            .or_default() += 1;
         let r = NewRecord {
             org_id: org,
             task_id: task,
@@ -218,10 +218,18 @@ pub async fn record(
             guideline_version,
             time_ms: None,
             supersedes_id: None,
-            idempotency_key: None,
+            // A failed call is final for this pass, but a new pass may try again.
+            idempotency_key: Some(labeling.to_string()),
             request_sha256: None,
         };
-        assign::insert(tx, &r, Uuid::now_v7()).await?;
+        if assign::insert(tx, &r, Uuid::now_v7()).await? {
+            *counts
+                .entry(match v {
+                    Verdict::Label(_) => "labelled",
+                    Verdict::Dropped(why) => why,
+                })
+                .or_default() += 1;
+        }
     }
     Ok(json!(counts))
 }
@@ -248,9 +256,15 @@ impl CompletionWrite for Settle {
         if open.is_none() {
             return Ok(());
         }
-        let mut counts = record(tx, self.run, self.guideline_version, &self.verdicts)
-            .await
-            .map_err(seam)?;
+        let mut counts = record(
+            tx,
+            self.labeling,
+            self.run,
+            self.guideline_version,
+            &self.verdicts,
+        )
+        .await
+        .map_err(seam)?;
         counts["ignored_lines"] = json!(self.ignored);
         sqlx::query(
             "UPDATE feedback_labelings SET state = 'DONE', counts = $2, finished_at = now()
@@ -262,6 +276,54 @@ impl CompletionWrite for Settle {
         .await
         .map_err(seam)?;
         Ok(())
+    }
+}
+
+/// Permanent errors in a committed output fail verification. A backend outage leaves
+/// the job in FINALIZING for another pass. Bound the read even if the blob changed.
+async fn labels_file(
+    db: &Db,
+    store: &ArtifactStore,
+    job: &JobRow,
+) -> Result<Result<axum::body::Bytes, &'static str>, SeamError> {
+    use mrl_storage::StorageError;
+    let out = crate::modules::builtin::outputs(db, job.org_id, job.id)
+        .await
+        .map_err(seam)?
+        .ok_or_else(|| seam("the job's outputs are still being saved"))?;
+    let org = storage_org(job.org_id);
+    let Some(artifact) = store.get(&org, out.artifact_id).await.map_err(seam)? else {
+        return Ok(Err("is missing"));
+    };
+    let Some(entry) = artifact.manifest["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|f| f["path"] == OUTPUT))
+    else {
+        return Ok(Err("is missing"));
+    };
+    if entry["size"]
+        .as_u64()
+        .is_none_or(|size| size == 0 || size > MAX_OUTPUT)
+    {
+        return Ok(Err("is empty or too large"));
+    }
+    let (key, file) = match store.download_source(&org, &artifact, OUTPUT).await {
+        Ok(source) => source,
+        Err(e) if e.status().is_client_error() => return Ok(Err("is missing or damaged")),
+        Err(e) => return Err(seam(e)),
+    };
+    let st = store.org_store(&org).await.map_err(seam)?;
+    match st.head(&key).await {
+        Ok(info) if info.size != file.size => return Ok(Err("changed size in storage")),
+        Err(StorageError::NotFound { .. }) => return Ok(Err("is missing")),
+        Err(e) => return Err(seam(e)),
+        Ok(_) => {}
+    }
+    match st.get_range(&key, 0..file.size).await {
+        Ok(bytes) if mrl_storage::sha256_hex(&bytes) == file.sha256 => Ok(Ok(bytes)),
+        Ok(_) => Ok(Err("changed in storage")),
+        Err(StorageError::NotFound { .. }) => Ok(Err("is missing")),
+        Err(e) => Err(seam(e)),
     }
 }
 
@@ -306,21 +368,26 @@ impl CompletionVerifier for JudgeLabels {
         if state != "RUNNING" {
             return Ok((Verification::Verified, None));
         }
-        let store = store_for(&self.db).ok_or_else(|| seam("no object storage for feedback"))?;
-        let bytes = crate::modules::evals::benchmarks::verifier::output_file(
-            &self.db,
-            &store,
-            (job.org_id, job.id),
-            OUTPUT,
-            MAX_OUTPUT,
-        )
-        .await?;
-        let known: HashMap<Uuid, ()> = items.into_iter().map(|id| (id, ())).collect();
-        let (verdicts, ignored) = match bytes {
-            Ok(b) => read_output(&b, &known),
-            // No usable output: nothing is labelled, and the run says why.
-            Err(_) => (Vec::new(), 0),
+        let failed = |why: &str| {
+            (
+                Verification::Failed(Rejection::new(
+                    crate::modules::providers::codes::OUTPUTS_UNUSABLE,
+                    None,
+                    format!("The job's {OUTPUT} {why}. No labels were added."),
+                )),
+                None,
+            )
         };
+        let store = store_for(&self.db).ok_or_else(|| seam("no object storage for feedback"))?;
+        let bytes = match labels_file(&self.db, &store, job).await? {
+            Ok(b) => b,
+            Err(why) => return Ok(failed(why)),
+        };
+        let known: HashMap<Uuid, ()> = items.into_iter().map(|id| (id, ())).collect();
+        let (verdicts, ignored) = read_output(&bytes, &known);
+        if verdicts.len() != known.len() {
+            return Ok(failed("does not contain a result for every requested pair"));
+        }
         let write: Arc<dyn CompletionWrite> = Arc::new(Settle {
             labeling,
             run: (job.org_id, task, provider),
@@ -394,13 +461,14 @@ pub async fn step(
             .execute(svc.db.pool()).await.map_err(seam)?;
         return Ok(result.rows_affected() > 0);
     }
-    let mut tx = svc.db.begin().await.map_err(seam)?;
+    // This first look is only a hint. Provider and key resolution each use the pool,
+    // so finish them before claiming work, even when the pool has just one connection.
     let run: Option<CommandRun> = sqlx::query_as(
         "SELECT id, org_id, task_id, provider_id, guideline_version, provider_revision, item_ids
          FROM feedback_labelings WHERE state = 'RUNNING' AND job_id IS NULL
          ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED",
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(svc.db.pool())
     .await
     .map_err(seam)?;
     let Some(CommandRun {
@@ -419,8 +487,37 @@ pub async fn step(
     let provider = providers::fetch(&svc.db, provider_id)
         .await
         .map_err(seam)?
-        .filter(|p| p.limits_revision == revision);
-    let outcome = match provider {
+        .filter(|p| p.limits_revision == revision && p.org_id == org);
+    let key = match &provider {
+        Some(p) => command_key(svc, secrets, p).await,
+        None => Ok(None),
+    };
+    let mut tx = svc.db.begin().await.map_err(seam)?;
+    let claimed: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM feedback_labelings
+          WHERE id = $1 AND org_id = $2 AND state = 'RUNNING' AND job_id IS NULL
+          FOR UPDATE SKIP LOCKED",
+    )
+    .bind(labeling)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(seam)?;
+    if claimed.is_none() {
+        return Ok(false);
+    }
+    // Keep the configuration used to resolve the key current through the command.
+    let live: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM ai_providers WHERE id = $1 AND org_id = $2
+           AND limits_revision = $3 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(provider_id)
+    .bind(org)
+    .bind(revision)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(seam)?;
+    let outcome = match provider.filter(|_| live.is_some()) {
         None => Some(finish(
             "FAILED",
             Some(
@@ -431,12 +528,15 @@ pub async fn step(
         Some(p) => {
             let items: Vec<Pending> = sqlx::query_as(
                 "SELECT i.id, i.prompt, i.response_a, i.response_b FROM feedback_items i
-                 WHERE i.id = ANY($1) AND NOT EXISTS (
-                    SELECT 1 FROM feedback_records r WHERE r.item_id = i.id AND r.provider_id = $2
-                 ) ORDER BY i.seq LIMIT $3",
+                 WHERE i.id = ANY($1) AND i.task_id = $2 AND NOT EXISTS (
+                    SELECT 1 FROM feedback_records r WHERE r.item_id = i.id AND r.provider_id = $3
+                      AND (r.skip_reason IS DISTINCT FROM 'call_failed' OR r.idempotency_key = $4)
+                 ) ORDER BY i.seq LIMIT $5",
             )
-            .bind(targets)
+            .bind(&targets)
+            .bind(task)
             .bind(provider_id)
+            .bind(labeling.to_string())
             .bind(BATCH)
             .fetch_all(&mut *tx)
             .await
@@ -444,10 +544,15 @@ pub async fn step(
             if items.is_empty() {
                 Some(finish("DONE", None))
             } else {
-                match label_with_command(svc, secrets, &p, &items).await {
+                let result = match key {
+                    Ok(key) => label_with_command(svc, key, &p, &items).await,
+                    Err(e) => Err(e),
+                };
+                match result {
                     Ok(verdicts) => {
                         record(
                             &mut tx,
+                            labeling,
                             (org, task, provider_id),
                             guideline_version,
                             &verdicts,
@@ -472,7 +577,8 @@ pub async fn step(
                     'inconsistent', count(*) FILTER (WHERE skip_reason = 'inconsistent'),
                     'invalid_output', count(*) FILTER (WHERE skip_reason = 'invalid_output'),
                     'call_failed', count(*) FILTER (WHERE skip_reason = 'call_failed'))
-                  FROM feedback_records WHERE task_id = $4 AND provider_id = $5)
+                  FROM feedback_records WHERE task_id = $4 AND provider_id = $5
+                    AND item_id = ANY(feedback_labelings.item_ids) AND idempotency_key = $1::uuid::text)
               WHERE id = $1",
         )
         .bind(labeling)
@@ -488,37 +594,40 @@ pub async fn step(
     Ok(true)
 }
 
-async fn label_with_command(
+async fn command_key(
     svc: &Feedback,
     secrets: Option<&Arc<dyn SecretStore>>,
+    p: &Provider,
+) -> Result<Option<Secret>, CallError> {
+    let Some(s) = p.secret_id else {
+        return Ok(None);
+    };
+    let resolver = crate::modules::secrets::SecretResolver::new(svc.db.clone(), svc.mode);
+    let id = mrl_domain::ids::SecretId::from_uuid(s);
+    for org in [
+        storage_org(p.org_id),
+        crate::modules::artifacts::LOCAL_ORG.to_owned(),
+    ] {
+        if let Ok(v) = resolver
+            .resolve(secrets, &org, id, crate::modules::providers::spec::KEY_USE)
+            .await
+        {
+            return Ok(Some(v));
+        }
+    }
+    Err(CallError::Address(
+        "The provider's key can't be read from the keychain.".into(),
+    ))
+}
+
+async fn label_with_command(
+    svc: &Feedback,
+    key: Option<Secret>,
     p: &Provider,
     items: &[Pending],
 ) -> Result<Vec<(Uuid, Verdict)>, CallError> {
     let Some(cmd) = p.command.as_ref() else {
         return Err(CallError::Command("The provider has no command.".into()));
-    };
-    let key = match p.secret_id {
-        None => None,
-        Some(s) => {
-            let resolver = crate::modules::secrets::SecretResolver::new(svc.db.clone(), svc.mode);
-            let id = mrl_domain::ids::SecretId::from_uuid(s);
-            let mut found = None;
-            for org in [
-                storage_org(p.org_id),
-                crate::modules::artifacts::LOCAL_ORG.to_owned(),
-            ] {
-                if let Ok(v) = resolver
-                    .resolve(secrets, &org, id, crate::modules::providers::spec::KEY_USE)
-                    .await
-                {
-                    found = Some(v);
-                    break;
-                }
-            }
-            Some(found.ok_or_else(|| {
-                CallError::Address("The provider's key can't be read from the keychain.".into())
-            })?)
-        }
     };
     let runner = crate::modules::providers::command::Runner {
         forbidden: svc.providers.forbidden.clone(),

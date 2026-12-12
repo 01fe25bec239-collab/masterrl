@@ -154,7 +154,8 @@ pub async fn insert(tx: &mut Tx, r: &NewRecord, id: Uuid) -> Result<bool, sqlx::
             source, provider_id, judge_template, value, skip_reason, guideline_version, time_ms,
             supersedes_id, idempotency_key, request_sha256)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-         ON CONFLICT (item_id, provider_id) WHERE annotator_kind = 'ai_judge' DO NOTHING",
+         ON CONFLICT (item_id, provider_id) WHERE annotator_kind = 'ai_judge'
+             AND skip_reason IS DISTINCT FROM 'call_failed' DO NOTHING",
     )
     .bind(id)
     .bind(r.org_id)

@@ -15,7 +15,7 @@ use mrl_domain::ids::{DatasetVersionId, OrgId, ProjectId, ProviderId, UserId, Wo
 use mrl_domain::rbac::Role;
 use mrl_server::config::Mode;
 use mrl_server::modules::artifacts::{ArtifactStore, ArtifactsModule};
-use mrl_server::modules::feedback::parse_item_id;
+use mrl_server::modules::feedback::{item_id_text, label, parse_item_id, Feedback};
 use mrl_server::modules::lineage::{LineageWriter, NodeRef, Relation};
 use mrl_server::modules::tenancy::{bind_role, Scope};
 use serde_json::{json, Value};
@@ -283,21 +283,33 @@ impl Env {
 
     /// Places `labels.jsonl` as the finished outputs of `job`; the completion chain runs.
     async fn finish_job(&self, job: Uuid, labels: &[u8]) {
+        self.finish_output(job, labels, "labels.jsonl", labels.len(), labels)
+            .await;
+    }
+
+    async fn finish_output(
+        &self,
+        job: Uuid,
+        labels: &[u8],
+        path: &str,
+        size: usize,
+        original: &[u8],
+    ) {
         let st = self.store.org_store(&self.org.to_string()).await.unwrap();
-        let sha = mrl_storage::sha256_hex(labels);
+        let sha = mrl_storage::sha256_hex(original);
         st.put(&st.keys().blob(&sha).unwrap(), labels.to_vec().into())
             .await
             .unwrap();
         let manifest = json!({"schema_version": "artifact-manifest/v1", "kind": "dataset",
             "created_at": "2026-12-01T00:00:00Z",
-            "files": [{"path": "labels.jsonl", "size": labels.len(), "sha256": sha, "role": "data"}]});
+            "files": [{"path": path, "size": size, "sha256": sha, "role": "data"}]});
         let artifact = Uuid::now_v7();
         let attempt = Uuid::now_v7();
         let org = self.org.as_uuid();
         let mut tx = self.core.db.db().begin().await.unwrap();
         sqlx::query(
-            "INSERT INTO artifacts (id,org_id,project_id,name,kind,prefix,manifest,size_bytes,state,created_by,committed_at)
-             VALUES ($1,$2,$3,$4,'dataset',$5,$6,0,'COMMITTED','system',now())",
+            "INSERT INTO artifacts (id,org_id,project_id,name,kind,prefix,manifest,size_bytes,state,created_by,committed_at,files_checked)
+             VALUES ($1,$2,$3,$4,'dataset',$5,$6,0,'COMMITTED','system',now(),true)",
         )
         .bind(artifact)
         .bind(self.org.to_string())
@@ -851,17 +863,21 @@ async fn p39_jd1_ai_labels_need_the_notice_and_follow_the_servers_rules() {
             assert!(value.is_none() && skip.is_some());
         }
     }
-    // A finished run frees the provider; only unlabelled pairs remain (none: every pair has
-    // a record from this provider).
-    let (s, v) = e
-        .call(
-            Method::POST,
-            &label,
-            &e.owner,
-            Some(json!({"provider_id": prv})),
-        )
-        .await;
-    assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-391")), "{v}");
+    // Only the failed call is eligible for a retry, not the two dropped judgments.
+    let mut conn = e.core.db.pool().acquire().await.unwrap();
+    let remaining = label::pending(
+        &mut conn,
+        ft.parse::<mrl_domain::ids::FeedbackTaskId>()
+            .unwrap()
+            .as_uuid(),
+        prv.parse::<ProviderId>().unwrap().as_uuid(),
+        10,
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(item_id_text(remaining[0].id), ids["q3"]);
 
     let provider = |path: &str, name: &str, auth: &Auth| {
         let auth = auth.clone();
@@ -1227,4 +1243,219 @@ async fn p39_feedback_other_orgs_see_nothing_and_annotators_only_their_items() {
         )
         .await;
     assert_eq!(s, 404);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_settlement_checks_coverage_and_retries_only_failed_calls() {
+    let e = Env::start().await;
+    let ft = e
+        .task(json!({"name":"retry","kind":"pairwise","items":[
+        {"prompt":"p","response_a":"a","response_b":"b"},
+        {"prompt":"q","response_a":"x","response_b":"y"}]}))
+        .await;
+    let (s, p) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/{}/providers", e.prj),
+            &e.owner,
+            Some(
+                json!({"name":"judge","kind":"openai_compatible","open_weight":true,
+            "base_url":"https://api.example.com/v1","model":"m"}),
+            ),
+        )
+        .await;
+    assert_eq!(s, 201, "{p}");
+    let input = json!({"provider_id":p["id"],"node_id":e.node(e.org).await});
+    let label_path = format!("/api/v1/feedback/tasks/{ft}:label");
+    let start = || e.call(Method::POST, &label_path, &e.owner, Some(input.clone()));
+    let runs = format!("/api/v1/feedback/tasks/{ft}/labelings");
+    let settled = || async {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let (_, v) = e.call(Method::GET, &runs, &e.owner, None).await;
+                if matches!(v["items"][0]["state"].as_str(), Some("DONE" | "FAILED")) {
+                    return v["items"][0].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the labelling run did not settle")
+    };
+    let job = |run: &Value| {
+        run["job_id"]
+            .as_str()
+            .unwrap()
+            .parse::<mrl_domain::ids::JobId>()
+            .unwrap()
+            .as_uuid()
+    };
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM feedback_items ORDER BY seq")
+        .fetch_all(e.core.db.pool())
+        .await
+        .unwrap();
+    let vote = |id| json!({"item":item_id_text(id),"ab":"1","ba":"2"});
+    let first = vote(ids[0]).to_string();
+    let truncated = format!(
+        "{first}\n{first}\n{{\"item\":\"{}\",\"ab\":\"1\"}}",
+        item_id_text(ids[1])
+    );
+    let complete = format!("{first}\n{}", vote(ids[1]));
+    let changed = complete.replace(r#""1""#, r#""2""#);
+    for (name, size, bytes, original) in [
+        ("other.jsonl", complete.len(), &complete, &complete),
+        ("labels.jsonl", (64 << 20) + 1, &complete, &complete),
+        ("labels.jsonl", complete.len(), &changed, &complete),
+        ("labels.jsonl", truncated.len(), &truncated, &truncated),
+    ] {
+        let (s, run) = start().await;
+        assert_eq!(s, 202, "{run}");
+        e.finish_output(job(&run), bytes.as_bytes(), name, size, original.as_bytes())
+            .await;
+        let failed = settled().await;
+        assert_eq!(failed["state"], "FAILED", "{failed}");
+        assert_eq!(failed["reason"]["code"], "MRL-DATA-390", "{failed}");
+        assert_eq!(e.core.db.count("feedback_records").await, 0);
+    }
+    for (n, error) in ["PROVIDER_UNREACHABLE", "PROVIDER_LIMIT"]
+        .into_iter()
+        .enumerate()
+    {
+        let (s, run) = start().await;
+        assert_eq!(s, 202, "{run}");
+        let line = json!({"item":item_id_text(ids[1]),"error":error});
+        let lines = format!("{first}\n{line}\n{line}\n");
+        // Hold settlement while preparing a replay of the actual completion write.
+        // Race it with the finalizer, then repeat it after the transaction commits.
+        use mrl_server::modules::jobs::CompletionVerifier;
+        let db = e.core.db.db();
+        let mut hold = db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM feedback_labelings WHERE job_id = $1 FOR UPDATE")
+            .bind(job(&run))
+            .execute(&mut *hold)
+            .await
+            .unwrap();
+        e.finish_job(job(&run), lines.as_bytes()).await;
+        let row = sqlx::query_as("SELECT * FROM jobs WHERE id = $1")
+            .bind(job(&run))
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        let (_, write) = label::JudgeLabels::new(db.clone())
+            .prepare(&row)
+            .await
+            .unwrap();
+        let write = write.unwrap();
+        hold.rollback().await.unwrap();
+        let replay = || async {
+            let mut tx = db.begin().await.unwrap();
+            write.commit(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
+        };
+        tokio::join!(replay(), replay());
+        replay().await;
+        let done = settled().await;
+        assert_eq!(done["state"], "DONE", "{done}");
+        assert_eq!(done["items"], 2 - n);
+        assert_eq!(done["counts"]["call_failed"], 1);
+        assert_eq!(done["counts"]["ignored_lines"], n + 1);
+    }
+    let (a, b) = tokio::join!(start(), start());
+    let (ok, busy) = if a.0 == 202 { (a, b) } else { (b, a) };
+    assert_eq!((ok.0, busy.0), (202, 409), "{ok:?} {busy:?}");
+    assert_eq!(ok.1["items"], 1);
+    e.finish_job(job(&ok.1), vote(ids[1]).to_string().as_bytes())
+        .await;
+    let done = settled().await;
+    assert_eq!(done["items"], 1);
+    assert_eq!(done["counts"]["labelled"], 1);
+    assert_eq!(start().await.0, 422);
+    let totals: (i64, i64) = sqlx::query_as("SELECT count(*), count(value) FROM feedback_records")
+        .fetch_one(e.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(totals, (4, 2));
+    e.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_settlement_command_restarts_with_one_connection() {
+    let db = TestDb::new().await;
+    let mut cfg = mrl_server::Config::default();
+    cfg.database.max_connections = 1;
+    cfg.database.acquire_timeout_seconds = 30;
+    let restart = || {
+        let db = db.replica_with(&cfg.database);
+        Feedback {
+            store: ArtifactsModule::new(db.clone(), &cfg).store(),
+            providers: mrl_server::modules::providers::ProvidersModule::new(db.clone(), &cfg)
+                .shared(),
+            db,
+            mode: Mode::Solo,
+        }
+    };
+    let org = Uuid::nil();
+    let (task, provider, run, first, second) = (
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    );
+    db.seed(&format!(
+        "INSERT INTO feedback_tasks (id,org_id,project_id,name,kind,config,created_by)
+         VALUES ('{task}','{org}',gen_random_uuid(),'judge','pairwise','{{}}','solo');
+         INSERT INTO feedback_items (id,org_id,task_id,seq,prompt,response_a,response_b)
+         VALUES ('{first}','{org}','{task}',1,'q','a','b'),
+                ('{second}','{org}','{task}',2,'p','c','d');
+         INSERT INTO ai_providers (id,org_id,project_id,name,kind,open_weight,limits,command,secret_id,created_by)
+         SELECT '{provider}','{org}',project_id,'test','custom_command',true,'{{}}',
+                '{{\"program\":\"/usr/bin/false\"}}',gen_random_uuid(),'solo' FROM feedback_tasks;
+         INSERT INTO feedback_labelings (id,org_id,task_id,provider_id,state,created_by,item_ids,guideline_version,provider_revision)
+         VALUES ('{run}','{org}','{task}','{provider}','RUNNING','solo',ARRAY['{second}']::uuid[],1,0);
+         INSERT INTO feedback_records (id,org_id,task_id,item_id,annotator,annotator_kind,source,provider_id,value,skip_reason,guideline_version)
+         VALUES (gen_random_uuid(),'{org}','{task}','{first}','judge','ai_judge','ai_pref','{provider}','{{\"choice\":\"a\"}}',NULL,1),
+                (gen_random_uuid(),'{org}','{task}','{second}','judge','ai_judge','ai_pref','{provider}',NULL,'call_failed',1);"
+    )).await;
+    // A previous outage must not hide the item. Reaching the missing-key error also
+    // exercises both pool lookups without waiting for a nested checkout to time out.
+    let step = |svc: Feedback| async move {
+        tokio::time::timeout(Duration::from_secs(5), label::step(&svc, None))
+            .await
+            .expect("a nested checkout blocked the worker")
+            .unwrap()
+    };
+    assert!(step(restart()).await);
+    let (state, reason, counts): (String, Value, Value) =
+        sqlx::query_as("SELECT state,reason,counts FROM feedback_labelings")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, "FAILED");
+    assert_eq!(reason["code"], "MRL-LINK-390", "{reason}");
+    assert_eq!(counts["labelled"], 0);
+    assert_eq!(counts["call_failed"], 0);
+
+    // Simulate a committed batch followed by process death before the final step.
+    let retry = Uuid::now_v7();
+    db.seed(&format!(
+        "INSERT INTO feedback_labelings (id,org_id,task_id,provider_id,state,created_by,item_ids,guideline_version,provider_revision)
+         VALUES ('{retry}','{org}','{task}','{provider}','RUNNING','solo',ARRAY['{second}']::uuid[],1,0);
+         INSERT INTO feedback_records (id,org_id,task_id,item_id,annotator,annotator_kind,source,provider_id,skip_reason,guideline_version,idempotency_key)
+         VALUES (gen_random_uuid(),'{org}','{task}','{second}','judge','ai_judge','ai_pref','{provider}','call_failed',1,'{retry}');"
+    )).await;
+    let (a, b) = tokio::join!(step(restart()), step(restart()));
+    assert_ne!(a, b);
+    let (state, counts): (String, Value) =
+        sqlx::query_as("SELECT state,counts FROM feedback_labelings WHERE id = $1")
+            .bind(retry)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, "DONE");
+    assert_eq!(counts["labelled"], 0);
+    assert_eq!(counts["call_failed"], 1);
+    assert_eq!(db.count("feedback_records").await, 3);
 }

@@ -1907,7 +1907,7 @@ async fn list_exports(
 }
 
 fn labeling_view(
-    (id, provider, job, state, counts, reason, at): (
+    (id, provider, job, state, counts, reason, at, items): (
         Uuid,
         Uuid,
         Option<Uuid>,
@@ -1915,8 +1915,8 @@ fn labeling_view(
         Value,
         Option<Value>,
         OffsetDateTime,
+        i32,
     ),
-    items: u64,
 ) -> LabelingView {
     LabelingView {
         id: id.to_string(),
@@ -1925,7 +1925,7 @@ fn labeling_view(
         state,
         counts,
         reason,
-        items,
+        items: u64::try_from(items).unwrap_or(0),
         created_at: at,
     }
 }
@@ -1977,17 +1977,6 @@ async fn label_task(
             "Custom commands need Linux with bubblewrap, which isn't available here. Use an API or local provider.",
         ));
     }
-    let items = {
-        let mut conn = c.svc.db.pool().acquire().await?;
-        label::pending(&mut conn, t.id, p.id, label::MAX_ITEMS as i64).await?
-    };
-    if items.is_empty() {
-        return Err(field(
-            "/provider_id",
-            "Every pair already has a label from this provider.",
-            "Add items, or use another provider.",
-        ));
-    }
     let placement = if command {
         if input.node_id.is_some() {
             return Err(field(
@@ -2022,16 +2011,17 @@ async fn label_task(
     if current != "OPEN" {
         return Err(not_open());
     }
+    // Claim the busy slot before selecting pairs. A previous run may commit its votes
+    // while this INSERT waits. The next statement sees those votes under READ COMMITTED.
     let made = sqlx::query(
         "INSERT INTO feedback_labelings (id, org_id, task_id, provider_id, state, created_by, item_ids, guideline_version, provider_revision)
-         VALUES ($1, $2, $3, $4, 'RUNNING', $5, $6, $7, $8)",
+         VALUES ($1, $2, $3, $4, 'RUNNING', $5, '{}', $6, $7)",
     )
     .bind(id)
     .bind(t.org_id)
     .bind(t.id)
     .bind(p.id)
     .bind(&ctx.principal.id)
-    .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
     .bind(guideline_version)
     .bind(p.limits_revision)
     .execute(&mut *tx)
@@ -2047,6 +2037,14 @@ async fn label_task(
         other => {
             other?;
         }
+    }
+    let items = label::pending(&mut tx, t.id, p.id, label::MAX_ITEMS as i64).await?;
+    if items.is_empty() {
+        return Err(field(
+            "/provider_id",
+            "Every pair already has a label from this provider.",
+            "Add items, or use another provider.",
+        ));
     }
     let job = match placement {
         None => None,
@@ -2074,9 +2072,10 @@ async fn label_task(
             .id,
         ),
     };
-    sqlx::query("UPDATE feedback_labelings SET job_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE feedback_labelings SET job_id = $2, item_ids = $3 WHERE id = $1")
         .bind(id)
         .bind(job)
+        .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
     providers::record_use(
@@ -2101,18 +2100,16 @@ async fn label_task(
     tx.commit().await.map_err(crate::db::DbError::from)?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(labeling_view(
-            (
-                id,
-                p.id,
-                job,
-                "RUNNING".into(),
-                json!({}),
-                None,
-                OffsetDateTime::now_utc(),
-            ),
-            items.len() as u64,
-        )),
+        Json(labeling_view((
+            id,
+            p.id,
+            job,
+            "RUNNING".into(),
+            json!({}),
+            None,
+            OffsetDateTime::now_utc(),
+            items.len() as i32,
+        ))),
     )
         .into_response())
 }
@@ -2137,23 +2134,15 @@ async fn list_labelings(
         Value,
         Option<Value>,
         OffsetDateTime,
+        i32,
     )> = sqlx::query_as(
-        "SELECT id, provider_id, job_id, state, counts, reason, created_at
+        "SELECT id, provider_id, job_id, state, counts, reason, created_at, cardinality(item_ids)
                FROM feedback_labelings WHERE task_id = $1 ORDER BY created_at DESC LIMIT 50",
     )
     .bind(t.id)
     .fetch_all(c.svc.db.pool())
     .await?;
-    let pairs: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM feedback_items WHERE task_id = $1 AND response_b IS NOT NULL",
-    )
-    .bind(t.id)
-    .fetch_one(c.svc.db.pool())
-    .await?;
     Ok(Json(LabelingList {
-        items: rows
-            .into_iter()
-            .map(|r| labeling_view(r, u64::try_from(pairs).unwrap_or(0)))
-            .collect(),
+        items: rows.into_iter().map(labeling_view).collect(),
     }))
 }
