@@ -17,7 +17,6 @@ use mrl_domain::resources::ReservationOwner;
 use mrl_proto::agent::v1::{command::Kind, AttemptPhase, AttemptStatus, StartAttempt};
 use mrl_proto::worker::v1::ExitKind;
 use sqlx::types::Json;
-use std::time::Duration;
 use uuid::Uuid;
 
 impl Plan {
@@ -61,7 +60,7 @@ impl Plan {
                 cpu_millis: p.cpu_millis,
                 mem_bytes: p.mem_bytes,
                 epoch: attempt.epoch,
-                lease: pool.lease_ttl + Duration::from_secs(seconds),
+                lease: pool.lease_ttl,
             };
             let hold = match provider.place(&mut tx, &new).await {
                 Ok(Some(hold)) => hold,
@@ -74,7 +73,9 @@ impl Plan {
                     .bind(p.node_id)
                     .fetch_one(&mut *tx)
                     .await?;
-            if super::plan::inventory(&inventory.unwrap_or_default()).is_err() {
+            if super::plan::inventory(&inventory.unwrap_or_default(), !p.gpu_ids().is_empty())
+                .is_err()
+            {
                 return Ok(None);
             }
             if let Some((_, gpus)) = p.roles.first() {
@@ -139,8 +140,8 @@ impl LaunchContributor for Launch {
                 "The training group has no matching distributed TRL placement.".into(),
             )
         };
-        let (Json(members),port,wifi):(Json<Vec<Member>>,i32,bool)=sqlx::query_as(
-            "SELECT g.members,g.master_port,g.wifi FROM trainer_gangs g JOIN job_attempts a ON a.id=g.attempt_id
+        let (Json(members),port,wifi,deadline):(Json<Vec<Member>>,i32,bool,i64)=sqlx::query_as(
+            "SELECT g.members,g.master_port,g.wifi,(extract(epoch from g.deadline)*1000)::bigint FROM trainer_gangs g JOIN job_attempts a ON a.id=g.attempt_id
              JOIN jobs j ON j.current_attempt_id=a.id AND a.job_id=j.id AND a.epoch=j.epoch
              WHERE a.id=$1 AND a.org_id=$2 AND a.epoch=$3 AND j.id=$4 AND j.org_id=$2")
             .bind(a.id).bind(job.org_id).bind(a.epoch).bind(job.id).fetch_optional(self.0.pool()).await
@@ -161,6 +162,7 @@ impl LaunchContributor for Launch {
             ("local_addr".into(), members[rank].address.to_string()),
             ("interface".into(), members[rank].interface.clone()),
             ("wifi".into(), wifi.to_string()),
+            ("deadline_ms".into(), deadline.to_string()),
             (
                 "peers".into(),
                 members

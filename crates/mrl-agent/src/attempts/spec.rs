@@ -336,7 +336,9 @@ impl AttemptSpec {
                     use crate::envs::builtin;
                     let embedded = match launch.engine_name.as_str() {
                         "builtin" => builtin::project(state_dir, &lock_sha256)?,
-                        "trl" if launch.engine_version == builtin::EMBEDDED_TRL_VERSION => {
+                        "trl" | "trl-distributed"
+                            if launch.engine_version == builtin::EMBEDDED_TRL_VERSION =>
+                        {
                             builtin::trl_project(state_dir, &lock_sha256)?
                         }
                         _ => None,
@@ -427,6 +429,24 @@ impl AttemptSpec {
         }
         if self.engine.is_empty() {
             return bad("engine is empty".into());
+        }
+        if self.engine == "trl-distributed"
+            && (!self.barrier
+                || self.lease_s == 0
+                || self.roles.len() != 1
+                || self.roles[0].kind != "trainer"
+                || self.roles[0].count != 1
+                || self.roles[0].gpus.len() > 1
+                || self
+                    .placement
+                    .role_endpoints
+                    .get("deadline_ms")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_none())
+        {
+            return bad(
+                "Distributed SFT needs one leased trainer per machine and a start barrier.".into(),
+            );
         }
         if self.roles.is_empty() {
             return bad("the attempt has no roles".into());
@@ -527,12 +547,19 @@ impl AttemptSpec {
             .find(|r| r.runtime_ref == role.runtime_ref)
     }
 
-    /// True for training jobs (`job_kind` TRAIN or missing), which must commit a final checkpoint.
+    /// Only the leader of a distributed trainer publishes metrics and checkpoints.
+    pub fn writer(&self) -> bool {
+        self.engine != "trl-distributed" || self.placement.node_rank == 0
+    }
+
+    /// Whether this agent must commit the training job's final checkpoint.
     pub fn trains(&self) -> bool {
-        self.job_spec
-            .get("job_kind")
-            .and_then(|k| k.as_str())
-            .is_none_or(|k| k.eq_ignore_ascii_case("TRAIN"))
+        self.writer()
+            && self
+                .job_spec
+                .get("job_kind")
+                .and_then(|k| k.as_str())
+                .is_none_or(|k| k.eq_ignore_ascii_case("TRAIN"))
     }
 
     /// Every worker process to start: `(role id, role, primary)`.

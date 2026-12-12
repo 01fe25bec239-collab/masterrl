@@ -231,6 +231,10 @@ pub(crate) async fn on_status(
         tx.commit().await?;
         return Ok(());
     }
+    if crate::modules::gang::hold_report(&mut tx, &attempt, node, s).await? {
+        tx.commit().await?;
+        return Ok(());
+    }
     let previous_version = attempt.state_version;
     let job_id = attempt.job_id;
     apply_live_status(core, &mut tx, attempt, node, s, &mut after).await?;
@@ -682,22 +686,25 @@ async fn settle_holds(
     end: HoldEnd<'_>,
     why: &str,
 ) -> Result<(), SchedError> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM resource_reservations WHERE attempt_id = $1
+    let ids: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, EXISTS(SELECT FROM scheduler_attempt_reports s WHERE s.attempt_id=$1
+           AND s.node_id=r.node_id AND s.trainer_completed)
+         FROM resource_reservations r WHERE attempt_id = $1
            AND state IN ('HELD','ACTIVE','RELEASING','QUARANTINED') ORDER BY id",
     )
     .bind(attempt)
     .fetch_all(&mut **tx)
     .await?;
-    for id in ids {
+    for (id, completed) in ids {
         if let Some(r) = reservations::lock(tx, id).await? {
-            let release = match end {
-                HoldEnd::AllStopped => true,
-                HoldEnd::NodeStopped(node) if r.node_id == node => true,
-                HoldEnd::NodeStopped(_) => continue,
-                HoldEnd::AttemptEnded(node) => node == Some(r.node_id),
-                HoldEnd::LaunchLost(nodes) => !nodes.contains(&r.node_id),
-            };
+            let release = completed
+                || match end {
+                    HoldEnd::AllStopped => true,
+                    HoldEnd::NodeStopped(node) if r.node_id == node => true,
+                    HoldEnd::NodeStopped(_) => continue,
+                    HoldEnd::AttemptEnded(node) => node == Some(r.node_id),
+                    HoldEnd::LaunchLost(nodes) => !nodes.contains(&r.node_id),
+                };
             let (ended, action) = if release {
                 (
                     reservations::release(tx, &r, why).await?,
@@ -955,7 +962,7 @@ pub(crate) async fn on_reconcile(
         "SELECT DISTINCT a.id, a.org_id FROM job_attempts a
          JOIN attempt_placements p ON p.attempt_id = a.id AND p.node_id = $1
          LEFT JOIN scheduler_attempt_reports s ON s.attempt_id = a.id AND s.node_id = $1
-         WHERE a.state IN ('LAUNCHING','RUNNING') AND COALESCE(s.seq, 0) < $2",
+         WHERE a.state IN ('LAUNCHING','RUNNING') AND COALESCE(s.seq, 0) < $2 AND s.trainer_completed IS NOT TRUE",
     )
     .bind(node)
     .bind(seq)

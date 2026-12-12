@@ -102,7 +102,18 @@ impl Worker<'_> {
             Some(self.socket_dir),
             self.role,
             &limits,
-            ["MRL_WORKER_NONCE"].into_iter(),
+            [
+                "MRL_WORKER_NONCE",
+                "MRL_ATTEMPT_TOKEN",
+                "MRL_ENVIRONMENT_DIGEST",
+                "MRL_ROLE_ID",
+                "GLOO_SOCKET_IFNAME",
+                "NCCL_SOCKET_IFNAME",
+                "NCCL_NET",
+                "NCCL_IB_DISABLE",
+                "TORCH_NCCL_ASYNC_ERROR_HANDLING",
+            ]
+            .into_iter(),
             worker_args,
             self.network_id,
         );

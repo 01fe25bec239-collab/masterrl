@@ -1,4 +1,6 @@
 //! The network identity and deadlines for one agent-supervised trainer.
+mod network;
+
 use crate::attempts::spec::Placement;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -49,7 +51,7 @@ impl Rendezvous {
         let get = |key: &str| fields.get(key).map(String::as_str).ok_or(Error::Route);
         let ip = |v: &str| -> Result<IpAddr, Error> {
             let a: IpAddr = v.parse().map_err(|_| Error::Route)?;
-            if a.is_loopback()
+            if (a.is_loopback() && (gpu || p.world_size != 2))
                 || a.is_unspecified()
                 || a.is_multicast()
                 || matches!(a,IpAddr::V4(v) if v.is_broadcast())
@@ -68,7 +70,8 @@ impl Rendezvous {
         let mut peers = BTreeSet::new();
         for v in get("peers")?.split(',') {
             let a = ip(v)?;
-            if a == local
+            if (a == local && !local.is_loopback())
+                || a.is_loopback() != local.is_loopback()
                 || a.is_ipv4() != local.is_ipv4()
                 || !peers.insert(a)
                 || peers.len() >= p.world_size as usize
@@ -79,7 +82,7 @@ impl Rendezvous {
         let writer = p.node_rank == 0;
         if port < 1024
             || peers.len() + 1 != p.world_size as usize
-            || writer != (host == local)
+            || (writer && host != local)
             || (!writer && !peers.contains(&host))
         {
             return Err(Error::Route);
@@ -122,6 +125,29 @@ impl Rendezvous {
             collective: Duration::from_secs(if wifi { 600 } else { 180 }),
         })
     }
+    /// Match the actual local address and device before starting a worker.
+    pub(crate) fn local_route(p: &Placement, gpu: bool) -> Result<Self, Error> {
+        let local: IpAddr = p
+            .role_endpoints
+            .get("local_addr")
+            .and_then(|v| v.parse().ok())
+            .ok_or(Error::Route)?;
+        let devices = sysinfo::Networks::new_with_refreshed_list().map_err(|_| Error::Interface)?;
+        let interfaces: Vec<_> = devices
+            .iter()
+            .filter(|(_, device)| device.ip_networks().iter().any(|v| v.addr == local))
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        if interfaces.is_empty()
+            || p.role_endpoints
+                .get("interface")
+                .is_none_or(String::is_empty)
+        {
+            return Err(Error::Interface);
+        }
+        Self::from_placement(p, &interfaces, gpu)
+    }
+
     /// Check the persisted attempt age and P20's lease on each heartbeat and reconnect.
     /// A duplicate StartAttempt cannot reset the clock or reopen a fenced lease.
     pub fn check_health(

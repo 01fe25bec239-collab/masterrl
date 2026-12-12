@@ -122,9 +122,10 @@ impl Plan {
     }
 }
 
-pub(super) fn inventory(inv: &Value) -> Result<(), Refusal> {
+pub(super) fn inventory(inv: &Value, gpu: bool) -> Result<(), Refusal> {
     match inv["platform"].as_str() {
         Some("PLATFORM_LINUX") => Ok(()),
+        Some("PLATFORM_MACOS") if !gpu => Ok(()),
         Some("PLATFORM_WSL2") if inv["wsl2_mirrored_networking"] == true => Ok(()),
         Some("PLATFORM_WINDOWS" | "PLATFORM_WSL2") => Err(Refusal::Mirrored),
         _ => Err(Refusal::Hardware),
@@ -210,7 +211,8 @@ async fn routes(
                 if matches!(address, IpAddr::V4(a) if a.is_broadcast())
                     || matches!(address, IpAddr::V6(a) if a.to_ipv4_mapped().is_some())
                     || address.is_ipv4() != ip.is_ipv4()
-                    || address.is_loopback()
+                    || (address.is_loopback() && (gpu || ids.len() != 2 || !ip.is_loopback()))
+                    || address.is_loopback() != ip.is_loopback()
                     || address.is_multicast()
                     || address.is_unspecified()
                     || (gpu && interface.is_empty())
@@ -231,7 +233,7 @@ async fn routes(
                         return Err(missing());
                     }
                 } else {
-                    if members.iter().any(|m| m.address == address) {
+                    if !address.is_loopback() && members.iter().any(|m| m.address == address) {
                         return Err(missing());
                     }
                     members.push(next);
@@ -269,7 +271,7 @@ pub async fn plan(
         return Ok(Err(Refusal::Topology.into()));
     }
     for (node, inv) in rows {
-        if let Err(e) = inventory(&inv.unwrap_or_default()) {
+        if let Err(e) = inventory(&inv.unwrap_or_default(), role.gpu_count == 1) {
             return Ok(Err(e.into()));
         }
         if role.gpu_count == 1
@@ -330,6 +332,21 @@ impl JobValidator for Preflight {
     }
     async fn validate(&self, spec: &JobSpec) -> Result<Verdict, SeamError> {
         let ResourceRequest { roles } = &spec.resources;
+        if spec.algorithm_id == "sft"
+            && matches!(
+                spec.resolved["common"]["parallelism"].as_str(),
+                Some("ddp" | "fsdp")
+            )
+            && !roles
+                .iter()
+                .any(|r| r.role == WorkloadRole::Trainer && r.replicas > 1)
+        {
+            return Ok(Verdict::Reject(vec![Rejection::new(
+                codes::NEVER_FITS,
+                Some("/resources/roles"),
+                Refusal::Topology.to_string(),
+            )]));
+        }
         if !roles
             .iter()
             .any(|r| r.role == WorkloadRole::Trainer && r.replicas > 1)

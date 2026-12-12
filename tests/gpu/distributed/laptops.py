@@ -52,7 +52,9 @@ def submission(args, strategy, interrupt=False):
             ]
         },
         # Record the failed attempt before explicitly branching from the saved step.
-        "retry": {"budgets": {"NODE_LOST": 0, "INFRA_TRANSIENT": 0, "ENGINE_ERROR": 0}},
+        "retry": {
+            "budgets": {"NODE_LOST": 0, "INFRA_TRANSIENT": 0, "ENGINE_ERROR": 0, "HARNESS_ERROR": 0}
+        },
         "max_runtime_seconds": 3600,
     }
 

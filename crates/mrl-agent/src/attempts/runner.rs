@@ -273,6 +273,7 @@ pub struct Runner {
     agent_stopped: bool,
     pause_requested: bool,
     lease: Option<Instant>,
+    rendezvous: Option<crate::distributed::Rendezvous>,
     stop_at: Option<Instant>,
     /// When a stop deadline fired: from then on nothing waits (sends and events give up at
     /// once), so stopping and finishing can't hang on a stuck reader.
@@ -415,6 +416,7 @@ impl Runner {
             agent_stopped: false,
             pause_requested: false,
             lease: None,
+            rendezvous: None,
             stop_at: None,
             stop_passed: None,
             last_seen: Instant::now(),
@@ -490,6 +492,9 @@ impl Runner {
                 AttemptError::state(self.id(), "the agent stopped before all roles launched");
             return Some(self.fail_early(error, &mut control).await);
         }
+        if let Err(e) = self.prepare_group() {
+            return Some(self.fail_early(e, &mut control).await);
+        }
         if let Some(network) = &self.rec.peer_network {
             if let Err(e) = network.prepare().await {
                 return Some(self.fail_early(e, &mut control).await);
@@ -531,6 +536,39 @@ impl Runner {
             self.start_adhoc(command_id, targets);
         }
         self.main_loop(control).await
+    }
+
+    fn prepare_group(&mut self) -> Result<(), AttemptError> {
+        if self.rec.spec.engine == "trl-distributed" {
+            let gpu = self.rec.spec.primary().is_some_and(|r| !r.gpus.is_empty());
+            self.rendezvous = Some(
+                crate::distributed::Rendezvous::local_route(&self.rec.spec.placement, gpu)
+                    .map_err(|e| AttemptError::Spec(e.to_string()))?,
+            );
+        }
+        Ok(())
+    }
+
+    fn group_health(&self) -> Result<(), AttemptError> {
+        if let Some(group) = &self.rendezvous {
+            let deadline = self
+                .rec
+                .spec
+                .placement
+                .role_endpoints
+                .get("deadline_ms")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or_default();
+            let remaining = Duration::from_millis(deadline.saturating_sub(now_ms()).max(0) as u64);
+            group
+                .check_health(
+                    group.barrier.saturating_sub(remaining),
+                    !self.rec.started.is_empty(),
+                    !self.self_fenced && !self.lease_over(),
+                )
+                .map_err(|e| AttemptError::Spec(e.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Arms the lease timer for a wall-clock deadline (Unix ms).
@@ -592,7 +630,10 @@ impl Runner {
         duration_s: u32,
         kill_budget_s: u32,
     ) -> bool {
-        if self.self_fenced || heartbeat_seq <= self.rec.lease_heartbeat_seq {
+        if self.self_fenced
+            || heartbeat_seq <= self.rec.lease_heartbeat_seq
+            || self.group_health().is_err()
+        {
             return false;
         }
         let ago = std::time::Instant::now().saturating_duration_since(heartbeat_sent);
@@ -694,6 +735,9 @@ impl Runner {
     /// Stages inputs and environments (cancellable, bounded by the lease), then starts the
     /// server and the workers.
     async fn launch(&mut self, control: &mut mpsc::Receiver<Control>) -> Result<(), Early> {
+        self.prepare_group()
+            .and_then(|()| self.group_health())
+            .map_err(Early::Failed)?;
         self.set_phase(AttemptPhase::Staging).await;
         std::fs::create_dir_all(self.job_dir.join("logs"))
             .map_err(|e| Early::Failed(AgentError::state(self.job_dir.join("logs"), e).into()))?;
@@ -1052,7 +1096,7 @@ impl Runner {
         ]
         .map(String::from)
         .into();
-        if !primary {
+        if !primary || !self.rec.spec.writer() {
             worker_args.push("--secondary".into());
         }
         let mut env = BTreeMap::new();
@@ -1068,6 +1112,10 @@ impl Runner {
         env.insert(TOKEN_ENV.to_owned(), attempt_token(&self.rec.nonce));
         for (k, v) in &self.secrets {
             env.insert(k.clone(), v.expose().to_owned());
+        }
+        if let Some(group) = &self.rendezvous {
+            self.group_health()?;
+            env.extend(group.env.clone());
         }
         let cfg = &self.sh.ctx.config;
         if self.rec.spec.job_spec["task"] == "import_model"
@@ -1122,11 +1170,20 @@ impl Runner {
                 }
                 let backend = crate::sandbox::select(&cfg.sandbox)?;
                 // The core names the profile (built-in jobs: their job kind's); runs get `worker`.
-                let profile = crate::sandbox::profile(
+                let mut profile = crate::sandbox::profile(
                     self.rec.spec.job_spec["sandbox"]
                         .as_str()
                         .unwrap_or("worker"),
                 )?;
+                if self.rendezvous.is_some() {
+                    if profile.name != "worker" {
+                        return Err(AttemptError::Spec(
+                            "Distributed SFT needs the worker profile.".into(),
+                        ));
+                    }
+                    // The outer launcher puts the sandbox on the private peer network.
+                    profile.network = true;
+                }
                 // Hardened profiles (reward, code_exec, …) get P29's limits and isolation.
                 let wrapped = crate::sandbox::profiles::wrap(
                     backend.as_ref(),
@@ -1135,6 +1192,10 @@ impl Runner {
                     &allowed,
                     &self.sh.ctx.executor.limit_support(),
                 )?;
+                let wrapped = match &self.rendezvous {
+                    Some(group) => group.confine(wrapped)?,
+                    None => wrapped,
+                };
                 #[cfg(unix)]
                 let wrapped = if backend.isolates() {
                     let status = launcher_status(&self.job_dir, role_id);
@@ -1160,6 +1221,21 @@ impl Runner {
                         &limits,
                         self.rec.peer_network.as_ref(),
                     )?
+                } else if let Some(group) = &self.rendezvous {
+                    let id = group.docker_network().await?;
+                    let socket_dir = self.rec.socket.parent().ok_or_else(|| {
+                        AttemptError::Spec("The worker socket needs a private folder.".into())
+                    })?;
+                    crate::container::Worker {
+                        name: &name,
+                        job_dir: &self.job_dir,
+                        socket_dir,
+                        network_id: Some(&id),
+                        role,
+                        limits: &limits,
+                    }
+                    .args(&worker_args)
+                    .map_err(|e| AttemptError::Spec(e.to_string()))?
                 } else {
                     docker_run_args(
                         &name,
@@ -1291,6 +1367,11 @@ impl Runner {
                 }
                 Some((id, saved)) = self.receipts_rx.recv() => self.on_receipt(&id, saved),
                 _ = stall_tick.tick() => {
+                    if !self.self_fenced && self.group_health().is_err() {
+                        self.self_fenced = true;
+                        self.abort_transfers().await;
+                        self.stop_all().await;
+                    }
                     self.retry_commits().await;
                     if !self.stalled
                         && self.rec.phase == AttemptPhase::Running as i32
@@ -1480,6 +1561,23 @@ impl Runner {
                 }
             }
             Inbound::Message { role_id, msg, done } => {
+                if !self.rec.spec.writer()
+                    && matches!(
+                        msg.body,
+                        Some(
+                            WorkerBody::Metrics(_)
+                                | WorkerBody::Samples(_)
+                                | WorkerBody::CheckpointStaged(_)
+                                | WorkerBody::CheckpointCommit(_)
+                                | WorkerBody::OutputsStaged(_)
+                        )
+                    )
+                {
+                    self.protocol_error =
+                        Some("Only rank zero can publish training results.".into());
+                    self.stop_all().await;
+                    return;
+                }
                 // Not saved: `done` is dropped, so the message is not acked and comes again.
                 // Acked only once the gateway saved the relay too: until then (or if it never
                 // does) the worker keeps the message and replays it after a reconnect. The
@@ -2182,7 +2280,9 @@ impl Runner {
         match c {
             Control::Start(reply) => {
                 let all_prepared = self.rec.prepared.len() == self.rec.spec.workers().len();
-                let r = if self.rec.spec.barrier
+                let r = if let Err(e) = self.group_health() {
+                    Err(e)
+                } else if self.rec.spec.barrier
                     && self.rec.phase == AttemptPhase::Prepared as i32
                     && all_prepared
                 {
