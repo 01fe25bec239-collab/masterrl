@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
-from math import isfinite
+from math import fsum, isfinite
 from statistics import correlation, mean, pstdev
 from typing import Any
 
@@ -16,7 +16,13 @@ from mrl_runtime.rewards_client import (
     RewardInfraError,
     Sample,
 )
-from mrl_runtime.rl import PolicySync, RewardInputs, RewardStats, reward_policy_requirements
+from mrl_runtime.rl import (
+    PolicySync,
+    RewardComponent,
+    RewardInputs,
+    RewardStats,
+    reward_policy_requirements,
+)
 
 REWARD_POLICY_ERROR = "MRL-CAP-383"
 
@@ -75,7 +81,37 @@ class Rewards:
         self.emit = emit
         self.batch = 0
         self.optimizer_batch_size: int | None = None
+        self.components: tuple[RewardComponent, ...] = ()
         self.eos_token_ids: set[int] = set()
+
+    def _component_metrics(
+        self, scores: Mapping[str, list[float]], totals: list[float]
+    ) -> dict[str, float]:
+        """Compare shares and total growth in the same units, even for unscaled weights."""
+        if not self.components or scores.keys() != {c.id for c in self.components}:
+            return {}
+        result: dict[str, float] = {}
+        for component in self.components:
+            values = scores[component.id]
+            if len(values) != len(totals) or not all(map(isfinite, values)):
+                return {}
+            prefix = f"rl/reward/component/{component.id}"
+            average = mean(values)
+            result[f"{prefix}/mean"] = average
+            result[f"{prefix}/primary"] = float(component.primary)
+            result[f"{prefix}/weight_share"] = component.weight_share
+        # Check the raw RPC totals against P29's weighted_sum before attributing growth.
+        try:
+            for i, total in enumerate(totals):
+                if fsum(c.weight * scores[c.id][i] for c in self.components) != total:
+                    return {}
+            normalized = mean(totals) / sum(c.weight for c in self.components)
+        except (OverflowError, ValueError):
+            return {}
+        if not isfinite(normalized):
+            return {}
+        result["rl/reward/normalized_mean"] = normalized
+        return result
 
     def score(
         self,
@@ -159,6 +195,8 @@ class Rewards:
             if not masked and all(map(isfinite, values)):
                 readings["rl/reward/mean"] = mean(values)
                 readings["rl/reward/frac_zero_std_groups"] = zero_groups / len(accepted)
+                if not failures and all(o.resolution == "SCORED" for o in outcomes):
+                    readings.update(self._component_metrics(components, values))
                 lengths = [s.completion_token_count for s in samples]
                 if len(set(values)) > 1 and len(set(lengths)) > 1:
                     readings["rl/completion/reward_length_spearman"] = correlation(

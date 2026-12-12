@@ -27,6 +27,10 @@ spec:
         - { name: rl/reward/mean, kind: live, required: false }
         - { name: rl/reward/frac_zero_std_groups, kind: live, required: false }
         - { name: rl/reward/failure_rate, kind: live, required: false }
+        - { name: rl/reward/normalized_mean, kind: live, required: false }
+        - { name: rl/reward/component/<id>/mean, kind: live, required: false }
+        - { name: rl/reward/component/<id>/weight_share, kind: live, required: false }
+        - { name: rl/reward/component/<id>/primary, kind: live, required: false }
         - { name: rl/rollout/stale_dropped, source: stale_dropped, kind: live, required: false }
         - { name: rl/sampling/probe_logp_diff_mean, kind: live, required: false }
         - { name: rl/sampling/probe_logp_diff_mean_v0, kind: live, required: false }

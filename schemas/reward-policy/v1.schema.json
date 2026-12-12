@@ -24,7 +24,17 @@
       "type": "object",
       "required": ["components", "aggregation", "failure", "tests"],
       "properties": {
-        "components": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/component" } },
+        "components": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/component" },
+          "contains": {
+            "required": ["primary"],
+            "properties": { "primary": { "const": true } }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
         "gates": {
           "description": "Hard constraints checked before aggregation; a failed gate sets the final reward to else_value and flags the sample gated.",
           "type": "array",
@@ -119,6 +129,7 @@
         },
         "params": { "type": "object", "x-mrl-open": "params are defined by each component" },
         "weight": { "type": "number" },
+        "primary": { "type": "boolean", "description": "Designates the primary reward for monitoring. At most one component may be primary. This does not change scoring." },
         "range": {
           "type": "array",
           "prefixItems": [{ "type": "number" }, { "type": "number" }],

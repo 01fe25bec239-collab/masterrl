@@ -343,11 +343,12 @@ class TrlEngine(TrlSftEngine):
             "rollout": {"mode": mode, "gpu_memory_utilization": share},
         }
         paths = dataset_roles(ctx.staged_paths, ctx.scratch_dir)
+        needs = reward_inputs(cfg.raw.get("reward"))
         data = list(
             _rows(
                 paths["train"],
                 64 if ctx.dry_run else None,
-                needs=reward_inputs(cfg.raw.get("reward")),
+                needs=needs,
             )
         )
         if len(data) < engine.per_device_train_batch_size // engine.num_generations:
@@ -443,6 +444,7 @@ class TrlEngine(TrlSftEngine):
         rewards = Rewards(
             client, sync, engine.num_generations, engine.max_completion_length, bridge.emit
         )
+        rewards.components = needs.components
         if state:
             rewards.batch = state["batch"]
         is_rloo = cfg.algorithm == "rloo"

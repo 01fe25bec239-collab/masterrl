@@ -84,6 +84,26 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
@@ -191,6 +211,26 @@
             {
               "kind": "live",
               "name": "rl/reward/failure_rate",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
               "required": false
             },
             {
@@ -307,6 +347,26 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
@@ -414,6 +474,26 @@
             {
               "kind": "live",
               "name": "rl/reward/failure_rate",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
               "required": false
             },
             {
@@ -530,6 +610,26 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/rollout/stale_dropped",
               "required": false,
               "source": "stale_dropped"
@@ -637,6 +737,26 @@
             {
               "kind": "live",
               "name": "rl/reward/failure_rate",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
               "required": false
             },
             {

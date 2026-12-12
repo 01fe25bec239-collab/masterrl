@@ -427,6 +427,16 @@ def test_bounded_diagnostics_and_bad_types() -> None:
 # --- load-time checks -----------------------------------------------------------------------
 
 
+def test_primary_component_is_optional_and_unique() -> None:
+    policy = doc([{"id": "a"}, {"id": "b"}])
+    assert not any(c.primary for c in load_policy(policy).components)
+    policy["spec"]["components"][1]["primary"] = True
+    assert [c.primary for c in load_policy(policy).components] == [False, True]
+    policy["spec"]["components"][0]["primary"] = True
+    with pytest.raises(RewardError, match="components"):
+        load_policy(policy)
+
+
 def test_bundled_schema_is_the_contract_schema() -> None:
     bundled = ROOT / "python/mrl-rewards/src/mrl_rewards/policy/reward-policy.v1.schema.json"
     assert bundled.read_bytes() == (ROOT / "schemas/reward-policy/v1.schema.json").read_bytes()

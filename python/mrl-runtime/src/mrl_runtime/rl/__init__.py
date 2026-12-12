@@ -1,19 +1,84 @@
 """Policy synchronization and on-policy rollout admission."""
 
 import math
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from time import monotonic
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
 from mrl_runtime.adapter.events import Metrics
 from mrl_runtime.adapter.events import PolicyVersion as PolicyVersion
 from mrl_runtime.adapter.events import RewardStats as RewardStats
+from mrl_runtime.adapter.manifest import DeclaredMetric
 from mrl_runtime.errors import MrlError
+
+if TYPE_CHECKING:
+    from mrl_rewards.policy.model import Policy
 
 SYNC_ERROR = "MRL-INTERNAL-382"
 PROBE_TOLERANCE_NATS = 0.05
+
+
+@dataclass(frozen=True)
+class RewardComponent:
+    """A component with a fixed share of the pinned weighted sum."""
+
+    id: str
+    primary: bool
+    weight: float
+    weight_share: float
+
+
+def _components(policy: "Policy") -> tuple[RewardComponent, ...]:
+    # The RPC reports raw component values. Nonlinear transformations and
+    # changing weights cannot be attributed from differences of those means.
+    if (
+        policy.where != "platform"
+        or policy.aggregation != "weighted_sum"
+        or policy.per_component != "none"
+        or policy.final != "none"
+        or policy.clipping
+        or policy.shaping
+        or policy.gates
+        or len(policy.components) < 2
+        or sum(c.primary for c in policy.components) != 1
+        or any(
+            c.when is not None
+            or c.weight < 0
+            or len(f"rl/reward/component/{c.id}/weight_share") > 200
+            for c in policy.components
+        )
+    ):
+        return ()
+    total = sum(c.weight for c in policy.components)
+    if not math.isfinite(total) or total <= 0:
+        return ()
+    return tuple(
+        RewardComponent(c.id, c.primary, c.weight, c.weight / total) for c in policy.components
+    )
+
+
+def expand_reward_metrics(
+    metrics: tuple[DeclaredMetric, ...], reward: object
+) -> tuple[DeclaredMetric, ...]:
+    """Expand only the declared component templates for this launch's pinned policy."""
+    prefix = "rl/reward/component/<id>/"
+    if not any(m.name.startswith(prefix) for m in metrics):
+        return metrics
+    components: tuple[RewardComponent, ...] = ()
+    if isinstance(reward, Mapping) and "policy" in reward:
+        _, inputs = reward_policy_requirements(cast("Mapping[str, object]", reward)["policy"])
+        components = inputs.components
+    expanded: list[DeclaredMetric] = []
+    for metric in metrics:
+        if metric.name.startswith(prefix):
+            expanded.extend(
+                replace(metric, name=metric.name.replace("<id>", c.id)) for c in components
+            )
+        else:
+            expanded.append(metric)
+    return tuple(expanded)
 
 
 @dataclass(frozen=True)
@@ -23,6 +88,7 @@ class RewardInputs:
     required: frozenset[str] = frozenset()
     languages: frozenset[str] = frozenset()
     max_tests_chars: int | None = None
+    components: tuple[RewardComponent, ...] = ()
 
 
 def reward_policy_requirements(document: object) -> tuple[str, RewardInputs]:
@@ -63,7 +129,9 @@ def reward_policy_requirements(document: object) -> tuple[str, RewardInputs]:
                 required.update(needs)
     except RewardError as error:
         raise MrlError(error.code, error.message) from error
-    return policy.where, RewardInputs(frozenset(required), languages, max_tests_chars)
+    return policy.where, RewardInputs(
+        frozenset(required), languages, max_tests_chars, _components(policy)
+    )
 
 
 class SyncError(RuntimeError):

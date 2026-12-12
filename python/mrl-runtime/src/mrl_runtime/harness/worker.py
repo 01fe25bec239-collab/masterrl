@@ -76,6 +76,7 @@ from mrl_runtime.metrics import MetricsMapper, SampleEmitter, add_resource_peaks
 from mrl_runtime.protocol.session import WorkerSession
 from mrl_runtime.protocol.spool import Spool
 from mrl_runtime.redact import Redactor
+from mrl_runtime.rl import expand_reward_metrics
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SEVERITY = {
@@ -513,7 +514,10 @@ class Harness:
             ),
         )
         mapper = MetricsMapper(
-            self.manifest.algorithms.get(ctx.config.algorithm, ()), self.manifest.namespaces
+            expand_reward_metrics(
+                self.manifest.algorithms.get(ctx.config.algorithm, ()), spec.get("reward")
+            ),
+            self.manifest.namespaces,
         )
         samples = SampleEmitter(ctx.staging_dir, self.redactor, self.session.max_message_bytes)
         loop = self._loop

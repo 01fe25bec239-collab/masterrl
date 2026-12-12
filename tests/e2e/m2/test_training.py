@@ -26,7 +26,7 @@ from mrl_adapter_trl.failures import ConfigError, DatasetError
 from mrl_adapter_trl.rl import TrlEngine, installed_manifest
 from mrl_adapter_trl.rl import config as rl_config
 from mrl_adapter_trl.rl.config import METHODS, parse, schema
-from mrl_adapter_trl.rl.rewards import Rewards, TrainingRewardClient
+from mrl_adapter_trl.rl.rewards import Rewards, TrainingRewardClient, reward_inputs
 from mrl_rewards.code.components import MAX_TESTS_CHARS
 from mrl_rewards.exec.testkit import start_local
 from mrl_runtime._generated.mrl.common.v1 import common_pb2 as common_pb
@@ -44,7 +44,7 @@ from mrl_runtime.adapter.events import RolloutBatch
 from mrl_runtime.harness.worker import Harness, HarnessOptions
 from mrl_runtime.metrics import MetricsMapper
 from mrl_runtime.rewards_client import SANDBOX_VIOLATION, RewardClientError, RewardOutcome, Sample
-from mrl_runtime.rl import PolicySync, PolicyVersion, RewardStats
+from mrl_runtime.rl import PolicySync, PolicyVersion, RewardStats, expand_reward_metrics
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
 
 from .mock_rollout import MockRollout
@@ -301,6 +301,16 @@ def test_cpu_probe_resolves_modes_for_an_nvidia_target(tmp_path, reward, train, 
     asyncio.run(probe())
 
 
+def composite_policy():
+    policy = copy.deepcopy(POLICY)
+    policy["spec"]["components"] = [
+        {"id": "format", "use": "builtin/format.think_answer_tags@1", "weight": 1.0},
+        {"id": "correct", "use": "builtin/math.verify@1", "weight": 9.0, "primary": True},
+    ]
+    return policy
+
+
+@pytest.mark.parametrize("reward", [POLICY, composite_policy()], indirect=True)
 def test_worker_commits_and_resumes_rl(tmp_path, reward, train):
     """Drive the worker protocol twice and inspect the committed policy and batch records."""
 
@@ -371,6 +381,7 @@ def test_worker_commits_and_resumes_rl(tmp_path, reward, train):
                 assert point.split == "train"
                 assert not point.undeclared
             assert batch.rollout_batch.trainer_step == step - 1
+            check_components(agent, step - 1, reward[1]["policy"])
             assert batch.rollout_batch.policy_version_min == base
             assert dict(batch.rollout_batch.lag_histogram) == {0: 2}
             return latest, folder
@@ -884,3 +895,78 @@ def test_failure_counts_samples_and_zero_variance_counts_groups(masked):
     if not masked:
         expected.update({"rl/reward/mean": 0.75, "rl/reward/frac_zero_std_groups": 0.5})
     assert reading.values == expected
+
+
+def check_components(agent, step, policy):
+    (readings,) = [
+        e.metrics.points
+        for e in agent.of("metrics")
+        if any(p.name == "rl/reward/mean" for p in e.metrics.points)
+    ]
+    assert all(not p.undeclared and p.step == step and p.split == "train" for p in readings)
+    values = {p.name: p.value for p in readings}
+    if policy == POLICY:
+        assert not any("/component/" in key for key in values)
+        assert "rl/reward/normalized_mean" not in values
+        return
+    for component in policy["spec"]["components"]:
+        prefix = f"rl/reward/component/{component['id']}"
+        assert values[f"{prefix}/primary"] == float(component.get("primary", False))
+        assert values[f"{prefix}/weight_share"] == component["weight"] / 10
+        assert f"{prefix}/mean" in values
+    assert values["rl/reward/normalized_mean"] == pytest.approx(values["rl/reward/mean"] / 10)
+
+
+def test_component_metrics_bind_only_complete_scores_and_pinned_ids():
+    pin = {"policy": composite_policy()}
+    manifest = installed_manifest()
+    mapper = MetricsMapper(
+        expand_reward_metrics(manifest.algorithms["grpo"], pin), manifest.namespaces
+    )
+    client = create_autospec(TrainingRewardClient, instance=True)
+    sync = PolicySync("test", 1, None, lambda _: None)
+    rewards = Rewards(client, sync, 2, 8, lambda _: None)
+    rewards.components = reward_inputs(pin).components
+    scores = {"format": [0.0, 1.0], "correct": [1.0, 1.0]}
+    values = rewards._component_metrics(scores, [9.0, 10.0])
+    assert values["rl/reward/component/format/mean"] == 0.5
+    assert values["rl/reward/component/correct/mean"] == 1.0
+    assert values["rl/reward/normalized_mean"] == 0.95
+    assert all(not p.undeclared for p in mapper.batch(Metrics(17, values)).points)
+    assert mapper.canonical("rl/reward/component/other/mean")[1] is None
+    assert not rewards._component_metrics(scores, [9.0, 9.0])
+    assert not rewards._component_metrics({**scores, "format": [1.0]}, [9.0, 10.0])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"aggregation": {"method": "product", "where": "platform"}},
+        {"normalization": {"per_component": "minmax"}},
+        {"clipping": {"min": 0, "max": 1}},
+        {
+            "shaping": [
+                {"id": "s", "component": "format", "schedule": [{"from_step": 0, "weight": 2}]}
+            ]
+        },
+        {"gates": [{"id": "gate", "require": "components.format.value > 0", "else_value": 0}]},
+    ],
+)
+def test_no_component_attribution_for_transformed_totals(change):
+    policy = composite_policy()
+    policy["spec"].update(change)
+    assert not reward_inputs({"policy": policy}).components
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"primary": False},
+        {"weight": -1},
+        {"when": 'sample.prompt == "Q"'},
+    ],
+)
+def test_no_component_attribution_without_static_nonnegative_primary(change):
+    policy = composite_policy()
+    policy["spec"]["components"][1].update(change)
+    assert not reward_inputs({"policy": policy}).components
