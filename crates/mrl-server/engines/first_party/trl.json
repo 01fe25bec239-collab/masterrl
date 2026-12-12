@@ -18,10 +18,1296 @@
     "spec": {
       "adapter": {
         "adapterApi": ">=1.0,<2",
-        "entrypoint": "mrl_adapter_trl.rl:TrlEngine",
+        "entrypoint": "mrl_adapter_trl.preference:TrlEngine",
         "workerProtocol": ">=1.0,<2"
       },
       "algorithms": [
+        {
+          "config": {
+            "presets": [
+              {
+                "id": "dpo-qlora-4gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 8,
+                    "gradient_checkpointing": true,
+                    "max_length": 128,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "4 GB QLoRA with precomputed reference scores",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+              },
+              {
+                "id": "dpo-qlora-6gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 16,
+                        "r": 8
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 4,
+                    "gradient_checkpointing": true,
+                    "max_length": 256,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "6 GB QLoRA with precomputed reference scores",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+              },
+              {
+                "id": "dpo-lora-16gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 32,
+                        "r": 16
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 2,
+                    "gradient_checkpointing": true,
+                    "max_length": 512,
+                    "per_device_train_batch_size": 2,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "16 GB LoRA with precomputed reference scores"
+              }
+            ],
+            "schema": "preference/dpo.schema.json"
+          },
+          "displayName": "DPO",
+          "fidelity": "full",
+          "id": "dpo",
+          "maturity": "stable",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "train/grad_norm",
+              "required": false,
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/chosen",
+              "required": false,
+              "source": "rewards/chosen"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/rejected",
+              "required": false,
+              "source": "rewards/rejected"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/margins",
+              "required": false,
+              "source": "rewards/margins"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/accuracies",
+              "required": false,
+              "source": "rewards/accuracies"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/loss",
+              "required": false,
+              "source": "eval_loss"
+            }
+          ],
+          "objective": "dpo",
+          "parent": "trl.DPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "eval": [
+                "pref.pairwise.v1"
+              ],
+              "train": [
+                "pref.pairwise.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "required",
+              "reward": "none",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Train on preferred answers against a frozen reference.",
+          "switch": {
+            "loss_type": "sigmoid"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
+            "presets": [
+              {
+                "id": "ipo-qlora-4gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 8,
+                    "gradient_checkpointing": true,
+                    "max_length": 128,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "4 GB QLoRA with precomputed reference scores",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+              },
+              {
+                "id": "ipo-qlora-6gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 16,
+                        "r": 8
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 4,
+                    "gradient_checkpointing": true,
+                    "max_length": 256,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "6 GB QLoRA with precomputed reference scores",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+              },
+              {
+                "id": "ipo-lora-16gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 32,
+                        "r": 16
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 2,
+                    "gradient_checkpointing": true,
+                    "max_length": 512,
+                    "per_device_train_batch_size": 2,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "16 GB LoRA with precomputed reference scores"
+              }
+            ],
+            "schema": "preference/ipo.schema.json"
+          },
+          "displayName": "IPO",
+          "fidelity": "full",
+          "id": "ipo",
+          "maturity": "stable",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "train/grad_norm",
+              "required": false,
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/chosen",
+              "required": false,
+              "source": "rewards/chosen"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/rejected",
+              "required": false,
+              "source": "rewards/rejected"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/margins",
+              "required": false,
+              "source": "rewards/margins"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/accuracies",
+              "required": false,
+              "source": "rewards/accuracies"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/loss",
+              "required": false,
+              "source": "eval_loss"
+            }
+          ],
+          "objective": "ipo",
+          "parent": "trl.DPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "eval": [
+                "pref.pairwise.v1"
+              ],
+              "train": [
+                "pref.pairwise.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "required",
+              "reward": "none",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Use identity preference optimization on paired answers.",
+          "switch": {
+            "loss_type": "ipo"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
+            "presets": [
+              {
+                "id": "kto-qlora-4gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 8,
+                    "gradient_checkpointing": true,
+                    "max_length": 128,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 2,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "4 GB QLoRA with precomputed reference scores",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+              },
+              {
+                "id": "kto-qlora-6gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 16,
+                        "r": 8
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 4,
+                    "gradient_checkpointing": true,
+                    "max_length": 256,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 2,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "6 GB QLoRA with precomputed reference scores",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+              },
+              {
+                "id": "kto-lora-16gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 32,
+                        "r": 16
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 2,
+                    "gradient_checkpointing": true,
+                    "max_length": 512,
+                    "per_device_train_batch_size": 2,
+                    "precompute_ref_log_probs": true
+                  }
+                },
+                "tier": "beginner",
+                "title": "16 GB LoRA with precomputed reference scores"
+              }
+            ],
+            "schema": "preference/kto.schema.json"
+          },
+          "displayName": "KTO",
+          "fidelity": "full",
+          "id": "kto",
+          "maturity": "stable",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "train/grad_norm",
+              "required": false,
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/chosen",
+              "required": false,
+              "source": "rewards/chosen"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/rejected",
+              "required": false,
+              "source": "rewards/rejected"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/margins",
+              "required": false,
+              "source": "rewards/margins"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/loss",
+              "required": false,
+              "source": "eval_loss"
+            }
+          ],
+          "objective": "kto",
+          "parent": "trl.KTOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "eval": [
+                "pref.unpaired.v1"
+              ],
+              "train": [
+                "pref.unpaired.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "required",
+              "reward": "none",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Learn from individual answers marked good or bad.",
+          "switch": {
+            "loss_type": "kto"
+          },
+          "upstreamStatus": "stable"
+        },
+        {
+          "config": {
+            "presets": [
+              {
+                "id": "orpo-qlora-4gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 8,
+                    "gradient_checkpointing": true,
+                    "max_length": 128,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "4 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+              },
+              {
+                "id": "orpo-qlora-6gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 16,
+                        "r": 8
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 4,
+                    "gradient_checkpointing": true,
+                    "max_length": 256,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "6 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+              },
+              {
+                "id": "orpo-lora-16gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 32,
+                        "r": 16
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 2,
+                    "gradient_checkpointing": true,
+                    "max_length": 512,
+                    "per_device_train_batch_size": 2
+                  }
+                },
+                "tier": "beginner",
+                "title": "16 GB LoRA"
+              }
+            ],
+            "schema": "preference/orpo.schema.json"
+          },
+          "displayName": "ORPO",
+          "fidelity": "full",
+          "id": "orpo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "train/grad_norm",
+              "required": false,
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/chosen",
+              "required": false,
+              "source": "rewards/chosen"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/rejected",
+              "required": false,
+              "source": "rewards/rejected"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/margins",
+              "required": false,
+              "source": "rewards/margins"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/accuracies",
+              "required": false,
+              "source": "rewards/accuracies"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/loss",
+              "required": false,
+              "source": "eval_loss"
+            }
+          ],
+          "objective": "orpo",
+          "parent": "trl.experimental.orpo.ORPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "eval": [
+                "pref.pairwise.v1"
+              ],
+              "train": [
+                "pref.pairwise.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "none",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Combine language modeling with preference odds.",
+          "switch": {},
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "presets": [
+              {
+                "id": "cpo-qlora-4gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 8,
+                    "gradient_checkpointing": true,
+                    "max_length": 128,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "4 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+              },
+              {
+                "id": "cpo-qlora-6gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 16,
+                        "r": 8
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 4,
+                    "gradient_checkpointing": true,
+                    "max_length": 256,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "6 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+              },
+              {
+                "id": "cpo-lora-16gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 32,
+                        "r": 16
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 2,
+                    "gradient_checkpointing": true,
+                    "max_length": 512,
+                    "per_device_train_batch_size": 2
+                  }
+                },
+                "tier": "beginner",
+                "title": "16 GB LoRA"
+              }
+            ],
+            "schema": "preference/cpo.schema.json"
+          },
+          "displayName": "CPO",
+          "fidelity": "full",
+          "id": "cpo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "train/grad_norm",
+              "required": false,
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/chosen",
+              "required": false,
+              "source": "rewards/chosen"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/rejected",
+              "required": false,
+              "source": "rewards/rejected"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/margins",
+              "required": false,
+              "source": "rewards/margins"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/accuracies",
+              "required": false,
+              "source": "rewards/accuracies"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/loss",
+              "required": false,
+              "source": "eval_loss"
+            }
+          ],
+          "objective": "cpo",
+          "parent": "trl.experimental.cpo.CPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "eval": [
+                "pref.pairwise.v1"
+              ],
+              "train": [
+                "pref.pairwise.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "none",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Combine contrastive preferences with language modeling.",
+          "switch": {
+            "cpo_alpha": 1,
+            "loss_type": "sigmoid"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "presets": [
+              {
+                "id": "simpo-qlora-4gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 8,
+                    "gradient_checkpointing": true,
+                    "max_length": 128,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "4 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+              },
+              {
+                "id": "simpo-qlora-6gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 16,
+                        "r": 8
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 4,
+                    "gradient_checkpointing": true,
+                    "max_length": 256,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "6 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+              },
+              {
+                "id": "simpo-lora-16gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 32,
+                        "r": 16
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 2,
+                    "gradient_checkpointing": true,
+                    "max_length": 512,
+                    "per_device_train_batch_size": 2
+                  }
+                },
+                "tier": "beginner",
+                "title": "16 GB LoRA"
+              }
+            ],
+            "schema": "preference/simpo.schema.json"
+          },
+          "displayName": "SimPO",
+          "fidelity": "full",
+          "id": "simpo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "train/grad_norm",
+              "required": false,
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/chosen",
+              "required": false,
+              "source": "rewards/chosen"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/rejected",
+              "required": false,
+              "source": "rewards/rejected"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/margins",
+              "required": false,
+              "source": "rewards/margins"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/accuracies",
+              "required": false,
+              "source": "rewards/accuracies"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/loss",
+              "required": false,
+              "source": "eval_loss"
+            }
+          ],
+          "objective": "simpo",
+          "parent": "trl.experimental.cpo.CPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "eval": [
+                "pref.pairwise.v1"
+              ],
+              "train": [
+                "pref.pairwise.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "none",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Compare average log probabilities with a target margin.",
+          "switch": {
+            "cpo_alpha": 0,
+            "loss_type": "simpo"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "presets": [
+              {
+                "id": "online-dpo-qlora-4gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 8,
+                    "gradient_checkpointing": true,
+                    "max_length": 128,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "4 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+              },
+              {
+                "id": "online-dpo-qlora-6gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 16,
+                        "r": 8
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 4,
+                    "gradient_checkpointing": true,
+                    "max_length": 256,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "6 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+              },
+              {
+                "id": "online-dpo-lora-16gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 32,
+                        "r": 16
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 2,
+                    "gradient_checkpointing": true,
+                    "max_length": 512,
+                    "per_device_train_batch_size": 2
+                  }
+                },
+                "tier": "beginner",
+                "title": "16 GB LoRA"
+              }
+            ],
+            "schema": "preference/online_dpo.schema.json"
+          },
+          "displayName": "Online DPO",
+          "fidelity": "full",
+          "id": "online_dpo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "train/grad_norm",
+              "required": false,
+              "source": "grad_norm"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/chosen",
+              "required": false,
+              "source": "rewards/chosen"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/rejected",
+              "required": false,
+              "source": "rewards/rejected"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/margins",
+              "required": false,
+              "source": "rewards/margins"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/accuracies",
+              "required": false,
+              "source": "rewards/accuracies"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/loss",
+              "required": false,
+              "source": "eval_loss"
+            }
+          ],
+          "objective": "online_dpo",
+          "parent": "trl.experimental.online_dpo.OnlineDPOTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "required",
+              "reward": "required",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Generate two answers per prompt and rank them with a published reward.",
+          "switch": {
+            "loss_type": "sigmoid"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "presets": [
+              {
+                "id": "reward-model-qlora-4gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 8,
+                    "gradient_checkpointing": true,
+                    "max_length": 128,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "4 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 4"
+              },
+              {
+                "id": "reward-model-qlora-6gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 16,
+                        "r": 8
+                      },
+                      "strategy": "qlora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 4,
+                    "gradient_checkpointing": true,
+                    "max_length": 256,
+                    "optim": "paged_adamw_8bit",
+                    "per_device_train_batch_size": 1
+                  }
+                },
+                "tier": "beginner",
+                "title": "6 GB QLoRA",
+                "when": "hardware.accelerator == 'nvidia' && hardware.gpu_mem_gib >= 6"
+              },
+              {
+                "id": "reward-model-lora-16gb",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 32,
+                        "r": 16
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "gradient_accumulation_steps": 2,
+                    "gradient_checkpointing": true,
+                    "max_length": 512,
+                    "per_device_train_batch_size": 2
+                  }
+                },
+                "tier": "beginner",
+                "title": "16 GB LoRA"
+              }
+            ],
+            "schema": "preference/reward_model.schema.json"
+          },
+          "displayName": "Reward model",
+          "fidelity": "full",
+          "id": "reward_model",
+          "maturity": "stable",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true,
+              "source": "loss"
+            },
+            {
+              "kind": "live",
+              "name": "train/learning_rate",
+              "required": true,
+              "source": "learning_rate"
+            },
+            {
+              "kind": "live",
+              "name": "train/grad_norm",
+              "required": false,
+              "source": "grad_norm"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/loss",
+              "required": false,
+              "source": "eval_loss"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/margins",
+              "required": true,
+              "source": "margin"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/accuracies",
+              "required": true,
+              "source": "accuracy"
+            },
+            {
+              "kind": "live",
+              "name": "pref/rewards/mean",
+              "required": false,
+              "source": "mean_reward"
+            },
+            {
+              "kind": "sampled",
+              "name": "eval/accuracy",
+              "required": false,
+              "source": "eval_accuracy"
+            }
+          ],
+          "objective": "reward_model",
+          "parent": "trl.RewardTrainer",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "eval": [
+                "pref.pairwise.v1"
+              ],
+              "train": [
+                "pref.pairwise.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder",
+              "decoder-moe"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "none",
+              "rolloutEngine": "none",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Learn a scalar score from preferred and rejected answers.",
+          "switch": {},
+          "upstreamStatus": "stable"
+        },
         {
           "config": {
             "schema": "rl/grpo.schema.json"
@@ -1180,6 +2466,92 @@
       "constraints": [
         {
           "appliesTo": [
+            "dpo",
+            "ipo",
+            "kto",
+            "orpo",
+            "cpo",
+            "simpo",
+            "online_dpo",
+            "reward_model"
+          ],
+          "error": {
+            "code": "MRL-CAP-250",
+            "hint": "Choose LoRA and adamw_torch or use an NVIDIA GPU.",
+            "message": "QLoRA and 8-bit optimizers need an NVIDIA GPU."
+          },
+          "id": "trl-preference-nvidia",
+          "schema": {
+            "if": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "common": {
+                      "properties": {
+                        "update": {
+                          "properties": {
+                            "strategy": {
+                              "const": "qlora"
+                            }
+                          },
+                          "required": [
+                            "strategy"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "update"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "common"
+                  ]
+                },
+                {
+                  "properties": {
+                    "engine": {
+                      "properties": {
+                        "optim": {
+                          "enum": [
+                            "adamw_8bit",
+                            "paged_adamw_8bit"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "optim"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "engine"
+                  ]
+                }
+              ]
+            },
+            "then": {
+              "properties": {
+                "hardware": {
+                  "properties": {
+                    "accelerator": {
+                      "pattern": "^nvidia",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "accelerator"
+                  ]
+                }
+              },
+              "required": [
+                "hardware"
+              ]
+            }
+          }
+        },
+        {
+          "appliesTo": [
             "dapo"
           ],
           "error": {
@@ -1383,6 +2755,11 @@
           "macos"
         ],
         "wsl2": true
+      },
+      "metrics": {
+        "namespaces": {
+          "rewards/": "pref/rewards/"
+        }
       },
       "runtime": {
         "environments": [
@@ -2483,6 +3860,708 @@
         }
       },
       "title": "TRL sft config",
+      "type": "object"
+    },
+    "preference/cpo.schema.json": {
+      "additionalProperties": false,
+      "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+      "properties": {
+        "beta": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "title": "Beta",
+          "type": "number"
+        },
+        "cpo_alpha": {
+          "const": 1,
+          "default": 1,
+          "readOnly": true,
+          "type": "number"
+        },
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "logging_steps": {
+          "default": 1,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Logging Steps",
+          "type": "integer"
+        },
+        "loss_type": {
+          "const": "sigmoid",
+          "default": "sigmoid",
+          "readOnly": true,
+          "type": "string"
+        },
+        "max_length": {
+          "default": 512,
+          "maximum": 1048576,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "optim": {
+          "default": "adamw_torch",
+          "enum": [
+            "adamw_torch",
+            "adamw_8bit",
+            "paged_adamw_8bit"
+          ],
+          "title": "Optim",
+          "type": "string"
+        },
+        "per_device_train_batch_size": {
+          "default": 2,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 50,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        }
+      },
+      "title": "TRL cpo",
+      "type": "object"
+    },
+    "preference/dpo.schema.json": {
+      "additionalProperties": false,
+      "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+      "properties": {
+        "beta": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "title": "Beta",
+          "type": "number"
+        },
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "logging_steps": {
+          "default": 1,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Logging Steps",
+          "type": "integer"
+        },
+        "loss_type": {
+          "const": "sigmoid",
+          "default": "sigmoid",
+          "readOnly": true,
+          "type": "string"
+        },
+        "max_length": {
+          "default": 512,
+          "maximum": 1048576,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "optim": {
+          "default": "adamw_torch",
+          "enum": [
+            "adamw_torch",
+            "adamw_8bit",
+            "paged_adamw_8bit"
+          ],
+          "title": "Optim",
+          "type": "string"
+        },
+        "per_device_train_batch_size": {
+          "default": 2,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "precompute_ref_log_probs": {
+          "default": false,
+          "title": "Precompute Ref Log Probs",
+          "type": "boolean"
+        },
+        "save_steps": {
+          "default": 50,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        }
+      },
+      "title": "TRL dpo",
+      "type": "object"
+    },
+    "preference/ipo.schema.json": {
+      "additionalProperties": false,
+      "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+      "properties": {
+        "beta": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "title": "Beta",
+          "type": "number"
+        },
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "logging_steps": {
+          "default": 1,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Logging Steps",
+          "type": "integer"
+        },
+        "loss_type": {
+          "const": "ipo",
+          "default": "ipo",
+          "readOnly": true,
+          "type": "string"
+        },
+        "max_length": {
+          "default": 512,
+          "maximum": 1048576,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "optim": {
+          "default": "adamw_torch",
+          "enum": [
+            "adamw_torch",
+            "adamw_8bit",
+            "paged_adamw_8bit"
+          ],
+          "title": "Optim",
+          "type": "string"
+        },
+        "per_device_train_batch_size": {
+          "default": 2,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "precompute_ref_log_probs": {
+          "default": false,
+          "title": "Precompute Ref Log Probs",
+          "type": "boolean"
+        },
+        "save_steps": {
+          "default": 50,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        }
+      },
+      "title": "TRL ipo",
+      "type": "object"
+    },
+    "preference/kto.schema.json": {
+      "additionalProperties": false,
+      "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+      "properties": {
+        "beta": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "title": "Beta",
+          "type": "number"
+        },
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "logging_steps": {
+          "default": 1,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Logging Steps",
+          "type": "integer"
+        },
+        "loss_type": {
+          "const": "kto",
+          "default": "kto",
+          "readOnly": true,
+          "type": "string"
+        },
+        "max_length": {
+          "default": 512,
+          "maximum": 1048576,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "optim": {
+          "default": "adamw_torch",
+          "enum": [
+            "adamw_torch",
+            "adamw_8bit",
+            "paged_adamw_8bit"
+          ],
+          "title": "Optim",
+          "type": "string"
+        },
+        "per_device_train_batch_size": {
+          "default": 2,
+          "maximum": 1024,
+          "minimum": 2,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "precompute_ref_log_probs": {
+          "default": false,
+          "title": "Precompute Ref Log Probs",
+          "type": "boolean"
+        },
+        "save_steps": {
+          "default": 50,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        }
+      },
+      "title": "TRL kto",
+      "type": "object"
+    },
+    "preference/online_dpo.schema.json": {
+      "additionalProperties": false,
+      "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+      "properties": {
+        "beta": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "title": "Beta",
+          "type": "number"
+        },
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "logging_steps": {
+          "default": 1,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Logging Steps",
+          "type": "integer"
+        },
+        "loss_type": {
+          "const": "sigmoid",
+          "default": "sigmoid",
+          "readOnly": true,
+          "type": "string"
+        },
+        "max_length": {
+          "default": 512,
+          "maximum": 1048576,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "max_new_tokens": {
+          "default": 32,
+          "maximum": 8192,
+          "minimum": 1,
+          "title": "Max New Tokens",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "optim": {
+          "default": "adamw_torch",
+          "enum": [
+            "adamw_torch",
+            "adamw_8bit",
+            "paged_adamw_8bit"
+          ],
+          "title": "Optim",
+          "type": "string"
+        },
+        "per_device_train_batch_size": {
+          "default": 2,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 50,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        }
+      },
+      "title": "TRL online_dpo",
+      "type": "object"
+    },
+    "preference/orpo.schema.json": {
+      "additionalProperties": false,
+      "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+      "properties": {
+        "beta": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "title": "Beta",
+          "type": "number"
+        },
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "logging_steps": {
+          "default": 1,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Logging Steps",
+          "type": "integer"
+        },
+        "max_length": {
+          "default": 512,
+          "maximum": 1048576,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "optim": {
+          "default": "adamw_torch",
+          "enum": [
+            "adamw_torch",
+            "adamw_8bit",
+            "paged_adamw_8bit"
+          ],
+          "title": "Optim",
+          "type": "string"
+        },
+        "per_device_train_batch_size": {
+          "default": 2,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 50,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        }
+      },
+      "title": "TRL orpo",
+      "type": "object"
+    },
+    "preference/reward_model.schema.json": {
+      "additionalProperties": false,
+      "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+      "properties": {
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "logging_steps": {
+          "default": 1,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Logging Steps",
+          "type": "integer"
+        },
+        "max_length": {
+          "default": 512,
+          "maximum": 1048576,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "optim": {
+          "default": "adamw_torch",
+          "enum": [
+            "adamw_torch",
+            "adamw_8bit",
+            "paged_adamw_8bit"
+          ],
+          "title": "Optim",
+          "type": "string"
+        },
+        "per_device_train_batch_size": {
+          "default": 2,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 50,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        }
+      },
+      "title": "TRL reward_model",
+      "type": "object"
+    },
+    "preference/simpo.schema.json": {
+      "additionalProperties": false,
+      "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+      "properties": {
+        "beta": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 100,
+          "title": "Beta",
+          "type": "number"
+        },
+        "cpo_alpha": {
+          "const": 0,
+          "default": 0,
+          "readOnly": true,
+          "type": "number"
+        },
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "gradient_checkpointing": {
+          "default": false,
+          "title": "Gradient Checkpointing",
+          "type": "boolean"
+        },
+        "learning_rate": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "logging_steps": {
+          "default": 1,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Logging Steps",
+          "type": "integer"
+        },
+        "loss_type": {
+          "const": "simpo",
+          "default": "simpo",
+          "readOnly": true,
+          "type": "string"
+        },
+        "max_length": {
+          "default": 512,
+          "maximum": 1048576,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "optim": {
+          "default": "adamw_torch",
+          "enum": [
+            "adamw_torch",
+            "adamw_8bit",
+            "paged_adamw_8bit"
+          ],
+          "title": "Optim",
+          "type": "string"
+        },
+        "per_device_train_batch_size": {
+          "default": 2,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Per Device Train Batch Size",
+          "type": "integer"
+        },
+        "save_steps": {
+          "default": 50,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        },
+        "simpo_gamma": {
+          "default": 0.5,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Simpo Gamma",
+          "type": "number"
+        }
+      },
+      "title": "TRL simpo",
       "type": "object"
     },
     "rl/dapo.schema.json": {

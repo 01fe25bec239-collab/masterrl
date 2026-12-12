@@ -929,6 +929,9 @@ pub fn check_with_placement(engine: Engine<'_>, req: &Request) -> Result<Placeme
         out.extend(crate::capability::rl_rules::check_trl_reward(req));
     }
     // <mrl:capability-rules P42> P42 rule calls (push to `out`) go right below this line.
+    if m.metadata.name == "trl" {
+        crate::capability::preference_rules::check(req, algo, &mut out);
+    }
     if out.is_empty() {
         Ok(placement)
     } else {

@@ -19,6 +19,7 @@ pub mod capability {
     // <mrl:capability P38> P38 `pub mod` lines go right below this line.
     pub mod rl_rules;
     // <mrl:capability P42> P42 `pub mod` lines go right below this line.
+    pub mod preference_rules;
 }
 
 /// The version of this crate, taken from its `Cargo.toml`.
