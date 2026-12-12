@@ -17,7 +17,17 @@ export function acceptsDataset(
   return !!id && data?.id === id && data.state === 'READY' && data.schema_id === 'rl.prompt.v1';
 }
 
-export default function Signals({ draft, onChange }: WizardStepProps) {
+/** Reuse the Signals picker in Guided before a training method is applied. */
+export function GuidedSignals({ onReady }: { onReady: (version: string) => void }) {
+  const { draft, onChange } = useTrainingDraft();
+  return <Signals draft={draft} onChange={onChange} level="beginner" onReady={onReady} />;
+}
+
+export default function Signals({
+  draft,
+  onChange,
+  onReady,
+}: WizardStepProps & { onReady?: (version: string) => void }) {
   const { project } = useTrainingDraft();
   const rewards = useRewards(project);
   const datasets = draft.dataset_version_ids;
@@ -37,12 +47,32 @@ export default function Signals({ draft, onChange }: WizardStepProps) {
             .filter((version) => version.state === 'PUBLISHED')
             .map((version) => ({
               id: version.id,
+              policy: policy.id,
               name: policy.name + ' · Version ' + String(version.version_no),
             })),
         ),
     ) ?? [];
   const selected = text(draft.reward_version_id);
-  const active = published.some((v) => v.id === selected);
+  const active = published.find((v) => v.id === selected);
+  const verifier = useQuery({
+    queryKey: ['guided verifier', project, active?.policy, selected],
+    enabled: !!onReady && !!active,
+    staleTime: 0,
+    queryFn: async ({ signal }) => {
+      const v = await mrl().GET('/api/v1/reward-versions/{rwdv}', {
+        path: { rwdv: selected },
+        signal,
+      });
+      return (
+        v.id === selected &&
+        v.project_id === project &&
+        v.reward_id === active?.policy &&
+        v.state === 'PUBLISHED' &&
+        !v.code &&
+        v.sandbox_tier === 'standard'
+      );
+    },
+  });
   const ready =
     dataset.isSuccess &&
     acceptsDataset(dsv, dataset.data) &&
@@ -50,6 +80,29 @@ export default function Signals({ draft, onChange }: WizardStepProps) {
     rewards.isSuccess &&
     !rewards.isFetching;
   const guided = object(draft.guided);
+  const confirmed =
+    Array.isArray(guided.signals) && guided.signals[0] === dsv && guided.signals[1] === selected;
+  useEffect(() => {
+    onReady?.(
+      ready &&
+        active?.id &&
+        confirmed &&
+        verifier.isSuccess &&
+        verifier.data &&
+        !verifier.isFetching
+        ? selected
+        : '',
+    );
+  }, [
+    onReady,
+    ready,
+    active?.id,
+    confirmed,
+    selected,
+    verifier.isSuccess,
+    verifier.data,
+    verifier.isFetching,
+  ]);
   // A persisted draft may refer to a retired policy or dataset.
   const invalid =
     dataset.isError ||
@@ -69,7 +122,10 @@ export default function Signals({ draft, onChange }: WizardStepProps) {
   return (
     <div className="grid gap-3">
       <p>Give higher scores to better answers. Choose a policy that has passed its tests.</p>
-      <Failure error={dataset.error ?? rewards.error} />
+      <Failure error={dataset.error ?? rewards.error ?? verifier.error} />
+      {onReady && verifier.data === false && (
+        <p role="alert">Choose a published policy with built-in verifiers for Guided training.</p>
+      )}
       {dataset.isLoading && <p role="status">Checking your dataset…</p>}
       {acceptsDataset(dsv, dataset.data) ? (
         <p>Ready · Prompt and reference answers (rl.prompt.v1)</p>
@@ -113,9 +169,7 @@ export default function Signals({ draft, onChange }: WizardStepProps) {
       </a>
       {ready && active && (
         <>
-          {(!Array.isArray(guided.signals) ||
-            guided.signals[0] !== dsv ||
-            guided.signals[1] !== selected) && (
+          {!confirmed && (
             <Button
               onClick={() => {
                 choose(selected);
@@ -124,7 +178,7 @@ export default function Signals({ draft, onChange }: WizardStepProps) {
               Use this version with this dataset
             </Button>
           )}
-          <RunCheck />
+          {!onReady && <RunCheck />}
         </>
       )}
     </div>

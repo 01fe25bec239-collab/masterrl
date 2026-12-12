@@ -116,16 +116,43 @@ test('publish a math policy, choose a Guided GRPO plan, follow scores and resume
   core,
 }) => {
   await published(page, core);
-  await button(page, 'Get better at checkable answers').click();
-  await model(page);
+  await page.goto('/#/guided');
+  await page.getByRole('button', { name: /Get better at math or code/ }).click();
   await data(page);
-  await button(page, 'Apply GRPO plan').click();
+  await expect(button(page, 'Find a training plan')).toBeDisabled();
+  await select(page, 'Published reward version').selectOption('rwdv_1');
+  await accessible(page);
+  await button(page, 'Find a training plan').click();
+  await page.getByText('Choose a starting model').click();
+  await model(page);
+  await button(page, 'Use this plan').click();
   expect(core.requests.find((r) => r.path === '/guided/plan').body.goal_id).toBe(
     'checkable-answers',
   );
   await validate(page);
+  await button(page, 'Review and start').click();
   await start(page, core);
-  expect(core.runs[0].config.engine).toMatchObject({ num_generations: 4, learning_rate: 0.00001 });
+  expect(core.runs[0].config.engine).toMatchObject({
+    num_generations: 4,
+    per_device_train_batch_size: 8,
+    learning_rate: 0.00001,
+  });
+});
+
+test('Studio keeps the selected profile batch size and verifier in Guided', async ({
+  page,
+  core,
+}) => {
+  await published(page, core);
+  await button(page, 'Get better at checkable answers').click();
+  await model(page);
+  await data(page);
+  await button(page, 'Apply GRPO plan').click();
+  await validate(page);
+  expect(core.requests.find((r) => r.path.endsWith('runs:validate')).body).toMatchObject({
+    reward_version_id: 'rwdv_1',
+    config: { engine: { num_generations: 4, per_device_train_batch_size: 8 } },
+  });
 });
 
 test('Advanced GRPO checks the schema, accepts published rewards and shows validation warnings', async ({
@@ -294,4 +321,255 @@ test('a policy URL from another project cannot open an editor', async ({ page, c
   await expect(button(page, 'Add component')).toHaveCount(0);
   expect(core.requests.some((r) => r.path.startsWith('/reward-versions/'))).toBe(false);
   await accessible(page);
+});
+
+// A committed error is replayed under its original key. A corrected retry needs a fresh one.
+test('definitive refusals release the key for each type of reward request', async ({
+  page,
+  core,
+}) => {
+  async function retry(path, name) {
+    let key;
+    const url = '**/api/v1' + path;
+    await page.route(url, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      key = route.request().headers()['idempotency-key'];
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/problem+json',
+        json: {
+          status: 409,
+          code: 'MRL-STATE-291',
+          type: 'about:blank',
+          title: 'Check the current version.',
+          detail: 'Check the current version.',
+        },
+      });
+    });
+    const control = button(page, name);
+    await control.click();
+    await expect(page.getByRole('alert').first()).toBeVisible();
+    await page.unroute(url);
+    const next = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith(path));
+    await control.click();
+    expect(key).toBeTruthy();
+    expect.soft((await next).headers()['idempotency-key'], name).not.toBe(key);
+  }
+  await page.goto('/#/rewards');
+  await page.getByLabel('Policy name').fill('math-check');
+  await retry('/projects/prj_lab/rewards', 'Create policy');
+  await button(page, 'Add component').click();
+  await retry('/rewards/rwd_math/versions', 'Save version');
+  await retry('/reward-versions/rwdv_1:test', 'Run tests');
+  await expect(page.getByText('1 of 1 tests passed.')).toBeVisible();
+  await page.getByLabel('Sample artifact ID').fill('art_examples');
+  await retry('/reward-versions/rwdv_1:preview', 'Preview scores');
+  await expect(page.getByText('Mean reward · 0.500')).toBeVisible();
+  await retry('/reward-versions/rwdv_1:publish', 'Publish version');
+  await page.getByLabel('Weight for math.verify').fill('2');
+  await button(page, 'Save new version').click();
+  await retry('/reward-versions/rwdv_2:regression', 'Check for regressions');
+  await expect(page.getByText('New failures · Addition')).toBeVisible();
+  await page.getByLabel('Sample artifact ID').fill('art_examples');
+  await select(page, 'Compare with').selectOption('rwdv_1');
+  await retry('/rewards:compare', 'Compare scores');
+  await expect(page.getByText(/Equal scores on 50.0%/)).toBeVisible();
+  await button(page, 'Publish version').click();
+  await page.getByText('Retire this version').click();
+  await retry('/reward-versions/rwdv_2:deprecate', 'Deprecate version');
+  await expect.poll(() => core.versions[0].state).toBe('DEPRECATED');
+});
+
+test('a failed storage download explains how to retry and keeps the preview report', async ({
+  page,
+  core,
+}) => {
+  await create(page, 'download');
+  await button(page, 'Add component').click();
+  await button(page, 'Save version').click();
+  await page.route(
+    '**/artifacts/art_preview:download',
+    (route) =>
+      route.fulfill({
+        json: {
+          method: 'GET',
+          presigned: true,
+          url: 'https://storage.invalid/report',
+          headers: { 'if-match': 'etag' },
+        },
+      }),
+    { times: 1 },
+  );
+  await page.route('https://storage.invalid/**', (route) => route.abort());
+  await page.getByLabel('Sample artifact ID').fill('art_examples');
+  await button(page, 'Preview scores').click();
+  await expect(button(page, 'Retry download')).toBeVisible();
+  await expect(page.getByText(/Could not download sample scores/)).toBeVisible();
+  await expect(page.getByText(/Saved mean 0.5/)).toBeVisible();
+  await button(page, 'Retry download').click();
+  await expect(page.getByText('Mean reward · 0.500')).toBeVisible();
+  expect(core.versions).toHaveLength(1);
+});
+
+test('version notes require a content change and survive a duplicate response', async ({
+  page,
+  core,
+}) => {
+  await create(page, 'dedup');
+  await button(page, 'Add component').click();
+  await button(page, 'Save version').click();
+  await expect(button(page, 'Save new version')).toBeVisible();
+  const notes = page.getByLabel('Version notes');
+  await notes.fill('Keep my notes');
+  await expect.soft(button(page, 'Save new version')).toBeDisabled({ timeout: 1000 });
+  await expect.soft(page.getByText(/Notes alone/)).toBeVisible({ timeout: 1000 });
+  await page.getByLabel('Weight for math.verify').fill('2');
+  await page.route('**/rewards/rwd_math/versions', (route) =>
+    route.fulfill({
+      json: {
+        ...core.versions[0],
+        policy: route.request().postDataJSON().policy,
+        notes: 'Different notes',
+      },
+    }),
+  );
+  await button(page, 'Save new version').click();
+  await expect(page.getByText(/already exists with different notes/)).toBeVisible();
+  await expect(notes).toHaveValue('Keep my notes');
+  await expect(page.getByLabel('Weight for math.verify')).toHaveValue('2');
+});
+
+async function pythonPolicy(page) {
+  await create(page, 'python');
+  await select(page, 'Component').selectOption('org/custom@1');
+  await button(page, 'Add component').click();
+  await page.getByLabel('Code artifact ID').fill('art_original');
+  await button(page, 'Save version').click();
+  await expect(button(page, 'Run tests')).toBeVisible();
+}
+
+for (const discard of [false, true]) {
+  test(
+    'delayed Python upload ' +
+      (discard ? 'cannot restore a discarded draft' : 'preserves weight, case and notes edits'),
+    async ({ page, core }) => {
+      await pythonPolicy(page);
+      const uploads = new Map();
+      await page.route('**/api/v1/uploads', (route) => {
+        const file = route.request().postDataJSON();
+        const id = 'up_' + uploads.size;
+        const upload = {
+          ...file,
+          id,
+          state: 'COMPLETED',
+          parts_received: [],
+          created_at: '2026-01-01T00:00:00Z',
+        };
+        uploads.set(id, upload);
+        return route.fulfill({ json: upload });
+      });
+      await page.route('**/api/v1/uploads/up_*', (route) =>
+        route.fulfill({ json: uploads.get(route.request().url().split('/').at(-1)) }),
+      );
+      const started = Promise.withResolvers(),
+        release = Promise.withResolvers();
+      const keys = [];
+      await page.route('**/api/v1/artifacts', async (route) => {
+        keys.push(route.request().headers()['idempotency-key']);
+        if (!discard && keys.length === 1)
+          return route.fulfill({
+            status: 409,
+            contentType: 'application/problem+json',
+            json: {
+              status: 409,
+              code: 'MRL-STATE-291',
+              type: 'about:blank',
+              title: 'Registration refused.',
+            },
+          });
+        started.resolve();
+        await release.promise;
+        await route.fulfill({ json: { id: 'art_new' } });
+      });
+      await page.getByText(/Upload components.yaml/).click();
+      await page
+        .getByRole('group', { name: 'Python bundle' })
+        .getByLabel('Files', { exact: true })
+        .setInputFiles(
+          ['components.yaml', 'score.py'].map((name) => ({
+            name,
+            mimeType: 'text/plain',
+            buffer: Buffer.from('example'),
+          })),
+        );
+      await button(page, 'Upload files').click();
+      if (!discard) {
+        await expect(page.getByRole('alert').first()).toBeVisible();
+        await button(page, 'Upload files').click();
+      }
+      await started.promise;
+      expect(new Set(keys).size).toBe(discard ? 1 : 2);
+      const weight = page.getByLabel('Weight for custom'),
+        notes = page.getByLabel('Version notes'),
+        prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+      await weight.fill('2');
+      await notes.fill('Another version');
+      await prompt.fill('New prompt');
+      if (discard) await button(page, 'Discard edits').click();
+      const response = page.waitForResponse((r) => r.url().endsWith('/api/v1/artifacts'));
+      release.resolve();
+      await response;
+      await expect(button(page, 'Uploading…')).toHaveCount(0);
+      await expect(page.getByLabel('Code artifact ID')).toHaveValue(
+        discard ? 'art_original' : 'art_new',
+      );
+      await expect(weight).toHaveValue(discard ? '1' : '2');
+      await expect(notes).toHaveValue(discard ? '' : 'Another version');
+      await expect(prompt).toHaveValue(discard ? 'What is 2 + 3?' : 'New prompt');
+      expect(core.versions).toHaveLength(1);
+    },
+  );
+}
+
+test('an invalid JSON schema blocks checks until the invalid field is removed', async ({
+  page,
+  core,
+}) => {
+  await create(page, 'schema');
+  await button(page, 'Add component').click();
+  await button(page, 'Save version').click();
+  await expect(button(page, 'Run tests')).toBeEnabled();
+  await select(page, 'Component').selectOption('builtin/format.json_schema@1');
+  await button(page, 'Add component').click();
+  await page.getByLabel('Required JSON schema').fill('{');
+  await expect(button(page, 'Save new version')).toBeDisabled();
+  await button(page, 'Remove format.json_schema').click();
+  await expect(button(page, 'Run tests')).toBeEnabled();
+  expect(core.versions).toHaveLength(1);
+});
+
+test('invalid raw Python edits guard all actions until corrected or discarded', async ({
+  page,
+  core,
+}) => {
+  await pythonPolicy(page);
+  const settings = page.getByLabel('Python settings (JSON)');
+  await settings.fill('{');
+  await expect.soft(button(page, 'Run tests')).toBeDisabled({ timeout: 1000 });
+  await expect.soft(button(page, 'Discard edits')).toBeVisible({ timeout: 1000 });
+  await settings.fill('{}');
+  await button(page, 'Run tests').click();
+  await expect(button(page, 'Publish version')).toBeEnabled();
+  const ref = page.getByLabel('Python reference');
+  await ref.fill('bad');
+  await expect.soft(button(page, 'Publish version')).toBeDisabled({ timeout: 1000 });
+  await ref.fill('org/custom@1');
+  await button(page, 'Publish version').click();
+  await page.getByText('Retire this version').click();
+  await settings.fill('{');
+  await expect.soft(button(page, 'Deprecate version')).toBeDisabled({ timeout: 1000 });
+  await button(page, 'Discard edits').click();
+  await expect(settings).toHaveValue('{}');
+  await expect(button(page, 'Deprecate version')).toBeEnabled();
+  expect(core.versions[0].state).toBe('PUBLISHED');
 });

@@ -24,26 +24,29 @@ export function metricLabel(name: string) {
   return component ? 'Component · ' + String(component[1]) : labels.get(name);
 }
 
-export function chartPoints(points: Pick<Schemas['MetricPointView'], 'x' | 'value'>[]) {
-  const values = new Map<number, number>();
-  for (const p of points)
-    if (Number.isFinite(p.x) && Number.isFinite(p.value)) values.set(p.x, p.value);
-  return [...values.entries()].sort(([a], [b]) => a - b);
+type Point = Pick<Schemas['MetricPointView'], 'x' | 'value' | 'n'>;
+export function chartPoints(points: Point[]) {
+  const values = new Map<number, Point>();
+  for (const p of points) if (Number.isFinite(p.x) && Number.isFinite(p.value)) values.set(p.x, p);
+  return [...values.values()].sort((a, b) => a.x - b.x);
+}
+
+function groupKey(s: Schemas['SampleView']) {
+  return JSON.stringify([s.attempt_id, s.step, s.policy_version, s.group_id, s.prompt]);
+}
+
+/** Sample IDs can repeat in other prompts of the same batch. */
+export function sampleKey(s: Schemas['SampleView']) {
+  return JSON.stringify([groupKey(s), s.batch_id, s.sample_id]);
 }
 
 /** A retry can reuse a group or sample ID. Keep attempts, steps and policies distinct. */
 export function groupSamples(samples: Schemas['SampleView'][]) {
   const groups = new Map<string, Map<string, Schemas['SampleView']>>();
   for (const sample of samples) {
-    const key = JSON.stringify([
-      sample.attempt_id,
-      sample.step,
-      sample.policy_version,
-      sample.group_id,
-      sample.prompt,
-    ]);
+    const key = groupKey(sample);
     const group = groups.get(key) ?? new Map<string, Schemas['SampleView']>();
-    group.set(JSON.stringify([sample.batch_id, sample.sample_id]), sample);
+    group.set(sampleKey(sample), sample);
     groups.set(key, group);
   }
   return [...groups]

@@ -3,7 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import { Button } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import { uploadFile } from '../models/UploadPanel';
-import { submitOnce } from '../models/submission';
+import { submitReward } from './submission';
 import { Failure } from '../models/registry-ui';
 import { control } from '../providers/shared';
 
@@ -56,7 +56,7 @@ export function ArtifactField({
           role: code ? 'code' : 'data',
         });
       }
-      const result = await submitOnce('reward files:' + project, uploads, (headers) => {
+      const result = await submitReward('reward files:' + project, uploads, (headers) => {
         const manifest = {
           schema_version: 'artifact-manifest/v1',
           kind: code ? 'other' : 'dataset',

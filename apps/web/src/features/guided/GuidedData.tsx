@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button } from '@mrl/ui';
 import type { Goal } from '../../../../../guidance/build/index.js';
@@ -9,6 +9,9 @@ import { UploadPanel, uploadFile } from '../models/UploadPanel';
 import { object, text } from '../training/draft';
 import { ProjectPicker } from '../training/Pickers';
 import { useTrainingDraft } from '../training/TrainingDraft';
+import { guidedRewardSlots } from './guided-slots.registry';
+
+const rewards = guidedRewardSlots.map((slot) => ({ goalId: slot.goalId, Picker: lazy(slot.load) }));
 
 const templates: Record<Goal['dataset_schema'], { schema: string; example: unknown }> = {
   chat: {
@@ -61,7 +64,13 @@ const sample =
     }),
   ).join('\n') + '\n';
 
-export function GuidedData({ goal }: { goal: Goal }) {
+export function GuidedData({
+  goal,
+  onRewardReady,
+}: {
+  goal: Goal;
+  onRewardReady?: (version: string) => void;
+}) {
   const { project, draft, onChange } = useTrainingDraft();
   const guided = object(draft.guided);
   const source = text(guided.source) || 'existing';
@@ -230,6 +239,14 @@ export function GuidedData({ goal }: { goal: Goal }) {
           <Failure error={prepare.error ?? status.error} />
         </>
       )}
+      {onRewardReady &&
+        rewards
+          .filter((slot) => slot.goalId === goal.id)
+          .map(({ goalId, Picker }) => (
+            <Suspense key={goalId}>
+              <Picker onReady={onRewardReady} />
+            </Suspense>
+          ))}
     </div>
   );
 }

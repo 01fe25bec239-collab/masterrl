@@ -6,55 +6,70 @@ import { Failure, panel } from '../models/registry-ui';
 import { distribution } from '../rewards/preview';
 import { runKey, useRunFeed } from '../runs/live';
 import type { RunTabProps } from '../runs/run-tabs.registry';
-import { batchSummary, chartPoints, groupSamples, metricLabel, versionSummary } from './charts';
+import {
+  batchSummary,
+  chartPoints,
+  groupSamples,
+  metricLabel,
+  sampleKey,
+  versionSummary,
+} from './charts';
 
 type Series = Schemas['MetricSeriesPoints'];
 const key = (run: string) => [...runKey(run), 'metrics', 'rl'];
 const interval = 15000;
 
-async function metrics(run: string, signal: AbortSignal) {
+const pageSize = 20;
+async function metrics(run: string, requested: number, signal: AbortSignal) {
   const path = { run };
   const catalog = await mrl().GET('/api/v1/runs/{run}/metrics', { path, signal });
   const chosen = catalog.series.filter((item) => metricLabel(item.name));
-  const result: Series[] = [];
-  for (let i = 0; i < chosen.length; i += 20) {
-    const series = chosen
-      .slice(i, i + 20)
-      .map((s) => s.series_id)
-      .join(',');
-    const data = await mrl().GET('/api/v1/runs/{run}/metrics/query', {
-      path,
-      query: { series, axis: 'step' },
-      signal,
-    });
-    if (data.run_id !== run) throw new Error('The measurements belong to another run.');
-    result.push(...data.series);
-  }
-  return result;
+  const pages = Math.ceil(chosen.length / pageSize);
+  if (!pages) return { series: [], page: 0, pages };
+  const page = Math.min(requested, pages - 1);
+  const ids = chosen.slice(page * pageSize, (page + 1) * pageSize).map((s) => s.series_id);
+  const data = await mrl().GET('/api/v1/runs/{run}/metrics/query', {
+    path,
+    query: { series: ids.join(','), axis: 'step' },
+    signal,
+  });
+  if (data.run_id !== run) throw new Error('The measurements belong to another run.');
+  return {
+    series: data.series.filter((s) => ids.includes(s.series_id)).slice(0, pageSize),
+    page,
+    pages,
+  };
 }
 
 function Chart({ metric }: { metric: Series }) {
   const id = String(metric.series_id);
-  const label = metricLabel(metric.name) ?? metric.name;
   const axis = metric.name.startsWith('reward/') ? 'Batch' : 'Step';
-  const { store, last } = useMemo(() => {
+  const { store, last, grouped } = useMemo(() => {
     const points = chartPoints(metric.points);
-    const store = new LiveMetricsStore();
-    store.appendPoints(id, points);
-    return { store, last: points.at(-1) };
+    const store = new LiveMetricsStore(Math.max(1, points.length));
+    store.appendPoints(
+      id,
+      points.map((p) => [p.x, p.value]),
+    );
+    return { store, last: points.at(-1), grouped: points.some((p) => p.n > 1) };
   }, [id, metric.points]);
+  const label = (metricLabel(metric.name) ?? metric.name) + (grouped ? ' (group averages)' : '');
   return (
     <div className="min-w-0">
       <TimeSeriesChart
         title={label}
         store={store}
-        xLabel={axis}
+        xLabel={grouped ? axis + ' at group start' : axis}
         series={[{ id, label }]}
         height={180}
       />
       {last && (
         <p>
-          {metric.split} · {axis} {last[0]} · {last[1].toPrecision(4)}
+          {metric.split} ·{' '}
+          {last.n > 1
+            ? 'Average of ' + String(last.n) + ' points from ' + axis.toLowerCase()
+            : axis}{' '}
+          {last.x} · {last.value.toPrecision(4)}
         </p>
       )}
     </div>
@@ -172,9 +187,7 @@ async function samples(
     });
     for (const item of page.items) rows.push(item);
     if (!page.next_cursor) {
-      const unique = new Map(
-        rows.map((row) => [JSON.stringify([row.attempt_id, row.batch_id, row.sample_id]), row]),
-      );
+      const unique = new Map(rows.map((row) => [sampleKey(row), row]));
       const recent = [...unique.values()].slice(-500);
       return { cursor, rows: recent };
     }
@@ -250,11 +263,14 @@ function Samples({ runId: run }: RunTabProps) {
 
 /** Metrics SSE invalidates every snapshot under the same run and feed, including on resync. */
 export default function RlTab({ runId }: RunTabProps) {
+  const [requested, show] = useState(0);
   const series = useQuery({
-    queryKey: [...key(runId), 'series'],
-    queryFn: ({ signal }) => metrics(runId, signal),
+    queryKey: [...key(runId), 'series', requested],
+    queryFn: ({ signal }) => metrics(runId, requested, signal),
+    gcTime: 0,
     refetchInterval: interval,
   });
+  const { page, pages } = series.data ?? { page: 0, pages: 0 };
   const freshness = useRunFeed(
     runId,
     'metrics',
@@ -270,14 +286,37 @@ export default function RlTab({ runId }: RunTabProps) {
           reference. Entropy measures variety. Clip fraction tracks how often updates are limited.
         </p>
         <Failure error={series.error} />
-        {!series.data?.length && !series.isError && (
+        {!series.data?.series.length && !series.isError && (
           <p>Waiting for reward and training measurements.</p>
         )}
         <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-          {series.data?.map((metric) => (
+          {series.data?.series.map((metric) => (
             <Chart key={metric.series_id} metric={metric} />
           ))}
         </div>
+        {pages > 1 && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              disabled={!page}
+              onClick={() => {
+                show(page - 1);
+              }}
+            >
+              Previous measurements
+            </Button>
+            <span role="status">
+              Page {page + 1} of {pages}
+            </span>
+            <Button
+              disabled={page + 1 >= pages}
+              onClick={() => {
+                show(page + 1);
+              }}
+            >
+              Next measurements
+            </Button>
+          </div>
+        )}
       </section>
       <Samples runId={runId} />
       <div className="grid gap-4 lg:grid-cols-2">

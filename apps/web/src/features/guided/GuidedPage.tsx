@@ -8,7 +8,8 @@ import { applyGuidedPlan, object, text } from '../training/draft';
 import { RunCheck, StartRun, TrainingDraft, useTrainingDraft } from '../training/TrainingDraft';
 import { ModelStep } from '../training/steps';
 import { GuidedData } from './GuidedData';
-import { guidedRecommendationSlots } from './guided-slots.registry';
+import { guidedRecommendationSlots, guidedRewardSlots } from './guided-slots.registry';
+import { recipeDraft } from '../rewards/GuidedLink';
 
 const slots = guidedRecommendationSlots.map((slot) => ({ id: slot.id, Page: lazy(slot.load) }));
 
@@ -29,16 +30,19 @@ function processor(plan: Schemas['GuidedPlan']) {
 function Guide() {
   const { project, draft, onChange } = useTrainingDraft();
   const [step, setStep] = useState(1);
+  const [reward, setReward] = useState('');
   const [machinePlans, setMachinePlans] = useState<Schemas['GuidedPlan'][]>([]);
   const [changing, change] = useState(false);
   const [pendingPlan, setPendingPlan] = useState<Schemas['GuidedPlan']>();
   const heading = useRef<HTMLHeadingElement>(null);
   function go(next: number) {
+    if (next === 2) setReward('');
     setStep(next);
     requestAnimationFrame(() => heading.current?.focus());
   }
   const guided = object(draft.guided);
   const goal = getGoal(text(guided.goal));
+  const needsReward = guidedRewardSlots.some((slot) => slot.goalId === goal?.id);
   const dataset = text(
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
   );
@@ -60,9 +64,13 @@ function Guide() {
       }),
   });
   const options = waitingForVersion ? [] : (query.data?.plans ?? []);
+  function settings(plan: Schemas['GuidedPlan']) {
+    return needsReward ? recipeDraft(plan, model, dataset, reward) : plan.submission;
+  }
   function choose(plan: Schemas['GuidedPlan'], keepSettings: boolean) {
-    if (waitingForVersion || !plan.submission) return;
-    onChange(applyGuidedPlan(draft, plan.submission, keepSettings));
+    const candidate = settings(plan);
+    if (waitingForVersion || !candidate) return;
+    onChange(applyGuidedPlan(draft, candidate, keepSettings));
     setPendingPlan(undefined);
     setMachinePlans(options.filter((item) => item.recipe_id === plan.recipe_id));
     go(4);
@@ -116,10 +124,10 @@ function Guide() {
         )}
         {step === 2 && goal && (
           <>
-            <GuidedData key={goal.id} goal={goal} />
+            <GuidedData key={goal.id} goal={goal} onRewardReady={setReward} />
             <div>
               <Button
-                disabled={!dataset}
+                disabled={!dataset || (needsReward && !reward)}
                 onClick={() => {
                   go(3);
                 }}
@@ -185,7 +193,13 @@ function Guide() {
                     Connect a machine
                   </a>
                 )}
-                {plan.submission && (
+                {needsReward && !plan.submission && settings(plan) && (
+                  <p>
+                    The planner checked this machine without a reward. Check again with your
+                    selected version before starting.
+                  </p>
+                )}
+                {settings(plan) && (
                   <div>
                     <Button
                       onClick={() => {

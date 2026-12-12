@@ -32,6 +32,21 @@ function example() {
 }
 
 describe('reward policies', () => {
+  it.each([
+    { approx: 1, tol: 0.05 },
+    { min: 0, max: 1 },
+  ])('preserves an object total %o on a weight edit', (total) => {
+    const draft = example();
+    const expected = { total };
+    draft.cases = draft.cases.map((c) => ({ ...c, expected: JSON.stringify(expected) }));
+    const version = payload(draft, [math]) as unknown as Schemas['RewardVersion'];
+    const reopened = editPolicy('sums', version);
+    reopened.policy.spec.components = reopened.policy.spec.components.map((c) => ({
+      ...c,
+      weight: 2,
+    }));
+    expect(payload(reopened, [math]).test_cases?.[0]?.expect).toEqual(expected);
+  });
   it('round trips component settings, weight, code, cases and unknown policy rules', () => {
     const draft = example();
     const item = addComponent(draft.policy.spec.components, mathRef);

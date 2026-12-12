@@ -40,6 +40,7 @@ export async function mockCore() {
     const version = {
       ...body,
       code: body.code_artifact_id ? { artifact_id: body.code_artifact_id } : null,
+      sandbox_tier: 'standard',
       project_id,
       reward_id,
       version_no,
@@ -212,6 +213,7 @@ export async function mockCore() {
               node_id: 'node_test',
               engine: 'trl@1',
               recipe_id: 'grpo-verifiable',
+              model_size_billions: { min: 1.5, max: 4 },
               fix: 'This method needs a reward.',
               verdict: 'does_not_fit',
               submission: null,

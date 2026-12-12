@@ -13,7 +13,8 @@ import {
   Field,
   formValue,
 } from '../models/registry-ui';
-import { submitOnce, useRegistrySubmission } from '../models/submission';
+import { useRegistrySubmission } from '../models/submission';
+import { submitReward } from './submission';
 import { control } from '../providers/shared';
 import { Editor } from './Editor';
 import { editPolicy } from './model';
@@ -28,7 +29,7 @@ function List({ project }: { project: string }) {
   const list = useRewards(project);
   const add = useRegistrySubmission(
     (body: Schemas['RewardCreateRequest']) =>
-      submitOnce('reward:' + project, body, (headers) =>
+      submitReward('reward:' + project, body, (headers) =>
         mrl().POST('/api/v1/projects/{prj}/rewards', { path: { prj: project }, headers, body }),
       ),
     (result) => recordHref('rewards', result.id),

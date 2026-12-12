@@ -61,14 +61,15 @@ export function editPolicy(name: string, version?: Schemas['RewardVersion']): Dr
           sample: fields,
           reference: JSON.stringify(reference ?? null),
           expected: JSON.stringify(
-            Object.keys(expected)
-              .filter(
-                (k) =>
-                  !['flags', 'absent_flags', 'components'].includes(k) ||
-                  Object.keys(object(expected[k])).length ||
-                  (Array.isArray(expected[k]) && expected[k].length),
-              )
-              .join() === 'total'
+            (typeof expected.total === 'number' || expected.total === null) &&
+              Object.keys(expected)
+                .filter(
+                  (k) =>
+                    !['flags', 'absent_flags', 'components'].includes(k) ||
+                    Object.keys(object(expected[k])).length ||
+                    (Array.isArray(expected[k]) && expected[k].length),
+                )
+                .join() === 'total'
               ? expected.total
               : expected,
           ),

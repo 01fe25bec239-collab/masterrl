@@ -24,19 +24,38 @@ export function recipeDraft(
     !goal?.recipes.includes(recipe.id) ||
     plan.recipe_id !== recipe.id ||
     plan.method !== recipe.method ||
-    !plan.node_id
+    !plan.node_id ||
+    !model ||
+    !dataset ||
+    !version
   )
     return null;
   if (!plan.submission && !plan.engine?.startsWith('trl@')) return null;
+  const inputs = {
+    algorithm_id: recipe.method,
+    base_model_version_id: model,
+    dataset_version_ids: [dataset],
+    reward_version_id: version,
+  };
+  if (plan.submission) return { ...plan.submission, ...inputs };
+  // P36 returns the selected profile's model range.
+  const range = plan.model_size_billions;
+  const profile = range
+    ? recipe.profiles.find(
+        (p) => p.model_params_b.min === range.min && p.model_params_b.max === range.max,
+      )
+    : recipe.profiles[0];
+  if (!profile) return null;
   const { learning_rate, max_completion_length, samples_per_prompt } = recipe.defaults;
   if (!learning_rate || !max_completion_length || !samples_per_prompt) return null;
   const strategy = recipe.peft;
-  const settings = plan.submission ?? {
+  return {
+    ...inputs,
     name: recipe.name,
     config: {
       common: {
         engine: plan.engine ?? '',
-        precision: recipe.precision,
+        precision: profile.precision ?? recipe.precision,
         update_strategy: strategy,
         update: { strategy },
       },
@@ -44,7 +63,7 @@ export function recipeDraft(
         learning_rate,
         max_completion_length,
         num_generations: samples_per_prompt,
-        per_device_train_batch_size: samples_per_prompt,
+        per_device_train_batch_size: profile.per_device_batch_size,
       },
     },
     resources: {
@@ -60,13 +79,6 @@ export function recipeDraft(
         },
       ],
     },
-  };
-  return {
-    ...settings,
-    algorithm_id: recipe.method,
-    base_model_version_id: model,
-    dataset_version_ids: [dataset],
-    reward_version_id: version,
   };
 }
 

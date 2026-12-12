@@ -5,7 +5,7 @@ import { Button, type JsonObject } from '@mrl/ui';
 import { ProblemError } from '@mrl/api-client';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, panel } from '../models/registry-ui';
-import { submitOnce } from '../models/submission';
+import { submitReward } from './submission';
 import { control, useNotice } from '../providers/shared';
 import { text } from '../training/draft';
 import { ArtifactField } from './ArtifactField';
@@ -161,7 +161,15 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
       policy: { ...draft.policy, spec: { ...draft.policy.spec, components } },
     });
   };
-  const changed = JSON.stringify(saved) !== JSON.stringify(draft);
+  const [invalid, setInvalid] = useState(false);
+  const contentChanged = JSON.stringify({ ...saved, notes: draft.notes }) !== JSON.stringify(draft);
+  const changed = invalid || contentChanged || saved.notes !== draft.notes;
+  function invalidField(removed?: Element | null) {
+    const fields = group.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+      'input:invalid, textarea:invalid',
+    );
+    return Array.from(fields ?? []).find((field) => !removed?.contains(field));
+  }
   const judge = items.find((c) => c.use === judgeRef);
   const provider = text(judge?.params?.provider_id);
   const notice = useNotice(provider, 'judge_rewards');
@@ -184,7 +192,7 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
         )
           throw new Error('Choose a provider in this project and accept all required notices.');
       }
-      const receipt = await submitOnce('reward version:' + definition.id, body, (headers) =>
+      const receipt = await submitReward('reward version:' + definition.id, body, (headers) =>
         mrl().POST('/api/v1/rewards/{rwd}/versions', {
           path: { rwd: definition.id },
           body,
@@ -200,7 +208,7 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
     mutationFn: async (kind: 'publish' | 'deprecate') => {
       if (!version) throw new Error('Choose a saved version first.');
       const path = { rwdv: version.id };
-      const receipt = await submitOnce('reward ' + kind, path, (headers) =>
+      const receipt = await submitReward('reward ' + kind, path, (headers) =>
         kind === 'publish'
           ? mrl().POST('/api/v1/reward-versions/{rwdv}:publish', { path, headers })
           : mrl().POST('/api/v1/reward-versions/{rwdv}:deprecate', { path, headers }),
@@ -237,6 +245,9 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
       <fieldset
         disabled={save.isPending || action.isPending}
         ref={group}
+        onChange={() => {
+          setInvalid(!!invalidField());
+        }}
         className="grid min-w-0 gap-5"
       >
         <legend className="sr-only">Edit reward policy</legend>
@@ -264,7 +275,9 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
                     {widget.title} · {item.id}
                   </h3>
                   <Button
-                    onClick={() => {
+                    onClick={(event) => {
+                      if (invalid)
+                        setInvalid(!!invalidField(event.currentTarget.closest('article')));
                       update(items.filter((_, j) => i !== j));
                     }}
                   >
@@ -315,11 +328,12 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
           </div>
           {hasCode && (
             <ArtifactField
+              key={revision}
               code
               project={project}
               value={draft.code}
               onChange={(code) => {
-                set({ ...draft, code });
+                set((latest) => ({ ...latest, code }));
               }}
             />
           )}
@@ -340,20 +354,31 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
             }}
           />
         </label>
+        {version && !contentChanged && !invalid && saved.notes !== draft.notes && (
+          <p role="status">
+            Notes alone cannot create a new version. Change the policy or a test case to save these
+            notes.
+          </p>
+        )}
+        {save.data && save.data.notes !== draft.notes && (
+          <p role="alert">
+            This version already exists with different notes. Your edits are still here. Change the
+            policy or a test case to save a new version.
+          </p>
+        )}
         <div className="flex flex-wrap gap-3">
           <Button
             variant="primary"
-            disabled={blocked || !changed || !items.length}
+            disabled={blocked || invalid || !contentChanged || !items.length}
             onClick={() => {
-              const invalid = group.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-                'input:invalid, textarea:invalid',
-              );
-              if (invalid) {
-                invalid.reportValidity();
+              const field = invalidField();
+              if (field) {
+                field.reportValidity();
                 return;
               }
               save.mutate(undefined, {
                 onSuccess: (v) => {
+                  if (v.notes !== draft.notes) return;
                   if (v.id === version?.id) set(saved);
                   else select(v.id);
                 },
@@ -366,6 +391,7 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
             <Button
               onClick={() => {
                 save.reset();
+                setInvalid(false);
                 reset(revision + 1);
                 set(saved);
               }}

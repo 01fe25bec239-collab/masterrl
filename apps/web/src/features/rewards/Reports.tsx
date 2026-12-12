@@ -3,7 +3,7 @@ import { useMutation, useInfiniteQuery, useQuery, useQueryClient } from '@tansta
 import { Button, Histogram, type JsonObject } from '@mrl/ui';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, panel } from '../models/registry-ui';
-import { submitOnce } from '../models/submission';
+import { submitReward } from './submission';
 import { control } from '../providers/shared';
 import { object, text } from '../training/draft';
 import { ArtifactField } from './ArtifactField';
@@ -52,7 +52,10 @@ function Preview({ art, saved, draft, catalog }: ScoresProps & { art: string }) 
   if (rows.isError)
     return (
       <>
-        <Failure error={rows.error} />
+        <p role="alert">
+          Could not download sample scores. The report is still available below. Check your storage
+          connection and try again.
+        </p>
         <Button onClick={() => void rows.refetch()}>Retry download</Button>
       </>
     );
@@ -192,7 +195,7 @@ export function Reports({ version, versions, dirty, ...scores }: Props) {
   }, [query, rwdv, settled]);
   const run = useMutation({
     mutationFn: async (request: Request) => {
-      const receipt = await submitOnce('reward check:' + rwdv, request, (headers) =>
+      const receipt = await submitReward('reward check:' + rwdv, request, (headers) =>
         check(rwdv, request, headers),
       );
       await receipt.acknowledge?.();
