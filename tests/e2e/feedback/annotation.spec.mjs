@@ -40,6 +40,7 @@ test('a keyboard reviewer labels 20 pairs, then skips with a timed, retryable re
       case '/feedback/tasks/fbt_pairs/next-item':
         return reply({
           id: `fbi_${submissions.length}`,
+          lease_id: `lease-${submissions.length}`,
           task_id: task.id,
           kind: task.kind,
           prompt: `Question ${submissions.length}`,
@@ -71,7 +72,11 @@ test('a keyboard reviewer labels 20 pairs, then skips with a timed, retryable re
   await expect(page.getByText('Question 20')).toBeVisible();
   expect(
     submissions.every(
-      (s) => s.value.choice === 'left' && s.client_key && Number.isInteger(s.time_ms),
+      (s, i) =>
+        s.lease_id === `lease-${i}` &&
+        s.value.choice === 'left' &&
+        s.client_key &&
+        Number.isInteger(s.time_ms),
     ),
   ).toBeTruthy();
   await expect(page.getByRole('timer')).toHaveText(/Elapsed time · [1-9]/);
@@ -82,6 +87,7 @@ test('a keyboard reviewer labels 20 pairs, then skips with a timed, retryable re
   await page.getByRole('button', { name: 'Retry submission' }).press('Enter');
   await expect(page.getByText('Item skipped.')).toBeVisible();
   expect(submissions[20]).toEqual(failed);
+  expect(failed.lease_id).toBe('lease-20');
   expect(failed.skip_reason).toBe('Missing context');
   expect(failed.time_ms).toBeGreaterThanOrEqual(1000);
 });
@@ -172,4 +178,88 @@ test('a maintainer grants clearance and retries a gold item with the original ke
   await page.getByRole('button', { name: 'Discard item' }).click();
   await expect.poll(() => writes.length).toBe(5);
   expect(writes.slice(1).every((w) => w.key)).toBeTruthy();
+});
+
+test('a stale tab keeps its lease on retry and clears its draft on reassignment', async ({
+  page,
+}) => {
+  const task = {
+    id: 'fbt_tabs',
+    name: 'Tabs',
+    project_id: 'prj_lab',
+    state: 'OPEN',
+    kind: 'correction',
+    items: 1,
+    complete: 0,
+  };
+  const submissions = [];
+  let lease = 'first';
+  await page.route('http://127.0.0.1:7809/api/v1/**', async (route) => {
+    const req = route.request();
+    const reply = (json, status = 200) => route.fulfill({ status, json });
+    switch (new URL(req.url()).pathname.slice('/api/v1'.length)) {
+      case '/auth/me':
+        return reply({ principal_kind: 'user', roles: [], sign_in: 'not_configured' });
+      case '/me/scopes':
+        return reply({
+          orgs: [
+            {
+              id: 'org_lab',
+              name: 'Lab',
+              workspaces: [
+                { id: 'ws_lab', name: 'Lab', projects: [{ id: 'prj_lab', name: 'Lab' }] },
+              ],
+            },
+          ],
+        });
+      case '/feedback/tasks/fbt_tabs':
+        return reply(task);
+      case '/feedback/tasks/fbt_tabs/agreement':
+        return reply({ title: 'Denied', status: 403 }, 403);
+      case '/feedback/tasks/fbt_tabs/next-item':
+        return reply({
+          id: 'fbi_same',
+          task_id: task.id,
+          kind: task.kind,
+          prompt: 'Question',
+          response: 'A',
+          lease_id: lease,
+          guidelines: `Rules for ${lease}`,
+        });
+      case '/feedback/items/fbi_same/records': {
+        const body = req.postDataJSON();
+        submissions.push(body);
+        if (body.lease_id !== lease) return reply({ title: 'Expired', status: 409 }, 409);
+        return reply({ id: 'fbr_answer', skipped: false }, 201);
+      }
+      default:
+        return reply({ title: 'Missing route', status: 404 }, 404);
+    }
+  });
+  await page.goto('/#/feedback/fbt_tabs');
+  await page.getByRole('button', { name: 'Get an item' }).click();
+  const correction = page.getByLabel('Corrected answer');
+  const reason = page.getByLabel('Reason for skipping');
+  const submit = page.getByRole('button', { name: 'Save correction' });
+  await correction.fill('A draft');
+  await reason.fill('Old reason');
+  lease = 'replacement';
+  await submit.click();
+  await page.getByRole('button', { name: 'Retry submission' }).click();
+  await expect.poll(() => submissions.length).toBe(2);
+  expect(submissions[0].lease_id).toBe('first');
+  expect(submissions[1]).toEqual(submissions[0]);
+  await page.getByRole('button', { name: 'Next item' }).click();
+  await expect(page.getByText('Rules for replacement')).toBeVisible();
+  await expect(correction).toHaveValue('');
+  await expect(reason).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Retry submission' })).toHaveCount(0);
+  await correction.fill('A new answer');
+  await submit.click();
+  await expect(page.getByText('Label saved.')).toBeVisible();
+  expect(submissions[2]).toMatchObject({
+    lease_id: 'replacement',
+    value: { text: 'A new answer' },
+  });
+  expect(submissions[2].client_key).not.toBe(submissions[0].client_key);
 });

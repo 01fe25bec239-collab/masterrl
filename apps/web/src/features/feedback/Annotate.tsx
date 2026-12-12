@@ -195,10 +195,13 @@ export default function Annotate({ task }: { task: Schemas['FeedbackTask'] }) {
       const current = await mrl().POST('/api/v1/feedback/tasks/{ft}/next-item', {
         path: { ft: task.id },
       });
+      if (current && !current.lease_id) {
+        throw new Error('This item has no active assignment. Ask for the next item.');
+      }
       return { current, receivedAt: performance.now() };
     },
     onSuccess: ({ current, receivedAt }) => {
-      if (current?.id !== item?.id || current?.expires_at !== item?.expires_at) {
+      if (current?.id !== item?.id || current?.lease_id !== item?.lease_id) {
         started.current = receivedAt;
         setElapsed(0);
         setReason('');
@@ -225,9 +228,15 @@ export default function Annotate({ task }: { task: Schemas['FeedbackTask'] }) {
       void qc.invalidateQueries({ queryKey: ['feedback-agreement', task.id] });
     },
   });
-  const submit = (answer: Schemas['FeedbackRecordInput']) => {
+  const submit = (answer: Pick<Schemas['FeedbackRecordInput'], 'value' | 'skip_reason'>) => {
+    if (!item?.lease_id) return;
     const time_ms = Math.min(2147483647, Math.round(performance.now() - started.current));
-    save.mutate({ ...answer, time_ms, ...(receipt ? { supersedes_id: receipt.id } : {}) });
+    save.mutate({
+      ...answer,
+      lease_id: item.lease_id,
+      time_ms,
+      ...(receipt ? { supersedes_id: receipt.id } : {}),
+    });
   };
   const guidelines = item?.guidelines ?? task.guidelines;
   return (
@@ -246,7 +255,7 @@ export default function Annotate({ task }: { task: Schemas['FeedbackTask'] }) {
             <p className="text-sm text-muted">Keyboard shortcuts · Alt + Left, Right or Down</p>
           )}
           <LabelButtons
-            key={item.id}
+            key={item.lease_id}
             item={item}
             disabled={save.isPending || next.isPending}
             save={(value) => {

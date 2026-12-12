@@ -90,7 +90,7 @@ async fn p39_feedback_queue_membership_clearance_and_lease_replay() {
             Method::POST,
             &format!("{path}/records"),
             &ann,
-            Some(json!({"value":{"thumb":"up"}}))
+            Some(json!({"lease_id":safe["lease_id"],"value":{"thumb":"up"}}))
         )
         .await
         .0,
@@ -101,7 +101,7 @@ async fn p39_feedback_queue_membership_clearance_and_lease_replay() {
     assert_eq!(renewed["id"], safe["id"]);
     e.keyed(&next, &ann, None, 204).await;
     let records = format!("{path}/records");
-    let vote = json!({"value":{"thumb":"up"}});
+    let vote = json!({"lease_id":renewed["lease_id"],"value":{"thumb":"up"}});
     let receipt = e.keyed(&records, &ann, Some(vote.clone()), 201).await;
     e.core.db.seed("DELETE FROM idempotency_keys").await;
     assert_eq!(
@@ -203,7 +203,7 @@ async fn p39_feedback_skips_reopen_overlap_and_exports_pin_versions() {
         "/api/v1/feedback/items/{}/records",
         item["id"].as_str().unwrap()
     );
-    let vote = json!({"value":{"thumb":"up"}});
+    let vote = json!({"lease_id":item["lease_id"],"value":{"thumb":"up"}});
     let (_, first) = e.call(Method::POST, &rec, &a, Some(vote.clone())).await;
     let (_, rules) = e
         .call(
@@ -238,7 +238,7 @@ async fn p39_feedback_skips_reopen_overlap_and_exports_pin_versions() {
             Method::POST,
             &rec,
             &a,
-            Some(json!({"supersedes_id":first["id"],"skip_reason":"not sure"})),
+            Some(json!({"lease_id":item["lease_id"],"supersedes_id":first["id"],"skip_reason":"not sure"})),
         )
         .await;
     assert_eq!(s, 201, "{skip}");
@@ -276,7 +276,7 @@ async fn p39_feedback_skips_reopen_overlap_and_exports_pin_versions() {
             Method::POST,
             &rec,
             &a,
-            Some(json!({"supersedes_id":skip["id"],"value":{"thumb":"up"}}))
+            Some(json!({"lease_id":item["lease_id"],"supersedes_id":skip["id"],"value":{"thumb":"up"}}))
         )
         .await
         .0,
@@ -288,7 +288,7 @@ async fn p39_feedback_skips_reopen_overlap_and_exports_pin_versions() {
             Method::POST,
             &rec,
             &c,
-            Some(json!({"skip_reason":"unclear"}))
+            Some(json!({"lease_id":replacement["lease_id"],"skip_reason":"unclear"}))
         )
         .await
         .0,
@@ -297,7 +297,14 @@ async fn p39_feedback_skips_reopen_overlap_and_exports_pin_versions() {
     let (_, last) = e.call(Method::POST, &next, &e.owner, None).await;
     assert_eq!(last["id"], item["id"]);
     assert_eq!(
-        e.call(Method::POST, &rec, &e.owner, Some(vote)).await.0,
+        e.call(
+            Method::POST,
+            &rec,
+            &e.owner,
+            Some(json!({"lease_id":last["lease_id"],"value":{"thumb":"up"}}))
+        )
+        .await
+        .0,
         201
     );
     assert_eq!(e.call(Method::POST, &next, &e.owner, None).await.0, 204);
@@ -453,7 +460,7 @@ async fn p39_feedback_gold_is_mixed_per_person() {
                     v["id"].as_str().unwrap()
                 ),
                 &e.owner,
-                Some(json!({"value":{"thumb":"up"}})),
+                Some(json!({"lease_id":v["lease_id"],"value":{"thumb":"up"}})),
             )
             .await;
         assert_eq!(s, 201);
@@ -519,4 +526,349 @@ async fn p39_label_receipt_rechecks_clearance_and_selected_node_after_settlement
     assert_eq!(e.core.db.count("provider_uses").await, 1);
     assert_eq!(e.core.db.count("builtin_jobs").await, 1);
     e.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_feedback_renewal_fences_stale_tabs_but_not_committed_retries() {
+    let e = Env::start().await;
+    let ft = e
+        .task(json!({"name":"tabs","kind":"thumbs","guidelines":"old",
+        "items":[{"prompt":"q","response_a":"a"}]}))
+        .await;
+    let root = format!("/api/v1/feedback/tasks/{ft}");
+    let next = format!("{root}/next-item");
+    let (_, a) = e.call(Method::POST, &next, &e.owner, None).await;
+    assert_eq!(a["guideline_version"], 1);
+    let item = format!("/api/v1/feedback/items/{}", a["id"].as_str().unwrap());
+    let records = format!("{item}/records");
+    let expire = "UPDATE feedback_assignments SET expires_at=clock_timestamp()-interval '1 second'";
+    e.core.db.seed(expire).await;
+    let (_, rules) = e
+        .call(
+            Method::POST,
+            &format!("{root}/guidelines"),
+            &e.owner,
+            Some(json!({"body":"replacement"})),
+        )
+        .await;
+    assert_eq!(rules["guideline_version"], 2);
+    let (_, b) = e.call(Method::POST, &next, &e.owner, None).await;
+    assert_eq!(a["id"], b["id"]);
+    assert_ne!(a["lease_id"], b["lease_id"]);
+    assert_eq!(b["guidelines"], "replacement");
+    assert_eq!(
+        e.call(Method::GET, &item, &e.owner, None).await.1["lease_id"],
+        b["lease_id"]
+    );
+    for stale in [
+        json!({"lease_id":a["lease_id"],"value":{"thumb":"down"}}),
+        json!({"lease_id":a["lease_id"],"skip_reason":"old"}),
+        json!({"value":{"thumb":"down"}}),
+    ] {
+        let (s, problem) = e.call(Method::POST, &records, &e.owner, Some(stale)).await;
+        assert_eq!(
+            (s, problem["code"].as_str()),
+            (409, Some("MRL-STATE-392")),
+            "{problem}"
+        );
+    }
+    assert_eq!(e.core.db.count("feedback_records").await, 0);
+    assert_eq!(e.call(Method::POST, &next, &e.owner, None).await.1, b);
+    let vote = json!({"lease_id":b["lease_id"],"value":{"thumb":"up"},"client_key":"b"});
+    let receipt = e.keyed(&records, &e.owner, Some(vote.clone()), 201).await;
+    e.core.db.seed(expire).await;
+    assert_eq!(
+        e.keyed(&records, &e.owner, Some(vote.clone()), 201).await,
+        receipt
+    );
+    assert_eq!(
+        e.call(Method::POST, &records, &e.owner, Some(vote)).await,
+        (200, receipt)
+    );
+    let versions: Vec<i32> = sqlx::query_scalar("SELECT guideline_version FROM feedback_records")
+        .fetch_all(e.core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(versions, [2]);
+}
+
+// Use actual exported rows for the browse page. Only the worker's output is a fixture.
+async fn publish_rows(e: &Env, version: &str, rows: &[u8]) -> Uuid {
+    let id = version.parse::<DatasetVersionId>().unwrap().as_uuid();
+    let job: Uuid = sqlx::query_scalar("SELECT job_id FROM dataset_versions WHERE id=$1")
+        .bind(id)
+        .fetch_one(e.core.db.pool())
+        .await
+        .unwrap();
+    let summary =
+        json!({"schema_id":"pref.unpaired.v1","passed":true,"rows":1,"splits":{"train":1},
+        "shards":[{"path":"shards/0.parquet","split":"train","rows":1}],
+        "browse":[{"path":"browse/0.jsonl","first":0,"rows":1}]})
+        .to_string();
+    let hashes = format!("{}\n", mrl_storage::sha256_hex(rows));
+    e.finish_files(
+        job,
+        &[
+            ("dataset.json", summary.as_bytes()),
+            ("shards/0.parquet", rows),
+            ("browse/0.jsonl", rows),
+            ("record_hashes.txt", hashes.as_bytes()),
+            ("content_hashes.txt", hashes.as_bytes()),
+            ("validation_report.json", b"{}"),
+            ("stats.json", b"{}"),
+        ],
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (state, artifact): (String, Option<Uuid>) =
+                sqlx::query_as("SELECT state, artifact_id FROM dataset_versions WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(e.core.db.pool())
+                    .await
+                    .unwrap();
+            if state != "VALIDATING" {
+                assert_eq!(state, "READY");
+                break artifact.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_feedback_export_previews_follow_clearance_through_transforms() {
+    let e = Env::start().await;
+    let reader = e
+        .person_in("reader", e.org, Role::Researcher, Scope::Project(e.prj))
+        .await;
+    let ft = e.task(json!({"name":"private","kind":"thumbs",
+        "items":[{"prompt":"restricted-canary","response_a":"x","origin":{"sensitivity":"restricted-pii"}}]})).await;
+    e.enroll(&ft, &e.owner, true).await;
+    e.enroll(&ft, &reader, false).await;
+    let fi = &e.label_all(&ft, &e.owner, |_| json!({"thumb":"up"})).await[0];
+    let item = format!("/api/v1/feedback/items/{fi}");
+    assert_eq!(e.call(Method::GET, &item, &reader, None).await.0, 404);
+    let ds = e.dataset("destination").await;
+    let (s, result) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/feedback/tasks/{ft}:export"),
+            &e.owner,
+            Some(json!({"dataset_id":ds})),
+        )
+        .await;
+    assert_eq!(s, 202, "{result}");
+    let root = result["dataset_version_id"].as_str().unwrap();
+    let (rows, _) = e.version_file(root).await;
+    let artifact = publish_rows(&e, root, &rows).await;
+    let (_, dataset) = e
+        .call(
+            Method::GET,
+            &format!("/api/v1/datasets/{ds}"),
+            &reader,
+            None,
+        )
+        .await;
+    assert_eq!(dataset["policy"]["sample_logging"], false);
+    let spec = json!({"schema_version":"transform/v1","name":"copy","to":"pref.unpaired.v1","steps":[{"op":"dedupe"}]});
+    let (s, derived) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/datasets/{ds}/versions"),
+            &e.owner,
+            Some(json!({"source":"transform","parent_version_id":root,"transform_spec":spec})),
+        )
+        .await;
+    assert_eq!(s, 202, "{derived}");
+    let child = derived["id"].as_str().unwrap();
+    publish_rows(&e, child, &rows).await;
+    let public_task = e
+        .task(json!({"name":"public","kind":"thumbs","items":[{"prompt":"safe","response_a":"y"}]}))
+        .await;
+    e.label_all(&public_task, &e.owner, |_| json!({"thumb":"up"}))
+        .await;
+    let (_, normal) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/feedback/tasks/{public_task}:export"),
+            &e.owner,
+            Some(json!({"dataset_id":ds})),
+        )
+        .await;
+    let public = normal["dataset_version_id"].as_str().unwrap();
+    publish_rows(&e, public, &e.version_file(public).await.0).await;
+    let base = "/api/v1/dataset-versions";
+    let (s, data) = e
+        .call(
+            Method::GET,
+            &format!("{base}/{public}/records"),
+            &reader,
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{data}");
+    assert!(data.to_string().contains("safe"));
+    for (method, path, body) in [
+        (Method::GET, format!("{base}/{child}/stats"), None),
+        (Method::GET, format!("{base}/{child}/validation"), None),
+        (
+            Method::POST,
+            format!("{base}/{child}:transform-preview"),
+            Some(json!({"transform_spec":spec})),
+        ),
+        (
+            Method::POST,
+            format!("{base}/{child}:tokenize-preview"),
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/datasets/{ds}/versions"),
+            Some(json!({"source":"transform","parent_version_id":root,"transform_spec":spec})),
+        ),
+    ] {
+        let (status, problem) = e.call(method, &path, &reader, body).await;
+        assert_eq!(status, 404, "{path}: {problem}");
+    }
+    let (s, job) = e
+        .call(
+            Method::POST,
+            &format!("{base}/{child}:transform-preview"),
+            &e.owner,
+            Some(json!({"transform_spec":spec})),
+        )
+        .await;
+    assert_eq!(s, 202, "{job}");
+    let job = job["job_id"].as_str().unwrap();
+    sqlx::query("UPDATE dataset_work SET result=$2 WHERE job_id=$1")
+        .bind(job.parse::<mrl_domain::ids::JobId>().unwrap().as_uuid())
+        .bind(json!({"rows":[{"prompt":"restricted-canary"}]}))
+        .execute(e.core.db.pool())
+        .await
+        .unwrap();
+    let work = format!("{base}/{child}/work/{job}");
+    for version in [root, child] {
+        for (method, path, body) in [
+            (Method::GET, format!("{base}/{version}/records"), None),
+            (
+                Method::POST,
+                format!("{base}/{version}:diff"),
+                Some(json!({"against":public})),
+            ),
+            (
+                Method::POST,
+                format!("{base}/{public}:diff"),
+                Some(json!({"against":version})),
+            ),
+        ] {
+            let (s, hidden) = e.call(method.clone(), &path, &reader, body.clone()).await;
+            assert_eq!(s, 404, "{path}: {hidden}");
+            assert!(!hidden.to_string().contains("restricted-canary"));
+            let (s, visible) = e.call(method, &path, &e.owner, body).await;
+            assert_eq!(s, 200, "{path}: {visible}");
+            assert!(
+                visible.to_string().contains("restricted-canary"),
+                "{visible}"
+            );
+        }
+    }
+    let download = format!(
+        "/api/v1/artifacts/{}:download",
+        mrl_domain::ids::ArtifactId::from_uuid(artifact)
+    );
+    for who in [&reader, &e.owner] {
+        let (s, error) = e
+            .call(
+                Method::POST,
+                &download,
+                who,
+                Some(json!({"path":"browse/0.jsonl"})),
+            )
+            .await;
+        assert_eq!(s, 403, "{error}");
+    }
+    // The graph itself requires an org-wide reader. Its edges reveal no prompt text.
+    let viewer = e.person("viewer", e.org, Role::Viewer).await;
+    let graph = e.lineage(root, &viewer).await;
+    assert!(graph.to_string().contains(&ft));
+    assert!(!graph.to_string().contains("restricted-canary"));
+    for (cleared, expected) in [(false, 404), (true, 200), (false, 404)] {
+        e.enroll(&ft, &reader, cleared).await;
+        for path in [&work, &item, &format!("{base}/{child}/records")] {
+            let (s, data) = e.call(Method::GET, path, &reader, None).await;
+            assert_eq!(s, expected, "{path}: {data}");
+            assert_eq!(data.to_string().contains("restricted-canary"), cleared);
+        }
+    }
+    e.enroll(&ft, &reader, true).await;
+    let actor = e.user_id(&reader).await.parse::<UserId>().unwrap();
+    sqlx::query("UPDATE role_bindings SET role='annotator' WHERE principal_id=$1")
+        .bind(actor.as_uuid())
+        .execute(e.core.db.pool())
+        .await
+        .unwrap();
+    let (s, data) = e
+        .call(
+            Method::GET,
+            &format!("{base}/{child}/records"),
+            &reader,
+            None,
+        )
+        .await;
+    assert!(matches!(s, 403 | 404), "{data}");
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL (DATABASE_URL)"]
+async fn p39_feedback_legacy_receipts_still_match_the_original_body() {
+    let e = Env::start().await;
+    let task = e
+        .task(json!({"name":"original","kind":"thumbs",
+        "items":[{"prompt":"q","response_a":"a"}]}))
+        .await;
+    let (_, item) = e
+        .call(
+            Method::POST,
+            &format!("/api/v1/feedback/tasks/{task}/next-item"),
+            &e.owner,
+            None,
+        )
+        .await;
+    let path = format!(
+        "/api/v1/feedback/items/{}/records",
+        item["id"].as_str().unwrap()
+    );
+    // The exact pre-lease serialization, including defaults, is part of both receipt formats.
+    let hash = mrl_storage::sha256_hex(br#"{"value":{"thumb":"up"},"skip_reason":null,"time_ms":null,"supersedes_id":null,"client_key":"old"}"#);
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO feedback_records(id,org_id,task_id,item_id,annotator,annotator_kind,source,
+            value,guideline_version,idempotency_key,request_sha256)
+         SELECT $1,org_id,task_id,item_id,annotator,'human','human_pref',$2,guideline_version,'old',$3
+         FROM feedback_assignments"
+    ).bind(id).bind(json!({"thumb":"up"})).bind(&hash).execute(e.core.db.pool()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO feedback_receipts(task_id,actor,action,target,request_key,request_hash,result)
+         SELECT task_id,annotator,'record',item_id,'same',request_sha256,$1 FROM feedback_records",
+    )
+    .bind(json!([true, id.into_bytes()]))
+    .execute(e.core.db.pool())
+    .await
+    .unwrap();
+    e.core
+        .db
+        .seed("UPDATE feedback_assignments SET done_at=now(),expires_at=now()")
+        .await;
+    let body = json!({"client_key":"old","value":{"thumb":"up"}});
+    let original = e.keyed(&path, &e.owner, Some(body.clone()), 201).await;
+    assert_eq!(
+        e.call(Method::POST, &path, &e.owner, Some(body)).await,
+        (200, original)
+    );
+    assert_eq!(e.core.db.count("feedback_records").await, 1);
 }

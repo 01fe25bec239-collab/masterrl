@@ -5182,6 +5182,8 @@ export interface components {
       id: string;
       /** @description The task's kind. */
       kind: string;
+      /** @description Send this lease with each label or skip. It changes on reassignment. */
+      lease_id?: string | null;
       /** @description Pairwise: the left answer. */
       left?: string | null;
       /** @description The request. */
@@ -5325,6 +5327,8 @@ export interface components {
     FeedbackRecordInput: {
       /** @description A key you choose; sending the same request again with it answers the same record. */
       client_key?: string | null;
+      /** @description The lease from next-item, including on retries and edits. */
+      lease_id: string;
       /** @description Why you skip (up to 200 characters). */
       skip_reason?: string | null;
       /** @description Your earlier record of this item that this one replaces, `fbr_…`. */

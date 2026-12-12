@@ -234,7 +234,12 @@ impl Env {
     }
 
     /// Labels everything `who` is handed with `pick(item view)`; returns the item ids.
-    async fn label_all(&self, ft: &str, who: &Auth, pick: impl Fn(&Value) -> Value) -> Vec<String> {
+    async fn label_all(
+        &self,
+        ft: &str,
+        who: &Auth,
+        mut pick: impl FnMut(&Value) -> Value,
+    ) -> Vec<String> {
         let mut done = Vec::new();
         loop {
             let next = format!("/api/v1/feedback/tasks/{ft}/next-item");
@@ -249,6 +254,7 @@ impl Env {
             // Asking again before answering hands back the same item.
             let (_, again) = self.call(Method::POST, &next, who, None).await;
             assert_eq!(again["id"], item["id"]);
+            assert_eq!(again["lease_id"], item["lease_id"]);
             let id = item["id"].as_str().unwrap().to_owned();
             let path = format!("/api/v1/feedback/items/{id}/records");
             let (s, v) = self
@@ -256,7 +262,9 @@ impl Env {
                     Method::POST,
                     &path,
                     who,
-                    Some(json!({"value": pick(&item), "time_ms": 9000})),
+                    Some(
+                        json!({"lease_id":item["lease_id"], "value": pick(&item), "time_ms": 9000}),
+                    ),
                 )
                 .await;
             assert_eq!(s, 201, "{v}");
@@ -384,8 +392,16 @@ async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
     for a in &ann {
         e.enroll(&ft, a, false).await;
     }
+    let mut leases = Vec::new();
     for a in &ann[..3] {
-        let done = e.label_all(&ft, a, prefer_x).await;
+        let done = e
+            .label_all(&ft, a, |item| {
+                if item["prompt"] == "q0" {
+                    leases.push(item["lease_id"].clone());
+                }
+                prefer_x(item)
+            })
+            .await;
         assert_eq!(done.len(), 5);
     }
     let (s, _) = e
@@ -549,8 +565,9 @@ async fn p39_fb1_overlap_append_only_idempotent_and_exports_never_change() {
     // Find which annotator owns the first record by asking each to supersede it.
     let path = format!("/api/v1/feedback/items/{fi}/records");
     let mut owner_of = None;
-    for a in &ann[..3] {
-        let body = json!({"value": {"choice": "tie"}, "supersedes_id": first_rec["id"],
+    assert_eq!(leases.len(), 3);
+    for (a, lease) in ann[..3].iter().zip(leases) {
+        let body = json!({"lease_id":lease, "value": {"choice": "tie"}, "supersedes_id": first_rec["id"],
             "client_key": "change-1"});
         let (s, v) = e.call(Method::POST, &path, a, Some(body.clone())).await;
         if s == 201 {
@@ -1097,7 +1114,7 @@ async fn p39_feedback_other_orgs_see_nothing_and_annotators_only_their_items() {
             Method::POST,
             &format!("/api/v1/feedback/items/{fi}/records"),
             &other,
-            Some(json!({"value": {"choice": "left"}})),
+            Some(json!({"lease_id":item["lease_id"], "value": {"choice": "left"}})),
         )
         .await;
     assert_eq!(s, 404);
@@ -1112,11 +1129,12 @@ async fn p39_feedback_other_orgs_see_nothing_and_annotators_only_their_items() {
     assert_eq!(s, 200);
     // A bad label shape is a field problem; skipping needs a reason.
     let rec = format!("/api/v1/feedback/items/{fi}/records");
-    for bad in [
+    for mut bad in [
         json!({"value": {"choice": "a"}}),
         json!({}),
         json!({"skip_reason": " "}),
     ] {
+        bad["lease_id"] = item["lease_id"].clone();
         let (s, v) = e.call(Method::POST, &rec, &ann, Some(bad)).await;
         assert_eq!((s, v["code"].as_str()), (422, Some("MRL-VAL-391")), "{v}");
     }
@@ -1135,7 +1153,7 @@ async fn p39_feedback_other_orgs_see_nothing_and_annotators_only_their_items() {
             Method::POST,
             &rec,
             &ann,
-            Some(json!({"value": {"choice": "left"}})),
+            Some(json!({"lease_id":item["lease_id"], "value": {"choice": "left"}})),
         )
         .await;
     assert_eq!((s, v["code"].as_str()), (409, Some("MRL-STATE-392")), "{v}");

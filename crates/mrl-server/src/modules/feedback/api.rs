@@ -192,6 +192,8 @@ pub struct ItemView {
     pub guideline_version: i32,
     /// The guidelines for this assignment.
     pub guidelines: String,
+    /// Send this lease with each label or skip. It changes on reassignment.
+    pub lease_id: Option<String>,
     /// Your assignment ends (then the item goes back to the queue).
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>, format = DateTime)]
@@ -203,6 +205,12 @@ pub struct ItemView {
 #[serde(deny_unknown_fields)]
 #[schema(as = FeedbackRecordInput)]
 pub struct RecordInput {
+    /// The lease from next-item, including on retries and edits.
+    // Missing only for replay of a receipt committed before leases were exposed.
+    // Keep that request's serialized bytes identical for both idempotency hashes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schema(required)]
+    pub lease_id: String,
     /// The label: `{"thumb": "up"}`, `{"rating": 4}`, `{"choice": "left" | "right" | "tie"}`
     /// or `{"text": "…"}`. Leave it out to skip.
     #[serde(default)]
@@ -492,6 +500,47 @@ async fn queue_access(
         return Err(JobsError::not_found(kind).into());
     }
     Ok(grant.unwrap_or(false))
+}
+
+/// Only the server's export row and parent links identify a source queue. Never trust
+/// caller-supplied provenance or public lineage edges to grant or remove clearance.
+pub(crate) async fn authorize_preview(
+    state: &AppState,
+    db: &crate::db::Db,
+    ctx: &RequestContext,
+    version: &crate::modules::datasets::store::VersionRow,
+) -> Result<(), JobsError> {
+    let tasks: Vec<(Uuid, bool)> = sqlx::query_as(
+        "WITH RECURSIVE ancestors AS (
+            SELECT id, parent_version_id, inherited_restricted_pii FROM dataset_versions WHERE id=$1
+            UNION
+            SELECT v.id, v.parent_version_id, v.inherited_restricted_pii FROM dataset_versions v
+            JOIN ancestors a ON v.id=a.parent_version_id
+         )
+         SELECT e.task_id, coalesce(m.pii_allowed, false) AND t.org_id=$2 AND t.project_id=$3
+           FROM ancestors a JOIN feedback_exports e ON e.dataset_version_id=a.id
+           JOIN feedback_tasks t ON t.id=e.task_id
+           LEFT JOIN feedback_members m ON m.task_id=t.id AND m.principal=$4
+          WHERE a.inherited_restricted_pii",
+    )
+    .bind(version.id)
+    .bind(version.org_id)
+    .bind(version.project_id)
+    .bind(&ctx.principal.id)
+    .fetch_all(db.pool())
+    .await?;
+    for (id, cleared) in tasks {
+        let task = scope::resource(
+            "feedback_task",
+            Some(FeedbackTaskId::from_uuid(id).to_string()),
+            version.org_id,
+            version.project_id,
+        );
+        if !cleared || !scope::allowed(state, ctx, READ_ASSIGNED, &task).await? {
+            return Err(JobsError::not_found("dataset version"));
+        }
+    }
+    Ok(())
 }
 
 /// A maintainer grants queue access and, separately, clearance for restricted prompts.
@@ -1043,7 +1092,8 @@ fn item_view(t: &TaskRow, a: &Assigned) -> ItemView {
         scale_max: c.scale_max,
         guideline_version: a.guideline_version,
         guidelines: a.guidelines.clone(),
-        expires_at: Some(a.expires_at),
+        lease_id: a.lease.map(|id| id.to_string()),
+        expires_at: a.lease.map(|_| a.expires_at),
     }
 }
 
@@ -1093,7 +1143,10 @@ async fn next_item(
         None => {
             let got = assign::next(&mut tx, t.id, who, &t.config.0, pii).await?;
             request
-                .save(&mut tx, &got.as_ref().map(|a| a.lease.into_bytes()))
+                .save(
+                    &mut tx,
+                    &got.as_ref().and_then(|a| a.lease).map(Uuid::into_bytes),
+                )
                 .await?;
             got
         }
@@ -1118,7 +1171,8 @@ async fn get_item(
     let (id, t) = load_item(&state, &ctx, &c, &fi, READ_ASSIGNED).await?;
     let readers = scope::allowed(&state, &ctx, READ, &task_resource(&t)).await?;
     let row: Option<Assigned> = sqlx::query_as(
-        "SELECT coalesce(a.id, i.id) AS lease, i.id AS item_id, i.seq, i.prompt, i.response_a, i.response_b, i.swapped,
+        "SELECT CASE WHEN t.state='OPEN' AND a.done_at IS NULL AND a.expires_at > clock_timestamp()
+                     THEN a.id END AS lease, i.id AS item_id, i.seq, i.prompt, i.response_a, i.response_b, i.swapped,
                 coalesce(a.expires_at, now()) AS expires_at, g.version AS guideline_version, g.body AS guidelines
            FROM feedback_items i
            JOIN feedback_tasks t ON t.id = i.task_id
@@ -1133,11 +1187,7 @@ async fn get_item(
     .fetch_optional(c.svc.db.pool())
     .await?;
     let a = row.ok_or_else(|| JobsError::not_found("feedback item"))?;
-    let mut v = item_view(&t, &a);
-    if readers {
-        v.expires_at = None;
-    }
-    Ok(Json(v))
+    Ok(Json(item_view(&t, &a)))
 }
 
 fn request_hash(input: &RecordInput) -> String {
@@ -1219,29 +1269,30 @@ async fn submit_record(
             return Ok(Json(receipt(&c, id).await?).into_response());
         }
     }
-    // The task must be open, and the item assigned to you (still running, or answered
-    // before when this is an edit).
-    let row: Option<(String, Option<OffsetDateTime>, OffsetDateTime, bool, i32)> = sqlx::query_as(
-        "SELECT t.state, a.done_at, a.expires_at, i.swapped, a.guideline_version
+    // Only a new write consumes a lease. A retry must still find its receipt after expiry.
+    let row: Option<(String, Option<OffsetDateTime>, bool, bool, i32)> = sqlx::query_as(
+        "SELECT t.state, a.done_at, a.id::text = $3 AND a.expires_at > clock_timestamp(),
+                i.swapped, a.guideline_version
            FROM feedback_items i JOIN feedback_tasks t ON t.id = i.task_id
            JOIN feedback_assignments a ON a.item_id = i.id AND a.annotator = $2
           WHERE i.id = $1 FOR UPDATE OF a",
     )
     .bind(item)
     .bind(&who)
+    .bind(&input.lease_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((task_state, done_at, expires_at, swapped, guideline_version)) = row else {
+    let Some((task_state, done_at, live_lease, swapped, guideline_version)) = row else {
         return Err(JobsError::not_found("feedback item").into());
     };
     if task_state != "OPEN" {
         return Err(not_open());
     }
-    if expires_at <= OffsetDateTime::now_utc() {
+    if !live_lease {
         return Err(EvalsError::problem(
             codes::TASK_NOT_OPEN,
             StatusCode::CONFLICT,
-            "Your time for this item ran out and it went back to the queue. Ask for the next item.",
+            "This assignment is missing or has expired. Ask for the next item.",
         ));
     }
     if done_at.is_some() && input.supersedes_id.is_none() {

@@ -513,6 +513,22 @@ pub async fn authorized_version(
     Ok(row)
 }
 
+/// Raw rows and worker reports can include the same text as a feedback item.
+/// Check the current dataset permission first, then the source queue's live grant.
+pub(super) async fn authorized_preview(
+    state: &AppState,
+    db: &crate::db::Db,
+    ctx: &RequestContext,
+    dsv: &str,
+    action: &str,
+) -> Result<VersionRow, JobsError> {
+    let v = authorized_version(state, db, ctx, dsv, action).await?;
+    if v.sensitivity == "restricted-pii" {
+        crate::modules::feedback::api::authorize_preview(state, db, ctx, &v).await?;
+    }
+    Ok(v)
+}
+
 pub(super) fn ready(v: &VersionRow) -> Result<(), JobsError> {
     if v.state == "READY" {
         Ok(())
@@ -915,7 +931,7 @@ pub async fn get_validation(
     ctx: RequestContext,
     Path(dsv): Path<String>,
 ) -> Result<Json<DatasetValidation>, JobsError> {
-    let v = authorized_version(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
+    let v = authorized_preview(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
     let row: (String, Option<Value>, Option<Value>, Option<Value>) = sqlx::query_as(
         "SELECT state, state_reason, validation, summary FROM dataset_versions WHERE id = $1",
     )
@@ -993,7 +1009,7 @@ pub async fn get_stats(
     ctx: RequestContext,
     Path(dsv): Path<String>,
 ) -> Result<Json<Value>, JobsError> {
-    let v = authorized_version(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
+    let v = authorized_preview(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
     ready(&v)?;
     let stats: Option<Value> =
         sqlx::query_scalar("SELECT stats FROM dataset_versions WHERE id = $1")
@@ -1124,7 +1140,7 @@ pub async fn list_records(
                 format!("The filter can't be read: {e}."),
             ))
         })?;
-    let v = authorized_version(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
+    let v = authorized_preview(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
     ready(&v)?;
     let (mut page, mut line) = match q.cursor.as_deref() {
         None => (0usize, 0usize),
@@ -1359,8 +1375,8 @@ pub async fn diff(
     dsv: &str,
     req: &DatasetDiffRequest,
 ) -> Result<DatasetDiff, JobsError> {
-    let base = authorized_version(state, &svc.db, ctx, dsv, "datasets.read").await?;
-    let other = authorized_version(state, &svc.db, ctx, &req.against, "datasets.read").await?;
+    let base = authorized_preview(state, &svc.db, ctx, dsv, "datasets.read").await?;
+    let other = authorized_preview(state, &svc.db, ctx, &req.against, "datasets.read").await?;
     ready(&base)?;
     ready(&other)?;
     let st = org_store(svc, base.org_id).await?;

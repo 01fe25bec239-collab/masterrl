@@ -406,7 +406,7 @@ async fn prepare(
             transform_spec: spec,
         } => {
             let parent =
-                api::authorized_version(state, &svc.db, ctx, &parent_version_id, "datasets.read")
+                api::authorized_preview(state, &svc.db, ctx, &parent_version_id, "datasets.read")
                     .await?;
             if (parent.org_id, parent.project_id) != owner {
                 return Err(JobsError::not_found("dataset version"));
@@ -746,7 +746,7 @@ pub async fn transform_preview(
     req: DatasetTransformPreviewRequest,
     idem: Option<Idempotency>,
 ) -> Result<Response, JobsError> {
-    let v = api::authorized_version(state, &svc.db, ctx, dsv, "datasets.import").await?;
+    let v = api::authorized_preview(state, &svc.db, ctx, dsv, "datasets.import").await?;
     api::ready(&v)?;
     transform_spec(&req.transform_spec)?;
     let files = work::dataset_inputs(&svc.db, v.id, "parent").await?;
@@ -779,7 +779,7 @@ pub async fn tokenize(
     req: DatasetTokenizeRequest,
     idem: Option<Idempotency>,
 ) -> Result<Response, JobsError> {
-    let v = api::authorized_version(state, &svc.db, ctx, dsv, "datasets.read").await?;
+    let v = api::authorized_preview(state, &svc.db, ctx, dsv, "datasets.read").await?;
     api::ready(&v)?;
     let org = storage_org(v.org_id);
     let mut context_length = req.context_length;
@@ -1013,7 +1013,7 @@ pub async fn result(
     ctx: RequestContext,
     Path((dsv, job)): Path<(String, String)>,
 ) -> Result<Json<DatasetWorkResult>, JobsError> {
-    let v = api::authorized_version(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
+    let v = api::authorized_preview(&state, &svc.db, &ctx, &dsv, "datasets.read").await?;
     let id: JobId = scope::parse_id(&job, "dataset operation")?;
     let row: Option<(String, Option<Value>, Option<String>, String)> = sqlx::query_as(
         "SELECT w.purpose,w.result,w.failure,j.state FROM dataset_work w JOIN jobs j ON j.id=w.job_id

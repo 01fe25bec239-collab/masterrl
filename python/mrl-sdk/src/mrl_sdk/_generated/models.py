@@ -2353,6 +2353,9 @@ class FeedbackItem(TypedDict):
     kind: str
     """The task's kind."""
 
+    lease_id: NotRequired[str | None]
+    """Send this lease with each label or skip. It changes on reassignment."""
+
     left: NotRequired[str | None]
     """Pairwise: the left answer."""
 
@@ -2505,6 +2508,9 @@ class FeedbackRecordInput(TypedDict):
 
     client_key: NotRequired[str | None]
     """A key you choose; sending the same request again with it answers the same record."""
+
+    lease_id: str
+    """The lease from next-item, including on retries and edits."""
 
     skip_reason: NotRequired[str | None]
     """Why you skip (up to 200 characters)."""

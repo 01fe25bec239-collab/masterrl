@@ -117,7 +117,7 @@ pub const DATASET_COLS: &str = "d.id, d.org_id, d.project_id, d.name, d.descript
     d.license_spdx, d.sensitivity, d.permitted_use, d.consent_basis, d.source_urls, d.card_md, \
     d.eval_set, d.version, d.created_by, d.created_at, d.updated_at, \
     EXISTS (SELECT 1 FROM dataset_versions v WHERE v.dataset_id=d.id AND v.org_id=d.org_id \
-        AND v.parent_version_id IS NOT NULL AND dataset_version_is_restricted(v.id)) \
+        AND (v.inherited_restricted_pii OR (v.parent_version_id IS NOT NULL AND dataset_version_is_restricted(v.id)))) \
     AS has_restricted_lineage";
 
 /// A dataset version, with its dataset's project and sensitivity.

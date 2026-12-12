@@ -2589,21 +2589,25 @@ async fn every_route_answers_by_role_in_team_mode() {
                 .await;
             assert_eq!(grant.status, 204, "{}", grant.text());
         }
+        let mut lease = Value::Null;
         for (method, path, action, body) in &routes {
             if *method == Method::POST && path == "/api/v1/auth/logout" {
                 continue; // checked last: it would end nothing here, but keep the table honest
             }
             let key = key_for(method, path);
             restore().await;
+            let mut body = body.clone();
+            if *method == Method::POST
+                && path == &format!("/api/v1/feedback/items/{p39_fi}/records")
+            {
+                body.as_mut().unwrap()["lease_id"] = lease.clone();
+            }
             let r = core
-                .call_with(
-                    method.clone(),
-                    path,
-                    &Auth::Bearer(jwt.clone()),
-                    body.clone(),
-                    key,
-                )
+                .call_with(method.clone(), path, &Auth::Bearer(jwt.clone()), body, key)
                 .await;
+            if path.ends_with("/next-item") && r.status == 200 {
+                lease = r.json()["lease_id"].clone();
+            }
             let refused = r.status == 403 && r.json()["code"] == "MRL-PERM-001";
             // Creating orgs needs the platform grant, which no org role gives.
             let platform = *method == Method::POST && path == "/api/v1/orgs";

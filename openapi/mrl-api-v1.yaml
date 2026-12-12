@@ -10577,6 +10577,11 @@ components:
         kind:
           type: string
           description: The task's kind.
+        lease_id:
+          type:
+          - string
+          - 'null'
+          description: Send this lease with each label or skip. It changes on reassignment.
         left:
           type:
           - string
@@ -10811,12 +10816,17 @@ components:
     FeedbackRecordInput:
       type: object
       description: '`POST /feedback/items/{fi}/records`.'
+      required:
+      - lease_id
       properties:
         client_key:
           type:
           - string
           - 'null'
           description: A key you choose; sending the same request again with it answers the same record.
+        lease_id:
+          type: string
+          description: The lease from next-item, including on retries and edits.
         skip_reason:
           type:
           - string

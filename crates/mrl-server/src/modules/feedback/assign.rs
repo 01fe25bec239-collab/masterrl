@@ -15,8 +15,8 @@ use uuid::Uuid;
 /// An item as the person labelling it sees it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Assigned {
-    /// Changes each time an expired assignment is renewed.
-    pub lease: Uuid,
+    /// Changes on renewal. Absent for a reader without an assignment.
+    pub lease: Option<Uuid>,
     /// Item.
     pub item_id: Uuid,
     /// Its number in the task.
