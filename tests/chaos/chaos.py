@@ -334,7 +334,7 @@ def main() -> int:
     summary: dict = {"work": str(stack.work), "cases": {}}
     ok = True
     try:
-        stack.up()
+        stack.up({"trl"})
         chaos = Chaos(stack, e2e, *e2e.seed())
         for name in args.case or CASES:
             t = time.monotonic()

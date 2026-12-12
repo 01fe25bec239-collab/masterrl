@@ -253,7 +253,7 @@ class Stack:
         stop(self.agent, kill)
         self.agent = None
 
-    def up(self) -> None:
+    def up(self, engines: set[str]) -> None:
         """Database, core, enrolled agent, probed engines."""
         self.work.mkdir(parents=True, exist_ok=True)
         log(f"stack in {self.work} (db {self.db_name}, api {self.url})")
@@ -264,13 +264,18 @@ class Stack:
         self.enroll_agent()
         self.start_agent()
 
-        def probed() -> bool:
-            versions = [
-                v for e in self.api("GET", "/engines")["items"] for v in e.get("versions", [])
-            ]
-            return bool(versions) and not any(v["status"] == "PROBING" for v in versions)
+        self.wait_for_engines(engines, 600)
 
-        self.wait(probed, 600, "the engines to be probed")
+    def wait_for_engines(self, engines: set[str], seconds: float, *, every: float = 1.0) -> None:
+        def enabled() -> bool:
+            ready = {
+                engine["name"]
+                for engine in self.api("GET", "/engines")["items"]
+                if any(version["status"] == "ENABLED" for version in engine["versions"])
+            }
+            return engines <= ready
+
+        self.wait(enabled, seconds, f"engines {', '.join(sorted(engines))} to be enabled", every)
 
     def down(self) -> None:
         self.stop_agent()

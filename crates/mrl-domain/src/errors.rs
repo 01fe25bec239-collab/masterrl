@@ -1137,6 +1137,22 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         "The job's generated answers or labels can't be used.",
     ),
     // <mrl:errors P40> rows for P40 go right below this line.
+    (
+        code(ErrorFamily::Env, 400),
+        "MLX can't train on this machine.",
+    ),
+    (
+        code(ErrorFamily::Cap, 400),
+        "MLX can't train this kind of model.",
+    ),
+    (
+        code(ErrorFamily::Cap, 401),
+        "This model is too big for full fine-tuning on a Mac.",
+    ),
+    (
+        code(ErrorFamily::Cap, 402),
+        "This run needs more memory than the Mac can give it.",
+    ),
 ];
 
 /// Every code with its title: the registry plus every capability rejection.

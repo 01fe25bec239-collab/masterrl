@@ -186,16 +186,10 @@ impl FakeEngine {
             .unwrap()
             .attempt_id
             .clone();
-        // The MLX test bundle below is a renamed copy of TRL.
-        let engine = if save.engine == "mlx" {
-            "trl"
-        } else {
-            save.engine
-        };
         let version = mrl_server::modules::engines::embedded_bundles()
             .unwrap()
             .into_iter()
-            .find(|bundle| bundle.name == engine)
+            .find(|bundle| bundle.name == save.engine)
             .unwrap()
             .version;
         let mut manifest = json!({
@@ -2702,12 +2696,9 @@ impl Env {
             .running_run(json!({"common":{"update":{"strategy":strategy}},
             "engine":{"optim":"sgd"},"checkpoint":{"retention":{"keep_last_n":1}}}))
             .await;
-        let mut bundle: Value =
-            serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
-        bundle["manifest"]["metadata"]["name"] = json!("mlx");
-        bundle["manifest"]["spec"]["checkpoint"]["format"] = json!("mlx-sft-v1");
-        let bundle = mrl_domain::capability::manifest::Bundle::parse(&bundle.to_string()).unwrap();
-        mrl_server::modules::engines::store::register(self.db.db(), &[&bundle], false)
+        let bundles = mrl_server::modules::engines::embedded_bundles().unwrap();
+        let mlx = bundles.iter().find(|b| b.name == "mlx").unwrap();
+        mrl_server::modules::engines::store::register(self.db.db(), &[mlx], false)
             .await
             .unwrap();
         self.db

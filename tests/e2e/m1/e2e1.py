@@ -387,7 +387,7 @@ def main() -> int:
     stack = Stack(work=fresh_work("e2e1"), db_name=f"mrl_e2e1_{uuid.uuid4().hex[:8]}")
     e2e = Run(stack)
     try:
-        stack.up()
+        stack.up({"trl"})
         e2e.step("stack", node=stack.node_id)
         prj, mv, dsv = e2e.seed()
         sub = submission(mv, dsv)
