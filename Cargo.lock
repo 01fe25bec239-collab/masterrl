@@ -2170,6 +2170,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "job-limits"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fc300030cd4885a4c095dfc35f188455f081029985a0cda9b302f83bf9fe9b9"
+dependencies = [
+ "rustix",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "jobserver"
 version = "0.1.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2547,6 +2558,7 @@ dependencies = [
  "getrandom 0.3.4",
  "git-version",
  "hyper-util",
+ "job-limits",
  "keyring",
  "mrl-domain",
  "mrl-proto",

@@ -232,25 +232,65 @@ impl LaunchContributor for GuardianLaunch {
             .iter()
             .filter(|file| file.name == crate::modules::checkpoints::resume::RESUME_INPUT)
             .fold(0u64, |size, file| size.saturating_add(file.size));
-        // First full save: staged weights plus two FP32 Adam moments per BF16 weight.
-        // A measured resume or committed save takes precedence over this estimate.
+        // Match the TRL save dtype and the upper optimizer costs from
+        // mrl_runtime.estimate.memory. A fresh adapter has no staged weights.
+        // The agent refines this fallback from the actual tensor headers.
+        let common = spec.get("common").unwrap_or(&Value::Null);
+        let adapter = matches!(
+            common["update"]["strategy"].as_str(),
+            Some("lora" | "qlora")
+        );
+        let weight =
+            if adapter || matches!(common["precision"].as_str(), Some("fp16" | "fp32" | "auto")) {
+                4u64
+            } else {
+                2
+            };
+        let optimizer = match spec.get("engine").and_then(|e| e["optim"].as_str()) {
+            Some("adamw_8bit" | "paged_adamw_8bit") => 2,
+            Some("sgd") => 4,
+            Some("adafactor") => 1,
+            _ => 8,
+        };
+        let per_param = weight + optimizer;
+        let input = if adapter { "model_adapter" } else { "model" };
         let first_bytes = plan
             .inputs
             .iter()
-            .filter(|f| matches!(f.name.as_str(), "model" | "model_adapter"))
+            .filter(|f| f.name == input && !f.local_path.ends_with(".json"))
             .fold(0u64, |size, file| size.saturating_add(file.size))
-            .saturating_mul(5);
+            .div_ceil(2)
+            .saturating_mul(per_param);
+        // A placement holds the sum for this node. Each worker has its own
+        // cgroup, so colocated roles must not each receive that entire sum.
+        let mut role_limits = serde_json::Map::new();
+        if let Some(demand) =
+            crate::modules::scheduler::pipeline::Demand::from_request(&job.resource_request)
+        {
+            for role in demand.roles {
+                if placement.roles.iter().any(|(id, _)| id == &role.role) {
+                    role_limits.insert(
+                        role.role,
+                        json!({"cpu_millis":role.cpu_millis, "mem_bytes":role.mem_bytes}),
+                    );
+                }
+            }
+        }
         // The attempt record keeps the launch JSON, including on re-adoption.
         // shortcut: use the launch JSON until AttemptSpec persists LaunchAttempt.guard.
         spec.insert(
             "mrl_guard".into(),
             json!({
+                "cpu_millis": placement.cpu_millis,
+                "mem_bytes": placement.mem_bytes,
+                "roles": role_limits,
                 "memory_headroom": cfg.as_ref().map(|s| s.memory_headroom),
                 "battery_pause_percent": cfg.as_ref().map(|s| s.battery_pause_percent),
                 "run_memory_headroom": run_settings["memory_headroom"],
                 "run_battery_pause_percent": run_settings["battery_pause_percent"],
                 "resume_checkpoint_bytes": resume_bytes,
                 "first_checkpoint_bytes": first_bytes,
+                "bytes_per_trainable_parameter": per_param,
                 "emergency_deadline_seconds": self.2,
             }),
         );
@@ -483,9 +523,14 @@ impl Reports {
         let state = job.job_state()?;
         let should_stop = hard
             && (current_reading(report.time.as_ref(), time::OffsetDateTime::now_utc())
-                || report.message == "guard_stop_accepted")
+                || matches!(
+                    report.message.as_str(),
+                    "guard_stop_intent" | "guard_stop_accepted"
+                ))
             && (state == JobState::Running
-                || (state == JobState::Pausing && signal == GuardSignal::DiskFree));
+                || (state == JobState::Pausing
+                    && signal == GuardSignal::DiskFree
+                    && stop_source(&job) != "SAFETY"));
         let smaller_batch: Option<(Uuid, i64)> = if should_stop && signal == GuardSignal::GpuMemory
         {
             sqlx::query_as(concat!(
@@ -543,6 +588,7 @@ impl Reports {
             "resume_batch_size": smaller_batch.map(|(_, batch)| batch),
             "eta_seconds": eta,
             "signal": signal.as_str_name(),
+            "local_stop_requested": hard && report.message == "guard_stop_intent",
             "local_stop_accepted": hard && report.message == "guard_stop_accepted",
             "reading": report.value,
             "threshold": report.threshold,
@@ -800,6 +846,17 @@ pub(crate) fn stop_source(job: &JobRow) -> &'static str {
         Some("SAFETY") => "SAFETY",
         _ => "USER",
     }
+}
+
+// Only a local hard stop can race the worker's own pause/cancel exit.
+pub(crate) fn hard_guard_pause(job: &JobRow) -> bool {
+    stop_source(job) == "GUARD"
+        && job.state_reason.as_ref().is_some_and(|r| {
+            r["checkpoint"] == "save"
+                && job
+                    .current_attempt_id
+                    .is_some_and(|id| r["attempt_id"] == AttemptId::from_uuid(id).to_string())
+        })
 }
 
 pub(crate) fn pause_message(job: &JobRow) -> Option<&str> {

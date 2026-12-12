@@ -91,8 +91,15 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
         .await
         .unwrap();
     assert_eq!(state, "RUNNING");
-    sink.deliver(item(s.node, 1, 0, 42)).await.unwrap();
-    sink.deliver(item(s.node, 1, 0, 42)).await.unwrap();
+    // A restart can delay this report past the freshness window. The durable
+    // intent still precedes the exit and is idempotent on redelivery.
+    for _ in 0..2 {
+        let mut intent = item(s.node, 1, 600, 42);
+        if let Some(Body::Guard(report)) = &mut intent.message.body {
+            report.message = "guard_stop_intent".into();
+        }
+        sink.deliver(intent).await.unwrap();
+    }
     let (state, reason): (String, String) =
         sqlx::query_as("SELECT state, state_reason->>'message' FROM jobs WHERE id = $1")
             .bind(s.job)
@@ -109,6 +116,7 @@ async fn p37_guard_ack_replay_fences_machine_and_epoch() {
     assert_eq!(count, 1);
     assert!(!title.contains("untrusted"));
     assert_eq!(details["message"], reason);
+    assert_eq!(details["local_stop_requested"], true);
     assert_eq!(details["resume_batch_size"], 2);
     assert_eq!(
         details["resume_checkpoint_id"],
@@ -381,11 +389,15 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
         .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
+    job.resource_request = json!({"roles":[
+        {"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":1000,"mem_bytes":4294967296u64},
+        {"role":"rollout","replicas":1,"gpu_count":0,"cpu_millis":500,"mem_bytes":1073741824}
+    ]});
     let placement = Placement {
         node_id: s.node,
-        roles: Vec::new(),
-        cpu_millis: 0,
-        mem_bytes: 0,
+        roles: vec![("trainer".into(), vec![]), ("rollout".into(), vec![])],
+        cpu_millis: 1500,
+        mem_bytes: 5 << 30,
     };
     let contributor = GuardianLaunch(
         db.db().clone(),
@@ -409,6 +421,47 @@ async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
     let spec: serde_json::Value = serde_json::from_str(&plan.launch.job_spec_json).unwrap();
     assert_eq!(spec["mrl_guard"]["emergency_deadline_seconds"], 37);
     assert_eq!(spec["mrl_guard"]["first_checkpoint_bytes"], 1280);
+    assert_eq!(spec["mrl_guard"]["cpu_millis"], 1500);
+    assert_eq!(spec["mrl_guard"]["mem_bytes"], 5u64 << 30);
+    assert_eq!(
+        spec["mrl_guard"]["roles"]["trainer"]["mem_bytes"],
+        4u64 << 30
+    );
+    assert_eq!(spec["mrl_guard"]["roles"]["rollout"]["cpu_millis"], 500);
+    for (strategy, optim, per_parameter) in [
+        ("full", "sgd", 6),
+        ("full", "adafactor", 3),
+        ("lora", "adamw_torch", 12),
+        ("qlora", "paged_adamw_8bit", 6),
+    ] {
+        let mut sizing = LaunchPlan::default();
+        sizing.launch.job_spec_json = json!({
+            "common":{"precision":"bf16", "update":{"strategy":strategy}},
+            "engine":{"optim":optim},
+        })
+        .to_string();
+        let mut base = plan.inputs[0].clone();
+        base.size = 8 << 30;
+        let mut adapter = base.clone();
+        adapter.name = "model_adapter".into();
+        adapter.local_path = "model_adapter/adapter_model.safetensors".into();
+        adapter.size = 2 << 20;
+        sizing.inputs.extend([base, adapter]);
+        contributor
+            .contribute(&job, &attempt, &placement, &mut sizing)
+            .await
+            .unwrap();
+        let spec: serde_json::Value = serde_json::from_str(&sizing.launch.job_spec_json).unwrap();
+        let params = if strategy == "full" {
+            4u64 << 30
+        } else {
+            1u64 << 20
+        };
+        assert_eq!(
+            spec["mrl_guard"]["first_checkpoint_bytes"],
+            params * per_parameter
+        );
+    }
     job.retries_used = json!({"NODE_LOST": 2});
     contributor
         .contribute(&job, &attempt, &placement, &mut plan)

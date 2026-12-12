@@ -3,6 +3,7 @@
 mod power;
 #[cfg(unix)]
 mod prune;
+pub(crate) mod sizing;
 mod threshold;
 
 use std::collections::HashMap;
@@ -125,6 +126,20 @@ struct Pending {
     issued: bool,
 }
 
+impl Pending {
+    // The fsynced CONTROL spool orders this intent before any exit or startup
+    // reconcile. A command timeout can mean the runner already acted.
+    fn save_stop(&mut self, link: &Link) -> std::result::Result<(), crate::session::LinkError> {
+        if !self.reported {
+            let mut intent = self.event.clone();
+            intent.message = "guard_stop_intent".into();
+            link.send_control(agent_message::Body::Guard(intent))?;
+            self.reported = true;
+        }
+        Ok(())
+    }
+}
+
 impl AttemptGuard {
     fn measure(&mut self, a: &AttemptRef, reading: Reading, now: Instant) {
         let level = self.signals.entry(reading.signal).or_default().sample(
@@ -174,9 +189,6 @@ impl AttemptGuard {
                 nanos: time.nanosecond() as i32,
             }),
         };
-        if level == GuardLevel::Hard {
-            self.pending.remove(&(signal, level));
-        }
         self.pending.entry((signal, level)).or_insert(Pending {
             event,
             reported: false,
@@ -239,6 +251,12 @@ impl AttemptGuard {
             if hard && (self.local_stop || (!no_save && self.local_pause)) {
                 pending.issued = true;
             }
+            if hard {
+                if let Err(err) = pending.save_stop(link) {
+                    eprintln!("mrl-agent: could not save guard stop: {}", err.explain());
+                    continue;
+                }
+            }
             if !pending.issued {
                 if let Some(command) = command_for(&pending.event, deadline) {
                     // A runner with a backed-up command queue cannot delay the sampler.
@@ -259,11 +277,7 @@ impl AttemptGuard {
             }
             if !pending.reported && (pending.issued || !pending.warning_reported) {
                 let mut report = pending.event.clone();
-                if report.action == GuardAction::Pause as i32 {
-                    if pending.issued {
-                        report.message = "guard_stop_accepted".into();
-                    }
-                } else if !pending.issued {
+                if !pending.issued {
                     report.action = GuardAction::Warn as i32;
                 }
                 match link.send_control(agent_message::Body::Guard(report)) {
@@ -396,6 +410,12 @@ impl AgentService for GuardService {
                         crate::hw::cpu::volume_of(ctx.state.root()).map(|(_, free)| free);
                 }
                 for reading in sample.readings(&r, cfg) {
+                    #[cfg(target_os = "macos")]
+                    if reading.signal == GuardSignal::HostMemory && reading.value >= reading.soft {
+                        for worker in &r.workers {
+                            lower_priority(&worker.identity);
+                        }
+                    }
                     guard.measure(&a, reading, now);
                 }
                 tokio::select! {
@@ -403,6 +423,24 @@ impl AgentService for GuardService {
                     () = guard.dispatch(&attempts, &link, deadline) => {}
                 }
             }
+        }
+    }
+}
+
+// Lower only this attempt's live workers. Raising priority again can require
+// elevated privileges, so leave the lower priority in place until they exit.
+#[cfg(target_os = "macos")]
+fn lower_priority(identity: &crate::attempts::record::ProcIdentity) {
+    use rustix::process::{getpriority_process, setpriority_process, Pid};
+    let crate::attempts::record::ProcIdentity::Pid { pid, .. } = identity else {
+        return;
+    };
+    let Some(pid) = i32::try_from(*pid).ok().and_then(Pid::from_raw) else {
+        return;
+    };
+    if identity.alive() && getpriority_process(Some(pid)).is_ok_and(|nice| nice < 10) {
+        if let Err(e) = setpriority_process(Some(pid), 10) {
+            eprintln!("mrl-agent: could not lower training priority: {e}");
         }
     }
 }
@@ -592,6 +630,27 @@ mod tests {
     use super::*;
     use crate::hw::{fake::FakeHw, HwBackend};
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_pressure_lowers_only_the_recorded_worker_priority() {
+        use crate::attempts::record::ProcIdentity;
+        use rustix::process::{getpriority_process, Pid};
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let nice = || getpriority_process(Pid::from_raw(pid as i32)).unwrap();
+        let before = nice();
+        lower_priority(&ProcIdentity::Pid { pid, start_time: 0 });
+        assert_eq!(nice(), before);
+        lower_priority(&ProcIdentity::of_pid(pid).unwrap());
+        let after = nice();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(after, before.max(10));
+    }
+
     #[test]
     fn samples_use_inventory_indices_and_skip_unknown_devices() {
         let fake = FakeHw::with_gpus(1, "GPU from another backend", 4 << 30);
@@ -600,6 +659,59 @@ mod tests {
         let inventory = HashMap::from([(raw.uuid.clone(), 1)]);
         assert_eq!(assigned_sample(&inventory, raw.clone()).unwrap().index, 1);
         assert!(assigned_sample(&HashMap::new(), raw).is_none());
+    }
+
+    #[test]
+    fn stop_intent_survives_full_queue_and_restart_before_runner_ack() {
+        use agent_message::Body;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = crate::session::GatewaySettings {
+            spool_max_entries: 1,
+            ..Default::default()
+        };
+        let link = Link::open(dir.path(), &settings).unwrap();
+        link.send_control(Body::AttemptStatus(Default::default()))
+            .unwrap();
+        assert!(link
+            .send_control(Body::Reconcile(Default::default()))
+            .is_err());
+        let attempt = AttemptRef {
+            job_id: "job".into(),
+            attempt_id: "attempt".into(),
+            fencing_epoch: 19,
+        };
+        let mut guard = AttemptGuard::default();
+        guard.event(
+            &attempt,
+            GuardSignal::DiskFree,
+            GuardLevel::Hard,
+            GuardAction::Pause,
+            1.,
+            2.,
+        );
+        let pending = guard.pending.values_mut().next().unwrap();
+        pending.save_stop(&link).unwrap();
+        pending.save_stop(&link).unwrap();
+        drop(link);
+        // The process died without observing the result. Its next reconcile
+        // cannot overtake the stop, even after a second replay.
+        let mut spool =
+            crate::spool::Spool::open(&dir.path().join("gateway/spool"), 4, 4096).unwrap();
+        spool
+            .push(Body::Reconcile(Default::default()))
+            .unwrap()
+            .unwrap();
+        for _ in 0..2 {
+            let (messages, _) = spool.pending(1, false).unwrap();
+            assert_eq!(messages.len(), 2);
+            let Some(Body::Guard(intent)) = &messages[0].body else {
+                panic!("missing intent")
+            };
+            assert_eq!(intent.attempt.as_ref(), Some(&attempt));
+            assert_eq!(intent.signal, GuardSignal::DiskFree as i32);
+            assert_eq!(intent.message, "guard_stop_intent");
+            assert!(matches!(messages[1].body, Some(Body::Reconcile(_))));
+        }
     }
 
     #[test]

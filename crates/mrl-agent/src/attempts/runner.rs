@@ -158,7 +158,14 @@ async fn prepare(
     sh: Arc<Shared>,
     spec: super::AttemptSpec,
     job_dir: PathBuf,
-) -> Result<(BTreeMap<String, String>, HashMap<String, Materialized>), AttemptError> {
+) -> Result<
+    (
+        BTreeMap<String, String>,
+        HashMap<String, Materialized>,
+        Option<u64>,
+    ),
+    AttemptError,
+> {
     let id = spec.attempt.attempt_id.clone();
     let staged = files::stage_inputs(&sh.ctx, &spec, &inputs_dir(&job_dir), &id).await?;
     let log = job_dir.join("logs").join("environment.log");
@@ -183,7 +190,17 @@ async fn prepare(
             envs.insert(rt.runtime_ref.clone(), m);
         }
     }
-    Ok((staged, envs))
+    let first_save = if spec.trains() && spec.lease_s > 0 {
+        tokio::task::spawn_blocking(move || {
+            crate::guard::sizing::first_save(&spec, &inputs_dir(&job_dir))
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    Ok((staged, envs, first_save))
 }
 
 enum StopMsg {
@@ -673,7 +690,7 @@ impl Runner {
         );
         tokio::pin!(work);
         let far = || Instant::now() + Duration::from_secs(365 * 24 * 3600);
-        let (staged, envs) = loop {
+        let (staged, envs, first_save) = loop {
             let lease_at = self.lease.unwrap_or_else(far);
             tokio::select! {
                 biased;
@@ -746,6 +763,9 @@ impl Runner {
             return Err(Early::Fenced);
         }
         self.rec.staged_paths = staged;
+        if let Some(bytes) = first_save {
+            self.rec.spec.job_spec["mrl_guard"]["first_checkpoint_bytes"] = bytes.into();
+        }
         self.save();
         self.set_phase(AttemptPhase::Preparing).await;
         // Publishing the phase may have waited for a slow reader up to the lease.
@@ -1045,6 +1065,7 @@ impl Runner {
                 std::path::Path::new(target["path"].as_str().unwrap_or_default()),
             )?;
         }
+        let limits = self.rec.spec.worker_limits(&role.role_id);
         let (spec, container) = match &mat.worker {
             WorkerCommand::Process { program } => {
                 let program = program.display().to_string();
@@ -1068,7 +1089,7 @@ impl Runner {
                 spec.log_dir = self.job_dir.join("logs").join(role_id);
                 spec.env = env;
                 spec.gpus = role.gpus.iter().map(u32::to_string).collect();
-                spec.limits = self.rec.spec.limits;
+                spec.limits = limits;
                 let mut allowed = cfg.allowed_paths.clone();
                 allowed.extend(mat.read_paths.iter().cloned());
                 allowed.push(inputs_dir(&self.job_dir));
@@ -1112,7 +1133,7 @@ impl Runner {
                         image,
                         model,
                         role,
-                        &self.rec.spec.limits,
+                        &limits,
                         self.rec.peer_network.as_ref(),
                     )?
                 } else {
@@ -1122,7 +1143,7 @@ impl Runner {
                         &self.job_dir,
                         self.rec.socket.parent(),
                         role,
-                        &self.rec.spec.limits,
+                        &limits,
                         env.keys().map(String::as_str),
                         &worker_args,
                         network,
