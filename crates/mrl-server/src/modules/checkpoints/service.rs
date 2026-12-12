@@ -85,7 +85,9 @@ macro_rules! has_training_state {
                     (('optimizer.pt','optimizer'),('scheduler.pt','scheduler'),
                      ('rng_state.pth','rng'),('trainer_state.json','trainer_state'))) = 4 END
                   AND CASE WHEN EXISTS (SELECT FROM trainer_gangs WHERE attempt_id=c.attempt_id)
-                    THEN c.hf_resume_files @> ARRAY['shards.json','model.safetensors.index.json']
+                    THEN EXISTS (SELECT FROM trainer_gangs
+                            WHERE attempt_id=c.attempt_id AND effective_precision IS NOT NULL)
+                      AND c.hf_resume_files @> ARRAY['shards.json','model.safetensors.index.json']
                       AND c.hf_resume_files <@ array_agg(f.path)
                     ELSE c.hf_resume_files <@ array_agg(f.path) FILTER (WHERE f.role =
                      CASE c.kind WHEN 'adapter_only' THEN 'adapter' ELSE 'weights' END) END
@@ -1317,6 +1319,24 @@ impl CheckpointService {
         .bind(run)
         .fetch_optional(executor)
         .await?)
+    }
+
+    pub(crate) async fn require_known_precision(&self, checkpoint: Uuid) -> Result<(), JobsError> {
+        let unknown: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM checkpoints c JOIN trainer_gangs g ON g.attempt_id=c.attempt_id
+             WHERE c.id=$1 AND g.effective_precision IS NULL)",
+        )
+        .bind(checkpoint)
+        .fetch_one(self.db.pool())
+        .await?;
+        if unknown {
+            return Err(JobsError::domain(
+                crate::modules::submission::codes::RESUME_INCOMPATIBLE,
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "This checkpoint's training precision is unknown. Choose another checkpoint to resume or consolidate these weights for a new run.",
+            ));
+        }
+        Ok(())
     }
 
     /// The checkpoint a new attempt of `run` resumes from: the latest safe COMMITTED one whose

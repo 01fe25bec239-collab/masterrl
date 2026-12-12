@@ -260,6 +260,93 @@ async fn routes(
     Ok((members, port, wifi))
 }
 
+// The final digit is the minor capability, e.g. sm_120 is 12.0.
+pub(crate) fn supports_bf16(arch: &str) -> bool {
+    arch.strip_prefix("sm_")
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .is_some_and(|capability| capability >= 80)
+}
+
+// One device per pin, preferring free devices in index order just like
+// SingleNodePacking. The worker needs the group's common precision and floor.
+pub(crate) async fn probe_target(
+    db: &Db,
+    machines: &[Uuid],
+    role: &mrl_domain::resources::RoleRequest,
+) -> Result<Option<Value>, sqlx::Error> {
+    let ids: Vec<_> = role.node_ids.iter().map(|id| id.as_uuid()).collect();
+    if ids.len() != role.replicas as usize || !ids.iter().all(|id| machines.contains(id)) {
+        return Ok(None);
+    }
+    let gpus: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT DISTINCT ON (g.node_id) g.model, g.arch, g.vram_total_bytes
+         FROM gpu_devices g WHERE g.node_id=ANY($1) AND g.vendor='nvidia'
+           AND g.present AND g.health='OK' AND g.mig_profile IS NULL AND g.parent_device_id IS NULL
+           AND g.vram_total_bytes >= $2
+         ORDER BY g.node_id, EXISTS(SELECT FROM reservation_devices d
+             WHERE d.gpu_device_id=g.id AND d.active), g.index_on_node",
+    )
+    .bind(&ids)
+    .bind(i64::try_from(role.gpu.min_vram_bytes.unwrap_or_default()).unwrap_or(i64::MAX))
+    .fetch_all(db.pool())
+    .await?;
+    if gpus.len() != ids.len() {
+        return Ok(None);
+    }
+    let bf16 = gpus.iter().all(|(_, arch, _)| supports_bf16(arch));
+    Ok(gpus
+        .iter()
+        .min_by_key(|(_, _, bytes)| *bytes)
+        .map(|(model, _, bytes)| {
+            serde_json::json!({"kind":"cuda","name":model,"bf16":bf16,
+            "memory_gib": *bytes as f64 / f64::from(1u32 << 30)})
+        }))
+}
+
+// The probe job persists exactly the target the TRL estimator received.
+// Never reinterpret its memory result at a different precision.
+pub(super) async fn measured_precision(
+    conn: &mut sqlx::PgConnection,
+    estimate: Uuid,
+    all_bf16: bool,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    let (requested, target): (Option<String>, Option<bool>) = sqlx::query_as(
+        "SELECT e.probe_spec #>> '{resolved,common,precision}',
+                (j.subject_ref #>> '{launch_spec,target_device,bf16}')::boolean
+         FROM resource_estimates e JOIN jobs j ON j.id=e.job_id AND j.org_id=e.org_id
+         WHERE e.id=$1 AND j.subject_ref #>> '{launch_spec,target_device,kind}'='cuda'",
+    )
+    .bind(estimate)
+    .fetch_optional(conn)
+    .await?
+    .unwrap_or_default();
+    Ok(match (requested.as_deref().unwrap_or("auto"), target) {
+        ("auto", Some(measured)) if measured == all_bf16 => {
+            Some(if measured { "bf16" } else { "fp16" })
+        }
+        ("bf16", Some(true)) if all_bf16 => Some("bf16"),
+        ("fp16", Some(_)) => Some("fp16"),
+        ("fp32", Some(_)) => Some("fp32"),
+        _ => None,
+    })
+}
+
+impl Plan {
+    async fn matches_probe(&self, db: &Db, estimate: Uuid) -> Result<bool, SchedError> {
+        let bf16 = self
+            .placements
+            .iter()
+            .flat_map(|p| &p.roles)
+            .flat_map(|(_, gpus)| gpus)
+            .all(|gpu| supports_bf16(&gpu.arch));
+        Ok(
+            measured_precision(&mut *db.pool().acquire().await?, estimate, bf16)
+                .await?
+                .is_some(),
+        )
+    }
+}
+
 /// Apply P28's calibrated expectation to every discrete GPU, even when
 /// the request did not specify a vendor.
 pub(super) fn floor(requested: u64, range: Option<EstimateRange>) -> Option<u64> {
@@ -339,6 +426,7 @@ pub(crate) async fn plan_for_run(
     run: Option<Uuid>,
 ) -> Result<Result<Plan, Fit>, SchedError> {
     let mut adjusted = demand.clone();
+    let mut probe = None;
     if let [role] = adjusted.roles.as_mut_slice() {
         if role.gpu_count == 1 {
             let Some(run) = run else {
@@ -346,6 +434,7 @@ pub(crate) async fn plan_for_run(
             };
             let mut conn = db.pool().acquire().await?;
             let estimate = estimates::estimate_for_run(&mut conn, run).await?;
+            probe = estimate.as_ref().map(|e| e.id);
             let range = estimate
                 .as_ref()
                 .and_then(|e| RunEstimate::of(e).per_gpu_memory_gib);
@@ -357,6 +446,11 @@ pub(crate) async fn plan_for_run(
     }
     let mut result = plan(db, pool, &adjusted, nodes).await?;
     if let Ok(plan) = &mut result {
+        if let Some(id) = probe {
+            if !plan.matches_probe(db, id).await? {
+                return Ok(Err(Refusal::Estimate.into()));
+            }
+        }
         plan.demand.roles[0].min_vram_bytes = demand.roles[0].min_vram_bytes;
     }
     Ok(result)
@@ -514,6 +608,7 @@ impl JobValidator for Preflight {
             return Ok(refuse(Refusal::Topology.to_string()));
         };
         let mut missing = false;
+        let mut probe = None;
         if roles[0].gpu_count == 1 {
             let estimate = estimates::latest(
                 &self.0,
@@ -526,6 +621,7 @@ impl JobValidator for Preflight {
             let range = estimate
                 .as_ref()
                 .and_then(|e| RunEstimate::of(e).per_gpu_memory_gib);
+            probe = estimate.as_ref().map(|e| e.id);
             let role = &mut demand.roles[0];
             if let Some(bytes) = floor(role.min_vram_bytes.unwrap_or_default(), range) {
                 role.min_vram_bytes = Some(bytes);
@@ -537,6 +633,9 @@ impl JobValidator for Preflight {
             .capacity(pool.id)
             .await?;
         let fit = plan(&self.0, &pool, &demand, &nodes).await?;
+        if let (Ok(plan), Some(id)) = (&fit, probe) {
+            missing |= !plan.matches_probe(&self.0, id).await?;
+        }
         // The validation route replaces pre-probe memory verdicts after L1.
         // Submit has no probe and must reject missing estimates immediately.
         let memory = |why: Refusal| {

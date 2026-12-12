@@ -87,7 +87,8 @@ pub struct NewProbe<'a> {
     pub target_device: Option<Value>,
 }
 
-/// `target_device {kind, name, memory_gib, bf16}` of the machine the run will get: the first
+/// Trainer groups use their least memory and common BF16 support. Otherwise
+/// `target_device {kind, name, memory_gib, bf16}` describes the first
 /// of `machines` that has enough GPUs of the main role's maker, and its smallest such GPU
 /// (what the preflight compares against). A CPU-only role gets the machine's RAM. `None`
 /// when no machine fits the ask.
@@ -100,6 +101,12 @@ pub async fn target_device(
     let Some(role) = crate::modules::preflight::main_role(resources) else {
         return Ok(None);
     };
+    if role.role == mrl_domain::resources::WorkloadRole::Trainer
+        && role.replicas > 1
+        && role.gpu_count == 1
+    {
+        return crate::modules::gang::probe_target(db, machines, role).await;
+    }
     let vendor = role.gpu.vendor.map(|v| match v {
         GpuVendor::Nvidia => "nvidia",
         GpuVendor::Amd => "amd",
@@ -142,14 +149,7 @@ pub async fn target_device(
         let (kind, bytes, bf16) = match maker.as_str() {
             "apple" => ("mps", unified.unwrap_or(vram), false),
             // bf16 from compute capability 8 (Ampere) on, like torch.cuda.is_bf16_supported.
-            "nvidia" => (
-                "cuda",
-                vram,
-                arch.strip_prefix("sm_")
-                    .and_then(|d| d.get(..1))
-                    .and_then(|d| d.parse::<u8>().ok())
-                    .is_some_and(|major| major >= 8),
-            ),
+            "nvidia" => ("cuda", vram, crate::modules::gang::supports_bf16(&arch)),
             "amd" => ("cuda", vram, false),
             _ => continue,
         };

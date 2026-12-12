@@ -94,18 +94,19 @@ impl Plan {
                 VALUES ($1,$2,$3,$4,$4,$4,'trainer')")
                 .bind(attempt.id).bind(p.node_id).bind(job.org_id).bind(rank as i32).execute(&mut *tx).await?;
         }
-        if !fit_locked(&mut tx, attempt, &job, false).await? {
+        let Some(precision) = fit_locked(&mut tx, attempt, &job, false).await? else {
             return Ok(None);
-        }
+        };
         sqlx::query(
             "INSERT INTO trainer_gangs(attempt_id,members,master_port,wifi,deadline,effective_precision)
-            VALUES ($1,$2,$3,$4,now()+make_interval(secs=>$5),trainer_precision($1))",
+            VALUES ($1,$2,$3,$4,now()+make_interval(secs=>$5),$6)",
         )
         .bind(attempt.id)
         .bind(Json(&self.members))
         .bind(i32::from(self.port))
         .bind(self.wifi)
         .bind(seconds as f64)
+        .bind(precision)
         .execute(&mut *tx)
         .await?;
         Ok(Some(tx))
@@ -119,12 +120,12 @@ async fn fit_locked(
     a: &AttemptRow,
     job: &JobRow,
     prepared: bool,
-) -> Result<bool, SchedError> {
+) -> Result<Option<&'static str>, SchedError> {
     let Some(demand) = Demand::from_request(&job.resource_request) else {
-        return Ok(false);
+        return Ok(None);
     };
     let [role] = demand.roles.as_slice() else {
-        return Ok(false);
+        return Ok(None);
     };
     let gpu = role.gpu_count == 1;
     let estimate = if let Some(run) = job.run_id.filter(|_| gpu) {
@@ -144,30 +145,31 @@ async fn fit_locked(
          ORDER BY n.id FOR UPDATE OF n,r")
         .bind(a.id).bind(a.epoch).fetch_all(&mut **tx).await?;
     if rows.len() != role.node_ids.len() {
-        return Ok(false);
+        return Ok(None);
     }
+    let mut all_bf16 = true;
     for (node, inv) in rows {
         if !role.node_ids.contains(&node)
             || super::plan::inventory(&inv.unwrap_or_default(), gpu).is_err()
         {
-            return Ok(false);
+            return Ok(None);
         }
         if gpu {
-            let chosen:Option<i64>=sqlx::query_scalar(
-                "SELECT d.vram_total_bytes FROM gpu_devices d JOIN reservation_devices h
+            let chosen:Option<(i64,String)>=sqlx::query_as(
+                "SELECT d.vram_total_bytes,d.arch FROM gpu_devices d JOIN reservation_devices h
                  ON h.gpu_device_id=d.id AND h.active JOIN resource_reservations r ON r.id=h.reservation_id
                  WHERE r.attempt_id=$1 AND r.node_id=$2 AND d.node_id=r.node_id
                  AND d.index_on_node=(r.placement #>> '{trainer,0}')::integer AND d.vendor='nvidia'
                  AND d.health='OK' AND d.present AND d.mig_profile IS NULL AND d.parent_device_id IS NULL
                  FOR UPDATE OF d,h")
                 .bind(a.id).bind(node).fetch_optional(&mut **tx).await?;
-            if floor.is_none()
-                || chosen.is_none_or(|v| {
-                    u64::try_from(v).unwrap_or_default() < floor.unwrap_or_default()
-                })
-            {
-                return Ok(false);
+            let (Some(minimum), Some((bytes, arch))) = (floor, chosen) else {
+                return Ok(None);
+            };
+            if u64::try_from(bytes).unwrap_or_default() < minimum {
+                return Ok(None);
             }
+            all_bf16 &= super::plan::supports_bf16(&arch);
         }
         if prepared {
             let granted:Option<bool>=sqlx::query_scalar(
@@ -179,11 +181,25 @@ async fn fit_locked(
                  ORDER BY c.seq DESC LIMIT 1 FOR UPDATE OF c")
                 .bind(a.id).bind(a.epoch).bind(node).fetch_optional(&mut **tx).await?;
             if granted != Some(true) {
-                return Ok(false);
+                return Ok(None);
             }
         }
     }
-    Ok(true)
+    if let Some(estimate) = estimate {
+        return Ok(super::plan::measured_precision(tx, estimate.id, all_bf16).await?);
+    }
+    let explicit: Option<String> = sqlx::query_scalar(
+        "SELECT resolved #>> '{common,precision}' FROM run_configs WHERE run_id=$1",
+    )
+    .bind(job.run_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    Ok(match explicit.as_deref().unwrap_or("auto") {
+        "auto" | "fp32" => Some("fp32"),
+        "bf16" => Some("bf16"),
+        _ => None,
+    })
 }
 
 /// Choose the distributed worker only for attempts with an authoritative placement.
@@ -344,7 +360,7 @@ pub async fn barrier(
     let Some(job) = JobTransitions::lock(tx, a.org_id, a.job_id).await? else {
         return Ok(Barrier::Failed("The training job is no longer available."));
     };
-    if !fit_locked(tx, a, &job, true).await? {
+    if fit_locked(tx, a, &job, true).await?.is_none() {
         return Ok(Barrier::Failed(
             "One of the trainers is no longer available.",
         ));

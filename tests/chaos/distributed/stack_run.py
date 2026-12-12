@@ -180,7 +180,7 @@ def verify_pause(stack: Stack, path: str, sub: dict) -> None:
     log("rank zero saved and paused the gang")
 
 
-def check_consolidation(stack: Stack, final: str) -> None:
+def check_consolidation(stack: Stack, run: str, final: str) -> None:
     path = f"/checkpoints/{final}:consolidate"
     # A legacy proof can be invalidated while a conversion is already queued.
     stack.sql(
@@ -207,8 +207,32 @@ def check_consolidation(stack: Stack, final: str) -> None:
            WHERE c.id=s.id;"""
     )
     assert (outcome, rejected) == ("FAILED", 409), (outcome, rejected)
+    # An older attempt with unknown precision can supply weights, never training state.
+    update = """UPDATE trainer_gangs SET effective_precision={}
+                WHERE attempt_id=(SELECT attempt_id FROM checkpoints WHERE id=:'id');"""
+    stack.sql(
+        update.format("NULL") + "UPDATE checkpoints SET hf_resume_files=NULL WHERE id=:'id'",
+        id=db_id(final),
+    )
+    stack.wait(
+        lambda: (
+            stack.sql(
+                "SELECT 'shards.json'=ANY(hf_resume_files) FROM checkpoints WHERE id=:'id'",
+                id=db_id(final),
+            )
+            == "t"
+        ),
+        45,
+        "verified model with unknown training precision",
+    )
+    rejected, error = stack.call(
+        "POST", f"/runs/{run}:branch", {"checkpoint_id": final}, key=str(uuid.uuid4())
+    )
+    assert rejected == 422, (rejected, error)
+    assert "precision" in str(error).lower(), error
     conversion = stack.api("POST", path, key=str(uuid.uuid4()))
     stack.wait_job(conversion["id"], 180)
+    stack.sql(update.format("'fp32'"), id=db_id(final))
 
 
 def check_optimizer_cleanup(stack: Stack, peer: Stack, final: str) -> None:
@@ -321,7 +345,7 @@ def main() -> None:
         path = f"/projects/{project}/runs"
         run = reconnect_prepared(stack, path, sub)
         final = verify(stack, peer, run, 2)
-        check_consolidation(stack, final)
+        check_consolidation(stack, run, final)
         child = stack.api(
             "POST",
             f"/runs/{run}:branch",

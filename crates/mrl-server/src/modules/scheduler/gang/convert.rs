@@ -368,7 +368,7 @@ mod tests {
         let header = br#"{"model.weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
         let weights = [&(header.len() as u64).to_le_bytes()[..], header, &[0; 4]].concat();
         let config = br#"{"model_type":"llama","vocab_size":384,"hidden_size":2}"#;
-        let legacy = br#"{"model_type":"llama","vocab_size":384,"hidden_size":2,"pretraining_tp":1,"use_cache":false,"transformers_version":"5.5.0"}"#;
+        let legacy = br#"{"model_type":"llama","vocab_size":384,"hidden_size":2,"dtype":"float32","torch_dtype":"float32","rope_scaling":{"type":"default"},"mlp_bias":false,"pretraining_tp":1,"use_cache":false,"transformers_version":"5.5.0"}"#;
         let wrong = br#"{"model_type":"llama","vocab_size":385,"hidden_size":2}"#;
         for (tensor, model, valid) in [
             (b"123456789".as_slice(), config.as_slice(), false),

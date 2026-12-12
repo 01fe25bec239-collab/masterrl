@@ -166,7 +166,15 @@ def test_workers_resume_and_consolidate(tmp_path):
     # Older Trainer versions wrote their own config instead of copying the original.
     config = first[1] / "config.json"
     legacy = json.loads(config.read_text())
-    legacy.update(use_cache=False, pretraining_tp=1, transformers_version="5.5.0")
+    for key in ("attention_bias", "mlp_bias", "hidden_act", "head_dim", "rope_parameters"):
+        legacy.pop(key, None)
+    legacy.update(
+        use_cache=False,
+        pretraining_tp=1,
+        transformers_version="5.5.0",
+        dtype="float32",
+        torch_dtype="float32",
+    )
     data = json.dumps(legacy).encode()
     config.write_bytes(data)
     manifest = first[1] / "shards.json"

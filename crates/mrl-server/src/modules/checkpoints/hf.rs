@@ -270,23 +270,91 @@ impl ModelInventory {
     }
 
     fn normalize(&mut self) -> bool {
-        // Older Trainer saves add their version, disable the inference cache
-        // and spell out Llama's default tensor parallelism. Only those
-        // differences are harmless. Preserve all other architecture fields.
+        // Compare the loading contract, independent of Trainer serialization
+        // and runtime choices such as the dtype used to write the weights.
         let Some(config) = self.config.as_object_mut() else {
             return false;
         };
-        if config
-            .remove("transformers_version")
-            .is_some_and(|v| !v.is_string())
-            || config.remove("use_cache").is_some_and(|v| !v.is_boolean())
-        {
-            return false;
+        let mut rope = None;
+        for key in ["rope_parameters", "rope_scaling"] {
+            if let Some(value) = config.remove(key).filter(|v| !v.is_null()) {
+                let Some(params) = value.as_object() else {
+                    return false;
+                };
+                for kind in ["rope_type", "type"].iter().filter_map(|k| params.get(*k)) {
+                    if !kind.is_string() || rope.as_ref().is_some_and(|old| old != kind) {
+                        return false;
+                    }
+                    rope = Some(kind.clone());
+                }
+            }
         }
-        if config.get("model_type").and_then(Value::as_str) == Some("llama")
-            && config.get("pretraining_tp").and_then(Value::as_u64) == Some(1)
-        {
-            config.remove("pretraining_tp");
+        config.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "model_type"
+                    | "architectures"
+                    | "hidden_size"
+                    | "intermediate_size"
+                    | "num_hidden_layers"
+                    | "num_attention_heads"
+                    | "num_key_value_heads"
+                    | "head_dim"
+                    | "vocab_size"
+                    | "attention_bias"
+                    | "mlp_bias"
+                    | "hidden_act"
+                    | "tie_word_embeddings"
+                    | "n_embd"
+                    | "n_layer"
+                    | "n_head"
+                    | "n_inner"
+                    | "n_positions"
+                    | "activation_function"
+                    | "d_model"
+                    | "d_ff"
+                    | "d_kv"
+                    | "num_heads"
+                    | "num_layers"
+                    | "num_decoder_layers"
+                    | "num_experts"
+                    | "num_local_experts"
+                    | "moe_intermediate_size"
+            )
+        });
+        config.insert(
+            "rope_type".into(),
+            rope.unwrap_or_else(|| Value::from("default")),
+        );
+        if config.get("model_type").and_then(Value::as_str) == Some("llama") {
+            // LlamaConfig materializes omitted defaults, including derived dimensions.
+            config.entry("hidden_size").or_insert(Value::from(4096));
+            config.entry("vocab_size").or_insert(Value::from(32000));
+            config
+                .entry("architectures")
+                .or_insert_with(|| serde_json::json!(["LlamaForCausalLM"]));
+            config
+                .entry("intermediate_size")
+                .or_insert(Value::from(11008));
+            config.entry("num_hidden_layers").or_insert(Value::from(32));
+            config
+                .entry("num_attention_heads")
+                .or_insert(Value::from(32));
+            config.entry("hidden_act").or_insert(Value::from("silu"));
+            for key in ["attention_bias", "mlp_bias", "tie_word_embeddings"] {
+                config.entry(key).or_insert(Value::Bool(false));
+            }
+            let Some(heads) = config["num_attention_heads"].as_u64().filter(|h| *h > 0) else {
+                return false;
+            };
+            let Some(hidden) = config.get("hidden_size").and_then(Value::as_u64) else {
+                return false;
+            };
+            for (key, default) in [("head_dim", hidden / heads), ("num_key_value_heads", heads)] {
+                if config.get(key).is_none_or(Value::is_null) {
+                    config.insert(key.into(), Value::from(default));
+                }
+            }
         }
         // HF may save a tied output projection only once, under the input embedding.
         if self.config["tie_word_embeddings"] == true {
@@ -306,15 +374,15 @@ impl ModelInventory {
     }
 
     pub(crate) fn matches(mut self, mut candidate: Self) -> bool {
-        self.config["model_type"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty())
+        self.normalize()
+            && candidate.normalize()
+            && self.config["model_type"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty())
             && self.config["vocab_size"].as_u64().is_some_and(|v| v > 0)
             && ["hidden_size", "n_embd", "d_model"]
                 .iter()
                 .any(|k| self.config[*k].as_u64().is_some_and(|n| n > 0))
-            && self.normalize()
-            && candidate.normalize()
             && self.config == candidate.config
             && !self.shapes.is_empty()
             && self.shapes == candidate.shapes
@@ -426,7 +494,7 @@ fn lora(config: &Value, weights: &Value) -> bool {
 pub(super) struct Group {
     pub world: i32,
     pub strategy: String,
-    pub precision: String,
+    pub precision: Option<String>,
 }
 
 // Only server cleanup of an already committed save can drop Trainer state.
@@ -455,8 +523,13 @@ impl Group {
             || weights.len() != self.world as usize + 1
             || !weights.iter().any(|w| w == INDEX)
             || scaler != files.files.contains_key("scaler.pt")
-            || !matches!(self.precision.as_str(), "fp16" | "fp32" | "bf16")
-            || scaler != (self.precision == "fp16")
+            || match self.precision.as_deref() {
+                Some("fp16") => !scaler,
+                Some("bf16" | "fp32") => scaler,
+                // Rechecking an older save can prove its weights only.
+                None => files.row.state != "COMMITTED",
+                _ => true,
+            }
         {
             return vec![];
         }
@@ -646,8 +719,9 @@ mod tests {
         .org("local")
         .unwrap();
         let row = test_row();
-        let config =
-            json!({"model_type":"llama","hidden_size":1,"vocab_size":1,"tie_word_embeddings":true});
+        let config = json!({"model_type":"llama","hidden_size":1,"vocab_size":1,"tie_word_embeddings":true,
+                "attention_bias":false, "mlp_bias":false, "hidden_act":"silu","dtype":"bfloat16",
+                "rope_parameters":{"rope_type":"default","rope_theta":10000.0}});
         let projection = "model.layers.0.self_attn.q_proj.weight";
         let embedding = "model.embed_tokens.weight";
         let norm = "model.norm.weight";
@@ -695,13 +769,30 @@ mod tests {
         legacy["transformers_version"] = json!("5.5.0");
         legacy["pretraining_tp"] = json!(1);
         legacy["use_cache"] = json!(false);
-        for (shape, valid) in [
-            (json!(null), false),
-            (json!([1]), false),
-            (json!([1, 1]), true),
+        legacy["dtype"] = json!("float32");
+        legacy["torch_dtype"] = json!("float32");
+        for key in [
+            "mlp_bias",
+            "attention_bias",
+            "hidden_act",
+            "rope_parameters",
         ] {
+            legacy.as_object_mut().unwrap().remove(key);
+        }
+        for (shape, change, valid) in [
+            (json!(null), json!({}), false),
+            (json!([1]), json!({}), false),
+            (json!([1, 1]), json!({}), true),
+            (json!([1, 1]), json!({"attention_bias":true}), false),
+            (json!([1, 1]), json!({"hidden_act":"unsupported"}), false),
+        ] {
+            let mut saved = legacy.clone();
+            saved
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
             let mut uploads = vec![
-                ("config.json", "config", legacy.to_string().into_bytes()),
+                ("config.json", "config", saved.to_string().into_bytes()),
                 (
                     "trainer_state.json",
                     "trainer_state",
@@ -769,7 +860,7 @@ mod tests {
                 let group = Group {
                     world: 2,
                     strategy: "ddp".into(),
-                    precision: "fp32".into(),
+                    precision: Some("fp32".into()),
                 };
                 let source = ModelInventory::read(&store, &inputs)
                     .await
@@ -794,20 +885,34 @@ mod tests {
             config,
             shapes: HashMap::from([("model.weight".into(), json!([1]))]),
         };
-        let config = json!({"model_type":"llama","hidden_size":1,"vocab_size":1,
-            "attention_bias":false, "hidden_act":"silu","use_cache":true});
+        let config = json!({"model_type":"llama","hidden_size":16,"vocab_size":1,
+            "num_attention_heads":4, "attention_bias":false, "hidden_act":"silu","use_cache":true,
+            "torch_dtype":"bfloat16","rope_scaling":null});
         let mut legacy = config.clone();
         legacy["transformers_version"] = json!("5.5.0");
         legacy["use_cache"] = json!(false);
-        legacy["pretraining_tp"] = json!(1);
+        legacy["pretraining_tp"] = json!(2);
+        legacy["new_setting"] = json!(42);
+        legacy["torch_dtype"] = json!("float32");
+        legacy["dtype"] = json!("float32");
+        legacy["rope_parameters"] = json!({"rope_type":"default","rope_theta":10000});
+        legacy["num_key_value_heads"] = json!(4);
+        legacy["head_dim"] = json!(4);
         assert!(inventory(config.clone()).matches(inventory(legacy)));
+        let defaults = json!({"model_type":"llama","vocab_size":32000,"hidden_size":4096,
+            "num_hidden_layers":32,"intermediate_size":11008,"num_attention_heads":32,
+            "num_key_value_heads":32,"head_dim":128,"tie_word_embeddings":false});
+        assert!(inventory(defaults).matches(inventory(json!({"model_type":"llama"}))));
         for (key, change) in [
             ("attention_bias", json!(true)),
             ("hidden_act", json!("unsupported")),
-            ("new_setting", json!(42)),
-            ("pretraining_tp", json!(2)),
-            ("use_cache", json!("broken")),
-            ("transformers_version", json!({})),
+            ("mlp_bias", json!(true)),
+            ("num_key_value_heads", json!(2)),
+            ("head_dim", json!(8)),
+            ("tie_word_embeddings", json!(true)),
+            ("architectures", json!(["BertModel"])),
+            ("rope_scaling", json!({"type":"linear"})),
+            ("rope_parameters", json!({"rope_type":"llama3"})),
         ] {
             let mut candidate = config.clone();
             candidate[key] = change;
@@ -860,7 +965,7 @@ mod tests {
         let group = Group {
             world: 2,
             strategy: "ddp".into(),
-            precision: "auto".into(),
+            precision: Some("auto".into()),
         };
         assert!(verified_files(
             &store,
@@ -876,7 +981,7 @@ mod tests {
         let group = Group {
             world: 2,
             strategy: "fsdp".into(),
-            precision: "fp16".into(),
+            precision: Some("fp16".into()),
         };
         let mut doc = serde_json::json!({
             "format":"mrl-sharded-sft/v1","world_size":2,"step":2,
@@ -950,7 +1055,7 @@ mod tests {
                 let expected = Group {
                     world: 2,
                     strategy: strategy.into(),
-                    precision: precision.into(),
+                    precision: Some(precision.into()),
                 };
                 assert_eq!(
                     !expected.proof(&input, &saved, &weights).is_empty(),

@@ -103,6 +103,17 @@ impl Lab {
         job
     }
 
+    async fn target(&self) -> Value {
+        mrl_server::modules::submission::probe::target_device(
+            self.db.db(),
+            &self.ids,
+            &serde_json::from_value(self.request.clone()).unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
     async fn pin_estimate(&self, job: Uuid, resolved: &Value, inputs: Vec<u8>, gib: f64) {
         let db = self.db.db();
         let bundle = mrl_domain::capability::manifest::Bundle::parse(include_str!(
@@ -113,6 +124,13 @@ impl Lab {
             .await
             .unwrap();
         let estimate = Uuid::now_v7();
+        let target = self.target().await;
+        sqlx::query("UPDATE jobs SET subject_ref=$2 WHERE id=$1")
+            .bind(job)
+            .bind(json!({"launch_spec":{"target_device":target}}))
+            .execute(db.pool())
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO resource_estimates(id,org_id,project_id,job_id,inputs_sha256,
             engine_version_id,algorithm_id,calibration_key,estimator_version,probe_spec,state,
@@ -349,6 +367,67 @@ async fn link_platform_and_smallest_device_are_mandatory() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn mixed_gpu_probe_cannot_underestimate_the_smallest_rank() {
+    let lab = Lab::new().await;
+    lab.link().await;
+    for (node, arch, gib) in [(lab.ids[0], "sm_86", 6_i64), (lab.ids[1], "sm_75", 8)] {
+        sqlx::query("UPDATE gpu_devices SET arch=$1, vram_total_bytes=$2 WHERE node_id=$3")
+            .bind(arch)
+            .bind(gib << 30)
+            .bind(node)
+            .execute(lab.db.pool())
+            .await
+            .unwrap();
+    }
+    let target = lab.target().await;
+    assert_eq!(target["memory_gib"], 6.0);
+    // Full AdamW DDP, 405,859,968 parameters, batch 1, sequence length 128.
+    let estimated = if target["bf16"] == true { 5.285 } else { 6.8 };
+    let job = lab.unestimated().await;
+    lab.pin_estimate(
+        job,
+        &json!({"common":{"precision":"auto"}}),
+        vec![0; 32],
+        estimated,
+    )
+    .await;
+    assert!(
+        lab.place(job, &lab.plan().await.unwrap(), true)
+            .await
+            .is_none(),
+        "{target}"
+    );
+    assert_eq!(target["bf16"], false);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_different_device_cannot_change_the_measured_precision() {
+    let lab = Lab::new().await;
+    lab.link().await;
+    let job = lab.queue().await;
+    let plan = lab.plan().await.unwrap();
+    sqlx::query("UPDATE gpu_devices SET arch='sm_75' WHERE node_id=$1")
+        .bind(lab.ids[1])
+        .execute(lab.db.pool())
+        .await
+        .unwrap();
+    assert!(lab.place(job, &plan, true).await.is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn blackwell_probe_uses_the_full_compute_capability() {
+    let mut lab = Lab::new().await;
+    lab.db.seed("UPDATE gpu_devices SET arch='sm_120'").await;
+    assert_eq!(lab.target().await["bf16"], true);
+    lab.request["roles"][0]["replicas"] = json!(1);
+    lab.request["roles"][0]["node_ids"] = json!([NodeId::from_uuid(lab.ids[0])]);
+    assert_eq!(lab.target().await["bf16"], true);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn automatic_precision_stays_bound_to_the_selected_devices() {
     for (strategy, arch, expected) in [
         ("ddp", None, "fp32"),
@@ -370,6 +449,11 @@ async fn automatic_precision_stays_bound_to_the_selected_devices() {
             lab.request["roles"][0]["gpu"] = json!({});
         }
         lab.link().await;
+        assert_eq!(
+            lab.target().await["bf16"],
+            expected == "bf16",
+            "{strategy} {arch:?}"
+        );
         let spec = json!({"common":{"parallelism":strategy,"precision":"auto"}});
         let job = lab.unestimated().await;
         lab.pin_estimate(job, &spec, vec![0; 32], 3.0).await;
