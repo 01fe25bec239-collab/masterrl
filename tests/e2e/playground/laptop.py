@@ -44,12 +44,12 @@ def main():
     if not re.fullmatch("prj_[a-zA-Z0-9]+", args.project) or not 1 <= args.port <= 65535:
         parser.error("Check the project ID and API port.")
     base = f"http://127.0.0.1:{args.port}/api/v1/projects/{args.project}/playground"
-    httpx = importlib.import_module("httpx")
+    httpx = importlib.import_module("httpx2")
     session = str(uuid.uuid4())
     spec = {"id": session, "node_id": args.node, "subject": args.model, "engine": "hf-generate"}
     headers = {"x-mrl-launch-secret": os.environ["MRL_LAUNCH_SECRET"]}
     with httpx.Client(base_url=base, headers=headers, trust_env=False, timeout=60) as core:
-        machines = core.get("").raise_for_status().json()["machines"]
+        machines = core.get(base).raise_for_status().json()["machines"]
         if args.node not in [m["id"] for m in machines]:
             parser.error("Check that laptop A is online in this project.")
         path = f"sessions/{session}"
@@ -57,7 +57,7 @@ def main():
         try:
             core.post("sessions", json=spec).raise_for_status()
             while time.monotonic() - begin < 610:
-                sessions = core.get("").raise_for_status().json()["sessions"]
+                sessions = core.get(base).raise_for_status().json()["sessions"]
                 current = next((s for s in sessions if s["id"] == session), None)
                 if not current or current["state"] == "FAILED":
                     raise RuntimeError("Laptop A could not load this model.")
@@ -74,7 +74,7 @@ def main():
             if stop.status_code != 404:
                 stop.raise_for_status()
             for _ in range(60):
-                sessions = core.get("").raise_for_status().json()["sessions"]
+                sessions = core.get(base).raise_for_status().json()["sessions"]
                 if not any(s["id"] == session and s["state"] != "FAILED" for s in sessions):
                     break
                 time.sleep(2)

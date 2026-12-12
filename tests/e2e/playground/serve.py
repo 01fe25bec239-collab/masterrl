@@ -2,6 +2,8 @@
 
 import argparse
 import importlib
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,11 +78,22 @@ def feedback(s, prj, path, session):
     assert s.api("POST", route, body, "mark-better")["ids"] == ids
 
 
-def test_stack(s, mlx):
+def import_model(s, prj, source):
+    folder = s.work / "models" / "playground"
+    shutil.copytree(source, folder, symlinks=True)
+    spec = {"name": "playground", "source": {"kind": "node_path", "path": str(folder)}}
+    version = s.api("POST", f"/projects/{prj}/models:import", spec)["id"]
+    s.wait_version(version, 900)
+    MacRun(s).accept_license(version)
+    print(f"Imported {source.name}", flush=True)
+    return version
+
+
+def test_stack(s, mlx, source):
     s.up(set())
     prj, version, _ = Run(s).seed()
-    if mlx:
-        version = MacRun(s).import_l2(prj)
+    if source:
+        version = import_model(s, prj, source)
     path = f"/projects/{prj}/playground"
     catalog = s.api("GET", path)
     assert version in [m["id"] for m in catalog["models"]]
@@ -146,18 +159,40 @@ def test_stack(s, mlx):
     s.api("DELETE", f"{path}/sessions/{session}")
     released()
     print("Idle stop, restart, agent crash and explicit stop released all reservations.")
+    if not mlx:
+        # Exercise the owner script against the disposable local node before laptop day.
+        subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("laptop.py")),
+                "--port",
+                str(s.api_port),
+                "--project",
+                prj,
+                "--model",
+                version,
+                "--node",
+                s.node_id,
+            ],
+            env={**os.environ, "MRL_LAUNCH_SECRET": s.secret},
+            check=True,
+        )
+        released()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mlx", action="store_true")
+    parser.add_argument(
+        "--model-dir", type=Path, help="Import local weights instead of using the tiny fixture"
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="p45-", dir=ROOT / "target") as folder:
         work = Path(folder)
         s = MacStack(work, "mrl_p45_" + uuid.uuid4().hex)
         s.extra_env["MRL_OBJECT_STORE__URL"] = (work / "objects").as_uri()
         try:
-            test_stack(s, args.mlx)
+            test_stack(s, args.mlx, args.model_dir)
         except Exception:
             for name in ("agent.log", "core.log"):
                 file = work / name
