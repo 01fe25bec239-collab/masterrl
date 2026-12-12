@@ -492,8 +492,8 @@ impl Ingest {
                 .format(fmt)
                 .map_err(|e| DbError::Query(sqlx::Error::Protocol(format!("point time: {e}"))))?;
             copy.push_str(&format!(
-                "{series_id}\t{}\t{}\t{batch}\t{}\t{ts}\t{}\n",
-                o.attempt, o.attempt_no, p.step, p.value
+                "{series_id}\t{}\t{}\t{batch}\t{}\t{ts}\t{}\t{}\n",
+                o.attempt, o.attempt_no, p.step, p.value, p.declared
             ));
             dirty.insert((series_id, "step_bucket", p.step.div_euclid(STEP_BUCKET)));
             dirty.insert((series_id, "1m", p.ts.unix_timestamp().div_euclid(60)));
@@ -514,7 +514,7 @@ impl Ingest {
         if !observed.is_empty() {
             let mut c = tx
                 .copy_in_raw(
-                    "COPY metric_points (series_id, attempt_id, attempt_no, batch_id, step, ts, value) FROM STDIN",
+                    "COPY metric_points (series_id, attempt_id, attempt_no, batch_id, step, ts, value, declared) FROM STDIN",
                 )
                 .await?;
             c.send(copy.into_bytes()).await?;
