@@ -426,19 +426,24 @@ pub(super) fn components(h: &History) -> Option<Finding> {
     let (&step, &value) = s.last_key_value()?;
     let onset = step.checked_sub(200)?;
     let delta = |s: &Series| Some(s.get(&step)? - s.get(&onset)?);
-    let increase = value - s.get(&onset)?;
+    let initial = *s.get(&onset)?;
+    let increase = value - initial;
     let primary = h.components.iter().find(|c| c.primary)?;
     let flat = delta(h.get(&primary.metric)?)?.abs() <= f64::EPSILON;
     if !increase.is_finite() {
         return None;
     }
+    // Allow a few rounding errors in the normalized weights and means. The
+    // subtraction can lose precision at the scale of either endpoint.
+    const ROUNDING: f64 = 8.0 * f64::EPSILON;
+    let gain_threshold = 0.8 * increase + ROUNDING * initial.abs().max(value.abs());
     let mut carried = false;
     for c in &h.components {
         let gain = delta(h.get(&c.metric)?)? * c.weight_share;
         if !gain.is_finite() {
             return None;
         }
-        carried |= !c.primary && c.weight_share < 0.2 && gain > 0.8 * increase;
+        carried |= !c.primary && c.weight_share < 0.2 * (1.0 - ROUNDING) && gain > gain_threshold;
     }
     Some(Finding {
         step,
@@ -592,6 +597,44 @@ mod tests {
         );
         assert_eq!(length(&h).unwrap().onset, 51);
         assert_eq!(length(&h).unwrap().level, Level::Warn);
+    }
+
+    #[test]
+    fn component_gain_requires_strict_shares_after_normalization() {
+        // The primary stays at one. Both other components start at zero.
+        let level = |primary: f64, other: f64, aux: f64, other_delta: f64| {
+            let mut h = History::default();
+            let total = primary + other + aux;
+            for (metric, weight, start, end) in [
+                ("primary", primary, 1.0, 1.0),
+                ("other", other, 0.0, other_delta),
+                ("aux", aux, 0.0, 1.0),
+            ] {
+                h.components.push(Component {
+                    id: metric.into(),
+                    metric: metric.into(),
+                    weight_share: weight / total,
+                    primary: metric == "primary",
+                });
+                add(&mut h, metric, 0, [start]);
+                add(&mut h, metric, 200, [end]);
+            }
+            let normalized = "rl/reward/normalized_mean";
+            add(&mut h, normalized, 0, [primary / total]);
+            add(
+                &mut h,
+                normalized,
+                200,
+                [(primary + other * other_delta + aux) / total],
+            );
+            components(&h).unwrap().level
+        };
+        // Exactly 1 of 1.25 gain, then just over 80%.
+        assert_eq!(level(7.0, 1.0, 1.0, 0.25), Level::Clear);
+        assert_eq!(level(7.0, 1.0, 1.0, 0.249999), Level::Warn);
+        // Exactly 20% weight, then just below it.
+        assert_eq!(level(2.4, 0.0, 0.6, 0.0), Level::Clear);
+        assert_eq!(level(2.4, 0.0, 0.599999, 0.0), Level::Warn);
     }
 
     #[test]

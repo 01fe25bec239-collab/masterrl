@@ -469,7 +469,7 @@ impl Watch {
             tx.commit().await?;
             return Ok(());
         }
-        let job = self
+        let mut job = self
             .evaluate_attempt(
                 &mut tx,
                 &batch,
@@ -479,36 +479,36 @@ impl Watch {
                 Evidence::Delivery(nonfinite),
             )
             .await?;
-        // A retry may already have receipted all its steps before this baseline
-        // arrived. Keep both evaluations under the job lock and the same receipt.
-        if !was_current && !starting && baseline_changed {
-            if let Some((attempt_id, attempt_no, epoch)) = sqlx::query_as(
+        // A finished retry can still have checkpoints to hold. Replay in order
+        // under the same lock and receipt, before choosing any live rollback.
+        if !was_current && baseline_changed {
+            let retries: Vec<(Uuid, i32, i64)> = sqlx::query_as(
                 "SELECT id, attempt_no, epoch FROM job_attempts
-                 WHERE id=$1 AND job_id=$2 AND org_id=$3 AND epoch=$4 AND attempt_no > $5",
+                 WHERE job_id=$1 AND org_id=$2 AND attempt_no > $3 ORDER BY attempt_no",
             )
-            .bind(job.current_attempt_id)
             .bind(job.id)
             .bind(job.org_id)
-            .bind(job.epoch)
             .bind(batch.attempt_no)
-            .fetch_optional(&mut *tx)
-            .await?
-            {
-                let winner = Batch {
-                    attempt_id,
-                    attempt_no,
-                    epoch,
-                    ..batch
-                };
-                self.evaluate_attempt(
-                    &mut tx,
-                    &winner,
-                    job,
-                    &inputs,
-                    &steps,
-                    Evidence::LateBaseline(id),
-                )
-                .await?;
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut retry = batch;
+            for (attempt_id, attempt_no, epoch) in retries {
+                if starting && job.current_attempt_id == Some(attempt_id) && job.epoch == epoch {
+                    continue;
+                }
+                retry.attempt_id = attempt_id;
+                retry.attempt_no = attempt_no;
+                retry.epoch = epoch;
+                job = self
+                    .evaluate_attempt(
+                        &mut tx,
+                        &retry,
+                        job,
+                        &inputs,
+                        &steps,
+                        Evidence::LateBaseline(id),
+                    )
+                    .await?;
             }
         }
         tx.commit().await?;

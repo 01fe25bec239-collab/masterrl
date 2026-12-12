@@ -380,6 +380,54 @@ async fn p37_resumed_loss_rechecks_receipted_steps_on_late_baseline() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn p37_late_baseline_holds_an_intervening_attempt_without_stopping_the_current_one() {
+    use crate::p22_telemetry::{next_attempt, points, send_metrics};
+    let (w, first) = watched_run().await;
+    let second = resume_at_50(&w.db, &first).await;
+    let suspect = p37_guardian::checkpoint(&w.db, &second, 52).await;
+    send_metrics(&w, &second, 2, points("train/loss", 51..54, |_| 200.0)).await;
+    received(&w.db, 1).await;
+
+    let third = next_attempt(&w.db, &second).await;
+    w.db.seed(&format!(
+        "UPDATE jobs SET current_attempt_id='{}', epoch=3 WHERE id='{}'",
+        third.attempt, third.job
+    ))
+    .await;
+    let clean = p37_guardian::checkpoint(&w.db, &third, 53).await;
+    send_metrics(&w, &third, 3, points("train/loss", 51..54, |_| 1.0)).await;
+    received(&w.db, 2).await;
+    check_checkpoint(w.db.db(), suspect).await.unwrap();
+
+    let baseline = points("train/loss", 10..51, |_| 1.0);
+    send_metrics(&w, &first, 1, baseline.clone()).await;
+    received(&w.db, 3).await;
+    assert!(check_checkpoint(w.db.db(), suspect).await.is_err());
+    send_metrics(&w, &first, 1, baseline.clone()).await;
+    send_metrics(&w, &first, 4, baseline).await;
+    received(&w.db, 4).await;
+    check_checkpoint(w.db.db(), clean).await.unwrap();
+    let holds: Vec<(uuid::Uuid, i64)> =
+        sqlx::query_as("SELECT attempt_id, first_suspect_step FROM safety_holds")
+            .fetch_all(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(holds, [(second.attempt, 51)]);
+    let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE current_attempt_id=$1")
+        .bind(third.attempt)
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(state, "RUNNING");
+    assert_eq!(w.db.count("safety_metric_receipts").await, 4);
+    assert_eq!(w.db.count("safety_action_events").await, 1);
+    assert_eq!(w.db.count("safety_findings").await, 0);
+    assert_eq!(w.db.count("safety_rollbacks").await, 0);
+    w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn p37_resumed_loss_keeps_known_legacy_declarations_after_upgrade() {
     use crate::p22_telemetry::{fast_live, points, send_metrics, World};
     use mrl_server::{db::migrate, Mode};
