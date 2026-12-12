@@ -47,6 +47,8 @@ def columns(row: dict[str, Any], method: str, tokenizer: Any) -> dict[str, Any]:
                 raise DatasetError(DATASET_INVALID, "The preference margin is out of range.")
     if not any(isinstance(result[k], list) for k in ("prompt", *keys)):
         return result
+    from jinja2 import TemplateError  # noqa: PLC0415
+
     if not tokenizer.chat_template:
         raise ConfigError(NO_CHAT_TEMPLATE, "This model needs a chat template for message data.")
     prompt = result["prompt"]
@@ -65,7 +67,7 @@ def columns(row: dict[str, Any], method: str, tokenizer: Any) -> dict[str, Any]:
                     DATASET_INVALID, "The template did not preserve the prompt and answer."
                 )
             result[key] = full[len(prefix) :]
-    except (ValueError, TypeError, KeyError, IndexError) as exc:
+    except (TemplateError, ValueError, TypeError, KeyError, IndexError) as exc:
         raise DatasetError(
             DATASET_INVALID, "The chat template could not render this record."
         ) from exc

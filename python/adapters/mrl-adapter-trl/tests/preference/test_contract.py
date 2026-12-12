@@ -156,3 +156,20 @@ def test_rejects_incompatible_settings():
     ]:
         with pytest.raises(ConfigError):
             config.parse(cfg(method, settings))
+
+
+@pytest.mark.parametrize("field", ["common", "engine", "switch"])
+def test_rejects_invalid_config_blocks(field):
+    # The harness converts non-object blocks to {} but keeps the original job spec.
+    with pytest.raises(ConfigError, match=field):
+        config.parse(ResolvedConfig("dpo", {}, {}, {}, {field: []}))
+
+
+def test_chat_template_rejection_is_a_dataset_issue(model_dir):
+    from mrl_adapter_trl.failures import DatasetError  # noqa: PLC0415
+
+    tokenizer = tokenizer_for(model_dir)
+    tokenizer.chat_template = "{{ raise_exception('invalid chat') }}"
+    row = {"prompt": [{"role": "user", "content": "p"}], "chosen": "a", "rejected": "b"}
+    with pytest.raises(DatasetError, match="could not render"):
+        columns(row, "dpo", tokenizer)

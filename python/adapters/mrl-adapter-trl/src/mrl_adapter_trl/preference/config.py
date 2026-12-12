@@ -3,6 +3,7 @@
 # pyright: reportMissingImports=false
 
 import json
+from collections.abc import Mapping
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Literal
@@ -80,6 +81,9 @@ def excluded(method: str) -> set[str]:
 
 def parse(cfg: ResolvedConfig) -> tuple[CommonBlock, Settings]:
     """Refuse unknown settings and changes to the objective, including boolean number aliases."""
+    for key in ("common", "engine", "switch"):
+        if key in cfg.raw and not isinstance(cfg.raw[key], Mapping):
+            raise ConfigError("MRL-VAL-003", f"The {key} block must be an object.")
     method = cfg.algorithm
     _, pins = METHODS[method]
     for block in (cfg.engine, cfg.switch):

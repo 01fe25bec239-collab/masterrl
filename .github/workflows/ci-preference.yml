@@ -1,0 +1,79 @@
+name: ci-preference
+
+on:
+  pull_request:
+  push:
+    branches: [main, wave-09/p42-preference]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-preference-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.12"
+  OMP_NUM_THREADS: "1"
+
+jobs:
+  trainers:
+    name: preference trainers (CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MRL_TEST_TRL_FIXTURES_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.28"
+          enable-cache: true
+      - name: Install the locked CPU trainer outside the checkout
+        run: |
+          uv run --locked python tools/fixtures/make_fixtures.py
+          uv venv "$RUNNER_TEMP/p42"
+          py="$RUNNER_TEMP/p42/bin/python"
+          uv pip install --python "$py" --require-hashes --only-binary :all: \
+            --torch-backend cpu -r python/adapters/mrl-adapter-trl/runtimes/trainer.lock
+          uv pip install --python "$py" --no-deps \
+            python/mrl-rewards python/mrl-runtime python/adapters/mrl-adapter-trl \
+            pytest==9.2.0 iniconfig==2.3.1 pluggy==1.7.0 pygments==2.21.0
+          "$py" -c 'import mrl_rewards.exec.testkit'
+      - name: Check the eight methods, worker controls and exports twice
+        run: |
+          for pass in 1 2; do
+            "$RUNNER_TEMP/p42/bin/python" -m pytest -q python/adapters/mrl-adapter-trl/tests/preference
+          done
+
+  stack:
+    name: preference stack (CPU)
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.28"
+          enable-cache: true
+      - name: Prepare the worker sandbox and PostgreSQL
+        run: |
+          .github/scripts/install-ubuntu-packages.sh --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          docker compose -f deploy/local/compose.yaml up -d --wait postgres
+      - name: Check rejection fixtures and build the stack
+        run: |
+          cargo test --locked -p mrl-domain preference_rules
+          cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli -p mrl-invariants
+          uv run --locked python tools/fixtures/make_fixtures.py
+      - name: Validate and submit DPO and reward-model runs
+        run: uv run --no-project python tests/e2e/preference/stack_run.py
