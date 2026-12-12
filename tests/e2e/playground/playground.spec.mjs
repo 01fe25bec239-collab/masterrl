@@ -173,6 +173,10 @@ test('chat, compare four models, save prompts, mark a preference and copy a priv
   await button('Compare').click();
   await expect(turns).toHaveCount(1);
   await expect(input).toHaveValue('Give a short example');
+  await expect(page.getByText('Answer 6', { exact: true })).toBeVisible();
+  await expect(page.getByText('Finding feedback tasks…')).toHaveCount(0);
+  await expect(button('Create a pairwise task to mark a better answer')).toHaveCount(0);
+  await expect(turns.getByRole('button', { name: /^Better/ })).toHaveCount(0);
   await button('Compare').click();
   await expect(input).toHaveValue('');
   await expect(turns).toHaveCount(1);

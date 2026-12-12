@@ -193,7 +193,7 @@ impl Core {
     ) -> Result<Pending> {
         let mut tx = self.db.begin().await?;
         let s = self.locked(&mut tx, &access, id).await?;
-        lifecycle::retire_failed(&mut *tx, Some(id)).await?;
+        lifecycle::retire_failed(&mut *tx, Some(id), None).await?;
         let rid = request.id.parse::<Uuid>().map_err(unavailable)?;
         let limit = request.max_tokens;
         if let Client::Signed(retry) = &client {
@@ -328,23 +328,16 @@ struct Pending {
 }
 #[derive(sqlx::FromRow)]
 struct Output {
-    session_id: Uuid,
     content: String,
     prompt_tokens: Option<i32>,
     completion_tokens: Option<i32>,
     rejected: bool,
-    failed: bool,
 }
 impl Pending {
     async fn read(&self) -> Result<Output> {
         let row = sqlx::query_as::<_, Output>(
-            "SELECT g.session_id,g.content,g.prompt_tokens,g.completion_tokens,g.rejected,
-             g.completion_tokens IS NULL AND (g.expires_at<=now() OR s.state<>'READY'
-             OR c.state IN ('FAILED','EXPIRED','SUPERSEDED')) AS failed FROM
-             playground_generations g
-             JOIN playground_sessions s ON s.id=g.session_id JOIN agent_commands c ON
-             c.id=g.command_id
-             WHERE g.id=$1",
+            "SELECT content,prompt_tokens,completion_tokens,rejected FROM playground_generations
+             WHERE id=$1 AND (completion_tokens IS NOT NULL OR rejected OR expires_at>now())",
         )
         .bind(self.rid)
         .fetch_optional(self.db.pool())
@@ -360,10 +353,6 @@ impl Pending {
             return Err(invalid(
                 "Generation failed. Check your message and sampling settings, then try again.",
             ));
-        }
-        if row.failed {
-            lifecycle::retire_failed(self.db.pool(), Some(row.session_id)).await?;
-            return Err(unavailable(()));
         }
         Ok(row)
     }

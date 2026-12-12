@@ -1,5 +1,5 @@
 //! The session, reservation, command and audit commit together. If the link
-//! dies, the agent self-fences before the core gives the slot back.
+//! dies, the agent self-fences and the core waits for confirmation.
 use super::*;
 use crate::modules::{
     compute::{ComputeProvider, LocalAgentPool},
@@ -34,6 +34,39 @@ fn system(s: &Session) -> RequestContext {
     )
 }
 
+async fn existing_start(
+    db: impl sqlx::PgExecutor<'_>,
+    access: &Access,
+    body: &playground::PlaygroundStart,
+    id: Uuid,
+    node: Uuid,
+    idle: i32,
+) -> Result<bool> {
+    let Some(s) = sqlx::query_as::<_, Session>("SELECT * FROM playground_sessions WHERE id=$1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    else {
+        return Ok(false);
+    };
+    if s.scope() != access.scope {
+        return Err(JobsError::not_found("session"));
+    }
+    s.owner(access)?;
+    if s.node_id != node
+        || s.subject != body.subject
+        || s.engine != body.engine
+        || s.idle_minutes != idle
+    {
+        return Err(ApiError::new(
+            ErrorCode::IdempotencyMismatch,
+            "Choose a new session ID for different settings.",
+        )
+        .into());
+    }
+    Ok(true)
+}
+
 impl Core {
     pub async fn start(
         &self,
@@ -58,6 +91,13 @@ impl Core {
             runtime(&body.engine).ok_or_else(|| invalid("Choose MLX or Hugging Face on CPU."))?;
         if !(1..=1440).contains(&idle) {
             return Err(invalid("Set an idle time from 1 to 1440 minutes."));
+        }
+        // A session ID is itself a replay key. Its settings are immutable.
+        if existing_start(self.db.pool(), &access, &body, id, node, idle).await? {
+            let mut tx = self.db.begin().await?;
+            retry.claim(&mut tx, &access, id).await?;
+            tx.commit().await?;
+            return Ok(id);
         }
         let provider = LocalAgentPool::new(self.db.clone());
         let pool: Uuid = sqlx::query_scalar(
@@ -92,26 +132,7 @@ impl Core {
             .bind(id.to_string())
             .execute(&mut *tx)
             .await?;
-        if let Some(s) =
-            sqlx::query_as::<_, Session>("SELECT * FROM playground_sessions WHERE id=$1")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?
-        {
-            if s.scope() != scope || s.owner_id != access.who {
-                return Err(JobsError::not_found("session"));
-            }
-            if s.node_id != node
-                || s.subject != body.subject
-                || s.engine != body.engine
-                || s.idle_minutes != idle
-            {
-                return Err(ApiError::new(
-                    ErrorCode::IdempotencyMismatch,
-                    "Choose a new session ID for different settings.",
-                )
-                .into());
-            }
+        if existing_start(&mut *tx, &access, &body, id, node, idle).await? {
             tx.commit().await?;
             return Ok(id);
         }
@@ -190,11 +211,11 @@ impl Core {
         let launch = self.send(&mut tx, id, node, &body.subject, op).await?;
         sqlx::query(
         "INSERT INTO
-             playground_sessions(id,org_id,project_id,owner_id,subject,engine,node_id,reservation_id,launch_id,idle_minutes,state,lease_until,training_template,clock_skew_seconds)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'STARTING',$11,$12,$13)",
+             playground_sessions(id,org_id,project_id,owner_id,subject,engine,node_id,reservation_id,launch_id,idle_minutes,state,lease_until,training_template)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'STARTING',$11,$12)",
         )
             .bind(id).bind(org).bind(project).bind(&access.who).bind(body.subject).bind(body.engine).bind(node).bind(held.id).bind(launch).bind(idle)
-            .bind(held.lease_expires_at).bind(source.training_template).bind(self.clock_skew_seconds).execute(&mut *tx).await?;
+            .bind(held.lease_expires_at).bind(source.training_template).execute(&mut *tx).await?;
         scope::audit(
             &mut tx,
             state,
@@ -218,33 +239,20 @@ impl Core {
         if !matches!(s.state.as_str(), "STARTING" | "READY") {
             return Ok(());
         }
-        let op = Kind::StopDeployment(StopDeployment {
-            deployment_id: s.id.simple().to_string(),
-            grace_s: 0,
-        });
-        if self
-            .commands
-            .send_in(tx, NodeId::from_uuid(s.node_id), NewCommand::new(op))
-            .await
-            .is_err()
-        {
-            // A removed machine takes no commands. Its last lease is still binding.
-            let gone: bool =
-                sqlx::query_scalar("SELECT status='DECOMMISSIONED' FROM compute_nodes WHERE id=$1")
-                    .bind(s.node_id)
-                    .fetch_one(&mut **tx)
-                    .await?;
-            if !gone {
-                return Err(unavailable(()));
-            }
-        }
+        self.request_stop(tx, s).await?;
         let held = reservations::lock(tx, s.reservation_id)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| unavailable(()))?;
-        reservations::start_release(tx, &held, "stop model service")
-            .await
-            .map_err(unavailable)?;
+        if s.lease_until <= OffsetDateTime::now_utc() {
+            reservations::quarantine(tx, &held, "waiting for the agent to confirm shutdown")
+                .await
+                .map_err(unavailable)?;
+        } else {
+            reservations::start_release(tx, &held, "stop model service")
+                .await
+                .map_err(unavailable)?;
+        }
         sqlx::query("UPDATE playground_sessions SET state='STOPPING' WHERE id=$1")
             .bind(s.id)
             .execute(&mut **tx)
@@ -260,13 +268,37 @@ impl Core {
         .await
     }
 
-    pub(super) async fn tick(&self, state: &AppState) -> Result<()> {
-        sqlx::query("DELETE FROM playground_requests WHERE expires_at<=now()")
-            .execute(self.db.pool())
+    async fn request_stop(&self, tx: &mut Tx, s: &Session) -> Result<()> {
+        let op = Kind::StopDeployment(StopDeployment {
+            deployment_id: s.id.simple().to_string(),
+            grace_s: 0,
+        });
+        let stop = self
+            .commands
+            .send_in(tx, NodeId::from_uuid(s.node_id), NewCommand::new(op))
+            .await
+            .map_err(unavailable)?;
+        sqlx::query("UPDATE playground_sessions SET stop_id=$2 WHERE id=$1")
+            .bind(s.id)
+            .bind(stop.id)
+            .execute(&mut **tx)
             .await?;
-        retire_failed(self.db.pool(), None).await?;
+        Ok(())
+    }
+
+    pub(super) async fn tick(&self, state: &AppState) -> Result<()> {
+        // A waiter may time out while the agent still owes us a result.
+        sqlx::query(
+            "DELETE FROM playground_requests r WHERE r.expires_at<=now()
+                     AND NOT EXISTS (SELECT 1 FROM playground_generations g WHERE g.id=r.result_id
+                                     AND g.completion_tokens IS NULL AND NOT g.rejected)",
+        )
+        .execute(self.db.pool())
+        .await?;
+        retire_failed(self.db.pool(), None, None).await?;
         sqlx::query(
             "DELETE FROM playground_generations g WHERE g.expires_at<now()
+             AND (g.completion_tokens IS NOT NULL OR g.rejected)
              AND NOT EXISTS (SELECT 1 FROM playground_requests r WHERE r.result_id=g.id)",
         )
         .execute(self.db.pool())
@@ -303,7 +335,7 @@ impl Core {
             return Ok(());
         };
         let now = OffsetDateTime::now_utc();
-        let (dead, idle): (bool, bool) = sqlx::query_as(
+        let (dead, idle, lost, retry_stop): (bool, bool, bool, bool) = sqlx::query_as(
             "SELECT
              (EXISTS(SELECT 1 FROM agent_commands WHERE id=s.launch_id AND state IN
              ('FAILED','EXPIRED')) OR
@@ -313,53 +345,52 @@ impl Core {
              ('DRAINING','DECOMMISSIONED'))),
              state='READY' AND used_at < now()-make_interval(mins=>idle_minutes) AND NOT EXISTS(
              SELECT 1 FROM playground_generations g WHERE g.session_id=s.id AND
-             g.completion_tokens IS NULL AND NOT rejected)
+             g.completion_tokens IS NULL AND NOT rejected),
+             EXISTS(SELECT 1 FROM compute_nodes n WHERE n.id=s.node_id AND n.status='DECOMMISSIONED'),
+             NOT EXISTS(SELECT 1 FROM agent_commands c WHERE c.id=s.stop_id
+                        AND (c.state IN ('PENDING','SENT') OR c.updated_at>now()-interval '30 seconds'))
              FROM playground_sessions s WHERE id=$1",
         )
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-        if fenced(
-            s.lease_until,
-            now,
-            s.clock_skew_seconds.max(self.clock_skew_seconds),
-        ) {
+        // Only permanent removal or a terminal worker report releases the reservation.
+        // An offline machine can still be running the last grant.
+        if lost {
             finish(&mut tx, state, &s, s.state == "STOPPING").await?;
-        } else if s.state != "STOPPING" && s.lease_until > now {
-            if dead || idle {
-                self.stop(&mut tx, state, &system(&s), &s).await?;
-            } else if s.lease_until < now + time::Duration::seconds(60) {
-                let expiry = now + time::Duration::seconds(90);
-                self.send(
-                    &mut tx,
-                    id,
-                    s.node_id,
-                    &s.subject,
-                    Operation::Renew {
-                        until: expiry.unix_timestamp(),
-                    },
-                )
-                .await?;
-                sqlx::query(
-                    "UPDATE playground_sessions SET lease_until=$2,
-                             clock_skew_seconds=GREATEST(clock_skew_seconds,$3) WHERE id=$1",
-                )
+        } else if s.state == "STOPPING" {
+            if retry_stop {
+                self.request_stop(&mut tx, &s).await?;
+            }
+        } else if dead || idle || s.lease_until <= now {
+            self.stop(&mut tx, state, &system(&s), &s).await?;
+        } else if s.lease_until < now + time::Duration::seconds(60) {
+            let expiry = now + time::Duration::seconds(90);
+            self.send(
+                &mut tx,
+                id,
+                s.node_id,
+                &s.subject,
+                Operation::Renew {
+                    until: expiry.unix_timestamp(),
+                },
+            )
+            .await?;
+            sqlx::query("UPDATE playground_sessions SET lease_until=$2 WHERE id=$1")
                 .bind(id)
                 .bind(expiry)
-                .bind(self.clock_skew_seconds)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query(
-                    "UPDATE resource_reservations SET
+            sqlx::query(
+                "UPDATE resource_reservations SET
                      lease_expires_at=GREATEST(lease_expires_at,$2) WHERE id=$1 AND
                      state='ACTIVE' AND deployment_revision_id=$3",
-                )
-                .bind(s.reservation_id)
-                .bind(expiry)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            }
+            )
+            .bind(s.reservation_id)
+            .bind(expiry)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -371,30 +402,30 @@ impl Core {
 pub(super) async fn retire_failed(
     db: impl sqlx::PgExecutor<'_>,
     session: Option<Uuid>,
+    idle_through: Option<i64>,
 ) -> Result<()> {
+    // EXPIRED covers both unsent and sent-but-unacknowledged commands. Only an
+    // ordered idle report past a sent command proves that its answer isn't in flight.
     sqlx::query(
         "WITH retired AS (
              DELETE FROM playground_generations g
              WHERE ($1::uuid IS NULL OR g.session_id=$1)
                AND g.completion_tokens IS NULL AND NOT g.rejected
-               AND (g.expires_at<=now() OR EXISTS (
-                   SELECT 1 FROM agent_commands c WHERE c.id=g.command_id
-                   AND c.state IN ('FAILED','EXPIRED','SUPERSEDED')) OR EXISTS (
-                   SELECT 1 FROM playground_sessions s WHERE s.id=g.session_id AND s.state<>'READY'))
+               AND (EXISTS (
+                   SELECT 1 FROM agent_commands c WHERE c.id=g.command_id AND (
+                       (c.state='FAILED' AND c.result #>> '{failure,sub_code}' IS DISTINCT FROM 'interrupted')
+                       OR (c.state IN ('EXPIRED','SUPERSEDED') AND (c.sent_at IS NULL OR c.seq<=$2))))
+                   OR EXISTS (SELECT 1 FROM playground_sessions s WHERE s.id=g.session_id
+                              AND s.state IN ('FAILED','STOPPED')))
              RETURNING g.id
          )
          DELETE FROM playground_requests r USING retired WHERE r.result_id=retired.id",
     )
     .bind(session)
+    .bind(idle_through)
     .execute(db)
     .await?;
     Ok(())
-}
-
-// A delayed grant can run until absolute expiry plus the gateway skew. Allow ten more
-// seconds for teardown before handing the device to another job.
-fn fenced(expiry: OffsetDateTime, now: OffsetDateTime, skew_seconds: i64) -> bool {
-    expiry + time::Duration::seconds(skew_seconds + 10) < now
 }
 
 fn delta(frame: &Frame) -> std::result::Result<&str, ()> {
@@ -493,15 +524,15 @@ impl Reports {
                 )
                 .await?
             }
-            Phase::Serving
-                if s.state != "STOPPING" && s.lease_until > OffsetDateTime::now_utc() =>
-            {
+            // Output spooled before a disconnect precedes the terminal report,
+            // even if the core has since requested a stop.
+            Phase::Serving => {
                 let frame =
                     serde_json::from_str::<Frame>(&status.endpoint).unwrap_or_else(|_| Frame {
                         error: Some("Invalid output".into()),
                         ..Default::default()
                     });
-                if s.state == "READY"
+                if matches!(s.state.as_str(), "READY" | "STOPPING")
                     && (frame.id.is_some()
                         || frame.error.is_some()
                         || !frame.text.is_empty()
@@ -534,7 +565,13 @@ impl Reports {
                             .execute(&mut *tx)
                             .await?;
                     }
-                } else if s.state == "STARTING" && frame.error.is_none() && frame.id.is_none() {
+                } else if let Some(through) = frame.idle_through.filter(|_| s.state != "STARTING") {
+                    retire_failed(&mut *tx, Some(id), i64::try_from(through).ok()).await?;
+                } else if s.state == "STARTING"
+                    && frame.error.is_none()
+                    && frame.id.is_none()
+                    && s.lease_until > OffsetDateTime::now_utc()
+                {
                     let warn =
                         s.training_template.is_some() && frame.template != s.training_template;
                     sqlx::query(
@@ -573,24 +610,6 @@ impl Reports {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn late_agent_keeps_its_reservation_until_fenced() {
-        let expiry = OffsetDateTime::now_utc();
-        for after in [11, 20, 30] {
-            assert!(!fenced(expiry, expiry + time::Duration::seconds(after), 30));
-        }
-        assert!(fenced(expiry, expiry + time::Duration::seconds(41), 30));
-    }
-
-    #[test]
-    fn delayed_launch_with_fifty_seconds_of_skew_survives_core_restart() {
-        let start = OffsetDateTime::now_utc();
-        let expiry = start + time::Duration::seconds(90);
-        // Delivered 50s late to a clock 50s behind, the full 90s grant ends at t=140.
-        assert!(!fenced(expiry, start + time::Duration::seconds(132), 50));
-        assert!(fenced(expiry, start + time::Duration::seconds(151), 50));
-    }
 
     #[test]
     fn invalid_deltas_fail_the_entire_answer() {

@@ -331,8 +331,14 @@ impl Service {
             _=self.serve(link,inbox,&mut process)=>Phase::Failed,
         };
         if let Some(mut child) = process {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            // A terminal report gives the device back. Never send it on a failed wait.
+            loop {
+                let _ = child.kill().await;
+                if child.wait().await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
         }
         #[cfg(unix)]
         let _ = tokio::fs::remove_dir_all(socket_dir(
@@ -386,12 +392,16 @@ impl Service {
         }
         let template = ready["template"].as_str().map(ToOwned::to_owned);
         loop {
+            // Read the journal first. A settled Generate has already queued its request.
+            // This worker is the only consumer and finishes the reply before looping.
+            let through = link.commands_through();
             report(
                 link,
                 &self.id,
                 Phase::Serving,
                 Frame {
                     template: template.clone(),
+                    idle_through: inbox.is_empty().then_some(through),
                     ..Default::default()
                 },
             )?;

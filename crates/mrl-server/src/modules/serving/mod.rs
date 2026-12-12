@@ -53,7 +53,6 @@ pub(crate) struct Core {
     store: Arc<ArtifactStore>,
     checkpoints: Arc<CheckpointService>,
     pub port: Arc<AtomicU16>,
-    clock_skew_seconds: i64,
 }
 
 pub(crate) type Scope = (Uuid, Uuid);
@@ -148,7 +147,6 @@ pub(crate) struct Session {
     pub members: Vec<String>,
     pub version: i32,
     lease_until: time::OffsetDateTime,
-    clock_skew_seconds: i64,
     last_seq: i64,
     training_template: Option<String>,
 }
@@ -254,7 +252,6 @@ impl ServingModule {
             store,
             checkpoints: Arc::new(checkpoints),
             port: Default::default(),
-            clock_skew_seconds: config.gateway.max_clock_skew_seconds as i64,
         })
     }
 }

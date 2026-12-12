@@ -13,12 +13,14 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tests/mac"), str(ROOT / "tests/e2e/m1")]
 from e2e1 import Run, submission  # noqa: E402  # pyright: ignore[reportMissingImports]
 from e2e_mac import MacRun, MacStack  # noqa: E402  # pyright: ignore[reportMissingImports]
-from stack import PG, db_id  # noqa: E402  # pyright: ignore[reportMissingImports]
+from stack import PG, db_id, pump  # noqa: E402  # pyright: ignore[reportMissingImports]
 
 sdk = importlib.import_module("openai")
 
@@ -130,33 +132,34 @@ def import_model(s, prj, source):
     return version
 
 
+def workers(agent):
+    rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,comm="], text=True)
+    entries = [row.split(None, 2) for row in rows.splitlines() if row.strip()]
+    found = {str(agent.pid)}
+    while True:
+        children = {pid for pid, ppid, _ in entries if ppid in found}
+        if children <= found:
+            return {
+                pid
+                for pid, _, cmd in entries
+                if pid in found
+                and "python" in cmd.lower()
+                and " -I -u -c "
+                in subprocess.run(
+                    ["ps", "-ww", "-p", pid, "-o", "command="],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                ).stdout
+            }
+        found.update(children)
+
+
 def kill_agent(s):
     """Keep the worker alive at signal time to test the parent-death fence."""
 
-    def workers():
-        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,comm="], text=True)
-        entries = [row.split(None, 2) for row in rows.splitlines() if row.strip()]
-        found = {str(agent.pid)}
-        while True:
-            children = {pid for pid, ppid, _ in entries if ppid in found}
-            if children <= found:
-                return {
-                    pid
-                    for pid, _, cmd in entries
-                    if pid in found
-                    and "python" in cmd.lower()
-                    and " -I -u -c "
-                    in subprocess.run(
-                        ["ps", "-ww", "-p", pid, "-o", "command="],
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    ).stdout
-                }
-            found.update(children)
-
     agent = s.agent
-    pids = workers()
+    pids = workers(agent)
     assert len(pids) == 1, pids
     agent.kill()
     agent.wait(timeout=10)
@@ -211,6 +214,85 @@ def continued_lora(s, prj, base, dataset):
     return train(promoted)
 
 
+def one_way_drop(s):
+    """Drop one direction of the real gRPC forwarder until the connection breaks."""
+
+    def forward(source, target):
+        if source.getsockname()[1] == s.grpc_port:
+            direction = "ack"
+        elif target.getsockname()[1] == s.grpc_port:
+            direction = "command"
+        else:
+            pump(source, target)
+            return
+
+        def send(data):
+            if s.blocked != direction:
+                target.sendall(data)
+
+        pump(source, SimpleNamespace(sendall=send, shutdown=target.shutdown))
+
+    s.blocked = None
+    return patch("stack.pump", forward)
+
+
+def sent_disconnect(s, path, session, direction):
+    key = f"lost-{direction}"
+    body = {
+        "session_id": session,
+        "messages": [{"role": "user", "content": key}],
+        "max_tokens": 4,
+    }
+    entry = (
+        "SELECT g.command_id FROM playground_requests r JOIN playground_generations g "
+        "ON g.id=r.result_id JOIN agent_commands c ON c.id=g.command_id "
+        "WHERE r.key=:'key' AND c.sent_at IS NOT NULL"
+    )
+    epoch = int(s.sql("SELECT session_epoch FROM compute_nodes"))
+    with ThreadPoolExecutor(1) as pool:
+        s.blocked = direction
+        try:
+            response = pool.submit(s.call, "POST", f"{path}/chat", body, key)
+            command = s.wait(lambda: s.sql(entry, key=key), 10, "sent generation", every=0.1)
+            if direction == "ack":
+                journal = s.work / "agent-state/gateway/journal.json"
+
+                def accepted():
+                    rows = json.loads(journal.read_text())["entries"].values()
+                    return any(
+                        r["command_id"] == command and r["step"] == "reported" and not r["failure"]
+                        for r in rows
+                    )
+
+                s.wait(accepted, 10, "agent acceptance", every=0.1)
+            s.grpc_link.drop(60)
+            assert (
+                s.sql(
+                    "UPDATE agent_commands SET deadline_at=now() WHERE id=:'id' AND state='SENT'",
+                    id=command,
+                )
+                == "UPDATE 1"
+            )
+            expired = "SELECT state FROM agent_commands WHERE id=:'id'"
+            s.wait(lambda: s.sql(expired, id=command) == "EXPIRED", 15, "lost acknowledgement")
+            assert s.sql(entry, key=key) == command
+            assert s.call("POST", f"{path}/chat", body, "busy")[0] == 429
+        finally:
+            s.blocked = None
+            s.grpc_link.drop(0)
+        s.wait(lambda: int(s.sql("SELECT session_epoch FROM compute_nodes")) > epoch, 45, "link")
+        status, answer = response.result()
+        if direction == "ack":
+            assert status == 200, answer
+            assert s.api("POST", f"{path}/chat", body, key) == answer
+            assert s.sql(entry, key=key) == command
+        else:
+            assert status == 503, answer
+            assert not s.sql(entry, key=key)
+            s.api("POST", f"{path}/chat", body, key)
+            assert s.sql(entry, key=key) != command
+
+
 def reconnect(s, path, session):
     # Break the link before dispatch. Keep the worker alive through the delivery timeout.
     body = {
@@ -221,12 +303,19 @@ def reconnect(s, path, session):
     epoch = s.sql("SELECT session_epoch FROM compute_nodes LIMIT 1")
     s.grpc_link.drop(60)
     try:
+        s.wait(
+            lambda: s.sql("SELECT session_holder IS NULL FROM compute_nodes") == "t",
+            10,
+            "disconnected gateway",
+            every=0.1,
+        )
         # Advance only the undelivered command's deadline. Leave the real gateway to
         # expire it, without waiting out the service lease during reconnect backoff.
         query = (
             "UPDATE agent_commands c SET deadline_at=now() "
             "FROM playground_generations g JOIN playground_requests r ON g.id=r.result_id "
-            "WHERE c.id=g.command_id AND r.key='offline' AND c.state IN ('PENDING','SENT')"
+            "WHERE c.id=g.command_id AND r.key='offline' "
+            "AND c.state='PENDING' AND c.sent_at IS NULL"
         )
         with ThreadPoolExecutor(1) as pool:
             response = pool.submit(s.call, "POST", f"{path}/chat", body, "offline")
@@ -241,14 +330,56 @@ def reconnect(s, path, session):
     retry = s.call("POST", f"{path}/chat", body, "offline")
     assert (fresh[0], retry[0]) == (200, 200), (fresh, retry)
     assert s.api("POST", f"{path}/chat", body, "offline") == retry[1]
-    skew = "SELECT clock_skew_seconds FROM playground_sessions WHERE id=:'sid'"
-    assert s.sql(skew, sid=session) == "50"
+    for direction in ("ack", "command"):
+        sent_disconnect(s, path, session, direction)
+
+
+def late_renewal(s, start, released):
+    session = start()
+    # Get an actual renewal into the worker before crashing the core.
+    last = s.sql("SELECT command_seq FROM compute_nodes")
+    s.sql(
+        "UPDATE playground_sessions SET lease_until=now()+interval '50s' WHERE id=:'id'", id=session
+    )
+    renewed = (
+        "SELECT count(*) FROM agent_commands WHERE seq>:'seq' "
+        "AND kind='LaunchDeployment' AND state='COMPLETED'"
+    )
+    s.wait(lambda: s.sql(renewed, seq=last) != "0", 15, "accepted renewal")
+    pids = workers(s.agent)
+    assert len(pids) == 1
+    s.grpc_link.drop(60)
+    try:
+        s.stop_core(kill=True)
+        # The core restarts 12s past expiry. A worker 20s behind which received the
+        # renewal 20s late is still live. The gateway health threshold is only 1s.
+        s.sql("UPDATE compute_nodes SET clock_skew_ms=-20000")
+        s.sql(
+            "UPDATE playground_sessions SET lease_until=now()-interval '12s' WHERE id=:'id'",
+            id=session,
+        )
+        s.start_core()
+        state = "SELECT state FROM playground_sessions WHERE id=:'id'"
+        s.wait(lambda: s.sql(state, id=session) != "READY", 10, "lease quarantine")
+        assert workers(s.agent) == pids
+        assert (
+            s.sql(
+                "SELECT state FROM resource_reservations WHERE deployment_revision_id=:'id'",
+                id=session,
+            )
+            == "QUARANTINED"
+        )
+        if s.sql("SELECT engine FROM playground_sessions WHERE id=:'id'", id=session) == "mlx":
+            assert s.sql("SELECT count(*) FROM reservation_devices WHERE active") == "1"
+    finally:
+        s.grpc_link.drop(0)
+    released()
+    assert not workers(s.agent)
+    print("Reservation held until the agent confirmed shutdown.", flush=True)
 
 
 def restart_core(s, path, session):
     s.stop_core(kill=True)
-    # A lower skew setting must not shorten an existing grant's fence.
-    s.extra_env["MRL_GATEWAY__MAX_CLOCK_SKEW_SECONDS"] = "30"
     s.start_core()
     s.wait(
         lambda: s.sql("SELECT status FROM compute_nodes LIMIT 1") == "ONLINE", 60, "agent reconnect"
@@ -277,6 +408,8 @@ def check_start(s, path, body, session):
     assert s.api("POST", f"{path}/sessions", body, session)["id"] == session
     tickets = "SELECT count(*) FROM audit_events WHERE action='transfer.ticket_issued'"
     issued = s.sql(tickets)
+    assert s.api("POST", f"{path}/sessions", body)["id"] == session
+    s.api("POST", f"{path}/sessions", {**body, "idle_minutes": 10}, ok=(422,))
     assert s.api("POST", f"{path}/sessions", body, session)["id"] == session
     s.api("POST", f"{path}/sessions", {**body, "id": str(uuid.uuid4())}, session, ok=(422,))
     assert s.sql(tickets) == issued
@@ -294,6 +427,7 @@ def replay_after_removal(s, path, session, checkpoint):
         "engine": "hf-generate",
     }
     assert s.api("POST", f"{path}/sessions", body, session)["id"] == session
+    assert s.api("POST", f"{path}/sessions", body)["id"] == session
     print("Replayed a continued LoRA start after checkpoint removal.")
 
 
@@ -368,7 +502,7 @@ def test_stack(s, mlx, source):
         ]
     s.api("DELETE", f"{path}/sessions/{session}")
     released()
-    print("Idle stop, restart, agent crash and explicit stop released all reservations.")
+    late_renewal(s, start, released)
     if not mlx:
         checkpoint = continued_lora(s, prj, base, dataset)
         session = start(subject=checkpoint)
@@ -414,10 +548,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="p45-", dir=ROOT / "target") as folder:
         work = Path(folder)
         s = MacStack(work, "mrl_p45_" + uuid.uuid4().hex)
-        s.extra_env["MRL_GATEWAY__MAX_CLOCK_SKEW_SECONDS"] = "50"
+        s.extra_env["MRL_GATEWAY__MAX_CLOCK_SKEW_SECONDS"] = "1"
         s.extra_env["MRL_OBJECT_STORE__URL"] = (work / "objects").as_uri()
         try:
-            test_stack(s, args.mlx, args.model_dir)
+            with one_way_drop(s):
+                test_stack(s, args.mlx, args.model_dir)
         except Exception:
             for name in ("agent.log", "core.log"):
                 file = work / name

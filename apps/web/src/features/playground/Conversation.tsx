@@ -290,7 +290,7 @@ export function Conversation({
               </section>
             ))}
           </div>
-          {round.answers.filter((a) => a.text.trim()).length >= 2 && (
+          {!round.pending && round.answers.filter((a) => a.text.trim()).length >= 2 && (
             <Vote prj={prj} round={round} />
           )}
         </article>

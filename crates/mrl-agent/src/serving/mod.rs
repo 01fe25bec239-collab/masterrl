@@ -82,6 +82,10 @@ pub enum Operation {
 pub struct Frame {
     /// Template loaded by the tokenizer.
     pub template: Option<String>,
+    /// On idle reports, every accepted generation through this command sequence
+    /// has already sent its final frame on the same ordered CONTROL stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_through: Option<u64>,
     /// Request id for output frames.
     pub id: Option<String>,
     /// Text delta.
