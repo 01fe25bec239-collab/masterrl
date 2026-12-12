@@ -129,6 +129,8 @@ pub struct Config {
     // <mrl:config P41> P41 settings fields go right below this line.
     // <mrl:config P42> P42 settings fields go right below this line.
     // <mrl:config P43> P43 settings fields go right below this line.
+    /// Team installation identity and trusted team servers.
+    pub team: crate::modules::team::TeamConfig,
     // <mrl:config P44> P44 settings fields go right below this line.
     // <mrl:config P45> P45 settings fields go right below this line.
 }
@@ -603,6 +605,7 @@ impl Config {
         // <mrl:validate P41> P41 checks (push to `problems`) go right below this line.
         // <mrl:validate P42> P42 checks (push to `problems`) go right below this line.
         // <mrl:validate P43> P43 checks (push to `problems`) go right below this line.
+        problems.extend(self.team.problems());
         // <mrl:validate P44> P44 checks (push to `problems`) go right below this line.
         // <mrl:validate P45> P45 checks (push to `problems`) go right below this line.
         if problems.is_empty() {
