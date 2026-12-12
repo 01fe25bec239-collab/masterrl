@@ -5,7 +5,7 @@
 import json
 import os
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
@@ -509,7 +509,9 @@ class TrlEngine(TrlSftEngine):
         probe = tokenizer("A short test of the policy.", add_special_tokens=False)["input_ids"][:8]
         if len(probe) < 2:
             raise ConfigError("MRL-VAL-003", "The tokenizer could not build a rollout probe.")
-        _install_hooks(trainer, bridge, peer, probe, rewards, sync, cfg.algorithm)
+        verify = _install_rollout(trainer, bridge, peer, probe, rewards, sync)
+        _install_checkpoint(trainer, bridge, rewards, sync, cfg.algorithm, verify)
+        trainer.add_callback(bridge)
         return PreparedJob(effective, self._total_steps)
 
     def _peer(self, trainer: Any, use_vllm: bool, url: str | None) -> RolloutPeer:
@@ -570,19 +572,33 @@ def _reward_client(ctx: JobContext) -> RewardClient:
     return client
 
 
-def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
+def _resume_learning_rate(args: Any, state: Any, control: Any, **kwargs: Any) -> None:
+    """HF restores the parent's optimizer and linear schedule before on_train_begin."""
+    if not state.global_step:
+        return
+    scheduler = kwargs["lr_scheduler"]
+    groups = kwargs["optimizer"].param_groups
+    # All groups in the pinned trainers share one configured base rate. Keep
+    # the checkpoint's progress and moments, including the very next update.
+    for index, (group, base) in enumerate(zip(groups, scheduler.base_lrs, strict=True)):
+        if base != args.learning_rate:
+            group["lr"] *= args.learning_rate / base
+            group["initial_lr"] = scheduler.base_lrs[index] = args.learning_rate
+            scheduler._last_lr[index] = group["lr"]
+
+
+def _install_rollout(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
     trainer: Any,
     bridge: Any,
     peer: RolloutPeer,
     probe: list[int],
     rewards: Rewards,
     sync: PolicySync,
-    method: str,
-) -> None:
-    """Keep the pinned TRL sampler and optimizer, interposing at their rollout/save boundaries."""
+) -> Callable[[int], None]:
+    """Admit only verified rollouts and return the same verifier for checkpointing."""
     generate = trainer._generate
-    bridge_save = bridge.on_save
     verified_step: int | None = None
+    admitted: tuple[int, str] | None = None
 
     def verify(step: int) -> None:
         nonlocal verified_step
@@ -594,13 +610,14 @@ def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
             trainer._last_loaded_step = step
 
     def checked_generate(prompts: list[Any]) -> Any:
-        nonlocal verified_step
+        nonlocal verified_step, admitted
         step = trainer.state.global_step
+        admitted = None
         # vLLM samples from a per-batch seed. Reserve 64 distinct sample seeds per batch.
         seed = (trainer.args.seed << 31) | (rewards.batch << 6)
         for attempt in range(2):
             verify(step)
-            sampled = False
+            sampled = lagged = False
             try:
                 if sync.count_stale([peer.label()]):
                     raise StaleRolloutError(
@@ -612,8 +629,17 @@ def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
                     if isinstance(peer, VllmPeer)
                     else generate(prompts)
                 )
-                if sync.count_stale([peer.label()]):
-                    raise StaleRolloutError("The rollout changed policy during generation.")
+                observed = peer.label()
+                if sync.count_stale([observed]):
+                    # A valid but older HF label proves positive synchronous lag.
+                    # Drop the samples and fail this step even on the first occurrence.
+                    lagged = not trainer.use_vllm and not sync.count_stale(
+                        [observed], sync.active or 0
+                    )
+                    raise StaleRolloutError(
+                        f"Step {step} expected policy {sync.label} and observed {observed!r}."
+                    )
+                admitted = (step, observed)
                 return result
             except SyncTimeoutError:
                 raise
@@ -621,9 +647,37 @@ def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
                 if sampled and isinstance(error, StaleRolloutError):
                     bridge.emit(Metrics(step, {"stale_dropped": float(len(prompts))}))
                 verified_step = None
-                if attempt == 1:
+                if lagged or attempt == 1:
                     raise
         raise SyncError("The rollout could not generate a verified batch.")
+
+    def before_update(args: Any, state: Any, control: Any, **kwargs: Any) -> None:
+        nonlocal admitted
+        expected = sync.label
+        observed = peer.label()
+        if admitted != (state.global_step, expected) or observed != expected:
+            raise StaleRolloutError(
+                f"Step {state.global_step} expected policy {expected}, "
+                f"admitted {admitted!r} and observed {observed!r} before optimization."
+            )
+        admitted = None
+
+    trainer._generate = checked_generate
+    if not trainer.use_vllm:
+        bridge.on_pre_optimizer_step = before_update
+        bridge.on_train_begin = _resume_learning_rate
+    return verify
+
+
+def _install_checkpoint(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
+    trainer: Any,
+    bridge: Any,
+    rewards: Rewards,
+    sync: PolicySync,
+    method: str,
+    verify: Callable[[int], None],
+) -> None:
+    bridge_save = bridge.on_save
 
     def saved(args: Any, state: Any, control: Any, **kwargs: Any) -> None:
         step = int(state.global_step)
@@ -651,7 +705,5 @@ def _install_hooks(  # noqa: PLR0913, PLR0917 (pinned trainer callbacks)
         )
 
     bridge_emit = bridge.emit
-    trainer._generate = checked_generate
     bridge.on_save = saved
     bridge.emit = emit
-    trainer.add_callback(bridge)

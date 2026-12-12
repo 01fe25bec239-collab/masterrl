@@ -724,3 +724,79 @@ def test_spearman_requires_a_complete_nonconstant_optimizer_batch(size, values, 
     assert point.split == "train"
     assert point.step == 17
     assert point.value == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("method", ["grpo", "rloo"])
+def test_resume_uses_patched_rate_after_restoring_schedule(
+    method, tmp_path, reward, train, monkeypatch
+):
+    from torch.optim.optimizer import register_optimizer_step_pre_hook  # noqa: PLC0415
+
+    monkeypatch.setattr(CpuEngine, "_peer", TrlEngine._peer)
+    rates = []
+
+    def record(optimizer, args, kwargs):
+        rates.append({group["lr"] for group in optimizer.param_groups})
+
+    cfg = config(method, 4, reward=reward[1])
+    cfg.engine["learning_rate"] = 0.0002
+    with register_optimizer_step_pre_hook(record):
+        events = run(tmp_path / "parent", cfg, reward, train, pause=True)
+        checkpoint = next(e for e in events if isinstance(e, CheckpointReady))
+        (checkpoint.path / "checkpoint-manifest.json").write_text(
+            json.dumps({"format": "hf-trainer-v1", "step": 1, "policy_version": 1}),
+            encoding="utf-8",
+        )
+        for name, rate in [("resume", 0.0002), ("rollback", 0.0001)]:
+            child = config(
+                method, 4, reward=reward[1], policy_version_base=2, parent_policy_version=1
+            )
+            child.engine["learning_rate"] = rate
+            run(tmp_path / name, child, reward, train, resume=checkpoint.path)
+    assert all(len(group) == 1 for group in rates)
+    assert [next(iter(group)) for group in rates] == pytest.approx(
+        [0.0002, 0.00015, 0.00010, 0.00005, 0.000075, 0.000050, 0.000025]
+    )
+
+
+@pytest.mark.parametrize("method", ["grpo", "rloo"])
+@pytest.mark.parametrize("after_score", [False, True])
+def test_hf_stale_blocks_optimizer(  # noqa: PLR0913, PLR0917
+    method, tmp_path, reward, train, monkeypatch, after_score
+):
+    from torch.optim.optimizer import register_optimizer_step_pre_hook  # noqa: PLC0415
+
+    from mrl_adapter_trl.rl.peer import SharedModel, StaleRolloutError  # noqa: PLC0415
+
+    peers = []
+    updates = []
+    score = Rewards.score
+
+    def capture(self, trainer, *_):
+        peers.append(SharedModel(trainer))
+        generate = trainer.model.generate
+
+        def stale(*args, **kwargs):
+            result = generate(*args, **kwargs)
+            peers[-1].version = "m2:6"
+            return result
+
+        if not after_score:
+            trainer.model.generate = stale
+        return peers[-1]
+
+    def invalidate(self, *args, **kwargs):
+        result = score(self, *args, **kwargs)
+        peers[-1].version = "m2:6"
+        return result
+
+    monkeypatch.setattr(CpuEngine, "_peer", capture)
+    if after_score:
+        monkeypatch.setattr(Rewards, "score", invalidate)
+    cfg = config(method, 1, reward=reward[1], policy_version_base=7)
+    with (
+        register_optimizer_step_pre_hook(lambda *args: updates.append(1)),
+        pytest.raises(StaleRolloutError, match=r"m2:7.*m2:6"),
+    ):
+        run(tmp_path / "stale", cfg, reward, train)
+    assert not updates
