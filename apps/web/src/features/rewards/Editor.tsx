@@ -196,12 +196,15 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
         )
           throw new Error('Choose a provider in this project and accept all required notices.');
       }
-      const receipt = await submitReward('reward version:' + definition.id, body, (headers) =>
-        mrl().POST('/api/v1/rewards/{rwd}/versions', {
-          path: { rwd: definition.id },
-          body,
-          headers,
-        }),
+      const receipt = await submitReward(
+        'reward version:' + definition.id,
+        body,
+        (headers, client) =>
+          client.POST('/api/v1/rewards/{rwd}/versions', {
+            path: { rwd: definition.id },
+            body,
+            headers,
+          }),
       );
       await receipt.acknowledge?.();
       return receipt.value;
@@ -212,10 +215,10 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
     mutationFn: async (kind: 'publish' | 'deprecate') => {
       if (!version) throw new Error('Choose a saved version first.');
       const path = { rwdv: version.id };
-      const receipt = await submitReward('reward ' + kind, path, (headers) =>
+      const receipt = await submitReward('reward ' + kind, path, (headers, client) =>
         kind === 'publish'
-          ? mrl().POST('/api/v1/reward-versions/{rwdv}:publish', { path, headers })
-          : mrl().POST('/api/v1/reward-versions/{rwdv}:deprecate', { path, headers }),
+          ? client.POST('/api/v1/reward-versions/{rwdv}:publish', { path, headers })
+          : client.POST('/api/v1/reward-versions/{rwdv}:deprecate', { path, headers }),
       );
       await receipt.acknowledge?.();
     },

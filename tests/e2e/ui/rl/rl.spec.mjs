@@ -361,7 +361,12 @@ async function retryRefusals(page, path, name, code) {
   const keys = [];
   const control = button(page, name);
   const url = '**/api/v1' + path;
-  for (const problem of [{ status: 401 }, { status: 409 }, { status: 409, code }]) {
+  for (const problem of [
+    { status: 401 },
+    { status: 404, code: 'MRL-RES-001' },
+    { status: 409 },
+    { status: 409, code },
+  ]) {
     const refuse = (route) => {
       if (route.request().method() !== 'POST') return route.continue();
       keys.push(route.request().headers()['idempotency-key']);
@@ -397,23 +402,23 @@ test('only definitive refusals release the key for each type of reward request',
   await retry('/projects/prj_lab/rewards', 'Create policy', 'MRL-CONFLICT-290');
   await button(page, 'Add component').click();
   await retry('/rewards/rwd_math/versions', 'Save version');
-  await retry('/reward-versions/rwdv_1:test', 'Run tests', 'MRL-STATE-290');
+  await retry('/reward-versions/rwdv_1:test', 'Run tests', 'MRL-STATE-292');
   await expect(page.getByText('1 of 1 tests passed.')).toBeVisible();
   await page.getByLabel('Sample artifact ID').fill('art_examples');
-  await retry('/reward-versions/rwdv_1:preview', 'Preview scores');
+  await retry('/reward-versions/rwdv_1:preview', 'Preview scores', 'MRL-RWD-147');
   await expect(page.getByText('Mean reward · 0.500')).toBeVisible();
   await retry('/reward-versions/rwdv_1:publish', 'Publish version');
   await page.getByLabel('Weight for math.verify').fill('2');
   await button(page, 'Save new version').click();
-  await retry('/reward-versions/rwdv_2:regression', 'Check for regressions', 'MRL-STATE-292');
+  await retry('/reward-versions/rwdv_2:regression', 'Check for regressions', 'MRL-CONFLICT-170');
   await expect(page.getByText('New failures · Addition')).toBeVisible();
   await page.getByLabel('Sample artifact ID').fill('art_examples');
   await select(page, 'Compare with').selectOption('rwdv_1');
-  await retry('/rewards:compare', 'Compare scores');
+  await retry('/rewards:compare', 'Compare scores', 'MRL-STATE-170');
   await expect(page.getByText(/Equal scores on 50.0%/)).toBeVisible();
   await button(page, 'Publish version').click();
   await page.getByText('Retire this version').click();
-  await retry('/reward-versions/rwdv_2:deprecate', 'Deprecate version');
+  await retry('/reward-versions/rwdv_2:deprecate', 'Deprecate version', 'MRL-STATE-290');
   await expect.poll(() => core.versions[0].state).toBe('DEPRECATED');
 });
 

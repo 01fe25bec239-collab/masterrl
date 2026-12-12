@@ -29,8 +29,8 @@ function List({ project }: { project: string }) {
   const list = useRewards(project);
   const add = useRegistrySubmission(
     (body: Schemas['RewardCreateRequest']) =>
-      submitReward('reward:' + project, body, (headers) =>
-        mrl().POST('/api/v1/projects/{prj}/rewards', { path: { prj: project }, headers, body }),
+      submitReward('reward:' + project, body, (headers, client) =>
+        client.POST('/api/v1/projects/{prj}/rewards', { path: { prj: project }, headers, body }),
       ),
     (result) => recordHref('rewards', result.id),
   );

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Histogram, type JsonObject } from '@mrl/ui';
-import { mrl, type Schemas } from '../../app/session';
+import { mrl, type MrlApiClient, type Schemas } from '../../app/session';
 import { Failure, panel } from '../models/registry-ui';
 import { submitReward } from './submission';
 import { control } from '../providers/shared';
@@ -16,21 +16,26 @@ type Request =
   | { mode: 'test' | 'regression' }
   | { mode: 'preview'; samples: Schemas['RewardPreviewRequest'] }
   | { mode: 'compare'; samples: Schemas['RewardPreviewRequest']; other: string };
-function check(rwdv: string, request: Request, headers: Record<string, string>) {
+function check(
+  rwdv: string,
+  request: Request,
+  headers: Record<string, string>,
+  client: MrlApiClient,
+) {
   const path = { rwdv };
   switch (request.mode) {
     case 'test':
-      return mrl().POST('/api/v1/reward-versions/{rwdv}:test', { path, headers });
+      return client.POST('/api/v1/reward-versions/{rwdv}:test', { path, headers });
     case 'regression':
-      return mrl().POST('/api/v1/reward-versions/{rwdv}:regression', { path, headers });
+      return client.POST('/api/v1/reward-versions/{rwdv}:regression', { path, headers });
     case 'preview':
-      return mrl().POST('/api/v1/reward-versions/{rwdv}:preview', {
+      return client.POST('/api/v1/reward-versions/{rwdv}:preview', {
         path,
         body: request.samples,
         headers,
       });
     case 'compare':
-      return mrl().POST('/api/v1/rewards:compare', {
+      return client.POST('/api/v1/rewards:compare', {
         body: { a: rwdv, b: request.other, samples: request.samples },
         headers,
       });
@@ -195,8 +200,8 @@ export function Reports({ version, versions, dirty, ...scores }: Props) {
   }, [query, rwdv, settled]);
   const run = useMutation({
     mutationFn: async (request: Request) => {
-      const receipt = await submitReward('reward check:' + rwdv, request, (headers) =>
-        check(rwdv, request, headers),
+      const receipt = await submitReward('reward check:' + rwdv, request, (headers, client) =>
+        check(rwdv, request, headers, client),
       );
       await receipt.acknowledge?.();
       return receipt.value;

@@ -56,14 +56,14 @@ export function ArtifactField({
           role: code ? 'code' : 'data',
         });
       }
-      const result = await submitReward('reward files:' + project, uploads, (headers) => {
+      const result = await submitReward('reward files:' + project, uploads, (headers, client) => {
         const manifest = {
           schema_version: 'artifact-manifest/v1',
           kind: code ? 'other' : 'dataset',
           created_at,
           files: entries,
         };
-        return mrl().POST('/api/v1/artifacts', {
+        return client.POST('/api/v1/artifacts', {
           headers,
           body: {
             project_id: project,
