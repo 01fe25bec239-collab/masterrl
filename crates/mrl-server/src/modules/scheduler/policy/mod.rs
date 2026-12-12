@@ -360,11 +360,12 @@ impl AdmissionPolicy for MemberLimits {
                 }
                 for earlier in &order[..idx] {
                     let (without, with) = reserved.entry(earlier.member).or_default();
-                    if self.take_if_fit(earlier, pool, &mut nodes, without).await?
-                        && !self
-                            .take_if_fit(earlier, pool, &mut remaining, with)
-                            .await?
-                    {
+                    // Repacking can free a pinned machine in just one simulation.
+                    let fits_without = self.take_if_fit(earlier, pool, &mut nodes, without).await?;
+                    let fits_with = self
+                        .take_if_fit(earlier, pool, &mut remaining, with)
+                        .await?;
+                    if fits_without && !fits_with {
                         return Ok(hold(
                             "Another member has priority or has used fewer GPU hours this week.",
                         ));

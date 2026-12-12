@@ -1590,6 +1590,42 @@ async fn fair_order_reserves_capacity_for_both_higher_ranked_jobs() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL"]
+async fn fair_order_charges_a_job_that_fits_only_after_repacking() {
+    let lab = Lab::new().await;
+    let rig = Rig::new(&lab).await;
+    let (_, fresh) = lab.member().await;
+    let (_, recent) = lab.member().await;
+    let db = &lab.core.db;
+    let low = rig.submit(db, lab.user).await;
+    let h2 = rig.submit(db, recent).await;
+    let h1 = rig.submit(db, fresh).await;
+    let h3 = rig.submit(db, recent).await;
+    // H2's earlier attempt puts H1 first in fair order, ahead of H2 and H3.
+    assert!(rig.reserve(db, h2).await);
+    let b = Uuid::now_v7();
+    db.seed(&format!(
+        "UPDATE resource_reservations SET state='RELEASED',created_at=now()-interval '1 hour',released_at=now();
+         UPDATE reservation_devices SET active=false;
+         INSERT INTO team_limits VALUES('{org}','{fresh}',1,1,60,'{{}}',true),('{org}','{recent}',2,2,60,'{{}}',true);
+         INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory)
+         SELECT '{b}',pool_id,'second',lifecycle,status,inventory FROM compute_nodes WHERE id='{a}';
+         INSERT INTO gpu_devices(id,node_id,vendor,device_uuid,index_on_node,model,arch,vram_total_bytes)
+         SELECT gen_random_uuid(),'{b}',vendor,'gpu-b-'||n,n,model,arch,vram_total_bytes FROM gpu_devices CROSS JOIN generate_series(0,1) n WHERE node_id='{a}';
+         UPDATE jobs SET resource_request=jsonb_set(resource_request,'{{roles,0,node_ids}}',jsonb_build_array(CASE WHEN id='{low}' THEN '{pin_b}' ELSE '{pin_a}' END))
+         WHERE id IN ('{low}','{h2}')",
+        org=rig.org, fresh=fresh.as_uuid(), recent=recent.as_uuid(), a=rig.node,
+        pin_a=NodeId::from_uuid(rig.node), pin_b=NodeId::from_uuid(b)
+    )).await;
+    for job in [h2, h1, h3] {
+        assert!(rig.admit(db, job).await);
+    }
+    // Low moves H1 from A to B. H2 now takes A, leaving no GPU for H3.
+    assert!(!rig.admit(db, low).await, "low displaced H3");
+    lab.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL"]
 async fn fair_order_checks_remaining_cpu_memory_and_gpu_fit() {
     let lab = Lab::new().await;
     let rig = Rig::new(&lab).await;
