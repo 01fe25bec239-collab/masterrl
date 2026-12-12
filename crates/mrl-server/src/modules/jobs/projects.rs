@@ -170,6 +170,9 @@ impl RehomeLocalRows {
             // <mrl:rehome P37> P37 statements go right below this line.
             // <mrl:rehome P38> P38 statements go right below this line.
             // <mrl:rehome P39> P39 statements go right below this line.
+            "UPDATE ai_providers SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE provider_notice_acks SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
+            "UPDATE provider_uses SET org_id = $1 WHERE org_id = $3 AND project_id = ANY($2)",
             // <mrl:rehome P40> P40 statements go right below this line.
         ] {
             sqlx::query(sql)

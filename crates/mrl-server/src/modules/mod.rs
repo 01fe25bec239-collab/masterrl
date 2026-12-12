@@ -63,5 +63,6 @@ pub mod rl;
 // <mrl:modules P37> P37 `pub mod` lines go right below this line.
 // <mrl:modules P38> P38 `pub mod` lines go right below this line.
 // <mrl:modules P39> P39 `pub mod` lines go right below this line.
+pub mod providers;
 // <mrl:modules P40> P40 `pub mod` lines go right below this line.
 // </mrl:modules>
