@@ -105,6 +105,11 @@ impl JobRow {
 
     /// The API view.
     pub fn view(&self) -> Job {
+        // Engine eligibility contains private inventory, not submitted resources.
+        let mut resource_request = self.resource_request.clone();
+        if let Some(request) = resource_request.as_object_mut() {
+            request.remove("engine_placement");
+        }
         Job {
             id: JobId::from_uuid(self.id).to_string(),
             project_id: ProjectId::from_uuid(self.project_id).to_string(),
@@ -117,7 +122,7 @@ impl JobRow {
             epoch: self.epoch,
             priority: self.priority,
             pool_id: self.pool_id.map(|p| PoolId::from_uuid(p).to_string()),
-            resource_request: self.resource_request.clone(),
+            resource_request,
             retry_policy: self.retry_policy.clone(),
             retries_used: self.retries_used.clone(),
             current_attempt_id: self
