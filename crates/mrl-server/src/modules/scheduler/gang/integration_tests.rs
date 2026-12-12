@@ -220,7 +220,7 @@ impl Lab {
             &[CommandKind::LaunchAttempt, CommandKind::StartAttempt],
         )
     }
-    async fn prepare(&self, a: &AttemptRow, n: Uuid) {
+    async fn launch(&self, a: &AttemptRow, n: Uuid) {
         let cmd = NewCommand::new(Kind::LaunchAttempt(LaunchAttempt {
             attempt: Some(attempt_ref(a)),
             barrier: true,
@@ -228,6 +228,9 @@ impl Lab {
         }))
         .attempt(AttemptId::from_uuid(a.id), a.epoch as u64);
         self.sender().send(NodeId::from_uuid(n), cmd).await.unwrap();
+    }
+    async fn prepare(&self, a: &AttemptRow, n: Uuid) {
+        self.launch(a, n).await;
         sqlx::query(
             "UPDATE agent_commands SET sent_at=now(),state='COMPLETED',result=$1 WHERE node_id=$2",
         )
@@ -435,20 +438,9 @@ async fn timeout_persists_and_member_failure_ends_the_whole_attempt() {
             .await,
         0
     );
-    let cfg = mrl_server::Config::default();
     let db = lab.db.db();
-    let gw = NodesModule::from_config(db.clone(), &cfg).gateway();
     let lanes = LaneRouter::new();
-    let audit = Arc::new(mrl_server::modules::audit::PgAuditSink::new(db.clone()));
-    let _s = SchedulerModule::with_parts(
-        db.clone(),
-        cfg.scheduler.clone(),
-        &gw,
-        &lanes,
-        Chains::registered(db, &cfg),
-        registry::pipeline(db, &cfg, audit),
-        Transfer::from_config(db, &cfg),
-    );
+    let _s = lab.scheduler(&lanes);
     let status = AttemptStatus {
         attempt: Some(attempt_ref(&a)),
         phase: AttemptPhase::Exited as i32,
@@ -491,66 +483,257 @@ async fn timeout_persists_and_member_failure_ends_the_whole_attempt() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
-async fn temporary_registration_cannot_be_reused_for_another_attempt() {
-    use mrl_domain::{ids::JobId, resources::ReservationOwner};
-    use mrl_server::modules::{
-        audit::PgAuditSink, ephemeral::EphemeralPool, scheduler::reservations::NewReservation,
-    };
-    let lab = Lab::new().await;
-    sqlx::query("UPDATE compute_pools SET provider_kind='ephemeral' WHERE id=$1")
-        .bind(lab.pool.id)
-        .execute(lab.db.pool())
-        .await
-        .unwrap();
-    let db = lab.db.db();
-    let (mut tx, a) = lab.attempt(lab.queue().await).await;
-    let audit = PgAuditSink::new(db.clone());
-    let issue = EphemeralPool::issue_in(&mut tx, &audit, lab.pool.id, &a, &"0".repeat(64))
+async fn ephemeral_pool_requires_a_provisioner() {
+    use mrl_server::modules::scheduler::pipeline::{Admission, AdmissionPolicy, QueuedJob};
+    let mut lab = Lab::new().await;
+    lab.pool.provider_kind = "ephemeral".into();
+    lab.db
+        .seed("UPDATE compute_pools SET provider_kind='ephemeral'")
+        .await;
+    let job = lab.queue().await;
+    let mut tx = lab.db.db().begin().await.unwrap();
+    let row = JobTransitions::lock(&mut tx, lab.org, job)
         .await
         .unwrap()
         .unwrap();
-    assert!(issue.starts_with("mrlj_"));
-    tx.commit().await.unwrap();
-    let temp = EphemeralPool::new(db.clone());
-    assert!(temp.capacity(lab.pool.id).await.unwrap().is_empty());
-    let n = lab.ids[0];
-    sqlx::query("UPDATE compute_nodes SET lifecycle='EPHEMERAL' WHERE id=$1")
-        .bind(n)
-        .execute(lab.db.pool())
+    tx.rollback().await.unwrap();
+    let verdict = gang::Preflight(lab.db.db().clone())
+        .admit(
+            &QueuedJob {
+                job: row,
+                ahead_in_project: 0,
+            },
+            &lab.pool,
+        )
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE node_enrollment_tokens SET used_at=now(),used_by_node_id=$1 WHERE pool_id=$2",
+    assert!(matches!(verdict,Admission::Hold{message,..} if message.contains("provision")));
+    let provider = mrl_server::modules::ephemeral::EphemeralPool::new(lab.db.db().clone());
+    assert!(
+        matches!(provider.capacity(lab.pool.id).await, Err(e) if e.to_string().contains("provision"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn concurrent_cpu_gangs_cannot_share_the_same_rendezvous() {
+    let mut lab = Lab::new().await;
+    lab.link().await;
+    lab.request["roles"][0]["gpu_count"] = json!(0);
+    lab.request["roles"][0]["gpu"] = json!({});
+    let plan = lab.plan().await.unwrap();
+    let (j, k) = (lab.queue().await, lab.queue().await);
+    let (a, b) = tokio::join!(lab.place(j, &plan, true), lab.place(k, &plan, true));
+    assert_ne!(a.is_some(), b.is_some());
+    assert_eq!(lab.count("SELECT count(*) FROM job_attempts").await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_prepared_rank_still_needs_a_live_grant_and_a_device() {
+    let lab = Lab::new().await;
+    lab.link().await;
+    let a = lab
+        .place(lab.queue().await, &lab.plan().await.unwrap(), true)
+        .await
+        .unwrap();
+    for n in lab.ids {
+        lab.prepare(&a, n).await;
+    }
+    for (break_it,restore) in [
+        ("UPDATE compute_nodes SET status='OFFLINE'","UPDATE compute_nodes SET status='ONLINE'"),
+        ("UPDATE resource_reservations SET lease_expires_at=now()-interval '1 second'; UPDATE agent_commands SET updated_at=now()-interval '1 day'", "UPDATE agent_commands SET updated_at=now()"),
+        ("UPDATE gpu_devices SET vram_total_bytes=1024","UPDATE gpu_devices SET vram_total_bytes=8589934592")
+    ] {
+        lab.db.seed(break_it).await;
+        assert!(matches!(lab.advance(&a,false).await, Barrier::Failed(_)), "{break_it}");
+        lab.db.seed(restore).await;
+    }
+    assert_eq!(lab.advance(&a, true).await, Barrier::Released);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn estimated_memory_is_required_on_each_pinned_gpu_even_without_vendor() {
+    use mrl_server::modules::{
+        estimates,
+        jobs::{JobSpec, JobValidator, Verdict},
+    };
+    let mut lab = Lab::new().await;
+    lab.link().await;
+    lab.request["roles"][0]["gpu"] = json!({"min_vram_bytes":1});
+    let db = lab.db.db();
+    let bundle = mrl_domain::capability::manifest::Bundle::parse(include_str!(
+        "../../../../engines/first_party/trl.json"
+    ))
+    .unwrap();
+    mrl_server::modules::engines::store::register(db, &[&bundle], false)
+        .await
+        .unwrap();
+    let spec = JobSpec {
+        org_id: lab.org,
+        project_id: lab.project,
+        kind: "TRAIN".into(),
+        algorithm_id: "sft".into(),
+        base_model_version_id: Uuid::now_v7(),
+        reward_version_id: None,
+        dataset_version_ids: vec![],
+        resources: serde_json::from_value(lab.request.clone()).unwrap(),
+        max_runtime_seconds: None,
+        resolved: json!({"common":{"parallelism":"ddp","update":{"strategy":"full"}}}),
+    };
+    let estimate = Uuid::now_v7();
+    sqlx::query("INSERT INTO resource_estimates(id,org_id,project_id,job_id,inputs_sha256,engine_version_id,algorithm_id,calibration_key,estimator_version,probe_spec,state,ok,gpu_mem_lo_gib,gpu_mem_hi_gib,deadline)
+      SELECT $1,$2,$3,$4,$5,id,'sft','test','test',$6,'READY',true,6,6,now() FROM engine_versions LIMIT 1")
+      .bind(estimate).bind(lab.org).bind(lab.project).bind(lab.queue().await).bind(estimates::inputs_sha256(&spec)).bind(json!({"resolved":spec.resolved})).execute(db.pool()).await.unwrap();
+    let job = lab.queue().await;
+    sqlx::query("INSERT INTO run_configs(run_id,org_id,submitted,resolved,resolved_sha256,dataset_version_ids,seeds,estimate_id) SELECT run_id,org_id,'{}',$2,$3,'{}','{}',$4 FROM jobs WHERE id=$1")
+    .bind(job).bind(&spec.resolved).bind(vec![0u8;32]).bind(estimate).execute(db.pool()).await.unwrap();
+    let result = gang::Preflight(db.clone()).validate(&spec).await.unwrap();
+    assert!(
+        matches!(result,Verdict::Reject(ref reasons) if reasons[0].message.contains("smallest")),
+        "{result:?}"
+    );
+    assert!(lab
+        .place(job, &lab.plan().await.unwrap(), true)
+        .await
+        .is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn early_terminal_reports_release_the_unlaunched_peer() {
+    for (phase, kind) in [
+        (AttemptPhase::Exited, ExitKind::Failed),
+        (AttemptPhase::SelfFenced, ExitKind::Failed),
+        (AttemptPhase::Exited, ExitKind::Cancelled),
+        (AttemptPhase::Exited, ExitKind::Paused),
+    ] {
+        let lab = Lab::new().await;
+        lab.link().await;
+        let a = lab
+            .place(lab.queue().await, &lab.plan().await.unwrap(), true)
+            .await
+            .unwrap();
+        lab.prepare(&a, lab.ids[0]).await;
+        lab.launch(&a, lab.ids[1]).await;
+        if kind == ExitKind::Cancelled {
+            lab.cancel(&a).await;
+        } else if kind == ExitKind::Paused {
+            lab.db.seed("UPDATE jobs SET state='PAUSING'").await;
+        }
+        let lanes = LaneRouter::new();
+        let _module = lab.scheduler(&lanes);
+        lanes
+            .control_sink("attempt_status")
+            .unwrap()
+            .deliver(LaneItem {
+                node_id: lab.ids[0],
+                session_epoch: 1,
+                lane: LaneKind::Control,
+                stream: Lane::Control,
+                seq: 2,
+                dropped_before: 0,
+                message: AgentMessage {
+                    body: Some(Body::AttemptStatus(AttemptStatus {
+                        attempt: Some(attempt_ref(&a)),
+                        phase: phase as i32,
+                        exit_kind: kind as i32,
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            lab.count("SELECT count(*) FROM resource_reservations WHERE state='RELEASED'")
+                .await,
+            2,
+            "{phase:?} {kind:?}"
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM jobs WHERE state='PAUSED'")
+                .await,
+            0
+        );
+        assert_eq!(lab.count("SELECT count(*) FROM agent_commands WHERE kind='LaunchAttempt' AND state='SUPERSEDED'").await,1);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn cancellation_of_prepared_disconnected_trainers_is_bounded() {
+    use crate::agent::gateway::{fast_config, server_config};
+    use mrl_server::config::Mode;
+    let lab = Lab::new().await;
+    lab.link().await;
+    let a = lab
+        .place(lab.queue().await, &lab.plan().await.unwrap(), true)
+        .await
+        .unwrap();
+    for n in lab.ids {
+        lab.prepare(&a, n).await;
+    }
+    lab.cancel(&a).await;
+    lab.db.seed("UPDATE trainer_gangs SET deadline=now()-interval '1 second'; UPDATE compute_nodes SET status='OFFLINE'").await;
+    let module = lab.scheduler(&LaneRouter::new());
+    let server = crate::server::TestServer::start(
+        server_config(fast_config(), Mode::Solo, 0),
+        crate::seams::build(crate::seams::solo(crate::server::TEST_SECRET), Mode::Solo),
+        vec![Box::new(module)],
     )
-    .bind(n)
-    .bind(lab.pool.id)
-    .execute(lab.db.pool())
     .await
     .unwrap();
-    assert_eq!(temp.capacity(lab.pool.id).await.unwrap().len(), 1);
-    let mut tx = db.begin().await.unwrap();
-    let mut req = NewReservation {
-        id: Uuid::now_v7(),
-        org_id: lab.org,
-        owner: ReservationOwner::Job(JobId::from_uuid(a.job_id)),
-        pool_id: lab.pool.id,
-        node_id: n,
-        gpus: vec![],
-        roles: json!({"trainer":[]}),
-        cpu_millis: 100,
-        mem_bytes: 1024,
-        epoch: a.epoch + 1,
-        lease: Duration::from_secs(60),
-    };
-    assert!(temp.place(&mut tx, &req).await.unwrap().is_none());
-    req.epoch = a.epoch;
-    req.org_id = Uuid::now_v7();
-    assert!(temp.place(&mut tx, &req).await.unwrap().is_none());
-    req.org_id = lab.org;
-    assert!(temp.place(&mut tx, &req).await.unwrap().is_some());
-    tx.commit().await.unwrap();
-    let cmd = NewCommand::new(Kind::LaunchAttempt(LaunchAttempt::default()))
-        .attempt(AttemptId::from_uuid(Uuid::now_v7()), a.epoch as u64);
-    assert!(lab.sender().send(NodeId::from_uuid(n), cmd).await.is_err());
-    lab.prepare(&a, n).await;
+    for _ in 0..80 {
+        if lab
+            .count("SELECT count(*) FROM job_attempts WHERE state='PENDING'")
+            .await
+            == 0
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    server.shutdown().await.unwrap();
+    assert_eq!(
+        lab.count("SELECT count(*) FROM jobs WHERE state='CANCELLED'")
+            .await,
+        1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM resource_reservations WHERE state='QUARANTINED'")
+            .await,
+        2
+    );
+}
+
+impl Lab {
+    async fn cancel(&self, a: &AttemptRow) {
+        let mut tx = self.db.db().begin().await.unwrap();
+        let job = JobTransitions::lock(&mut tx, self.org, a.job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        JobTransitions::request_cancel(&mut tx, &job, "test")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    fn scheduler(&self, lanes: &Arc<LaneRouter>) -> SchedulerModule {
+        let cfg = mrl_server::Config::default();
+        let db = self.db.db();
+        let gw = NodesModule::from_config(db.clone(), &cfg).gateway();
+
+        let audit = Arc::new(mrl_server::modules::audit::PgAuditSink::new(db.clone()));
+        SchedulerModule::with_parts(
+            db.clone(),
+            cfg.scheduler.clone(),
+            &gw,
+            lanes,
+            Chains::registered(db, &cfg),
+            registry::pipeline(db, &cfg, audit),
+            Transfer::from_config(db, &cfg),
+        )
+    }
 }

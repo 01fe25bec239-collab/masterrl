@@ -10,7 +10,7 @@ import shutil
 import struct
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from mrl_runtime.builtin.merge_adapter import SafetensorsFile
 from mrl_runtime.checkpoint.files import sha256_file
@@ -31,7 +31,7 @@ AUX = (
     "merges.txt",
     "chat_template.jinja",
 )
-MAX_RANKS = 64
+MAX_RANKS = 16
 _BLOCK = 1 << 20
 
 
@@ -76,11 +76,13 @@ def _write(path: Path, groups: list[tuple[SafetensorsFile, list[str]]]) -> int:
     return offset
 
 
-def _state(world: int, strategy: str) -> list[str]:
+def _state(world: int, strategy: str, scaler: bool) -> list[str]:
     names = ["trainer_state.json", "scheduler.pt", "optimizer.pt", "rng_state.pth"]
     names.extend(f"rng_state_{rank}.pth" for rank in range(1, world))
     if strategy == "fsdp":
         names.append("pytorch_model_fsdp.bin")
+    if scaler:
+        names.append("scaler.pt")
     return names
 
 
@@ -88,7 +90,7 @@ def _file_info(path: Path) -> dict[str, Any]:
     return {"size": _regular(path).stat().st_size, "sha256": sha256_file(path)}
 
 
-def seal(root: Path, world: int, step: int, strategy: str) -> None:
+def seal(root: Path, world: int, step: int, strategy: str, *, fp16: bool = False) -> None:
     """Split a single HF weight file. Publish the index last, or raise before staging."""
     if not 2 <= world <= MAX_RANKS or step < 1 or strategy not in ("ddp", "fsdp"):
         raise ValueError("Invalid distributed training topology or step.")
@@ -98,7 +100,8 @@ def seal(root: Path, world: int, step: int, strategy: str) -> None:
     _regular(root / "rng_state_0.pth").rename(root / "rng_state.pth")
     if strategy == "fsdp":
         _regular(root / "optimizer.bin").rename(root / "optimizer.pt")
-    state = _state(world, strategy)
+    scaler = fp16 or (root / "scaler.pt").exists()
+    state = _state(world, strategy, scaler)
     files = {name: _file_info(root / name) for name in state}
     files.update({name: _file_info(root / name) for name in AUX if (root / name).exists()})
     if "config.json" not in files:
@@ -125,7 +128,11 @@ def seal(root: Path, world: int, step: int, strategy: str) -> None:
         "strategy": strategy,
         "step": step,
         "files": files,
+        "scaler": scaler,
     }
+    _validate(doc)
+    if read_json(root / "trainer_state.json").get("global_step") != step:
+        raise ValueError("The trainer and checkpoint steps disagree.")
     original.unlink()
     with (root / (INDEX + ".tmp")).open("x", encoding="utf-8") as pending:
         json.dump(doc, pending, sort_keys=True)
@@ -137,6 +144,12 @@ def _read(root: Path) -> dict[str, Any]:
     if root.is_symlink() or index.stat().st_size > _BLOCK:
         raise ValueError("Invalid checkpoint index.")
     doc = read_json(index)
+    _validate(doc)
+    return doc
+
+
+def _validate(doc: dict[str, Any]) -> None:
+    """Sealing, resume and conversion share the same closed file list."""
     if (
         doc.get("format") != FORMAT
         or type(doc.get("world_size")) is not int
@@ -147,7 +160,31 @@ def _read(root: Path) -> dict[str, Any]:
         or not isinstance(doc.get("files"), dict)
     ):
         raise ValueError("Invalid checkpoint topology.")
-    return doc
+    world = doc["world_size"]
+    files = doc["files"]
+    scaler = doc.get("scaler")
+    if not isinstance(scaler, bool):
+        raise ValueError("Invalid gradient scaler setting.")
+    required = {
+        HF_INDEX,
+        "config.json",
+        *_state(world, doc["strategy"], scaler),
+        *(_part(rank, world) for rank in range(world)),
+    }
+    if not required.issubset(files) or files.keys() - required - set(AUX):
+        raise ValueError("The checkpoint file list is incomplete or unsafe.")
+    for raw in files.values():
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid checkpoint size or hash.")
+        info = cast(dict[str, Any], raw)
+        if (
+            type(info.get("size")) is not int
+            or info["size"] <= 0
+            or not isinstance(info.get("sha256"), str)
+            or len(info["sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in info["sha256"])
+        ):
+            raise ValueError("Invalid checkpoint size or hash.")
 
 
 def _join(root: Path, tmp: Path, files: dict[str, Any], world: int) -> None:
@@ -182,7 +219,7 @@ def materialize(
     if resume is not None:
         if resume != (world, doc["strategy"]):
             raise ValueError("Resume with the original number of machines and strategy.")
-        names += _state(world, resume[1])
+        names += _state(world, resume[1], "scaler.pt" in files)
     if destination.exists() or destination.is_symlink():
         raise ValueError("Restore the checkpoint into an empty location.")
     destination.parent.mkdir(parents=True, exist_ok=True)

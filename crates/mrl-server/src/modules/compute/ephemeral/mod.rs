@@ -103,6 +103,12 @@ impl ComputeProvider for EphemeralPool {
                 .bind(pool)
                 .fetch_all(self.0.pool())
                 .await?;
+        if ids.is_empty() {
+            return Err(SchedError::Refused {
+                code: crate::modules::scheduler::codes::NEVER_FITS,
+                detail: crate::modules::gang::Refusal::Provisioner.to_string(),
+            });
+        }
         let mut nodes = LocalAgentPool::new(self.0.clone()).capacity(pool).await?;
         nodes.retain(|n| ids.contains(&n.node_id));
         Ok(nodes)

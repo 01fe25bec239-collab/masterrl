@@ -432,6 +432,12 @@ impl AttemptSpec {
         }
         if self.engine == "trl-distributed"
             && (!self.barrier
+                || self
+                    .placement
+                    .role_endpoints
+                    .get("fencing_epoch")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    != Some(self.attempt.fencing_epoch)
                 || self.lease_s == 0
                 || self.roles.len() != 1
                 || self.roles[0].kind != "trainer"

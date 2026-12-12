@@ -403,6 +403,21 @@ async fn apply_live_status(
             let a = acknowledge(tx, attempt).await?;
             let job = lock_job(tx, org, job_id).await?;
             let kind = match ExitKind::try_from(s.exit_kind) {
+                // Only the writer can confirm a pause, at the step it actually saved.
+                Ok(ExitKind::Paused) if crate::modules::gang::requested(&job.resource_request) => {
+                    let saved: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT FROM checkpoints WHERE attempt_id=$1
+                          AND attempt_epoch=$2 AND node_id=$3 AND trainer_writer(attempt_id,node_id)
+                          AND state='COMMITTED' AND global_step=$4 AND 'shards.json'=ANY(hf_resume_files))",
+                    )
+                    .bind(a.id).bind(a.epoch).bind(node).bind(step)
+                    .fetch_one(&mut **tx).await?;
+                    if saved {
+                        ExitKind::Paused
+                    } else {
+                        ExitKind::Failed
+                    }
+                }
                 // A dry-run result cannot complete a real trainer group.
                 Ok(ExitKind::DryRunOk)
                     if crate::modules::gang::requested(&job.resource_request) =>
@@ -695,6 +710,20 @@ async fn settle_holds(
     end: HoldEnd<'_>,
     why: &str,
 ) -> Result<(), SchedError> {
+    let claimed;
+    let end = if let HoldEnd::AttemptEnded(stopped) = end {
+        let epoch: Option<i64> = sqlx::query_scalar(
+            "SELECT epoch FROM job_attempts a JOIN trainer_gangs g ON g.attempt_id=a.id WHERE a.id=$1",
+        ).bind(attempt).fetch_optional(&mut **tx).await?;
+        if let Some(epoch) = epoch {
+            claimed = withdraw_launches(tx, attempt, epoch, stopped).await?;
+            HoldEnd::LaunchLost(&claimed)
+        } else {
+            end
+        }
+    } else {
+        end
+    };
     let ids: Vec<(Uuid, bool)> = sqlx::query_as(
         "SELECT id, EXISTS(SELECT FROM scheduler_attempt_reports s WHERE s.attempt_id=$1
            AND s.node_id=r.node_id AND s.trainer_completed)
@@ -852,6 +881,43 @@ async fn end_pending(
     end_pending_locked(core, tx, a, class, why, stopped_node).await
 }
 
+/// Withdraw work under the gateway's command locks. Only a possibly delivered
+/// launch can keep a reservation after the attempt has been fenced.
+async fn withdraw_launches(
+    tx: &mut Tx,
+    id: Uuid,
+    epoch: i64,
+    stopped_node: Option<Uuid>,
+) -> Result<Vec<Uuid>, SchedError> {
+    // The gateway locks each command when it claims it. Withdraw unsent commands
+    // and keep the hold if any launch may already have left the core.
+    CommandSender::withdraw_in(
+        tx,
+        id,
+        epoch,
+        &[
+            CommandKind::LaunchAttempt,
+            CommandKind::StartAttempt,
+            CommandKind::StageArtifacts,
+            CommandKind::UpdateCredentials,
+        ],
+    )
+    .await?;
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT node_id FROM agent_commands
+         WHERE attempt_id = $1 AND epoch = $2 AND kind = 'LaunchAttempt'
+           AND ($3::uuid IS NULL OR node_id <> $3) AND sent_at IS NOT NULL AND (
+             state <> 'FAILED' OR COALESCE(result->'failure'->>'sub_code', '') NOT IN
+               ('node_draining', 'unsupported_command', 'MRL-VAL-200', 'MRL-VAL-205', 'MRL-NODE-206', 'MRL-NODE-207', 'MRL-STATE-210')
+           )",
+    )
+    .bind(id)
+    .bind(epoch)
+    .bind(stopped_node)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
 /// Settle a PENDING attempt without dropping the locks used to reject its launch.
 pub(super) async fn end_pending_locked(
     core: &Core,
@@ -861,33 +927,7 @@ pub(super) async fn end_pending_locked(
     why: String,
     stopped_node: Option<Uuid>,
 ) -> Result<(), SchedError> {
-    // The gateway locks each command when it claims it. Withdraw unsent commands
-    // and keep the hold if any launch may already have left the core.
-    CommandSender::withdraw_in(
-        &mut tx,
-        a.id,
-        a.epoch,
-        &[
-            CommandKind::LaunchAttempt,
-            CommandKind::StartAttempt,
-            CommandKind::StageArtifacts,
-            CommandKind::UpdateCredentials,
-        ],
-    )
-    .await?;
-    let may_have_started: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT node_id FROM agent_commands
-         WHERE attempt_id = $1 AND epoch = $2 AND kind = 'LaunchAttempt'
-           AND ($3::uuid IS NULL OR node_id <> $3) AND sent_at IS NOT NULL AND (
-             state <> 'FAILED' OR COALESCE(result->'failure'->>'sub_code', '') NOT IN
-               ('node_draining', 'unsupported_command', 'MRL-VAL-200', 'MRL-VAL-205', 'MRL-NODE-206', 'MRL-NODE-207', 'MRL-STATE-210')
-           )",
-    )
-    .bind(a.id)
-    .bind(a.epoch)
-    .bind(stopped_node)
-    .fetch_all(&mut *tx)
-    .await?;
+    let may_have_started = withdraw_launches(&mut tx, a.id, a.epoch, stopped_node).await?;
     if !may_have_started.is_empty() {
         let a = acknowledge(&mut tx, a).await?;
         lose_with_failure(

@@ -77,6 +77,15 @@ def verify(stack: Stack, peer: Stack, run: str, step: int) -> str:
     row = stack.wait_run(run, {"COMPLETED"}, 300)
     final = stack.api("GET", f"/checkpoints/{row['final_checkpoint_id']}")
     assert final["state"] == "COMMITTED", final
+    assert (
+        stack.sql(
+            """SELECT hf_resume_files @> ARRAY['shards.json','rng_state_1.pth',
+               'model-00001-of-00002.safetensors','model-00002-of-00002.safetensors']
+             FROM checkpoints WHERE id=:'checkpoint'""",
+            checkpoint=db_id(final["id"]),
+        )
+        == "t"
+    )
     assert final["is_final"], final
     assert final["step"] == step, final
     (attempt,) = stack.api("GET", f"/runs/{run}/attempts")["items"]
@@ -106,6 +115,43 @@ def verify(stack: Stack, peer: Stack, run: str, step: int) -> str:
             assert any("shards.json" in str(value) for value in record["checkpoints"].values())
     log(f"two ranks finished {run} at step {step}, checkpoint {final['id']}")
     return final["id"]
+
+
+def verify_pause(stack: Stack, path: str, sub: dict) -> None:
+    paused = stack.api("POST", path, sub, key=str(uuid.uuid4()))["id"]
+    stack.wait_run(paused, {"RUNNING"}, 180)
+    stack.wait(lambda: Run(stack).losses(paused), 120, "first training step")
+    manual = stack.api("POST", f"/runs/{paused}:checkpoint", key=str(uuid.uuid4()))
+    assert manual["outcome"] == "committed", manual
+    stack.api("POST", f"/runs/{paused}:pause", key=str(uuid.uuid4()))
+    row = stack.wait_run(paused, {"PAUSED"}, 180)
+    assert row["latest_committed_checkpoint_id"] != manual["checkpoint_id"]
+    saved = stack.api("GET", f"/checkpoints/{row['latest_committed_checkpoint_id']}")
+    assert saved["state"] == "COMMITTED", saved
+    assert 0 < saved["step"] < 1000, saved
+    (attempt,) = stack.api("GET", f"/runs/{paused}/attempts")["items"]
+    assert (
+        stack.sql(
+            """SELECT count(*) FROM agent_commands c JOIN attempt_placements p
+             USING (attempt_id, node_id) WHERE c.attempt_id=:'attempt'
+             AND c.kind IN ('CheckpointAttempt','PauseAttempt') AND p.node_rank<>0""",
+            attempt=db_id(attempt["id"]),
+        )
+        == "0"
+    )
+    stack.wait(
+        lambda: (
+            stack.sql(
+                "SELECT count(*) FROM resource_reservations "
+                "WHERE attempt_id=:'attempt' AND state='RELEASED'",
+                attempt=db_id(attempt["id"]),
+            )
+            == "2"
+        ),
+        90,
+        "paused agents to release their holds",
+    )
+    log("rank zero saved and paused the gang")
 
 
 def main() -> None:
@@ -166,6 +212,7 @@ def main() -> None:
         assert [n for n, _ in Run(stack).losses(child["id"])] == [3]
 
         sub["config"]["engine"].update(max_steps=1000, save_steps=500)
+        verify_pause(stack, path, sub)
         sub["name"] = "p44-rank-failure"
         failed = stack.api("POST", path, sub, key=str(uuid.uuid4()))["id"]
         stack.wait_run(failed, {"RUNNING"}, 180)

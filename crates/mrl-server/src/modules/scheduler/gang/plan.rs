@@ -2,6 +2,7 @@
 use crate::db::Db;
 use crate::modules::compute::{ComputeProvider, LocalAgentPool, NodeCapacity};
 use crate::modules::doctor::link;
+use crate::modules::estimates::{self, EstimateRow, RunEstimate};
 use crate::modules::jobs::{JobSpec, JobValidator, Rejection, Verdict};
 use crate::modules::scheduler::{
     codes,
@@ -27,6 +28,11 @@ pub enum Refusal {
     /// Only one explicitly pinned trainer group can be scheduled together.
     #[error("Select 2 to 16 different machines in one pool, one per trainer rank.")]
     Topology,
+    /// No provisioner can create a new temporary machine on this server.
+    #[error(
+        "Choose an agent pool. Temporary machines need a provisioner before training can start."
+    )]
+    Provisioner,
     /// An unsupported combination.
     #[error(
         "Choose full TRL SFT with DDP or FSDP and one NVIDIA GPU per machine. CPU tests use DDP."
@@ -244,6 +250,40 @@ async fn routes(
     Ok((members, port, wifi))
 }
 
+/// Apply P28's calibrated expectation to every discrete GPU, even when
+/// the request did not specify a vendor.
+pub(super) fn floor(requested: u64, estimate: Option<&EstimateRow>) -> u64 {
+    let expected = estimate
+        .and_then(|e| RunEstimate::of(e).per_gpu_memory_gib)
+        .map_or(0, |r| (r.expected * f64::from(1u32 << 30)).ceil() as u64);
+    requested.max(expected)
+}
+
+pub(crate) async fn plan_for_run(
+    db: &Db,
+    pool: &PoolInfo,
+    demand: &Demand,
+    nodes: &[NodeCapacity],
+    run: Option<Uuid>,
+) -> Result<Result<Plan, Fit>, SchedError> {
+    let mut adjusted = demand.clone();
+    if let (Some(run), [role]) = (run, adjusted.roles.as_mut_slice()) {
+        if role.gpu_count == 1 {
+            let mut conn = db.pool().acquire().await?;
+            let estimate = estimates::estimate_for_run(&mut conn, run).await?;
+            role.min_vram_bytes = Some(floor(
+                role.min_vram_bytes.unwrap_or_default(),
+                estimate.as_ref(),
+            ));
+        }
+    }
+    let mut result = plan(db, pool, &adjusted, nodes).await?;
+    if let Ok(plan) = &mut result {
+        plan.demand.roles[0].min_vram_bytes = demand.roles[0].min_vram_bytes;
+    }
+    Ok(result)
+}
+
 /// Resolve only a complete, reachable group. Never return a partial placement.
 pub async fn plan(
     db: &Db,
@@ -251,6 +291,9 @@ pub async fn plan(
     demand: &Demand,
     nodes: &[NodeCapacity],
 ) -> Result<Result<Plan, Fit>, SchedError> {
+    if pool.provider_kind == "ephemeral" {
+        return Ok(Err(Refusal::Provisioner.into()));
+    }
     let [role] = demand.roles.as_slice() else {
         return Ok(Err(Refusal::Topology.into()));
     };
@@ -324,12 +367,13 @@ async fn available(
     db: &Db,
     pool: &PoolInfo,
     request: &Value,
+    run: Option<Uuid>,
 ) -> Result<Result<Plan, Fit>, SchedError> {
     let Some(d) = Demand::from_request(request) else {
         return Ok(Err(Refusal::Topology.into()));
     };
     let nodes = LocalAgentPool::new(db.clone()).capacity(pool.id).await?;
-    plan(db, pool, &d, &nodes).await
+    plan_for_run(db, pool, &d, &nodes, run).await
 }
 
 #[async_trait::async_trait]
@@ -386,9 +430,24 @@ impl JobValidator for Preflight {
         let Some(pool) = crate::modules::scheduler::pool_info(&self.0, pool).await? else {
             return Ok(refuse(Refusal::Topology.to_string()));
         };
-        let request = serde_json::to_value(&spec.resources)
-            .map_err(|e| SeamError::new("gang", e.to_string()))?;
-        Ok(match available(&self.0, &pool, &request).await? {
+        let mut resources = spec.resources.clone();
+        if roles[0].gpu_count == 1 {
+            let estimate = estimates::latest(
+                &self.0,
+                spec.org_id,
+                spec.project_id,
+                &estimates::inputs_sha256(spec),
+            )
+            .await
+            .map_err(SchedError::from)?;
+            resources.roles[0].gpu.min_vram_bytes = Some(floor(
+                roles[0].gpu.min_vram_bytes.unwrap_or_default(),
+                estimate.as_ref(),
+            ));
+        }
+        let request =
+            serde_json::to_value(&resources).map_err(|e| SeamError::new("gang", e.to_string()))?;
+        Ok(match available(&self.0, &pool, &request, None).await? {
             Err(Fit::Never(reason)) => refuse(reason),
             _ => Verdict::Abstain,
         })
@@ -401,10 +460,16 @@ impl AdmissionPolicy for Preflight {
         "gang"
     }
     async fn admit(&self, q: &QueuedJob, pool: &PoolInfo) -> Result<Admission, SchedError> {
+        if pool.provider_kind == "ephemeral" {
+            return Ok(Admission::Hold {
+                code: codes::NEVER_FITS.to_string(),
+                message: Refusal::Provisioner.to_string(),
+            });
+        }
         if !requested(&q.job.resource_request) {
             return Ok(Admission::Admit);
         }
-        match available(&self.0, pool, &q.job.resource_request).await? {
+        match available(&self.0, pool, &q.job.resource_request, q.job.run_id).await? {
             Err(Fit::Never(message)) => Ok(Admission::Hold {
                 code: codes::NEVER_FITS.to_string(),
                 message,

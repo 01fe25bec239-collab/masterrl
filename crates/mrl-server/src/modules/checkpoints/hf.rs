@@ -125,7 +125,7 @@ impl Files<'_> {
 
 // Read the same bounded JSON and safetensors headers from model registry
 // blobs and published checkpoint files.
-async fn read_doc(
+pub(crate) async fn read_doc(
     store: &Store,
     key: &str,
     size: u64,
@@ -207,7 +207,7 @@ impl MlxInput<'_> {
 // PEFT tensors can be renamed or sharded like a full save. Check the tensor
 // names, including the optional adapter name in e.g. lora_A.default.weight.
 // At least one nonempty tensor across the entire save must be a base weight.
-fn has_base_weights(tensors: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn has_base_weights(tensors: &serde_json::Map<String, Value>) -> bool {
     tensors.iter().any(|(name, t)| {
         t["data_offsets"][0] != t["data_offsets"][1]
             && !name
@@ -296,11 +296,100 @@ fn lora(config: &Value, weights: &Value) -> bool {
     pairs > 0
 }
 
+#[derive(sqlx::FromRow)]
+pub(super) struct Group {
+    pub world: i32,
+    pub strategy: String,
+    pub precision: String,
+}
+
+impl Group {
+    // P23 already authenticated every published object's size and digest.
+    // Bind that proof to the complete resume contract, including all peer RNGs.
+    fn proof(&self, files: &Files<'_>, doc: &Value, weights: &[String]) -> Vec<String> {
+        let Some(index) = doc["files"].as_object() else {
+            return vec![];
+        };
+        let Some(scaler) = doc["scaler"].as_bool() else {
+            return vec![];
+        };
+        if doc["format"] != "mrl-sharded-sft/v1"
+            || doc["world_size"] != self.world
+            || doc["strategy"] != self.strategy
+            || doc["step"] != files.row.global_step
+            || !(2..=16).contains(&self.world)
+            || !matches!(self.strategy.as_str(), "ddp" | "fsdp")
+            || files.row.kind != "full_resume"
+            || files.row.global_step < 1
+            || weights.len() != self.world as usize + 1
+            || !weights.iter().any(|w| w == INDEX)
+            || scaler != files.files.contains_key("scaler.pt")
+            || (self.precision == "fp16" && !scaler)
+        {
+            return vec![];
+        }
+        let mut required = vec![
+            (INDEX.to_owned(), "weights"),
+            ("config.json".to_owned(), "config"),
+            ("trainer_state.json".to_owned(), "trainer_state"),
+            ("optimizer.pt".to_owned(), "optimizer"),
+            ("scheduler.pt".to_owned(), "scheduler"),
+            ("rng_state.pth".to_owned(), "rng"),
+        ];
+        if self.strategy == "fsdp" {
+            required.push(("pytorch_model_fsdp.bin".into(), "weights"));
+        }
+        if scaler {
+            required.push(("scaler.pt".into(), "weights"));
+        }
+        for rank in 0..self.world {
+            if rank > 0 {
+                required.push((format!("rng_state_{rank}.pth"), "rng"));
+            }
+            let part = format!("model-{:05}-of-{:05}.safetensors", rank + 1, self.world);
+            if !weights.contains(&part) {
+                return vec![];
+            }
+            required.push((part, "weights"));
+        }
+        for (name, role) in &required {
+            if !index.contains_key(name)
+                || files
+                    .files
+                    .get(name.as_str())
+                    .is_none_or(|f| f.role != *role)
+            {
+                return vec![];
+            }
+        }
+        for (name, info) in index {
+            if !required.iter().any(|(n, _)| n == name)
+                && !crate::modules::gang::model_metadata(name)
+            {
+                return vec![];
+            }
+            let Some(f) = files.files.get(name.as_str()) else {
+                return vec![];
+            };
+            if f.size_bytes <= 0
+                || info["size"] != f.size_bytes
+                || info["sha256"] != super::service::hex(&f.sha256)
+            {
+                return vec![];
+            }
+        }
+        let mut proof = vec!["shards.json".to_string()];
+        proof.extend(index.keys().cloned());
+        proof
+    }
+}
+
 pub(super) async fn verified_files(
     store: &Store,
     row: &CheckpointRow,
     files: &[FileRow],
     mlx: Option<MlxInput<'_>>,
+    group: Option<Group>,
 ) -> Result<Vec<String>, JobsError> {
     let files = files.iter().map(|f| (file_path(row.id, f), f)).collect();
     let files = Files { store, row, files };
@@ -324,8 +413,183 @@ pub(super) async fn verified_files(
         }
         files.weights(Some(&expected)).await
     } else if state["global_step"].as_i64() == Some(row.global_step) {
-        files.weights(None).await
+        let weights = files.weights(None).await?;
+        if let Some(group) = group {
+            if files
+                .files
+                .get("shards.json")
+                .is_none_or(|f| f.size_bytes > 1 << 20)
+            {
+                return Ok(vec![]);
+            }
+            let doc = files.read("shards.json", "other", false).await?;
+            let config = files.read("config.json", "config", false).await?;
+            if !config.is_object() {
+                return Ok(vec![]);
+            }
+            return Ok(group.proof(&files, &doc, &weights));
+        }
+        Ok(weights)
     } else {
         Ok(vec![])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::OffsetDateTime;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn ordinary_trainer_weights_are_not_a_distributed_resume_proof() {
+        let root = tempfile::tempdir().unwrap();
+        let store = mrl_storage::Backend::connect(&mrl_storage::BackendConfig::Local {
+            root: root.path().into(),
+        })
+        .unwrap()
+        .org("local")
+        .unwrap();
+        let id = Uuid::now_v7();
+        let row = CheckpointRow {
+            id,
+            org_id: id,
+            job_id: id,
+            run_id: id,
+            storage_org: "local".into(),
+            attempt_id: id,
+            attempt_epoch: 1,
+            global_step: 2,
+            policy_version: None,
+            kind: "full_resume".into(),
+            layout: "hf-trainer-v1".into(),
+            is_final: false,
+            state: "COMMITTED".into(),
+            state_version: 1,
+            verification_level: None,
+            manifest_key: None,
+            manifest_sha256: None,
+            total_bytes: None,
+            file_count: None,
+            metrics_at_save: None,
+            corrupt_reason: None,
+            commit_requested_at: None,
+            upload_command_id: None,
+            tickets_expire_at: None,
+            node_id: Some(id),
+            created_at: OffsetDateTime::now_utc(),
+            committed_at: None,
+            verified_at: None,
+        };
+        let mut files = vec![];
+        let header = br#"{"model.weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
+        let weights = [&(header.len() as u64).to_le_bytes()[..], header, &[0; 4]].concat();
+        for (name, role, data) in [
+            ("model.safetensors", "weights", weights),
+            (
+                "trainer_state.json",
+                "trainer_state",
+                br#"{"global_step":2}"#.to_vec(),
+            ),
+        ] {
+            let sha = mrl_storage::sha256_hex(&data);
+            let key = store.keys().blob(&sha).unwrap();
+            let size = data.len() as i64;
+            store.put(&key, data.into()).await.unwrap();
+            files.push(FileRow {
+                path: name.into(),
+                role: role.into(),
+                object_key: key,
+                staging_key: None,
+                sha256: super::super::service::sha_bytes(&sha).unwrap(),
+                size_bytes: size,
+                storage_checksum: None,
+            });
+        }
+        assert!(!verified_files(&store, &row, &files, None, None)
+            .await
+            .unwrap()
+            .is_empty());
+        let group = Group {
+            world: 2,
+            strategy: "ddp".into(),
+            precision: "auto".into(),
+        };
+        assert!(verified_files(&store, &row, &files, None, Some(group))
+            .await
+            .unwrap()
+            .is_empty());
+
+        let group = Group {
+            world: 2,
+            strategy: "fsdp".into(),
+            precision: "fp16".into(),
+        };
+        let mut doc = serde_json::json!({
+            "format":"mrl-sharded-sft/v1","world_size":2,"step":2,
+            "strategy":"fsdp","scaler":true,"files":{}
+        });
+        let weights = [
+            INDEX,
+            "model-00001-of-00002.safetensors",
+            "model-00002-of-00002.safetensors",
+        ]
+        .map(String::from);
+        for (name, role) in [
+            (INDEX, "weights"),
+            (&weights[1], "weights"),
+            (&weights[2], "weights"),
+            ("config.json", "config"),
+            ("trainer_state.json", "trainer_state"),
+            ("optimizer.pt", "optimizer"),
+            ("scheduler.pt", "scheduler"),
+            ("rng_state.pth", "rng"),
+            ("rng_state_1.pth", "rng"),
+            ("scaler.pt", "weights"),
+            ("pytorch_model_fsdp.bin", "weights"),
+        ] {
+            files.push(FileRow {
+                path: name.into(),
+                role: role.into(),
+                object_key: name.into(),
+                staging_key: None,
+                sha256: vec![0; 32],
+                size_bytes: 1,
+                storage_checksum: None,
+            });
+            doc["files"][name] = serde_json::json!({"size":1,"sha256":"00".repeat(32)});
+        }
+        let indexed = Files {
+            store: &store,
+            row: &row,
+            files: files.iter().map(|f| (f.path.as_str(), f)).collect(),
+        };
+        assert_eq!(group.proof(&indexed, &doc, &weights).len(), 12);
+        for key in doc["files"].as_object().unwrap().keys() {
+            let mut damaged = doc.clone();
+            damaged["files"][key]["sha256"] = Value::from("ab".repeat(32));
+            assert!(
+                group.proof(&indexed, &damaged, &weights).is_empty(),
+                "{key}"
+            );
+            damaged["files"].as_object_mut().unwrap().remove(key);
+            assert!(
+                group.proof(&indexed, &damaged, &weights).is_empty(),
+                "{key}"
+            );
+        }
+        for (key, bad) in [
+            ("world_size", Value::from(3)),
+            ("strategy", Value::from("ddp")),
+            ("step", Value::from(1)),
+            ("scaler", Value::from(false)),
+        ] {
+            let mut changed = doc.clone();
+            changed[key] = bad;
+            assert!(
+                group.proof(&indexed, &changed, &weights).is_empty(),
+                "{key}"
+            );
+        }
     }
 }

@@ -128,6 +128,10 @@ class DistributedSft(TrlSftEngine):
     def prepare(self, ctx: JobContext) -> PreparedJob:
         self.strategy = str(ctx.config.common.get("parallelism", "ddp"))
         self.env = environment(ctx.allocation, self.strategy)
+        epoch = int(ctx.allocation.role_endpoints.get("fencing_epoch", "0"))
+        if epoch < 1 or not ctx.attempt_id:
+            raise ValueError("The training group needs an attempt and a fencing epoch.")
+        self.group = f"{ctx.attempt_id}/{epoch}"
         self.timeout = 600 if ctx.allocation.role_endpoints.get("wifi") == "true" else 180
         self.resume = None
         if ctx.resume_from:
@@ -169,8 +173,23 @@ class DistributedSft(TrlSftEngine):
         device = torch.device("cuda", 0) if cuda else torch.device("cpu")
         if cuda:
             torch.cuda.set_device(device)
+        timeout = timedelta(seconds=self.timeout if cuda else 20)
+        # A late peer may reach a new listener after the old reservation ends.
+        # Namespace every collective bootstrap key before exchanging any tensors.
+        store = dist.TCPStore(
+            self.env["MASTER_ADDR"],
+            int(self.env["MASTER_PORT"]),
+            world,
+            rank == 0,
+            timeout=timeout,
+            wait_for_workers=False,
+        )
         dist.init_process_group(
-            "nccl" if cuda else "gloo", timeout=timedelta(seconds=self.timeout if cuda else 20)
+            "nccl" if cuda else "gloo",
+            store=dist.PrefixStore(self.group, store),
+            rank=rank,
+            world_size=world,
+            timeout=timeout,
         )
 
         class SyncControl(TrainerCallback):
@@ -203,7 +222,7 @@ class DistributedSft(TrlSftEngine):
                 if isinstance(event, CheckpointReady):
                     _collect_rng(event.path, rank, world, device)
                     if rank == 0:
-                        seal(event.path, world, event.step, self.strategy)
+                        seal(event.path, world, event.step, self.strategy, fp16=trainer.args.fp16)
                         yield event
                     dist.barrier()
                 elif rank == 0 or isinstance(event, Progress):

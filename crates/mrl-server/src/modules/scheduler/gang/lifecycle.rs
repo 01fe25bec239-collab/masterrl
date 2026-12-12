@@ -45,6 +45,27 @@ impl Plan {
         {
             return Ok(None);
         }
+        // A claimed launch can still reach the store after a disconnect. Keep
+        // the endpoint reserved until even quarantined holds have been settled.
+        let address = self.members[0].address.to_string();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
+            .bind(&address)
+            .bind(i64::from(self.port))
+            .execute(&mut *tx)
+            .await?;
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM trainer_gangs g
+              JOIN resource_reservations r USING(attempt_id)
+              WHERE g.members #>> '{0,address}'=$1 AND g.master_port=$2
+              AND r.state IN ('HELD','ACTIVE','RELEASING','QUARANTINED'))",
+        )
+        .bind(address)
+        .bind(i32::from(self.port))
+        .fetch_one(&mut *tx)
+        .await?;
+        if taken {
+            return Ok(None);
+        }
         let mut ordered: Vec<_> = self.placements.iter().enumerate().collect();
         ordered.sort_by_key(|(_, p)| p.node_id);
         let seconds = if self.wifi { 1800 } else { 900 };
@@ -68,38 +89,13 @@ impl Plan {
                 Err(e) if e.is_unique_violation("one_holder_per_gpu") => return Ok(None),
                 Err(e) => return Err(e),
             };
-            let inventory: Option<serde_json::Value> =
-                sqlx::query_scalar("SELECT inventory FROM compute_nodes WHERE id=$1")
-                    .bind(p.node_id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            if super::plan::inventory(&inventory.unwrap_or_default(), !p.gpu_ids().is_empty())
-                .is_err()
-            {
-                return Ok(None);
-            }
-            if let Some((_, gpus)) = p.roles.first() {
-                for gpu in gpus {
-                    let current: bool = sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT FROM gpu_devices WHERE node_id=$1 AND id=$2
-                         AND index_on_node=$3 AND vendor='nvidia' AND vram_total_bytes >= $4
-                         AND mig_profile IS NULL AND parent_device_id IS NULL)",
-                    )
-                    .bind(p.node_id)
-                    .bind(gpu.id)
-                    .bind(i64::from(gpu.index))
-                    .bind(gpu.vram_bytes as i64)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                    if !current {
-                        return Ok(None);
-                    }
-                }
-            }
             reservations::activate(&mut tx, &hold, attempt.id, attempt.epoch).await?;
             sqlx::query("INSERT INTO attempt_placements(attempt_id,node_id,org_id,node_rank,rank_lo,rank_hi,role)
                 VALUES ($1,$2,$3,$4,$4,$4,'trainer')")
                 .bind(attempt.id).bind(p.node_id).bind(job.org_id).bind(rank as i32).execute(&mut *tx).await?;
+        }
+        if !fit_locked(&mut tx, attempt, &job, false).await? {
+            return Ok(None);
         }
         sqlx::query(
             "INSERT INTO trainer_gangs(attempt_id,members,master_port,wifi,deadline)
@@ -114,6 +110,73 @@ impl Plan {
         .await?;
         Ok(Some(tx))
     }
+}
+
+// Validate exactly the held devices, not another GPU on the same host. The
+// gateway renews individual LaunchAttempt grants even before RUNNING.
+async fn fit_locked(
+    tx: &mut Tx,
+    a: &AttemptRow,
+    job: &JobRow,
+    prepared: bool,
+) -> Result<bool, SchedError> {
+    let Some(demand) = Demand::from_request(&job.resource_request) else {
+        return Ok(false);
+    };
+    let [role] = demand.roles.as_slice() else {
+        return Ok(false);
+    };
+    let gpu = role.gpu_count == 1;
+    let estimate = if let Some(run) = job.run_id.filter(|_| gpu) {
+        crate::modules::estimates::estimate_for_run(tx, run).await?
+    } else {
+        None
+    };
+    let floor = super::plan::floor(role.min_vram_bytes.unwrap_or_default(), estimate.as_ref());
+    let rows: Vec<(Uuid,Option<serde_json::Value>)>=sqlx::query_as(
+        "SELECT r.node_id,n.inventory FROM resource_reservations r JOIN compute_nodes n
+         ON n.id=r.node_id AND n.pool_id=r.pool_id
+         WHERE r.attempt_id=$1 AND r.epoch=$2 AND r.state='ACTIVE'
+          AND n.status='ONLINE' AND (n.quarantined_until IS NULL OR n.quarantined_until<clock_timestamp())
+         ORDER BY n.id FOR UPDATE OF n,r")
+        .bind(a.id).bind(a.epoch).fetch_all(&mut **tx).await?;
+    if rows.len() != role.node_ids.len() {
+        return Ok(false);
+    }
+    for (node, inv) in rows {
+        if !role.node_ids.contains(&node)
+            || super::plan::inventory(&inv.unwrap_or_default(), gpu).is_err()
+        {
+            return Ok(false);
+        }
+        if gpu {
+            let chosen:Option<i64>=sqlx::query_scalar(
+                "SELECT d.vram_total_bytes FROM gpu_devices d JOIN reservation_devices h
+                 ON h.gpu_device_id=d.id AND h.active JOIN resource_reservations r ON r.id=h.reservation_id
+                 WHERE r.attempt_id=$1 AND r.node_id=$2 AND d.node_id=r.node_id
+                 AND d.index_on_node=(r.placement #>> '{trainer,0}')::integer AND d.vendor='nvidia'
+                 AND d.health='OK' AND d.present AND d.mig_profile IS NULL AND d.parent_device_id IS NULL
+                 FOR UPDATE OF d,h")
+                .bind(a.id).bind(node).fetch_optional(&mut **tx).await?;
+            if chosen.is_none_or(|v| u64::try_from(v).unwrap_or_default() < floor) {
+                return Ok(false);
+            }
+        }
+        if prepared {
+            let granted:Option<bool>=sqlx::query_scalar(
+                "SELECT c.updated_at + p.attempt_lease_ttl > clock_timestamp()
+                 FROM agent_commands c JOIN resource_reservations r ON r.attempt_id=c.attempt_id AND r.node_id=c.node_id
+                 JOIN compute_pools p ON p.id=r.pool_id
+                 WHERE c.attempt_id=$1 AND c.epoch=$2 AND c.node_id=$3 AND c.kind='LaunchAttempt'
+                   AND c.state='COMPLETED' AND c.sent_at IS NOT NULL AND c.result->>'accepted'='true'
+                 ORDER BY c.seq DESC LIMIT 1 FOR UPDATE OF c")
+                .bind(a.id).bind(a.epoch).bind(node).fetch_optional(&mut **tx).await?;
+            if granted != Some(true) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Choose the distributed worker only for attempts with an authoritative placement.
@@ -157,6 +220,7 @@ impl LaunchContributor for Launch {
         allocation.world_size = members.len() as u32;
         allocation.node_rank = rank as u32;
         allocation.role_endpoints.extend([
+            ("fencing_epoch".into(), a.epoch.to_string()),
             ("master_addr".into(), members[0].address.to_string()),
             ("master_port".into(), port.to_string()),
             ("local_addr".into(), members[rank].address.to_string()),
@@ -261,16 +325,10 @@ pub async fn barrier(
     }
     // Lock every recipient before writing the first start. A concurrent drain must
     // either win here or see the complete set of committed start commands.
-    let active: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT n.id FROM compute_nodes n JOIN resource_reservations r ON n.id=r.node_id
-         WHERE r.attempt_id=$1 AND r.epoch=$2 AND r.state='ACTIVE'
-           AND n.status NOT IN ('DRAINING','DECOMMISSIONED') ORDER BY n.id FOR UPDATE OF n,r",
-    )
-    .bind(a.id)
-    .bind(a.epoch)
-    .fetch_all(&mut **tx)
-    .await?;
-    if active != ids {
+    let Some(job) = JobTransitions::lock(tx, a.org_id, a.job_id).await? else {
+        return Ok(Barrier::Failed("The training job is no longer available."));
+    };
+    if !fit_locked(tx, a, &job, true).await? {
         return Ok(Barrier::Failed(
             "One of the trainers is no longer available.",
         ));

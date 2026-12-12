@@ -456,7 +456,10 @@ impl Chains {
                 // <mrl:completion-verifiers P42> P42 verifiers go right below this line.
                 // <mrl:completion-verifiers P43> P43 verifiers go right below this line.
                 // <mrl:completion-verifiers P44> P44 verifiers go right below this line.
-                std::sync::Arc::new(crate::modules::gang::ConvertedModel(db.clone())),
+                std::sync::Arc::new(crate::modules::gang::ConvertedModel(
+                    db.clone(),
+                    crate::modules::artifacts::ArtifactsModule::new(db.clone(), config).store(),
+                )),
                 // <mrl:completion-verifiers P45> P45 verifiers go right below this line.
             ],
             vec![

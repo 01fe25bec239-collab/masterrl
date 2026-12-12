@@ -140,7 +140,7 @@ pub async fn consolidate(
     Ok((StatusCode::ACCEPTED, Json(job.view())).into_response())
 }
 
-fn model_metadata(name: &str) -> bool {
+pub(crate) fn model_metadata(name: &str) -> bool {
     matches!(
         name,
         "config.json"
@@ -186,7 +186,61 @@ fn model_files(manifest: &serde_json::Value) -> bool {
 }
 
 /// Require a weights-only Transformers artifact before completing a consolidation.
-pub struct ConvertedModel(pub crate::db::Db);
+pub struct ConvertedModel(
+    pub crate::db::Db,
+    pub std::sync::Arc<crate::modules::artifacts::ArtifactStore>,
+);
+
+async fn verified_model(
+    store: &mrl_storage::Store,
+    manifest: &serde_json::Value,
+) -> Result<bool, SeamError> {
+    if !model_files(manifest) {
+        return Ok(false);
+    }
+    for f in manifest["files"].as_array().into_iter().flatten() {
+        let tensor = f["path"] == "model/model.safetensors";
+        if !tensor && f["path"] != "model/config.json" {
+            continue;
+        }
+        let Some(hash) = f["sha256"].as_str() else {
+            return Ok(false);
+        };
+        let Ok(key) = store.keys().blob(hash) else {
+            return Ok(false);
+        };
+        let name = if tensor {
+            "model.safetensors"
+        } else {
+            "config.json"
+        };
+        let doc = service::read_doc(
+            store,
+            &key,
+            f["size"].as_u64().unwrap_or_default(),
+            name,
+            tensor,
+        )
+        .await
+        .map_err(|e| SeamError::new("consolidate", e.to_string()))?;
+        if tensor {
+            if !doc.as_object().is_some_and(service::has_base_weights) {
+                return Ok(false);
+            }
+        } else if !doc["model_type"].as_str().is_some_and(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        }) || !doc["vocab_size"].as_u64().is_some_and(|n| n > 0)
+            || !["hidden_size", "n_embd", "d_model"]
+                .iter()
+                .any(|k| doc[*k].as_u64().is_some_and(|n| n > 0))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 #[async_trait::async_trait]
 impl CompletionVerifier for ConvertedModel {
@@ -206,7 +260,17 @@ impl CompletionVerifier for ConvertedModel {
         let output = builtin::outputs(&self.0, job.org_id, job.id)
             .await
             .map_err(|e| SeamError::new("consolidate", e.to_string()))?;
-        Ok(if output.is_some_and(|o| model_files(&o.manifest)) {
+        let valid = if let Some(o) = output {
+            let store = self
+                .1
+                .org_store(&service::storage_org(job.org_id))
+                .await
+                .map_err(|e| SeamError::new("consolidate", e.to_string()))?;
+            verified_model(&store, &o.manifest).await?
+        } else {
+            false
+        };
+        Ok(if valid {
             Verification::Verified
         } else {
             Verification::Failed(Rejection::failure(
@@ -220,6 +284,44 @@ impl CompletionVerifier for ConvertedModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn arbitrary_hashed_bytes_are_not_a_converted_model() {
+        let root = tempfile::tempdir().unwrap();
+        let store = mrl_storage::Backend::connect(&mrl_storage::BackendConfig::Local {
+            root: root.path().into(),
+        })
+        .unwrap()
+        .org("local")
+        .unwrap();
+        let header = br#"{"model.weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
+        let weights = [&(header.len() as u64).to_le_bytes()[..], header, &[0; 4]].concat();
+        let config = br#"{"model_type":"llama","vocab_size":4,"hidden_size":2}"#;
+        for (tensor, model, valid) in [
+            (b"123456789".as_slice(), config.as_slice(), false),
+            (weights.as_slice(), b"x".as_slice(), false),
+            (weights.as_slice(), config.as_slice(), true),
+        ] {
+            let mut files = vec![];
+            for (path, role, bytes) in [
+                ("model.safetensors", "weights", tensor),
+                ("config.json", "config", model),
+            ] {
+                let sha = mrl_storage::sha256_hex(bytes);
+                store
+                    .put(&store.keys().blob(&sha).unwrap(), bytes.to_vec().into())
+                    .await
+                    .unwrap();
+                files.push(json!({"path":format!("model/{path}"),"size":bytes.len(),"role":role,"sha256":sha}));
+            }
+            assert_eq!(
+                verified_model(&store, &json!({"kind":"model","files":files}))
+                    .await
+                    .unwrap(),
+                valid
+            );
+        }
+    }
+
     #[test]
     fn conversion_requires_weights_and_configuration_and_excludes_training_state() {
         let mut manifest = json!({"kind":"model","files":[

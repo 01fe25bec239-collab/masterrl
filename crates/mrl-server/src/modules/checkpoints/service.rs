@@ -4,6 +4,7 @@
 //! Job and attempt locks precede run and checkpoint row locks. The publisher uses a
 //! checkpoint advisory lock while it copies checked objects, then rechecks the row locks.
 
+pub(crate) use super::hf::{has_base_weights, read_doc};
 use super::CheckpointsConfig;
 use crate::db::{Db, DbError, Tx};
 use crate::modules::artifacts::{ArtifactStore, LOCAL_ORG};
@@ -83,8 +84,11 @@ macro_rules! has_training_state {
                 ELSE count(*) FILTER (WHERE (f.path,f.role) IN
                     (('optimizer.pt','optimizer'),('scheduler.pt','scheduler'),
                      ('rng_state.pth','rng'),('trainer_state.json','trainer_state'))) = 4 END
-                  AND c.hf_resume_files <@ array_agg(f.path) FILTER (WHERE f.role =
-                     CASE c.kind WHEN 'adapter_only' THEN 'adapter' ELSE 'weights' END)
+                  AND CASE WHEN EXISTS (SELECT FROM trainer_gangs WHERE attempt_id=c.attempt_id)
+                    THEN c.hf_resume_files @> ARRAY['shards.json','model.safetensors.index.json']
+                      AND c.hf_resume_files <@ array_agg(f.path)
+                    ELSE c.hf_resume_files <@ array_agg(f.path) FILTER (WHERE f.role =
+                     CASE c.kind WHEN 'adapter_only' THEN 'adapter' ELSE 'weights' END) END
                   AND CASE c.kind
                     WHEN 'full_resume' THEN c.hf_resume_files && ARRAY['model.safetensors','model.safetensors.index.json']
                     WHEN 'adapter_only' THEN c.hf_resume_files @> ARRAY['adapter_model.safetensors','adapter_config.json']
@@ -920,6 +924,22 @@ impl CheckpointService {
         } else {
             None
         };
+        let checked = if matches!(checked, Head::Ok(_))
+            && hf_files.as_ref().is_none_or(Vec::is_empty)
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM trainer_gangs WHERE attempt_id=$1)",
+            )
+            .bind(row.attempt_id)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            Head::Bad(
+                "The distributed checkpoint is incomplete or does not match this training group."
+                    .into(),
+            )
+        } else {
+            checked
+        };
         let Some(job) = lock_job(&mut tx, row.job_id).await? else {
             return Ok(None);
         };
@@ -1409,7 +1429,8 @@ impl CheckpointService {
                AND a.state = 'RUNNING' \
              JOIN agent_commands c ON c.attempt_id = a.id AND c.epoch = a.epoch \
                AND c.kind = 'LaunchAttempt' AND c.state IN ('SENT','RECEIVED','COMPLETED') \
-             WHERE j.id = $1 AND j.state = 'RUNNING' ORDER BY c.created_at DESC LIMIT 1",
+             WHERE j.id = $1 AND j.state = 'RUNNING'
+               AND trainer_writer(a.id, c.node_id) ORDER BY c.created_at DESC LIMIT 1",
         )
         .bind(job)
         .fetch_optional(self.db.pool())
@@ -1554,7 +1575,7 @@ impl CheckpointService {
         files: &[FileRow],
         engine: Option<&Engine>,
     ) -> Result<Vec<String>, JobsError> {
-        let mlx = if row.layout == "mlx-sft-v1" {
+        let (mlx, group) = if row.layout == "mlx-sft-v1" {
             let Some(resolved) = engine.and_then(|e| e.mlx_config.as_ref()) else {
                 return Ok(vec![]);
             };
@@ -1572,15 +1593,30 @@ impl CheckpointService {
             .bind(row.org_id)
             .fetch_all(executor)
             .await?;
-            Some(super::hf::MlxInput {
-                resolved,
-                store: self.org_store(&storage_org(row.org_id)).await?,
-                model,
-            })
+            (
+                Some(super::hf::MlxInput {
+                    resolved,
+                    store: self.org_store(&storage_org(row.org_id)).await?,
+                    model,
+                }),
+                None,
+            )
         } else {
-            None
+            let group = sqlx::query_as(
+                "SELECT jsonb_array_length(g.members) AS world,
+                 COALESCE(rc.resolved #>> '{common,parallelism}','') AS strategy,
+                 COALESCE(rc.resolved #>> '{common,precision}','auto') AS precision
+               FROM trainer_gangs g LEFT JOIN run_configs rc ON rc.run_id=$2 AND rc.org_id=$3
+               WHERE g.attempt_id=$1",
+            )
+            .bind(row.attempt_id)
+            .bind(row.run_id)
+            .bind(row.org_id)
+            .fetch_optional(executor)
+            .await?;
+            (None, group)
         };
-        super::hf::verified_files(store, row, files, mlx).await
+        super::hf::verified_files(store, row, files, mlx, group).await
     }
 
     // Pre-upgrade saves need the same proof as new ones. Until checked, they
@@ -1958,7 +1994,8 @@ async fn launched_on(
 ) -> Result<bool, JobsError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM agent_commands WHERE node_id = $1 AND attempt_id = $2 \
-           AND epoch = $3 AND kind = 'LaunchAttempt' AND state IN ('SENT','RECEIVED','COMPLETED'))",
+           AND epoch = $3 AND kind = 'LaunchAttempt' AND state IN ('SENT','RECEIVED','COMPLETED')
+           AND trainer_writer(attempt_id, node_id))",
     )
     .bind(node)
     .bind(attempt)

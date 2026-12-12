@@ -186,7 +186,10 @@ async fn prepare(
     let mut envs = HashMap::new();
     for rt in &spec.runtimes {
         if spec.roles.iter().any(|r| r.runtime_ref == rt.runtime_ref) {
-            let m = sh.envs.materialize(rt, &id, &say).await?;
+            let m = sh
+                .envs
+                .materialize_for(rt, &id, &say, spec.engine == "trl-distributed")
+                .await?;
             envs.insert(rt.runtime_ref.clone(), m);
         }
     }

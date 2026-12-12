@@ -3,7 +3,9 @@
 # pyright: reportMissingImports=false
 
 import asyncio
+import json
 import os
+import shutil
 import socket
 import sys
 from pathlib import Path
@@ -18,7 +20,7 @@ from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
 from mrl_runtime.adapter import Allocation
 from mrl_runtime.builtin.engine import discover_tasks
 from mrl_runtime.builtin.tasks import TaskContext
-from mrl_runtime.checkpoint.sharded import materialize
+from mrl_runtime.checkpoint.sharded import materialize, seal
 from mrl_runtime.checkpoint.sharded.consolidate import CONSOLIDATE
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
 
@@ -26,10 +28,11 @@ FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 
 
 class Member(FakeAgent):
-    def __init__(self, script, rank, port):
+    def __init__(self, script, rank, port, epoch):
         super().__init__(script, use_uds=False)
         self.rank = rank
         self.port = port
+        self.epoch = epoch
 
     def _prepare_msg(self):
         msg = super()._prepare_msg()
@@ -37,13 +40,17 @@ class Member(FakeAgent):
             pb.Allocation(
                 world_size=2,
                 node_rank=self.rank,
-                role_endpoints={"master_addr": "127.0.0.1", "master_port": str(self.port)},
+                role_endpoints={
+                    "master_addr": "127.0.0.1",
+                    "master_port": str(self.port),
+                    "fencing_epoch": str(self.epoch),
+                },
             )
         )
         return msg
 
 
-async def train(root: Path, resume=None, *, kill=False):
+async def train(root: Path, resume=None, *, kill=False, mismatch=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -75,7 +82,12 @@ async def train(root: Path, resume=None, *, kill=False):
         for rank in range(2):
             staging = root / str(rank)
             staging.mkdir(parents=True)
-            agent = Member(AgentScript(spec, staging, paths, auto_start=False), rank, port)
+            agent = Member(
+                AgentScript(spec, staging, paths, auto_start=False),
+                rank,
+                port,
+                1 + rank if mismatch == "epoch" else 1,
+            )
             agents.append(agent)
             await agent.start()
             workers.append(
@@ -86,7 +98,7 @@ async def train(root: Path, resume=None, *, kill=False):
                     "--engine",
                     "trl-distributed",
                     "--attempt-id",
-                    "att_00000000000000000000000001",
+                    f"att_{1 + rank if mismatch == 'attempt' else 1:026}",
                     "--socket",
                     agent.target,
                     "--no-capture",
@@ -111,6 +123,10 @@ async def train(root: Path, resume=None, *, kill=False):
             await agents[0].wait_for(lambda m: m.HasField("progress"), timeout=45)
             workers[1].kill()
         codes = await asyncio.gather(*(p.wait() for p in workers))
+        if mismatch:
+            assert all(codes)
+            assert not any(a.commits or a.of("metrics") for a in agents)
+            return {}
         if kill:
             assert all(codes)
             assert agents[0].exit_report.kind == pb.EXIT_KIND_FAILED
@@ -177,7 +193,12 @@ def test_workers_resume_and_consolidate(tmp_path):
 
 
 def test_link_options_reject_process_injection_and_invalid_ranks():
-    route = {"master_addr": "127.0.0.1", "master_port": "29500", "interface": "lo,eth0"}
+    route = {
+        "master_addr": "127.0.0.1",
+        "master_port": "29500",
+        "interface": "lo,eth0",
+        "fencing_epoch": "1",
+    }
     with pytest.raises(ValueError, match="interface"):
         environment(Allocation((0,), 2, 0, route), "ddp")
     with pytest.raises(ValueError, match="rank"):
@@ -189,3 +210,43 @@ def test_link_options_reject_process_injection_and_invalid_ranks():
     assert env["NCCL_SOCKET_IFNAME"] == "=" + route["interface"]
     assert env["ACCELERATE_USE_FSDP"] == "true"
     assert env["NCCL_IB_DISABLE"] == "1"
+
+
+@pytest.mark.parametrize("field", ["epoch", "attempt"])
+def test_mismatched_groups_cannot_train_together(tmp_path, field):
+    asyncio.run(asyncio.wait_for(train(tmp_path, mismatch=field), 90))
+
+
+@pytest.mark.parametrize("strategy", ["ddp", "fsdp"])
+def test_mixed_precision_state_is_verified_before_seal_and_resume(tmp_path, strategy):
+    root = tmp_path / "save"
+    root.mkdir()
+    shutil.copyfile(
+        FIXTURES / "models/.cache/tiny-llama/model.safetensors", root / "model.safetensors"
+    )
+    (root / "config.json").write_text('{"model_type":"llama"}')
+    (root / "trainer_state.json").write_text('{"global_step":5}')
+    for name in ["rng_state_0.pth", "rng_state_1.pth", "scheduler.pt", "scaler.pt"]:
+        (root / name).write_bytes(b"trainer state")
+    if strategy == "fsdp":
+        (root / "pytorch_model_fsdp.bin").write_bytes(b"fsdp")
+        (root / "optimizer.bin").write_bytes(b"optimizer")
+    else:
+        (root / "optimizer.pt").write_bytes(b"optimizer")
+    wrong = tmp_path / "wrong"
+    shutil.copytree(root, wrong)
+    seal(root, 2, 5, strategy, fp16=True)
+    out = tmp_path / "resume"
+    materialize(root, out, resume=(2, strategy))
+    assert (out / "scaler.pt").read_bytes() == b"trainer state"
+    with pytest.raises(ValueError, match="step"):
+        seal(wrong, 2, 6, strategy)
+    assert not (wrong / "shards.json").exists()
+    (root / "scaler.pt").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="hash"):
+        materialize(root, tmp_path / "bad", resume=(2, strategy))
+    doc = json.loads((root / "shards.json").read_text())
+    del doc["files"]["scaler.pt"]
+    (root / "shards.json").write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="incomplete"):
+        materialize(root, tmp_path / "missing", resume=(2, strategy))

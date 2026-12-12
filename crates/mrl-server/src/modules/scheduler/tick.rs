@@ -560,6 +560,17 @@ async fn deliver_cancel(
     nodes: &[Uuid],
 ) -> Result<(), SchedError> {
     if attempt.attempt_state()? == JobAttemptState::Pending {
+        // A pending gang has no useful work to drain. Fence it now, even if
+        // every launch was accepted before the agents went offline.
+        if crate::modules::gang::requested(&job.resource_request) {
+            return end_unstarted(
+                core,
+                attempt,
+                FailureClass::CancelledByUser,
+                "Cancelled before all trainers started.".into(),
+            )
+            .await;
+        }
         let mut launched = false;
         for &node in nodes {
             let launch = latest_command(&core.db, "LaunchAttempt", attempt, node).await?;
@@ -674,6 +685,17 @@ async fn deliver_pause(
         }
         return Ok(());
     }
+    // Rank zero requests the synchronized save and stop. Other ranks must
+    // not wait for a checkpoint receipt they cannot publish.
+    let writer;
+    let nodes = if crate::modules::gang::requested(&job.resource_request) {
+        writer = sqlx::query_scalar::<_,Uuid>(
+            "SELECT node_id FROM attempt_placements WHERE attempt_id=$1 AND node_rank=0 AND role='trainer'",
+        ).bind(attempt.id).fetch_one(core.db.pool()).await?;
+        std::slice::from_ref(&writer)
+    } else {
+        nodes
+    };
     let refuse = |why: String| async move {
         let mut tx = core.db.begin().await?;
         let row = lock_job(&mut tx, job.org_id, job.id).await?;
@@ -984,7 +1006,9 @@ async fn place_one(
         let topology = topology(&job.resource_request, &demand);
         let mut gang = None;
         let (fit, link) = if crate::modules::gang::requested(&job.resource_request) {
-            match crate::modules::gang::plan(&core.db, pool, &demand, nodes).await? {
+            match crate::modules::gang::plan_for_run(&core.db, pool, &demand, nodes, job.run_id)
+                .await?
+            {
                 Ok(plan) => {
                     let placements = plan.placements().to_vec();
                     gang = Some(plan);
