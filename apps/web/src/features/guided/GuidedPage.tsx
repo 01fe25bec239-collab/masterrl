@@ -43,9 +43,10 @@ function Guide() {
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
   );
   const model = text(draft.base_model_version_id);
+  const waitingForVersion = !!text(draft.model) && !model;
   const query = useQuery({
     queryKey: ['guided plans', project, goal?.id, dataset, model],
-    enabled: step === 3 && !!goal && !!dataset,
+    enabled: step === 3 && !!goal && !!dataset && !waitingForVersion,
     queryFn: () =>
       mrl().POST('/api/v1/guided/plan', {
         body: {
@@ -56,9 +57,9 @@ function Guide() {
         },
       }),
   });
-  const options = query.data?.plans ?? [];
+  const options = waitingForVersion ? [] : (query.data?.plans ?? []);
   function choose(plan: Schemas['GuidedPlan'], keepSettings: boolean) {
-    if (!plan.submission) return;
+    if (waitingForVersion || !plan.submission) return;
     onChange(applyGuidedPlan(draft, plan.submission, keepSettings));
     setPendingPlan(undefined);
     setMachinePlans(options.filter((item) => item.recipe_id === plan.recipe_id));
@@ -137,8 +138,17 @@ function Guide() {
             )}
             <details>
               <summary>Choose a starting model</summary>
-              <ModelStep fullWeightsOnly draft={draft} onChange={onChange} level="beginner" />
+              <ModelStep
+                fullWeightsOnly
+                draft={draft}
+                onChange={(next) => {
+                  setPendingPlan(undefined);
+                  onChange(next);
+                }}
+                level="beginner"
+              />
             </details>
+            {waitingForVersion && <p>Choose a ready model version to see plans.</p>}
             {(changing ? options : options.slice(0, 1)).map((plan, index) => (
               <article className="grid gap-2 rounded border border-border p-4" key={index}>
                 <h3 className="font-semibold">{plan.title}</h3>

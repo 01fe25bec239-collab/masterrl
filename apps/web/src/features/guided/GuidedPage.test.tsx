@@ -133,3 +133,34 @@ it('recovers from an Advanced adapter after a failed plan and offers only ready 
     });
   });
 });
+
+it('waits for a version before finding plans for a newly selected model', async () => {
+  get.mockImplementation((path: string, options: { path?: { mdl?: string } }) => {
+    if (path.endsWith('/models'))
+      return {
+        items: [
+          { id: 'mdl_one', name: 'First model' },
+          { id: 'mdl_two', name: 'Second model' },
+        ],
+      };
+    if (path.endsWith('/versions') && options.path?.mdl === 'mdl_two')
+      return { items: [{ id: 'mv_two', state: 'READY', kind: 'full_weights', seq: 2 }] };
+    return { items: [] };
+  });
+  post.mockReset().mockResolvedValue({
+    plans: [{ title: 'Recommended plan', machine: 'Mac', verdict: 'fits' }],
+  });
+  open('existing');
+  fireEvent.click(findPlan());
+  await screen.findByText('Recommended plan');
+  fireEvent.click(screen.getByText('Choose a starting model'));
+  await screen.findByRole('option', { name: 'Second model' });
+  fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'mdl_two' } });
+  await screen.findByRole('option', { name: 'Version 2' });
+  expect(screen.queryByText('Recommended plan')).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText('Model version'), { target: { value: 'mv_two' } });
+  await screen.findByText('Recommended plan');
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls.at(-1)?.[1]).toMatchObject({ body: { base_model_version_id: 'mv_two' } });
+});

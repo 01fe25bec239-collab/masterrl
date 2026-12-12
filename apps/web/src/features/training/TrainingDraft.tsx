@@ -21,7 +21,7 @@ function useDraftState(project: string) {
       }),
   });
   const strategy = updateStrategy(config, schema.data);
-  const body = !strategy && schema.isPending ? null : submission(draft, strategy);
+  const body = !strategy && !schema.isSuccess ? null : submission(draft, strategy);
   // Keep one observer across steps. Starting another check drops the previous result.
   const validation = useMutation({
     mutationFn: (settings: Schemas['RunSubmission']) =>
@@ -61,7 +61,7 @@ export function useTrainingDraft() {
 }
 
 export function RunCheck() {
-  const { body, validation, checked: result } = useTrainingDraft();
+  const { body, schema, validation, checked: result } = useTrainingDraft();
   const estimate = result?.estimate;
   return (
     <div className="grid gap-3">
@@ -76,6 +76,18 @@ export function RunCheck() {
         </Button>
       </div>
       {validation.isPending && <p role="status">Checking training on your machine…</p>}
+      {!body && schema.isError && (
+        <div>
+          <Failure error={schema.error} />
+          <Button
+            onClick={() => {
+              void schema.refetch();
+            }}
+          >
+            Retry loading settings
+          </Button>
+        </div>
+      )}
       <Failure error={validation.error} />
       {result && (
         <>

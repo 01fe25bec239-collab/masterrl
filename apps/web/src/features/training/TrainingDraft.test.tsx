@@ -276,3 +276,15 @@ it('does not revive a pending check after editing and reverting settings', async
   );
   expect(screen.queryByText('These settings can start.')).toBeNull();
 });
+
+it('keeps an implicit strategy blocked when its schema fails to load', async () => {
+  get.mockRejectedValueOnce(new Error('Schema unavailable')).mockResolvedValueOnce(schema);
+  show(<RunCheck />);
+  await screen.findByText('Schema unavailable');
+  const check = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Check settings' });
+  expect(check().disabled).toBe(true);
+  click('Retry loading settings');
+  await waitFor(() => {
+    expect(check().disabled).toBe(false);
+  });
+});
