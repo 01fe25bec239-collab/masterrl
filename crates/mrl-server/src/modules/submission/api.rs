@@ -168,7 +168,7 @@ pub async fn check(
         config,
         method,
         preset,
-    } = match resolve::resolve(&ctx.db, Some(&sub.algorithm_id), &sub.config, picker).await {
+    } = match resolve::resolve(&ctx.db, Some(&sub.algorithm_id), &sub.config, picker, None).await {
         Ok(r) => r,
         Err(ResolveError::Invalid(fields)) => {
             let issues = fields

@@ -194,9 +194,15 @@ impl Method {
     }
 }
 
+/// The existing engine used when resolving an in-place resume.
+pub(crate) const RESUME_ENGINE_NOTE: &str = "presets.resume_engine";
+
 /// `common.engine` as `(name, version)`, when it is a usable string.
 pub fn engine_choice(config: &Value) -> Option<(String, Option<String>)> {
-    let s = config.pointer("/common/engine")?.as_str()?;
+    parse_engine_ref(config.pointer("/common/engine")?.as_str()?)
+}
+
+fn parse_engine_ref(s: &str) -> Option<(String, Option<String>)> {
     match s.split_once('@') {
         Some((n, v)) if !n.is_empty() && !v.is_empty() => Some((n.to_owned(), Some(v.to_owned()))),
         Some(_) => None,
@@ -279,6 +285,7 @@ pub async fn resolve(
     algorithm: Option<&str>,
     config: &Value,
     pick: Option<(&CapabilityValidator, &JobSpec)>,
+    engine_pin: Option<&str>,
 ) -> Result<Resolved, ResolveError> {
     let kept = |c: &Value| Resolved {
         config: c.clone(),
@@ -317,7 +324,9 @@ pub async fn resolve(
     if algorithm.is_none() && preset.is_none() {
         return Ok(kept(&submitted));
     }
-    let choice = engine_choice(&submitted);
+    let choice = engine_pin
+        .and_then(parse_engine_ref)
+        .or_else(|| engine_choice(&submitted));
     if submitted.pointer("/common/engine").is_some() && choice.is_none() {
         // Malformed: the capability check names the field.
         return Ok(kept(&submitted));
@@ -435,6 +444,7 @@ impl SubmissionResolver for Presets {
             Some(&scope.algorithm_id),
             &resolved,
             Some((&self.capability, &job)),
+            scope.notes.get(RESUME_ENGINE_NOTE).and_then(Value::as_str),
         )
         .await?;
         // A resume the engine can't do is refused before the run is queued (MRL-CAP-281).

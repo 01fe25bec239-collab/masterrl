@@ -2179,9 +2179,20 @@ async fn placement_on_in_place_resume_keeps_the_original_preset_version() {
     ))
     .await;
     let mut paused = Vec::new();
-    for preset in ["mlx-16gb", "mlx-24gb"] {
-        let (run, resolved, _) = submit(&w, mlx_request(&w, preset, &[]), preset).await;
+    for (key, preset, clear_common) in [
+        ("small", "mlx-16gb", false),
+        ("large", "mlx-24gb", false),
+        ("null-common", "mlx-16gb", true),
+    ] {
+        let mut body = mlx_request(&w, preset, &[]);
+        if clear_common {
+            body["config"]["common"] = Value::Null;
+        }
+        let (run, resolved, _) = submit(&w, body, key).await;
         assert_eq!(resolved["common"]["engine"], "mlx@0.1.2");
+        if clear_common {
+            assert_eq!(resolved["common"]["update"]["strategy"], "lora");
+        }
         let id = RunId::from_str(run["id"].as_str().unwrap()).unwrap();
         let ckpt = Uuid::now_v7();
         let path = format!("orgs/local/checkpoints/{ckpt}/file");

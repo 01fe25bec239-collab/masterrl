@@ -539,18 +539,6 @@ async fn resume_in_place(
     sub.parent_checkpoint_id = Some(CheckpointId::from_uuid(checkpoint));
     api::check_inputs(state, db, ctx, (row.org_id, row.project_id), &sub).await?;
     let (spec, pin) = JobSpec::stored(db, row.org_id, row.id).await?;
-    // Resolve the submitted preset against its original version. A child run
-    // still starts from the unmodified submission and can choose a newer version.
-    if let Some(engine) = spec
-        .resolved
-        .pointer("/common/engine")
-        .and_then(Value::as_str)
-    {
-        crate::modules::submission::resolve::merge_patch(
-            &mut sub.config,
-            &json!({"common": {"engine": engine}}),
-        );
-    }
     let mut scope = SubmitScope {
         org_id: row.org_id,
         project_id: row.project_id,
@@ -564,6 +552,17 @@ async fn resume_in_place(
         estimate_id: None,
         notes: Default::default(),
     };
+    // Keep the submitted merge patch intact while selecting the original engine version.
+    if let Some(engine) = spec
+        .resolved
+        .pointer("/common/engine")
+        .and_then(Value::as_str)
+    {
+        scope.notes.insert(
+            crate::modules::submission::resolve::RESUME_ENGINE_NOTE.into(),
+            json!(engine),
+        );
+    }
     let chains = Chains::registered(db, &state.config);
     let resolved = chains
         .resolve(&mut scope, &sub.config)
