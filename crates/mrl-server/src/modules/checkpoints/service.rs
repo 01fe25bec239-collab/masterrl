@@ -107,21 +107,30 @@ pub(crate) use has_training_state;
 macro_rules! unchecked {
     () => {
         "c.state='COMMITTED' AND c.layout IN ('hf-trainer-v1','mlx-sft-v1')
-           AND c.kind <> 'weights_only' AND c.hf_resume_files IS NULL"
+           AND (c.kind <> 'weights_only' OR EXISTS (SELECT FROM trainer_gangs WHERE attempt_id=c.attempt_id))
+           AND c.hf_resume_files IS NULL"
     };
 }
 pub(crate) use unchecked;
 
 // Keep implicit selection and retention consistent with the scheduler, including a
 // failed staging checksum that is still waiting for a server rehash.
+macro_rules! verified_checkpoint {
+    () => {
+        "c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT'
+             AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
+                 AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
+                 AND s.ended_at > COALESCE(c.verified_at, '-infinity'))"
+    };
+}
+pub(crate) use verified_checkpoint;
+
 macro_rules! resumable {
     () => {
         concat!(
-            "c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT' AND ",
-            crate::modules::checkpoints::service::has_training_state!(),
-            " AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
-                 AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
-                 AND s.ended_at > COALESCE(c.verified_at, '-infinity'))"
+            crate::modules::checkpoints::service::verified_checkpoint!(),
+            " AND ",
+            crate::modules::checkpoints::service::has_training_state!()
         )
     };
 }
@@ -1578,7 +1587,7 @@ impl CheckpointService {
         let group = sqlx::query_as(
             "SELECT jsonb_array_length(g.members) AS world,
                  COALESCE(rc.resolved #>> '{common,parallelism}','') AS strategy,
-                 COALESCE(rc.resolved #>> '{common,precision}','auto') AS precision
+                 g.effective_precision AS precision
                FROM trainer_gangs g LEFT JOIN run_configs rc ON rc.run_id=$2 AND rc.org_id=$3
                WHERE g.attempt_id=$1",
         )
@@ -1649,11 +1658,13 @@ impl CheckpointService {
             };
             sqlx::query(
                 "UPDATE checkpoints SET hf_resume_files=$2, hf_last_check=now() WHERE id=$1
-                AND state='COMMITTED' AND state_version=$3 AND hf_resume_files IS NULL",
+                AND state='COMMITTED' AND state_version=$3 AND hf_resume_files IS NULL
+                AND manifest_key IS NOT DISTINCT FROM $4",
             )
             .bind(row.id)
             .bind(verified)
             .bind(row.state_version)
+            .bind(&row.manifest_key)
             .execute(self.db.pool())
             .await?;
         }

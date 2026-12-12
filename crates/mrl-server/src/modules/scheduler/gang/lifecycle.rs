@@ -98,8 +98,8 @@ impl Plan {
             return Ok(None);
         }
         sqlx::query(
-            "INSERT INTO trainer_gangs(attempt_id,members,master_port,wifi,deadline)
-            VALUES ($1,$2,$3,$4,now()+make_interval(secs=>$5))",
+            "INSERT INTO trainer_gangs(attempt_id,members,master_port,wifi,deadline,effective_precision)
+            VALUES ($1,$2,$3,$4,now()+make_interval(secs=>$5),trainer_precision($1))",
         )
         .bind(attempt.id)
         .bind(Json(&self.members))
@@ -210,8 +210,8 @@ impl LaunchContributor for Launch {
                 "The training group has no matching distributed TRL placement.".into(),
             )
         };
-        let (Json(members),port,wifi,deadline):(Json<Vec<Member>>,i32,bool,i64)=sqlx::query_as(
-            "SELECT g.members,g.master_port,g.wifi,(extract(epoch from g.deadline)*1000)::bigint FROM trainer_gangs g JOIN job_attempts a ON a.id=g.attempt_id
+        let (Json(members),port,wifi,deadline,precision):(Json<Vec<Member>>,i32,bool,i64,String)=sqlx::query_as(
+            "SELECT g.members,g.master_port,g.wifi,(extract(epoch from g.deadline)*1000)::bigint,g.effective_precision FROM trainer_gangs g JOIN job_attempts a ON a.id=g.attempt_id
              JOIN jobs j ON j.current_attempt_id=a.id AND a.job_id=j.id AND a.epoch=j.epoch
              WHERE a.id=$1 AND a.org_id=$2 AND a.epoch=$3 AND j.id=$4 AND j.org_id=$2")
             .bind(a.id).bind(job.org_id).bind(a.epoch).bind(job.id).fetch_optional(self.0.pool()).await
@@ -223,6 +223,15 @@ impl LaunchContributor for Launch {
         if plan.launch.engine_name != "trl" {
             return Err(missing());
         }
+        // The same precision drives the scaler on every rank and its server proof.
+        let mut spec: serde_json::Value =
+            serde_json::from_str(&plan.launch.job_spec_json).map_err(|_| missing())?;
+        let common = spec
+            .get_mut("common")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or_else(missing)?;
+        common.insert("precision".into(), precision.into());
+        plan.launch.job_spec_json = spec.to_string();
         let allocation = plan.launch.allocation.as_mut().ok_or_else(missing)?;
         allocation.world_size = members.len() as u32;
         allocation.node_rank = rank as u32;

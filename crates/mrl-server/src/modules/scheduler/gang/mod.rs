@@ -1,6 +1,6 @@
 //! Distributed SFT and conversion of its verified Trainer checkpoints.
 mod convert;
-pub(crate) use convert::model_metadata;
+pub(crate) use convert::{model_metadata, shard_name};
 
 pub use convert::{consolidate, ConvertedModel, DistributedModule};
 mod lifecycle;

@@ -3,6 +3,7 @@
 # pyright: reportMissingImports=false
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -162,10 +163,20 @@ def test_workers_resume_and_consolidate(tmp_path):
     assert tasks["consolidate"] is CONSOLIDATE
     first = asyncio.run(asyncio.wait_for(train(tmp_path / "first"), 125))
     assert set(first) == {1, 2}
+    # Older Trainer versions wrote their own config instead of copying the original.
+    config = first[1] / "config.json"
+    legacy = json.loads(config.read_text())
+    legacy.update(use_cache=False, pretraining_tp=1, transformers_version="5.5.0")
+    data = json.dumps(legacy).encode()
+    config.write_bytes(data)
+    manifest = first[1] / "shards.json"
+    doc = json.loads(manifest.read_text())
+    doc["files"]["config.json"] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    manifest.write_text(json.dumps(doc))
     second = asyncio.run(asyncio.wait_for(train(tmp_path / "resume", first[1]), 125))
     assert set(second) == {2}
-    for root in (first[2], second[2]):
-        out = root.parent / "outputs"
+    for root in (first[1], first[2], second[2]):
+        out = tmp_path / "legacy" if root == first[1] else root.parent / "outputs"
         ctx = TaskContext({}, {"checkpoint": root}, out, lambda: False)
         assert not CONSOLIDATE.validate(ctx.inputs, ctx.staged_paths)
         assert list(CONSOLIDATE.run(ctx))

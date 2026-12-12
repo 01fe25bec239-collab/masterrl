@@ -118,7 +118,7 @@ def verify(stack: Stack, peer: Stack, run: str, step: int) -> str:
     assert attempt["state"] == "EXITED_OK", attempt
     assert (
         stack.sql(
-            """SELECT g.released_at IS NOT NULL
+            """SELECT g.released_at IS NOT NULL AND g.effective_precision='fp32'
               AND (SELECT count(*) FROM agent_commands WHERE attempt_id=g.attempt_id
                   AND kind='StartAttempt' AND state='COMPLETED' AND result->>'accepted'='true')=2
               AND (SELECT count(*) FROM scheduler_attempt_reports WHERE attempt_id=g.attempt_id
@@ -211,6 +211,52 @@ def check_consolidation(stack: Stack, final: str) -> None:
     stack.wait_job(conversion["id"], 180)
 
 
+def check_optimizer_cleanup(stack: Stack, peer: Stack, final: str) -> None:
+    path = f"/checkpoints/{final}:consolidate"
+    stack.stop_agent()
+    peer.stop_agent()
+    pending = stack.api("POST", path, key=str(uuid.uuid4()))["id"]
+    # The first ordinary cleanup pass after restart strips this unreferenced final save.
+    stack.stop_core()
+    stack.start_core()
+    stack.wait(
+        lambda: (
+            stack.sql("SELECT kind FROM checkpoints WHERE id=:'id'", id=db_id(final))
+            == "weights_only"
+        ),
+        90,
+        "default optimizer cleanup",
+    )
+    stack.start_agent()
+    peer.start_agent()
+    status, result = stack.call("POST", path, key=str(uuid.uuid4()))
+
+    def finished():
+        job = stack.api("GET", f"/jobs/{pending}")
+        return job["state"] if job["state"] in ("FAILED", "COMPLETED") else None
+
+    outcome = stack.wait(finished, 180, "conversion queued before cleanup")
+    assert (status, outcome) == (202, "COMPLETED"), (status, outcome)
+    assert result["id"] == pending
+    # A stripped legacy checkpoint must prove its remaining files again after upgrade.
+    stack.sql("UPDATE checkpoints SET hf_resume_files='{}' WHERE id=:'id'", id=db_id(final))
+    assert stack.call("POST", path, key=str(uuid.uuid4()))[0] == 409
+    stack.sql("UPDATE checkpoints SET hf_resume_files=NULL WHERE id=:'id'", id=db_id(final))
+    stack.wait(
+        lambda: (
+            stack.sql(
+                "SELECT 'shards.json'=ANY(hf_resume_files) FROM checkpoints WHERE id=:'id'",
+                id=db_id(final),
+            )
+            == "t"
+        ),
+        45,
+        "rechecked model proof without optimizer",
+    )
+    assert stack.api("POST", path, key=str(uuid.uuid4()))["id"] == pending
+    log("consolidation survived optimizer cleanup and proof rechecking")
+
+
 def reconnect_prepared(stack: Stack, path: str, sub: dict) -> str:
     # Keep the start transaction from committing until the TCP connection drops.
     stack.sql(
@@ -286,7 +332,7 @@ def main() -> None:
             key=str(uuid.uuid4()),
         )
         assert child["parent_checkpoint_id"] == final
-        verify(stack, peer, child["id"], 3)
+        resumed = verify(stack, peer, child["id"], 3)
         assert [n for n, _ in Run(stack).losses(child["id"])] == [3]
 
         sub["config"]["engine"].update(max_steps=1000, save_steps=500)
@@ -321,7 +367,7 @@ def main() -> None:
             90,
             "both agents to release the failed attempt",
         )
-        log("rank 1 failed, whole attempt stopped")
+        check_optimizer_cleanup(stack, peer, resumed)
     finally:
         peer.stop_agent()
         stack.down()

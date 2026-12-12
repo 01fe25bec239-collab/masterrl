@@ -349,6 +349,57 @@ async fn link_platform_and_smallest_device_are_mandatory() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn automatic_precision_stays_bound_to_the_selected_devices() {
+    for (strategy, arch, expected) in [
+        ("ddp", None, "fp32"),
+        ("ddp", Some("sm_75"), "fp16"),
+        ("ddp", Some("sm_86"), "bf16"),
+        ("fsdp", Some("sm_75"), "fp16"),
+        ("fsdp", Some("sm_120"), "bf16"),
+    ] {
+        let mut lab = Lab::new().await;
+        if let Some(arch) = arch {
+            sqlx::query("UPDATE gpu_devices SET arch=$1 WHERE node_id=$2")
+                .bind(arch)
+                .bind(lab.ids[1])
+                .execute(lab.db.pool())
+                .await
+                .unwrap();
+        } else {
+            lab.request["roles"][0]["gpu_count"] = json!(0);
+            lab.request["roles"][0]["gpu"] = json!({});
+        }
+        lab.link().await;
+        let spec = json!({"common":{"parallelism":strategy,"precision":"auto"}});
+        let job = lab.unestimated().await;
+        lab.pin_estimate(job, &spec, vec![0; 32], 3.0).await;
+        let plan = lab.plan().await.unwrap();
+        let a = lab.place(job, &plan, true).await.unwrap();
+        let mut tx = lab.db.db().begin().await.unwrap();
+        let job = JobTransitions::lock(&mut tx, lab.org, job)
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        // A later inventory refresh must not change an existing attempt's precision.
+        lab.db.seed("UPDATE gpu_devices SET arch='sm_90'").await;
+        for p in plan.placements() {
+            let mut out = LaunchPlan::default();
+            out.launch.engine_name = "trl".into();
+            out.launch.job_spec_json = spec.to_string();
+            out.launch.allocation = Some(Default::default());
+            gang::Launch(lab.db.db().clone())
+                .contribute(&job, &a, p, &mut out)
+                .await
+                .unwrap();
+            let sent: Value = serde_json::from_str(&out.launch.job_spec_json).unwrap();
+            assert_eq!(sent["common"]["precision"], expected, "{strategy} {arch:?}");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn concurrent_placement_restart_and_release_are_atomic() {
     let lab = Lab::new().await;
     lab.link().await;
@@ -390,6 +441,7 @@ async fn concurrent_placement_restart_and_release_are_atomic() {
     for (rank, p) in plan.placements().iter().enumerate() {
         let mut out = LaunchPlan::default();
         out.launch.engine_name = "trl".into();
+        out.launch.job_spec_json = json!({"common": {"precision":"auto"}}).to_string();
         out.launch.allocation = Some(Default::default());
         gang::Launch(lab.db.db().clone())
             .contribute(&job, &a, p, &mut out)

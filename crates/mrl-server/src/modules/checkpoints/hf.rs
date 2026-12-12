@@ -269,9 +269,26 @@ impl ModelInventory {
         Ok(Some(model))
     }
 
-    // HF may save a tied output projection only once, under the input embedding.
-    // Never excuse an absent projection on an untied model or a shape mismatch.
     fn normalize(&mut self) -> bool {
+        // Older Trainer saves add their version, disable the inference cache
+        // and spell out Llama's default tensor parallelism. Only those
+        // differences are harmless. Preserve all other architecture fields.
+        let Some(config) = self.config.as_object_mut() else {
+            return false;
+        };
+        if config
+            .remove("transformers_version")
+            .is_some_and(|v| !v.is_string())
+            || config.remove("use_cache").is_some_and(|v| !v.is_boolean())
+        {
+            return false;
+        }
+        if config.get("model_type").and_then(Value::as_str) == Some("llama")
+            && config.get("pretraining_tp").and_then(Value::as_u64) == Some(1)
+        {
+            config.remove("pretraining_tp");
+        }
+        // HF may save a tied output projection only once, under the input embedding.
         if self.config["tie_word_embeddings"] == true {
             if let Some(head) = self.shapes.remove("lm_head.weight") {
                 return [
@@ -289,8 +306,6 @@ impl ModelInventory {
     }
 
     pub(crate) fn matches(mut self, mut candidate: Self) -> bool {
-        // Distributed saves carry the producing model's config unchanged. A
-        // list of known fields misses model-specific defaults and new options.
         self.config["model_type"]
             .as_str()
             .is_some_and(|name| !name.is_empty())
@@ -298,9 +313,9 @@ impl ModelInventory {
             && ["hidden_size", "n_embd", "d_model"]
                 .iter()
                 .any(|k| self.config[*k].as_u64().is_some_and(|n| n > 0))
-            && self.config == candidate.config
             && self.normalize()
             && candidate.normalize()
+            && self.config == candidate.config
             && !self.shapes.is_empty()
             && self.shapes == candidate.shapes
     }
@@ -414,6 +429,11 @@ pub(super) struct Group {
     pub precision: String,
 }
 
+// Only server cleanup of an already committed save can drop Trainer state.
+fn stripped(row: &CheckpointRow) -> bool {
+    row.state == "COMMITTED" && row.kind == "weights_only"
+}
+
 impl Group {
     // P23 already authenticated every published object's size and digest.
     // Bind that proof to the complete resume contract, including all peer RNGs.
@@ -430,12 +450,13 @@ impl Group {
             || doc["step"] != files.row.global_step
             || !(2..=16).contains(&self.world)
             || !matches!(self.strategy.as_str(), "ddp" | "fsdp")
-            || files.row.kind != "full_resume"
+            || (files.row.kind != "full_resume" && !stripped(files.row))
             || files.row.global_step < 1
             || weights.len() != self.world as usize + 1
             || !weights.iter().any(|w| w == INDEX)
             || scaler != files.files.contains_key("scaler.pt")
-            || (self.precision != "auto" && scaler != (self.precision == "fp16"))
+            || !matches!(self.precision.as_str(), "fp16" | "fp32" | "bf16")
+            || scaler != (self.precision == "fp16")
         {
             return vec![];
         }
@@ -457,18 +478,27 @@ impl Group {
             if rank > 0 {
                 required.push((format!("rng_state_{rank}.pth"), "rng"));
             }
-            let part = format!("model-{:05}-of-{:05}.safetensors", rank + 1, self.world);
+            let part = crate::modules::gang::shard_name(rank, self.world);
             if !weights.contains(&part) {
                 return vec![];
             }
             required.push((part, "weights"));
         }
+        // Cleanup rewrites the checkpoint manifest, but shards.json still
+        // describes the original save. Only the removed state may be absent.
+        let removed = |name: &str| {
+            stripped(files.row)
+                && required
+                    .iter()
+                    .any(|(n, role)| n == name && super::service::STATE_ROLES.contains(role))
+        };
         for (name, role) in &required {
             if !index.contains_key(name)
-                || files
-                    .files
-                    .get(name.as_str())
-                    .is_none_or(|f| f.role != *role)
+                || (!removed(name)
+                    && files
+                        .files
+                        .get(name.as_str())
+                        .is_none_or(|f| f.role != *role))
             {
                 return vec![];
             }
@@ -479,11 +509,24 @@ impl Group {
             {
                 return vec![];
             }
+            if !info.as_object().is_some_and(|entry| entry.len() == 2) {
+                return vec![];
+            }
+            if removed(name) {
+                if !info["size"].as_i64().is_some_and(|n| n > 0)
+                    || info["sha256"]
+                        .as_str()
+                        .and_then(super::service::sha_bytes)
+                        .is_none()
+                {
+                    return vec![];
+                }
+                continue;
+            }
             let Some(f) = files.files.get(name.as_str()) else {
                 return vec![];
             };
-            if !info.as_object().is_some_and(|entry| entry.len() == 2)
-                || f.size_bytes <= 0
+            if f.size_bytes <= 0
                 || info["size"] != f.size_bytes
                 || info["sha256"] != super::service::hex(&f.sha256)
             {
@@ -491,7 +534,7 @@ impl Group {
             }
         }
         let mut proof = vec!["shards.json".to_string()];
-        proof.extend(index.keys().cloned());
+        proof.extend(index.keys().filter(|n| !removed(n)).cloned());
         proof
     }
 }
@@ -524,7 +567,9 @@ pub(super) async fn verified_files(
             return Ok(vec![]);
         }
         files.weights(Some(&expected), None).await
-    } else if state["global_step"].as_i64() == Some(row.global_step) {
+    } else if state["global_step"].as_i64() == Some(row.global_step)
+        || (group.is_some() && stripped(row))
+    {
         let mut observed = ModelInventory::default();
         let weights = files
             .weights(None, group.as_ref().map(|_| &mut observed))
@@ -646,13 +691,17 @@ mod tests {
             inputs.push((name.to_owned(), key.clone(), data.len() as i64));
             store.put(&key, data.into()).await.unwrap();
         }
+        let mut legacy = config.clone();
+        legacy["transformers_version"] = json!("5.5.0");
+        legacy["pretraining_tp"] = json!(1);
+        legacy["use_cache"] = json!(false);
         for (shape, valid) in [
             (json!(null), false),
             (json!([1]), false),
             (json!([1, 1]), true),
         ] {
             let mut uploads = vec![
-                ("config.json", "config", config.to_string().into_bytes()),
+                ("config.json", "config", legacy.to_string().into_bytes()),
                 (
                     "trainer_state.json",
                     "trainer_state",
@@ -710,23 +759,31 @@ mod tests {
                     storage_checksum: None,
                 });
             }
-            let group = Group {
-                world: 2,
-                strategy: "ddp".into(),
-                precision: "auto".into(),
-            };
-            let source = ModelInventory::read(&store, &inputs)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                !verified_files(&store, &row, &files, None, Some((group, source)))
+            let mut current = row.clone();
+            for stripped in [false, true] {
+                if stripped {
+                    current.kind = "weights_only".into();
+                    files
+                        .retain(|f| !super::super::service::STATE_ROLES.contains(&f.role.as_str()));
+                }
+                let group = Group {
+                    world: 2,
+                    strategy: "ddp".into(),
+                    precision: "fp32".into(),
+                };
+                let source = ModelInventory::read(&store, &inputs)
                     .await
                     .unwrap()
-                    .is_empty(),
-                valid,
-                "{shape}"
-            );
+                    .unwrap();
+                assert_eq!(
+                    !verified_files(&store, &current, &files, None, Some((group, source)))
+                        .await
+                        .unwrap()
+                        .is_empty(),
+                    valid,
+                    "{shape} stripped={stripped}"
+                );
+            }
         }
     }
 
@@ -738,11 +795,19 @@ mod tests {
             shapes: HashMap::from([("model.weight".into(), json!([1]))]),
         };
         let config = json!({"model_type":"llama","hidden_size":1,"vocab_size":1,
-            "attention_bias":false, "hidden_act":"silu"});
+            "attention_bias":false, "hidden_act":"silu","use_cache":true});
+        let mut legacy = config.clone();
+        legacy["transformers_version"] = json!("5.5.0");
+        legacy["use_cache"] = json!(false);
+        legacy["pretraining_tp"] = json!(1);
+        assert!(inventory(config.clone()).matches(inventory(legacy)));
         for (key, change) in [
             ("attention_bias", json!(true)),
             ("hidden_act", json!("unsupported")),
             ("new_setting", json!(42)),
+            ("pretraining_tp", json!(2)),
+            ("use_cache", json!("broken")),
+            ("transformers_version", json!({})),
         ] {
             let mut candidate = config.clone();
             candidate[key] = change;
@@ -869,6 +934,18 @@ mod tests {
                 row: &row,
                 files: entries,
             };
+            let mut unscaled = saved.clone();
+            unscaled["scaler"] = Value::from(false);
+            unscaled["files"]
+                .as_object_mut()
+                .unwrap()
+                .remove("scaler.pt");
+            let mut plain = Files {
+                store: &store,
+                row: &row,
+                files: input.files.clone(),
+            };
+            plain.files.remove("scaler.pt");
             for precision in ["fp32", "bf16", "fp16", "auto"] {
                 let expected = Group {
                     world: 2,
@@ -877,8 +954,13 @@ mod tests {
                 };
                 assert_eq!(
                     !expected.proof(&input, &saved, &weights).is_empty(),
-                    matches!(precision, "fp16" | "auto"),
+                    precision == "fp16",
                     "{strategy} {precision}"
+                );
+                assert_eq!(
+                    !expected.proof(&plain, &unscaled, &weights).is_empty(),
+                    matches!(precision, "fp32" | "bf16"),
+                    "{strategy} {precision} without scaler"
                 );
             }
         }

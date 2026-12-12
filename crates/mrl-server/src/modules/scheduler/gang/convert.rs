@@ -41,6 +41,10 @@ fn unsuitable() -> JobsError {
     )
 }
 
+pub(crate) fn shard_name(rank: i32, world: i32) -> String {
+    format!("model-{:05}-of-{world:05}.safetensors", rank + 1)
+}
+
 // A full rehash proves the bytes survived, not that the source is complete.
 // Recheck P23's distributed proof on both sides of a queued conversion.
 async fn proven_source<'e>(
@@ -49,20 +53,36 @@ async fn proven_source<'e>(
     project: Uuid,
     checkpoint: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT FROM checkpoints c JOIN runs r ON r.id=c.run_id
+    // The model remains convertible after cleanup drops the optimizer.
+    let source: Option<(i32, Vec<String>, Vec<String>)> = sqlx::query_as(concat!(
+        "SELECT jsonb_array_length(g.members), c.hf_resume_files,
+           ARRAY(SELECT f.path FROM checkpoint_files f
+                 WHERE f.checkpoint_id=c.id AND f.size_bytes>0 AND f.path=ANY(c.hf_resume_files))
+         FROM checkpoints c JOIN runs r ON r.id=c.run_id
          JOIN trainer_gangs g ON g.attempt_id=c.attempt_id
          WHERE c.id=$1 AND c.org_id=$2 AND r.org_id=$2 AND r.project_id=$3
-           AND c.is_final AND c.layout='hf-trainer-v1' AND c.kind='full_resume'
-           AND ",
-        service::resumable!(),
-        ")"
+           AND c.is_final AND c.layout='hf-trainer-v1' AND c.kind IN ('full_resume','weights_only')
+           AND c.hf_resume_files IS NOT NULL AND ",
+        service::verified_checkpoint!()
     ))
     .bind(checkpoint)
     .bind(org)
     .bind(project)
-    .fetch_one(executor)
-    .await
+    .fetch_optional(executor)
+    .await?;
+    let Some((world, proof, files)) = source else {
+        return Ok(false);
+    };
+    let verified = |name: &str| files.iter().any(|path| path == name);
+    Ok((2..=16).contains(&world)
+        && ["shards.json", "config.json", "model.safetensors.index.json"]
+            .into_iter()
+            .all(verified)
+        && (0..world).all(|rank| verified(&shard_name(rank, world)))
+        && proof
+            .iter()
+            .filter(|name| model_metadata(name))
+            .all(|name| verified(name)))
 }
 
 /// Queue one conversion per final checkpoint, after the route authorizes checkpoints.write.
@@ -348,11 +368,13 @@ mod tests {
         let header = br#"{"model.weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
         let weights = [&(header.len() as u64).to_le_bytes()[..], header, &[0; 4]].concat();
         let config = br#"{"model_type":"llama","vocab_size":384,"hidden_size":2}"#;
+        let legacy = br#"{"model_type":"llama","vocab_size":384,"hidden_size":2,"pretraining_tp":1,"use_cache":false,"transformers_version":"5.5.0"}"#;
         let wrong = br#"{"model_type":"llama","vocab_size":385,"hidden_size":2}"#;
         for (tensor, model, valid) in [
             (b"123456789".as_slice(), config.as_slice(), false),
             (weights.as_slice(), b"x".as_slice(), false),
             (weights.as_slice(), config.as_slice(), true),
+            (weights.as_slice(), legacy.as_slice(), true),
             (weights.as_slice(), wrong.as_slice(), false),
         ] {
             let mut files = vec![];
