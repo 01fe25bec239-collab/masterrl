@@ -893,6 +893,22 @@ export interface paths {
     patch: operations['update_experiment'];
     trace?: never;
   };
+  '/api/v1/guided/plan': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['plan_guided'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/jobs': {
     parameters: {
       query?: never;
@@ -1647,6 +1663,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/checkpoints': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Lists the visible checkpoints of the project's runs, most recently created first. */
+    get: operations['list_project_checkpoints'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/datasets': {
     parameters: {
       query?: never;
@@ -2191,6 +2224,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/runs/{run}:checkpoint': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['checkpoint_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}:pause': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['pause_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/runs/{run}:resume': {
     parameters: {
       query?: never;
@@ -2217,6 +2282,23 @@ export interface paths {
     };
     /** `GET /runs/{run}/attempts` */
     get: operations['list_run_attempts'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/runs/{run}/checkpoint-retention': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Effective checkpoint retention for one run. */
+    get: operations['get_effective_checkpoint_retention'];
     put?: never;
     post?: never;
     delete?: never;
@@ -3179,6 +3261,11 @@ export interface components {
       /** @description Name for that token. */
       token_name?: string | null;
     };
+    /** @description An optional fence for the save-and-stop flow. */
+    CancelRunRequest: {
+      /** @description The committed checkpoint from the attempt to stop. */
+      checkpoint_id?: string;
+    };
     /** @description One method of one engine version. */
     CapabilityItem: {
       /** @description Method id. */
@@ -4006,6 +4093,22 @@ export interface components {
       /** @description Target node id. */
       to: string;
     };
+    /** @description Server retention defaults with this run's checkpoint overrides applied. */
+    EffectiveRetention: {
+      /** @description Metric for ranking the best checkpoints. */
+      best_metric: string;
+      /** @description Which direction is better, "min" or "max". */
+      best_mode: string;
+      /** @description Keep this many of the best measured checkpoints. */
+      keep_best_n: number;
+      /**
+       * Format: int64
+       * @description Also keep checkpoint steps that are a multiple of this number. Zero disables it.
+       */
+      keep_every_k: number;
+      /** @description Keep this many of the latest verified checkpoints. */
+      keep_last_n: number;
+    };
     /** @description How the core dials one machine (stored in `compute_nodes.endpoint`). */
     Endpoint:
       | {
@@ -4687,6 +4790,76 @@ export interface components {
       root: string;
       /** @description True when the walk stopped at the edge limit (1000). */
       truncated: boolean;
+    };
+    /** @description One recipe on one machine, or the machine to add if none is connected. */
+    GuidedPlan: {
+      download_gb?: components['schemas']['GuidedRange'] | null;
+      /** @description The engine that checked the plan, when available. */
+      engine?: string | null;
+      /** @description What the plan does. */
+      explanation: string;
+      /** @description How to address a problem, or what was checked. */
+      fix: string;
+      /** @description Machine name or the kind of machine to add. */
+      machine: string;
+      /** @description Training algorithm ID. */
+      method: string;
+      minutes?: components['schemas']['GuidedRange'] | null;
+      model_size_billions?: components['schemas']['GuidedRange'] | null;
+      /** @description Machine this plan targets, if connected. */
+      node_id?: string | null;
+      /** @description Guidance recipe ID. */
+      recipe_id: string;
+      submission?: components['schemas']['RunSubmission'] | null;
+      /** @description Name of the recipe in plain words. */
+      title: string;
+      /** @description Result of checking the inputs and machine. */
+      verdict: components['schemas']['Verdict'];
+      /** @description Whether the hardware profile was verified. */
+      verified: boolean;
+    };
+    /** @description Exactly one source of training examples. */
+    GuidedPlanData:
+      | {
+          /** @description Its version ID. */
+          dataset_version_id: string;
+        }
+      | {
+          /** @description The bundled sample ID. */
+          sample_id: string;
+        }
+      | {
+          /** @description The template ID. */
+          template_id: string;
+        };
+    /** @description The project, training goal and one source of examples. */
+    GuidedPlanRequest: {
+      /** @description Use this ready model instead of the smallest ready model in the project. */
+      base_model_version_id?: string | null;
+      /** @description How to find the examples for the run. */
+      data: components['schemas']['GuidedPlanData'];
+      /** @description A goal from the guidance catalog. */
+      goal_id: string;
+      /** @description Project that owns the training inputs. */
+      project_id: string;
+    };
+    /** @description Ranked plans, best first. Compare the verdict for each machine before starting. */
+    GuidedPlanResponse: {
+      /** @description Plans in stable recommendation order. */
+      plans: components['schemas']['GuidedPlan'][];
+    };
+    /** @description An estimated range from the guidance catalog. */
+    GuidedRange: {
+      /**
+       * Format: double
+       * @description Upper end of the estimate.
+       */
+      max: number;
+      /**
+       * Format: double
+       * @description Lower end of the estimate.
+       */
+      min: number;
     };
     /** @description `/healthz` body. */
     Health: {
@@ -7727,6 +7900,13 @@ export interface components {
       /** @description The new run's name; default `<parent name> (branch)`. */
       name?: string | null;
     };
+    /** @description A checkpoint requested by the caller was committed. */
+    RunCheckpointResponse: {
+      /** @description The verified checkpoint's ID. */
+      checkpoint_id: string;
+      /** @enum {string} */
+      outcome: 'committed';
+    };
     /** @description One config setting whose value differs between the runs. */
     RunCompareDiff: {
       /** @description JSON pointer into the resolved config, like `/hyperparameters/lr`. */
@@ -7837,6 +8017,11 @@ export interface components {
       run_id: string;
       /** @description Every series, oldest first. */
       series: components['schemas']['MetricSeriesView'][];
+    };
+    /** @description A pause request was recorded for the scheduler. */
+    RunPauseResponse: {
+      /** @enum {string} */
+      outcome: 'pausing';
     };
     /** @description The preflight answer. */
     RunPreflight: {
@@ -10547,6 +10732,57 @@ export interface operations {
       };
     };
   };
+  plan_guided: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GuidedPlanRequest'];
+      };
+    };
+    responses: {
+      /** @description Ranked training plans. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GuidedPlanResponse'];
+        };
+      };
+      /** @description You cannot start runs in this project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such project or training input. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The goal or training input could not be used. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_jobs: {
     parameters: {
       query?: {
@@ -12314,6 +12550,42 @@ export interface operations {
       };
     };
   };
+  list_project_checkpoints: {
+    parameters: {
+      query?: {
+        /** @description `next_cursor` from the previous page. */
+        cursor?: string;
+        /** @description Page size, 1–200 (default 50). */
+        limit?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Project id, `prj_…`. */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Page_CheckpointInfo'];
+        };
+      };
+      /** @description No such project. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
   list_datasets: {
     parameters: {
       query?: {
@@ -13973,7 +14245,11 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CancelRunRequest'] | null;
+      };
+    };
     responses: {
       /** @description The run, now CANCELLING or CANCELLED. */
       200: {
@@ -13984,7 +14260,136 @@ export interface operations {
           'application/json': components['schemas']['Run'];
         };
       };
-      /** @description The run already finished (MRL-STATE-170). */
+      /** @description The stop settings are invalid. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The run finished, the attempt changed, or its checkpoint is unavailable. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  checkpoint_run: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Checkpoint saved. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RunCheckpointResponse'];
+        };
+      };
+      /** @description The key or request body is invalid. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description You cannot control this run. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run, or hidden from you. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description The run could not save a checkpoint. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  pause_run: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Pause requested. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RunPauseResponse'];
+        };
+      };
+      /** @description The key or request body is invalid. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description You cannot control this run. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description No such run, or hidden from you. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+      /** @description This run cannot pause. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -14094,6 +14499,37 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['Page_Attempt'];
+        };
+      };
+    };
+  };
+  get_effective_checkpoint_retention: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Run id, `run_…`. */
+        run: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EffectiveRetention'];
+        };
+      };
+      /** @description No such run. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
         };
       };
     };

@@ -487,6 +487,13 @@ class CallbackRequest(TypedDict):
     """Name for that token."""
 
 
+class CancelRunRequest(TypedDict):
+    """An optional fence for the save-and-stop flow."""
+
+    checkpoint_id: NotRequired[str]
+    """The committed checkpoint from the attempt to stop."""
+
+
 class CapabilityItem(TypedDict):
     """One method of one engine version."""
 
@@ -1462,6 +1469,25 @@ class Edge(TypedDict):
     """Target node id."""
 
 
+class EffectiveRetention(TypedDict):
+    """Server retention defaults with this run's checkpoint overrides applied."""
+
+    best_metric: str
+    """Metric for ranking the best checkpoints."""
+
+    best_mode: str
+    """Which direction is better, "min" or "max"."""
+
+    keep_best_n: int
+    """Keep this many of the best measured checkpoints."""
+
+    keep_every_k: int
+    """Also keep checkpoint steps that are a multiple of this number. Zero disables it."""
+
+    keep_last_n: int
+    """Keep this many of the latest verified checkpoints."""
+
+
 Endpoint = dict[str, Any]
 """How the core dials one machine (stored in `compute_nodes.endpoint`)."""
 
@@ -2243,6 +2269,85 @@ class Graph(TypedDict):
 
     truncated: bool
     """True when the walk stopped at the edge limit (1000)."""
+
+
+class GuidedPlan(TypedDict):
+    """One recipe on one machine, or the machine to add if none is connected."""
+
+    download_gb: NotRequired[dict[str, Any]]
+
+    engine: NotRequired[str | None]
+    """The engine that checked the plan, when available."""
+
+    explanation: str
+    """What the plan does."""
+
+    fix: str
+    """How to address a problem, or what was checked."""
+
+    machine: str
+    """Machine name or the kind of machine to add."""
+
+    method: str
+    """Training algorithm ID."""
+
+    minutes: NotRequired[dict[str, Any]]
+
+    model_size_billions: NotRequired[dict[str, Any]]
+
+    node_id: NotRequired[str | None]
+    """Machine this plan targets, if connected."""
+
+    recipe_id: str
+    """Guidance recipe ID."""
+
+    submission: NotRequired[dict[str, Any]]
+
+    title: str
+    """Name of the recipe in plain words."""
+
+    verdict: Verdict
+    """Result of checking the inputs and machine."""
+
+    verified: bool
+    """Whether the hardware profile was verified."""
+
+
+GuidedPlanData = dict[str, Any]
+"""Exactly one source of training examples."""
+
+
+class GuidedPlanRequest(TypedDict):
+    """The project, training goal and one source of examples."""
+
+    base_model_version_id: NotRequired[str | None]
+    """Use this ready model instead of the smallest ready model in the project."""
+
+    data: GuidedPlanData
+    """How to find the examples for the run."""
+
+    goal_id: str
+    """A goal from the guidance catalog."""
+
+    project_id: str
+    """Project that owns the training inputs."""
+
+
+class GuidedPlanResponse(TypedDict):
+    """Ranked plans, best first. Compare the verdict for each machine before starting."""
+
+    plans: list[GuidedPlan]
+    """Plans in stable recommendation order."""
+
+
+class GuidedRange(TypedDict):
+    """An estimated range from the guidance catalog."""
+
+    max: float
+    """Upper end of the estimate."""
+
+    min: float
+    """Lower end of the estimate."""
 
 
 class Health(TypedDict):
@@ -4718,6 +4823,10 @@ class RunBranchRequest(TypedDict):
     """The new run's name; default `<parent name> (branch)`."""
 
 
+RunCheckpointResponse = dict[str, Any]
+"""A checkpoint requested by the caller was committed."""
+
+
 class RunCompareDiff(TypedDict):
     """One config setting whose value differs between the runs."""
 
@@ -4862,6 +4971,10 @@ class RunPage(TypedDict):
 
     next_cursor: NotRequired[str | None]
     """Pass as `cursor` for the next page; `null` on the last page."""
+
+
+RunPauseResponse = dict[str, Any]
+"""A pause request was recorded for the scheduler."""
 
 
 class RunPreflight(TypedDict):
@@ -5549,6 +5662,7 @@ __all__ = [
     "BenchmarkVersion",
     "CalibrationView",
     "CallbackRequest",
+    "CancelRunRequest",
     "CapabilityItem",
     "CapabilityProblem",
     "CapabilityReport",
@@ -5605,6 +5719,7 @@ __all__ = [
     "DesktopUpdateReadiness",
     "DownloadRequest",
     "Edge",
+    "EffectiveRetention",
     "Endpoint",
     "EngineAlgorithm",
     "EngineList",
@@ -5651,6 +5766,11 @@ __all__ = [
     "FieldError",
     "GpuView",
     "Graph",
+    "GuidedPlan",
+    "GuidedPlanData",
+    "GuidedPlanRequest",
+    "GuidedPlanResponse",
+    "GuidedRange",
     "Health",
     "HubRevision",
     "ImportModel",
@@ -5784,6 +5904,7 @@ __all__ = [
     "Run",
     "RunArtifactInput",
     "RunBranchRequest",
+    "RunCheckpointResponse",
     "RunCompareDiff",
     "RunCompareRequest",
     "RunCompareResult",
@@ -5794,6 +5915,7 @@ __all__ = [
     "RunKind",
     "RunMetrics",
     "RunPage",
+    "RunPauseResponse",
     "RunPreflight",
     "RunProgressView",
     "RunResources",

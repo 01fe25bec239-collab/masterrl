@@ -1715,6 +1715,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/guided/plan:
+    post:
+      tags:
+      - runs
+      operationId: plan_guided
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuidedPlanRequest'
+        required: true
+      responses:
+        '200':
+          description: Ranked training plans.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuidedPlanResponse'
+        '403':
+          description: You cannot start runs in this project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such project or training input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The goal or training input could not be used.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/jobs:
     get:
       tags:
@@ -3193,6 +3229,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/checkpoints:
+    get:
+      tags:
+      - checkpoints
+      summary: Lists the visible checkpoints of the project's runs, most recently created first.
+      operationId: list_project_checkpoints
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_CheckpointInfo'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/projects/{prj}/datasets:
     get:
       tags:
@@ -4549,6 +4622,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Page_Attempt'
+  /api/v1/runs/{run}/checkpoint-retention:
+    get:
+      tags:
+      - checkpoints
+      summary: Effective checkpoint retention for one run.
+      operationId: get_effective_checkpoint_retention
+      parameters:
+      - name: run
+        in: path
+        description: Run id, `run_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EffectiveRetention'
+        '404':
+          description: No such run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/runs/{run}/checkpoints:
     get:
       tags:
@@ -5083,6 +5181,13 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - $ref: '#/components/schemas/CancelRunRequest'
+              - type: 'null'
       responses:
         '200':
           description: The run, now CANCELLING or CANCELLED.
@@ -5090,8 +5195,108 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Run'
+        '400':
+          description: The stop settings are invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '409':
-          description: The run already finished (MRL-STATE-170).
+          description: The run finished, the attempt changed, or its checkpoint is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/runs/{run}:checkpoint:
+    post:
+      tags:
+      - runs
+      operationId: checkpoint_run
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Checkpoint saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunCheckpointResponse'
+        '400':
+          description: The key or request body is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: You cannot control this run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such run, or hidden from you.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The run could not save a checkpoint.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/runs/{run}:pause:
+    post:
+      tags:
+      - runs
+      operationId: pause_run
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Pause requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunPauseResponse'
+        '400':
+          description: The key or request body is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: You cannot control this run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such run, or hidden from you.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: This run cannot pause.
           content:
             application/json:
               schema:
@@ -6616,6 +6821,14 @@ components:
           - string
           - 'null'
           description: Name for that token.
+      additionalProperties: false
+    CancelRunRequest:
+      type: object
+      description: An optional fence for the save-and-stop flow.
+      properties:
+        checkpoint_id:
+          type: string
+          description: The committed checkpoint from the attempt to stop.
       additionalProperties: false
     CapabilityItem:
       type: object
@@ -8178,6 +8391,34 @@ components:
         to:
           type: string
           description: Target node id.
+    EffectiveRetention:
+      type: object
+      description: Server retention defaults with this run's checkpoint overrides applied.
+      required:
+      - keep_last_n
+      - keep_best_n
+      - best_metric
+      - best_mode
+      - keep_every_k
+      properties:
+        best_metric:
+          type: string
+          description: Metric for ranking the best checkpoints.
+        best_mode:
+          type: string
+          description: Which direction is better, "min" or "max".
+        keep_best_n:
+          type: integer
+          description: Keep this many of the best measured checkpoints.
+          minimum: 0
+        keep_every_k:
+          type: integer
+          format: int64
+          description: Also keep checkpoint steps that are a multiple of this number. Zero disables it.
+        keep_last_n:
+          type: integer
+          description: Keep this many of the latest verified checkpoints.
+          minimum: 0
     Endpoint:
       oneOf:
       - type: object
@@ -9385,6 +9626,149 @@ components:
         truncated:
           type: boolean
           description: True when the walk stopped at the edge limit (1000).
+    GuidedPlan:
+      type: object
+      description: One recipe on one machine, or the machine to add if none is connected.
+      required:
+      - recipe_id
+      - title
+      - method
+      - machine
+      - verified
+      - verdict
+      - explanation
+      - fix
+      properties:
+        download_gb:
+          oneOf:
+          - $ref: '#/components/schemas/GuidedRange'
+            description: Estimated runtime setup download in GB.
+          - type: 'null'
+        engine:
+          type:
+          - string
+          - 'null'
+          description: The engine that checked the plan, when available.
+        explanation:
+          type: string
+          description: What the plan does.
+        fix:
+          type: string
+          description: How to address a problem, or what was checked.
+        machine:
+          type: string
+          description: Machine name or the kind of machine to add.
+        method:
+          type: string
+          description: Training algorithm ID.
+        minutes:
+          oneOf:
+          - $ref: '#/components/schemas/GuidedRange'
+            description: Estimated runtime in minutes.
+          - type: 'null'
+        model_size_billions:
+          oneOf:
+          - $ref: '#/components/schemas/GuidedRange'
+            description: Recommended range in billions of parameters.
+          - type: 'null'
+        node_id:
+          type:
+          - string
+          - 'null'
+          description: Machine this plan targets, if connected.
+        recipe_id:
+          type: string
+          description: Guidance recipe ID.
+        submission:
+          oneOf:
+          - $ref: '#/components/schemas/RunSubmission'
+            description: The exact input to preflight and submit, when a model, data and machine are ready.
+          - type: 'null'
+        title:
+          type: string
+          description: Name of the recipe in plain words.
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+          description: Result of checking the inputs and machine.
+        verified:
+          type: boolean
+          description: Whether the hardware profile was verified.
+    GuidedPlanData:
+      oneOf:
+      - type: object
+        description: An existing project dataset version.
+        required:
+        - dataset_version_id
+        properties:
+          dataset_version_id:
+            type: string
+            description: Its version ID.
+      - type: object
+        description: A bundled example prepared in this project.
+        required:
+        - sample_id
+        properties:
+          sample_id:
+            type: string
+            description: The bundled sample ID.
+      - type: object
+        description: Examples prepared from a project template.
+        required:
+        - template_id
+        properties:
+          template_id:
+            type: string
+            description: The template ID.
+      description: Exactly one source of training examples.
+    GuidedPlanRequest:
+      type: object
+      description: The project, training goal and one source of examples.
+      required:
+      - project_id
+      - goal_id
+      - data
+      properties:
+        base_model_version_id:
+          type:
+          - string
+          - 'null'
+          description: Use this ready model instead of the smallest ready model in the project.
+        data:
+          $ref: '#/components/schemas/GuidedPlanData'
+          description: How to find the examples for the run.
+        goal_id:
+          type: string
+          description: A goal from the guidance catalog.
+        project_id:
+          type: string
+          description: Project that owns the training inputs.
+      additionalProperties: false
+    GuidedPlanResponse:
+      type: object
+      description: Ranked plans, best first. Compare the verdict for each machine before starting.
+      required:
+      - plans
+      properties:
+        plans:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuidedPlan'
+          description: Plans in stable recommendation order.
+    GuidedRange:
+      type: object
+      description: An estimated range from the guidance catalog.
+      required:
+      - min
+      - max
+      properties:
+        max:
+          type: number
+          format: double
+          description: Upper end of the estimate.
+        min:
+          type: number
+          format: double
+          description: Lower end of the estimate.
     Health:
       type: object
       description: '`/healthz` body.'
@@ -14749,6 +15133,21 @@ components:
           - 'null'
           description: The new run's name; default `<parent name> (branch)`.
       additionalProperties: false
+    RunCheckpointResponse:
+      oneOf:
+      - type: object
+        required:
+        - checkpoint_id
+        - outcome
+        properties:
+          checkpoint_id:
+            type: string
+            description: The verified checkpoint's ID.
+          outcome:
+            type: string
+            enum:
+            - committed
+      description: A checkpoint requested by the caller was committed.
     RunCompareDiff:
       type: object
       description: One config setting whose value differs between the runs.
@@ -14975,6 +15374,17 @@ components:
           items:
             $ref: '#/components/schemas/MetricSeriesView'
           description: Every series, oldest first.
+    RunPauseResponse:
+      oneOf:
+      - type: object
+        required:
+        - outcome
+        properties:
+          outcome:
+            type: string
+            enum:
+            - pausing
+      description: A pause request was recorded for the scheduler.
     RunPreflight:
       type: object
       description: The preflight answer.

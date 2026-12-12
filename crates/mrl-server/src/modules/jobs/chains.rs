@@ -337,38 +337,66 @@ pub struct Chains {
 }
 
 impl Chains {
+    fn validators(
+        db: &Db,
+        config: &crate::Config,
+        capability: crate::modules::engines::CapabilityValidator,
+        candidate: Option<&crate::modules::preflight::MachineFacts>,
+    ) -> Vec<Arc<dyn JobValidator>> {
+        vec![
+            Arc::new(SchemaChecks),
+            // <mrl:job-validators> Validators go right below this line.
+            Arc::new(capability.clone()),
+            // <mrl:job-validators P26> P26 validators go right below this line.
+            Arc::new(crate::modules::models::gates::ModelGates::new(db.clone())),
+            // <mrl:job-validators P28> P28 validators go right below this line.
+            Arc::new(
+                crate::modules::submission::policy::MethodPolicy::with_capability(
+                    db.clone(),
+                    capability,
+                ),
+            ),
+            Arc::new(
+                crate::modules::submission::policy::Guardian::new(db.clone(), config.submission)
+                    .with_candidate(candidate),
+            ),
+            // <mrl:job-validators P31> P31 validators go right below this line.
+            // <mrl:job-validators P32> P32 validators go right below this line.
+            // <mrl:job-validators P33> P33 validators go right below this line.
+            // <mrl:job-validators P34> P34 validators go right below this line.
+            // <mrl:job-validators P35> P35 validators go right below this line.
+            // <mrl:job-validators P36> P36 validators go right below this line.
+            // <mrl:job-validators P37> P37 validators go right below this line.
+            // <mrl:job-validators P38> P38 validators go right below this line.
+            // <mrl:job-validators P39> P39 validators go right below this line.
+            // <mrl:job-validators P40> P40 validators go right below this line.
+        ]
+    }
+
+    // Only validation needs the candidate. Reuse the registered resolvers and verifiers.
+    pub(crate) fn for_candidate(
+        &self,
+        db: &Db,
+        config: &crate::Config,
+        capability: crate::modules::engines::CapabilityValidator,
+        candidate: &crate::modules::preflight::MachineFacts,
+    ) -> Self {
+        Self {
+            validators: Self::validators(db, config, capability, Some(candidate)).into(),
+            ..self.clone()
+        }
+    }
+
     /// The members this build registers. Each part adds one line inside its block; a member
     /// with settings reads them from `config` (like P28's `config.submission`).
     pub fn registered(db: &Db, config: &crate::Config) -> Self {
-        let _ = (db, config);
         Self::new(
-            vec![
-                Arc::new(SchemaChecks),
-                // <mrl:job-validators> Validators go right below this line.
-                Arc::new(crate::modules::engines::CapabilityValidator::new(
-                    db.clone(),
-                )),
-                // <mrl:job-validators P26> P26 validators go right below this line.
-                Arc::new(crate::modules::models::gates::ModelGates::new(db.clone())),
-                // <mrl:job-validators P28> P28 validators go right below this line.
-                Arc::new(crate::modules::submission::policy::MethodPolicy::new(
-                    db.clone(),
-                )),
-                Arc::new(crate::modules::submission::policy::Guardian::new(
-                    db.clone(),
-                    config.submission,
-                )),
-                // <mrl:job-validators P31> P31 validators go right below this line.
-                // <mrl:job-validators P32> P32 validators go right below this line.
-                // <mrl:job-validators P33> P33 validators go right below this line.
-                // <mrl:job-validators P34> P34 validators go right below this line.
-                // <mrl:job-validators P35> P35 validators go right below this line.
-                // <mrl:job-validators P36> P36 validators go right below this line.
-                // <mrl:job-validators P37> P37 validators go right below this line.
-                // <mrl:job-validators P38> P38 validators go right below this line.
-                // <mrl:job-validators P39> P39 validators go right below this line.
-                // <mrl:job-validators P40> P40 validators go right below this line.
-            ],
+            Self::validators(
+                db,
+                config,
+                crate::modules::engines::CapabilityValidator::new(db.clone()),
+                None,
+            ),
             vec![
                 // <mrl:completion-verifiers> Verifiers go right below this line.
                 Arc::new(crate::modules::builtin::OutputsVerifier::new(db.clone())),

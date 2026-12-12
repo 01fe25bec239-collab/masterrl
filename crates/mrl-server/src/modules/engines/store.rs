@@ -311,10 +311,12 @@ pub async fn machines(
     .bind(pool)
     .fetch_all(db.pool())
     .await?;
-    rows.iter().map(machine_from_row).collect()
+    rows.iter()
+        .map(|row| machine_from_row(row).map_err(Into::into))
+        .collect()
 }
 
-pub(super) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, EnginesError> {
+pub(crate) fn machine_from_row(row: &sqlx::postgres::PgRow) -> Result<Machine, sqlx::Error> {
     let inventory: Option<Value> = row.try_get("inventory")?;
     let inventory = inventory.unwrap_or_default();
     let devices: Value = row.try_get("devices")?;

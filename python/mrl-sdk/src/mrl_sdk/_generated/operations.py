@@ -104,6 +104,14 @@ OPERATIONS: dict[str, Operation] = {
         ("run",),
         (),
         (),
+        True,
+    ),
+    "checkpoint_run": Operation(
+        "POST",
+        "/api/v1/runs/{run}:checkpoint",
+        ("run",),
+        (),
+        ("Idempotency-Key",),
         False,
     ),
     "compare_evaluations": Operation(
@@ -569,6 +577,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "get_effective_checkpoint_retention": Operation(
+        "GET",
+        "/api/v1/runs/{run}/checkpoint-retention",
+        ("run",),
+        (),
+        (),
+        False,
+    ),
     "get_engine_version": Operation(
         "GET",
         "/api/v1/engines/{eng}/versions/{ver}",
@@ -1000,6 +1016,17 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "list_project_checkpoints": Operation(
+        "GET",
+        "/api/v1/projects/{prj}/checkpoints",
+        ("prj",),
+        (
+            "limit",
+            "cursor",
+        ),
+        (),
+        False,
+    ),
     "list_projects": Operation(
         "GET",
         "/api/v1/workspaces/{ws}/projects",
@@ -1379,6 +1406,22 @@ OPERATIONS: dict[str, Operation] = {
         ("topics",),
         ("Last-Event-ID",),
         False,
+    ),
+    "pause_run": Operation(
+        "POST",
+        "/api/v1/runs/{run}:pause",
+        ("run",),
+        (),
+        ("Idempotency-Key",),
+        False,
+    ),
+    "plan_guided": Operation(
+        "POST",
+        "/api/v1/guided/plan",
+        (),
+        (),
+        (),
+        True,
     ),
     "preflight_run": Operation(
         "POST",

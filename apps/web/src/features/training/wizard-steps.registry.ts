@@ -28,5 +28,57 @@ export interface WizardStepEntry {
  */
 export const wizardSteps: readonly WizardStepEntry[] = [
   // <mrl:entries P36> P36 entries go right below this line.
+  {
+    id: 'model',
+    title: 'Model',
+    order: 10,
+    load: () => import('./steps').then((module) => ({ default: module.ModelStep })),
+    validate: (draft) =>
+      typeof draft.base_model_version_id === 'string' && draft.base_model_version_id
+        ? null
+        : 'Choose a ready model version.',
+  },
+  {
+    id: 'method',
+    title: 'Method',
+    order: 20,
+    load: () => import('./steps').then((module) => ({ default: module.MethodStep })),
+    validate: (draft) => (draft.algorithm_id ? null : 'Choose a training method.'),
+  },
+  {
+    id: 'dataset',
+    title: 'Dataset',
+    order: 30,
+    load: () => import('./steps').then((module) => ({ default: module.DatasetStep })),
+    validate: (draft) =>
+      Array.isArray(draft.dataset_version_ids) && draft.dataset_version_ids.length
+        ? null
+        : 'Choose a ready dataset version.',
+  },
+  {
+    id: 'machine',
+    title: 'Machine and graphics processors',
+    order: 40,
+    load: () => import('./steps').then((module) => ({ default: module.MachineStep })),
+    validate: (draft) => (draft.resources ? null : 'Choose a machine or use its main processor.'),
+  },
+  {
+    id: 'settings',
+    title: 'Training settings',
+    order: 50,
+    load: () => import('./steps').then((module) => ({ default: module.SettingsStep })),
+  },
+  {
+    id: 'preflight',
+    title: 'Check and estimate',
+    order: 70,
+    load: () => import('./steps').then((module) => ({ default: module.PreflightStep })),
+  },
+  {
+    id: 'review',
+    title: 'Review and start',
+    order: 80,
+    load: () => import('./steps').then((module) => ({ default: module.ReviewStep })),
+  },
   // <mrl:entries P37> P37 entries go right below this line.
 ];

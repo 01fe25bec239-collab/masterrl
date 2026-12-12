@@ -22,7 +22,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 /// The engine capability check (P24), registered in `jobs::chains`.
+#[derive(Clone)]
 pub struct CapabilityValidator {
+    candidate: Option<matcher::Machine>,
     db: Db,
     records: Records,
 }
@@ -31,12 +33,23 @@ impl CapabilityValidator {
     /// The validator with this build's registry lookups.
     pub fn new(db: Db) -> Self {
         let records = Records::registered(&db);
-        Self { db, records }
+        Self::with_records(db, records)
     }
 
     /// The validator with these registry lookups (tests).
     pub fn with_records(db: Db, records: Records) -> Self {
-        Self { db, records }
+        Self {
+            db,
+            records,
+            candidate: None,
+        }
+    }
+
+    pub(crate) fn on_machine(&self, machine: &matcher::Machine) -> Self {
+        Self {
+            candidate: Some(machine.clone()),
+            ..self.clone()
+        }
     }
 }
 
@@ -252,7 +265,10 @@ impl CapabilityValidator {
             .resolved
             .get("rollout")
             .is_some_and(|value| value.is_object());
-        let machines = store::machines(&self.db, Some(spec.org_id), None).await?;
+        let machines = match &self.candidate {
+            Some(machine) => vec![machine.clone()],
+            None => store::machines(&self.db, Some(spec.org_id), None).await?,
+        };
         let available = machines.iter().flat_map(|m| m.classes()).collect();
         let req = Request {
             algorithm: spec.algorithm_id.clone(),
