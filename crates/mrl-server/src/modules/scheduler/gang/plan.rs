@@ -215,7 +215,7 @@ async fn routes(
                     || address.is_loopback() != ip.is_loopback()
                     || address.is_multicast()
                     || address.is_unspecified()
-                    || (gpu && interface.is_empty())
+                    || interface.is_empty()
                     || interface.len() > 64
                     || !interface
                         .bytes()
@@ -270,6 +270,10 @@ pub async fn plan(
     if rows.len() != split.roles.len() {
         return Ok(Err(Refusal::Topology.into()));
     }
+    let local_only = rows.iter().any(|(_, inv)| {
+        inv.as_ref()
+            .is_some_and(|v| v["platform"] == "PLATFORM_MACOS")
+    });
     for (node, inv) in rows {
         if let Err(e) = inventory(&inv.unwrap_or_default(), role.gpu_count == 1) {
             return Ok(Err(e.into()));
@@ -292,6 +296,9 @@ pub async fn plan(
             Err(SchedError::Refused { detail, .. }) => return Ok(Err(Fit::Never(detail))),
             Err(e) => return Err(e),
         };
+    if local_only && members.iter().any(|m| !m.address.is_loopback()) {
+        return Ok(Err(Refusal::Hardware.into()));
+    }
     let mut placements = match roles::across_nodes(&split, nodes, &PlacementHints::default(), true)
     {
         Ok(p) => p,

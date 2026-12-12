@@ -67,11 +67,11 @@ impl Rendezvous {
                 spec.program,
             ];
             args.extend(spec.args);
-            return Ok(ExecSpec {
+            Ok(ExecSpec {
                 program: "/usr/bin/nsenter".into(),
                 args,
                 ..spec
-            });
+            })
         }
         #[cfg(target_os = "macos")]
         if self.local.is_loopback() {

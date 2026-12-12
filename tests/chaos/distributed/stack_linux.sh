@@ -15,10 +15,11 @@ cleanup() {
 trap cleanup EXIT
 unshare --user --map-current-user --net sleep infinity &
 holder=$!
-for i in {1..100}; do
+for _ in {1..100}; do
     if [[ $(readlink "/proc/$holder/ns/net") != "$(readlink /proc/self/ns/net)" ]]; then break; fi
     sleep 0.05
 done
+[[ $(readlink "/proc/$holder/ns/net") != "$(readlink /proc/self/ns/net)" ]]
 for kind in user net; do
     sudo touch "$network/$kind"
     sudo mount --bind "/proc/$holder/ns/$kind" "$network/$kind"

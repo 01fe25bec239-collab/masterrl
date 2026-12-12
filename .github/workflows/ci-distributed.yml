@@ -82,9 +82,9 @@ jobs:
           if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - name: Start storage and build the real stack
+      - name: Start PostgreSQL and build the real stack
         run: |
-          docker compose -f deploy/local/compose.yaml up -d --wait postgres seaweedfs
+          docker compose -f deploy/local/compose.yaml up -d --wait postgres
           cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli -p mrl-invariants
           uv run --locked python tools/fixtures/make_fixtures.py
       - name: Run two real agents with a shared loopback-only worker network

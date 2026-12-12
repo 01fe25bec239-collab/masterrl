@@ -185,6 +185,25 @@ mod tests {
         }
     }
     #[test]
+    fn loopback_is_only_for_two_cpu_ranks_on_the_same_host() {
+        let mut p = placement();
+        for key in ["master_addr", "local_addr", "peers"] {
+            p.role_endpoints.insert(key.into(), "127.0.0.1".into());
+        }
+        let parse = |p: &Placement, gpu| Rendezvous::from_placement(p, &["eth0".into()], gpu);
+        assert!(parse(&p, true).is_err());
+        assert!(!parse(&p, false).unwrap().writer);
+        p.node_rank = 0;
+        assert!(parse(&p, false).unwrap().writer);
+        p.role_endpoints.insert("peers".into(), "10.0.0.1".into());
+        assert!(parse(&p, false).is_err());
+        p.world_size = 3;
+        p.role_endpoints
+            .insert("peers".into(), "127.0.0.1,127.0.0.2".into());
+        assert!(parse(&p, false).is_err());
+    }
+
+    #[test]
     fn only_the_measured_network_and_live_lease_are_accepted() {
         let parse = |p: &Placement| Rendezvous::from_placement(p, &["eth0".into()], true);
         let mut p = placement();

@@ -200,8 +200,17 @@ pub async fn barrier(
     audit: &dyn AuditSink,
     a: &AttemptRow,
 ) -> Result<Barrier, SchedError> {
-    let row: Option<(Json<Vec<Member>>, bool, bool, Uuid)> = sqlx::query_as(
-        "SELECT g.members,g.released_at IS NOT NULL,g.deadline<=now(),j.project_id FROM trainer_gangs g
+    #[derive(sqlx::FromRow)]
+    struct Gate {
+        members: Json<Vec<Member>>,
+        released: bool,
+        deadline: time::OffsetDateTime,
+        expired: bool,
+        project_id: Uuid,
+    }
+    let row: Option<Gate> = sqlx::query_as(
+        "SELECT g.members,g.released_at IS NOT NULL AS released,g.deadline,
+                g.deadline<=now() AS expired,j.project_id FROM trainer_gangs g
          JOIN job_attempts a ON a.id=g.attempt_id JOIN jobs j ON j.id=a.job_id
          WHERE a.id=$1 AND a.epoch=$2 AND a.org_id=$3 AND j.org_id=$3 AND j.current_attempt_id=a.id
            AND a.job_id=$4 AND j.epoch=a.epoch AND j.state='PREPARING' AND a.state='PENDING'
@@ -213,15 +222,15 @@ pub async fn barrier(
     .bind(a.job_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((Json(members), released, expired, project)) = row else {
+    let Some(gate) = row else {
         return Ok(Barrier::Single);
     };
-    if expired {
+    if gate.expired {
         return Ok(Barrier::Failed(
             "The machines did not start in time. Check the network and retry.",
         ));
     }
-    let mut ids: Vec<_> = members.iter().map(|m| m.node.as_uuid()).collect();
+    let mut ids: Vec<_> = gate.members.iter().map(|m| m.node.as_uuid()).collect();
     ids.sort_unstable();
     let failed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM agent_commands WHERE attempt_id=$1 AND epoch=$2
@@ -236,7 +245,7 @@ pub async fn barrier(
     if failed {
         return Ok(Barrier::Failed("One of the machines refused to start."));
     }
-    if released {
+    if gate.released {
         return Ok(Barrier::Released);
     }
     let ready:i64=sqlx::query_scalar(
@@ -250,6 +259,22 @@ pub async fn barrier(
     if ready != ids.len() as i64 {
         return Ok(Barrier::Waiting);
     }
+    // Lock every recipient before writing the first start. A concurrent drain must
+    // either win here or see the complete set of committed start commands.
+    let active: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT n.id FROM compute_nodes n JOIN resource_reservations r ON n.id=r.node_id
+         WHERE r.attempt_id=$1 AND r.epoch=$2 AND r.state='ACTIVE'
+           AND n.status NOT IN ('DRAINING','DECOMMISSIONED') ORDER BY n.id FOR UPDATE OF n,r",
+    )
+    .bind(a.id)
+    .bind(a.epoch)
+    .fetch_all(&mut **tx)
+    .await?;
+    if active != ids {
+        return Ok(Barrier::Failed(
+            "One of the trainers is no longer available.",
+        ));
+    }
     for node in ids {
         let reference = attempt_ref(a);
         let epoch = reference.fencing_epoch;
@@ -260,7 +285,8 @@ pub async fn barrier(
                 NewCommand::new(Kind::StartAttempt(StartAttempt {
                     attempt: Some(reference),
                 }))
-                .attempt(AttemptId::from_uuid(a.id), epoch),
+                .attempt(AttemptId::from_uuid(a.id), epoch)
+                .not_after(Some(gate.deadline)),
             )
             .await?;
     }
@@ -275,7 +301,7 @@ pub async fn barrier(
                 at: time::OffsetDateTime::now_utc(),
                 actor: "system:scheduler".into(),
                 org: crate::modules::jobs::scope::org_text(a.org_id),
-                project: Some(ProjectId::from_uuid(project).to_string()),
+                project: Some(ProjectId::from_uuid(gate.project_id).to_string()),
                 action: "scheduler.start_trainers".into(),
                 target: AttemptId::from_uuid(a.id).to_string(),
                 outcome: AuditOutcome::Success,

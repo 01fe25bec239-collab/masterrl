@@ -402,7 +402,16 @@ async fn apply_live_status(
         AttemptPhase::Exited => {
             let a = acknowledge(tx, attempt).await?;
             let job = lock_job(tx, org, job_id).await?;
-            let kind = ExitKind::try_from(s.exit_kind).unwrap_or(ExitKind::Unspecified);
+            let kind = match ExitKind::try_from(s.exit_kind) {
+                // A dry-run result cannot complete a real trainer group.
+                Ok(ExitKind::DryRunOk)
+                    if crate::modules::gang::requested(&job.resource_request) =>
+                {
+                    ExitKind::Failed
+                }
+                Ok(kind) => kind,
+                Err(_) => ExitKind::Unspecified,
+            };
             let companion_ended = trainer.is_some_and(|trainer| trainer != node)
                 && matches!(kind, ExitKind::Completed | ExitKind::DryRunOk);
             if companion_ended {

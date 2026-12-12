@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import uuid
@@ -10,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "e2e" / "m1"))
 from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]
-from stack import BIN, Stack, db_id, free_port, fresh_work, log  # pyright: ignore[reportMissingImports]
+from stack import BIN, Stack, db_id, fresh_work, log  # pyright: ignore[reportMissingImports]
 
 
 def join(stack: Stack, peer: Stack) -> None:
@@ -43,33 +44,33 @@ def join(stack: Stack, peer: Stack) -> None:
     peer.node_id = stack.wait(online, 90, "second agent")
 
 
-def link(stack: Stack, peer: Stack, project: str) -> None:
-    # The physical Link Doctor runs between machines. Record the two local agents'
-    # loopback route in the same format in this stack's disposable database.
-    iface = "lo0" if sys.platform == "darwin" else "lo"
-    stack.sql(
-        """INSERT INTO link_checks(id,org_id,project_id,node_a,node_b,address,port,state,
-                    job_a,side_a,side_b,result,created_by,finished_at)
-            SELECT gen_random_uuid(),p.org_id,:'project',:'a',:'b','127.0.0.1',:'port','DONE',j.id,
-                   :'listener'::jsonb,:'dialer'::jsonb,'{"ready":true,"method":"tcp"}','test',now()
-            FROM compute_pools p CROSS JOIN jobs j
-            WHERE p.id=:'pool' AND j.project_id=:'project' LIMIT 1""",
-        project=db_id(project),
-        pool=db_id(stack.pool),
-        a=db_id(stack.node_id),
-        b=db_id(peer.node_id),
-        port=free_port(),
-        listener=json.dumps(
-            {
-                "role": "listen",
-                "connected": True,
-                "peer": "127.0.0.1",
-                "local_ip": "127.0.0.1",
-                "interface": iface,
-            }
-        ),
-        dialer=json.dumps({"role": "connect", "connected": True, "interface": iface}),
+def link_port() -> int:
+    # Link Doctor listens on three consecutive ports outside the outbound ephemeral range.
+    for port in range(24500, 25000, 3):
+        try:
+            with socket.socket() as main, socket.socket() as first, socket.socket() as second:
+                for i, sock in enumerate((main, first, second)):
+                    sock.bind(("0.0.0.0", port + i))
+                return port
+        except OSError:
+            continue
+    raise RuntimeError("Link Doctor needs three free adjacent ports.")
+
+
+def link(stack: Stack, peer: Stack) -> None:
+    check = stack.api(
+        "POST",
+        "/machines/link-checks",
+        {"node_a": stack.node_id, "node_b": peer.node_id, "address": "127.0.0.1"},
     )
+
+    def done():
+        result = stack.api("GET", f"/machines/link-checks/{check['id']}")
+        return result if result["state"] != "RUNNING" else None
+
+    measured = stack.wait(done, 180, "Link Doctor to measure loopback")
+    assert measured["result"]["ready"], measured
+    log("Link Doctor passed on loopback")
 
 
 def verify(stack: Stack, peer: Stack, run: str, step: int) -> str:
@@ -108,7 +109,9 @@ def verify(stack: Stack, peer: Stack, run: str, step: int) -> str:
 
 
 def main() -> None:
-    stack = Stack(work=fresh_work("p44"), db_name=f"mrl_p44_{uuid.uuid4().hex[:8]}")
+    stack = Stack(
+        own_storage=True, work=fresh_work("p44"), db_name=f"mrl_p44_{uuid.uuid4().hex[:8]}"
+    )
     peer = Stack(
         work=stack.work / "peer",
         db_name=stack.db_name,
@@ -116,10 +119,10 @@ def main() -> None:
         secret=stack.secret,
     )
     try:
+        stack.extra_env["MRL_MACHINES__LINK_CHECK_PORT"] = str(link_port())
         stack.up({"trl"})
         project, model, dataset = Run(stack).seed()
         join(stack, peer)
-        link(stack, peer, project)
         sub = submission(model, dataset)
         sub["name"] = "p44-ddp"
         sub["config"] = {
@@ -142,7 +145,9 @@ def main() -> None:
             "budgets": {"NODE_LOST": 0, "INFRA_TRANSIENT": 0, "ENGINE_ERROR": 0, "HARNESS_ERROR": 0}
         }
         checked = stack.api("POST", f"/projects/{project}/runs:validate", sub)
-        assert checked["ok"], checked.get("issues")
+        assert not checked["ok"], checked
+        assert "Link Doctor" in str(checked["issues"]), checked["issues"]
+        link(stack, peer)
         path = f"/projects/{project}/runs"
         run = stack.api("POST", path, sub, key=str(uuid.uuid4()))["id"]
         log(f"submitted {run}")
@@ -173,6 +178,7 @@ def main() -> None:
             ["ps", "-ww", "-p", str(pid), "-o", "command="], text=True
         )
         assert attempt["id"] in command
+        assert "--secondary" in command
         os.kill(pid, signal.SIGKILL)
         stack.wait_run(failed, {"FAILED"}, 180)
         (ended,) = stack.api("GET", f"/runs/{failed}/attempts")["items"]

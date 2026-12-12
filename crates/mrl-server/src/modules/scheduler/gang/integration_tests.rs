@@ -356,12 +356,33 @@ async fn concurrent_placement_restart_and_release_are_atomic() {
     lab.prepare(&a, lab.ids[0]).await;
     assert_eq!(lab.advance(&a, true).await, Barrier::Waiting);
     lab.prepare(&a, lab.ids[1]).await;
-    assert_eq!(lab.advance(&a, false).await, Barrier::Released);
     let starts = "SELECT count(*) FROM agent_commands WHERE kind='StartAttempt'";
+    // The second machine can begin draining after it accepted its launch.
+    sqlx::query("UPDATE compute_nodes SET status='DRAINING' WHERE id=$1")
+        .bind(lab.ids[1])
+        .execute(lab.db.pool())
+        .await
+        .unwrap();
+    assert!(matches!(lab.advance(&a, true).await, Barrier::Failed(_)));
+    assert_eq!(lab.count(starts).await, 0);
+    sqlx::query("UPDATE compute_nodes SET status='ONLINE' WHERE id=$1")
+        .bind(lab.ids[1])
+        .execute(lab.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(lab.advance(&a, false).await, Barrier::Released);
     assert_eq!(lab.count(starts).await, 0);
     let (one, two) = tokio::join!(lab.advance(&a, true), lab.advance(&a, true));
     assert_eq!((one, two), (Barrier::Released, Barrier::Released));
     assert_eq!(lab.count(starts).await, 2);
+    assert_eq!(
+        lab.count(
+            "SELECT count(*) FROM agent_commands c JOIN trainer_gangs g USING (attempt_id)
+         WHERE c.kind='StartAttempt' AND c.not_after=g.deadline"
+        )
+        .await,
+        2
+    );
     let mut tx = lab.db.db().begin().await.unwrap();
     sqlx::query("UPDATE agent_commands SET sent_at=now(),state='SENT' WHERE kind='StartAttempt'")
         .execute(&mut *tx)
