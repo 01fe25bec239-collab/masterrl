@@ -5746,6 +5746,60 @@ class RlHistoryRecord(TypedDict):
     summary: dict[str, Any]
 
 
+class RlhfAgreement(TypedDict):
+    agreement: float
+
+    hi: float
+
+    left: str
+
+    lo: float
+
+    n: int
+
+    right: str
+
+    scatter: list[list[float]]
+
+    spearman: NotRequired[float | None]
+
+
+class RlhfPair(TypedDict):
+    human: float
+    """Signed A versus B margins. Zero is a tie."""
+
+    id: str
+    """Stable pair identity. Each pair has equal weight."""
+
+    judge: float
+
+    rm: float
+
+    verifier: float
+
+
+class RlhfRound(TypedDict):
+    checkpoint_id: str
+
+    dataset_version_id: NotRequired[str | None]
+
+    pairs: int
+
+    run_id: str
+
+    task_id: str
+
+    training_run_id: NotRequired[str | None]
+
+
+class RlhfSampleRequest(TypedDict):
+    checkpoint_id: str
+
+    guidelines: str
+
+    run_id: str
+
+
 class RoleInfo(TypedDict):
     """One role a person holds."""
 
@@ -7237,6 +7291,10 @@ __all__ = [
     "RewardVersionSummary",
     "RlHistoryPage",
     "RlHistoryRecord",
+    "RlhfAgreement",
+    "RlhfPair",
+    "RlhfRound",
+    "RlhfSampleRequest",
     "RoleInfo",
     "Run",
     "RunArtifactInput",

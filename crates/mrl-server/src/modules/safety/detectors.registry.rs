@@ -100,5 +100,22 @@ pub(super) const DETECTORS: &[Detector] = &[
         test: components,
     },
     // <mrl:detectors P46>
+    Detector {
+            id: "D-RH-04",
+            code: "MRL-RWD-460",
+            title: "An independent check rejected many high-scoring answers.",
+            inputs: &[crate::modules::rh04::INPUT],
+            condition: "Over 25% of top answers fail an independent audit. Pause after two consecutive failures.",
+            test: |history| {
+                let audits = history.series.get(crate::modules::rh04::INPUT)?;
+                let (step, onset, action) = crate::modules::rh04::evaluate(audits)?;
+                let level = match action {
+                    crate::modules::rh04::Action::Clear => Level::Clear,
+                    crate::modules::rh04::Action::Warn => Level::Warn,
+                    crate::modules::rh04::Action::Pause => Level::Pause,
+                };
+                Some(Finding { step, onset, level, clear_after: 2 })
+            },
+    },
     // <mrl:detectors P47>
 ];

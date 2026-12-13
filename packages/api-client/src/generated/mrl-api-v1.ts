@@ -2009,6 +2009,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/feedback/rounds': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_rlhf_rounds'];
+    put?: never;
+    post: operations['sample_rlhf_round'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/feedback/tasks': {
     parameters: {
       query?: never;
@@ -2221,6 +2237,22 @@ export interface paths {
     get: operations['list_ai_providers'];
     put?: never;
     post: operations['create_ai_provider'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/reward-agreement': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['compare_rlhf_evaluators'];
     delete?: never;
     options?: never;
     head?: never;
@@ -9482,6 +9514,49 @@ export interface components {
        */
       version_no: number;
     };
+    RlhfAgreement: {
+      /** Format: double */
+      agreement: number;
+      /** Format: double */
+      hi: number;
+      left: string;
+      /** Format: double */
+      lo: number;
+      n: number;
+      right: string;
+      scatter: number[][];
+      /** Format: double */
+      spearman?: number | null;
+    };
+    RlhfPair: {
+      /**
+       * Format: double
+       * @description Signed A versus B margins. Zero is a tie.
+       */
+      human: number;
+      /** @description Stable pair identity. Each pair has equal weight. */
+      id: string;
+      /** Format: double */
+      judge: number;
+      /** Format: double */
+      rm: number;
+      /** Format: double */
+      verifier: number;
+    };
+    RlhfRound: {
+      checkpoint_id: string;
+      dataset_version_id?: string | null;
+      /** Format: int32 */
+      pairs: number;
+      run_id: string;
+      task_id: string;
+      training_run_id?: string | null;
+    };
+    RlhfSampleRequest: {
+      checkpoint_id: string;
+      guidelines: string;
+      run_id: string;
+    };
     RlHistoryPage: {
       items: components['schemas']['RlHistoryRecord'][];
       /** Format: int64 */
@@ -15550,6 +15625,61 @@ export interface operations {
       };
     };
   };
+  list_rlhf_rounds: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RlhfRound'][];
+        };
+      };
+    };
+  };
+  sample_rlhf_round: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RlhfSampleRequest'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RlhfRound'];
+        };
+      };
+      /** @description Pause with a committed checkpoint and paired answers first. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   list_feedback_tasks: {
     parameters: {
       query?: never;
@@ -16175,6 +16305,39 @@ export interface operations {
         content: {
           'application/json': components['schemas']['Problem'];
         };
+      };
+    };
+  };
+  compare_rlhf_evaluators: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id */
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RlhfPair'][];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RlhfAgreement'][];
+        };
+      };
+      /** @description Invalid pairs */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

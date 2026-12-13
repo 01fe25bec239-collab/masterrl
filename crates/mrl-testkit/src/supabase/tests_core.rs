@@ -1200,6 +1200,12 @@ async fn every_route_answers_by_role_in_team_mode() {
     let p45 = format!("/api/v1/projects/{prj}/playground");
     let p45_id = uuid::Uuid::now_v7();
     // <mrl:roles-seed P46> P46 seed data for the role table goes right below this line.
+    let p46_checkpoint = mrl_domain::ids::CheckpointId::new();
+    core.db.seed(&format!("INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,
+        attempt_epoch, global_step, kind, layout, state)
+        SELECT '{}', org_id, storage_org, run_id, job_id, attempt_id, attempt_epoch, 2, kind, layout, state
+        FROM checkpoints WHERE id='{}'", p46_checkpoint.as_uuid(), ckpt.as_uuid())).await;
+    let p46_rounds = format!("/api/v1/projects/{prj}/feedback/rounds");
     // <mrl:roles-seed P47> P47 seed data for the role table goes right below this line.
     // <mrl:roles-seed P48> P48 seed data for the role table goes right below this line.
     // <mrl:roles-seed P49> P49 seed data for the role table goes right below this line.
@@ -2494,6 +2500,12 @@ async fn every_route_answers_by_role_in_team_mode() {
         row(Method::POST, format!("{p45}/chat"), Action::PlaygroundUse, Some(json!({"session_id":p45_id.to_string(),"messages":[{"role":"user","content":"Hello"}]}))),
         row(Method::PUT, format!("{p45}/prompts"), Action::PlaygroundUse, Some(json!({"name":"Test","prompts":["Hello"]}))),
         // <mrl:roles-routes P46> P46 role-table rows go right below this line.
+        row(Method::GET, p46_rounds.clone(), Action::FeedbackManage, None),
+        row(Method::POST, p46_rounds.clone(), Action::FeedbackManage, Some(json!({"run_id":run,"checkpoint_id":p46_checkpoint.to_string(),"guidelines":"Prefer accurate answers."}))),
+        row(Method::POST, format!("/api/v1/projects/{prj}/reward-agreement"), Action::RewardsRead, Some(json!([
+            {"id":"a","human":1,"rm":1,"judge":1,"verifier":1},
+            {"id":"b","human":-1,"rm":1,"judge":-1,"verifier":1}
+        ]))),
         // <mrl:roles-routes P47> P47 role-table rows go right below this line.
         // <mrl:roles-routes P48> P48 role-table rows go right below this line.
         // <mrl:roles-routes P49> P49 role-table rows go right below this line.
@@ -2692,6 +2704,9 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("GET", p) if p.ends_with("/playground") => &[200],
             (_, p) if p.contains("/playground/") => &[404],
             // <mrl:roles-expected P46> P46 expected-status arms go right below this line.
+            ("POST", p) if p.ends_with("/feedback/rounds") => &[409],
+            ("GET", p) if p.ends_with("/feedback/rounds") => &[200],
+            ("POST", p) if p.ends_with("/reward-agreement") => &[200],
             // <mrl:roles-expected P47> P47 expected-status arms go right below this line.
             // <mrl:roles-expected P48> P48 expected-status arms go right below this line.
             // <mrl:roles-expected P49> P49 expected-status arms go right below this line.

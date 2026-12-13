@@ -219,6 +219,11 @@ pub fn modules_with_audit(
             config,
         )),
         // <mrl:register P46> P46 modules go right below this line.
+        Box::new(crate::modules::reward_compare::Comparison(db.clone())),
+        Box::new(crate::modules::feedback_rounds::Rounds::new(
+            db.clone(),
+            config,
+        )),
         // <mrl:register P47> P47 modules go right below this line.
         // <mrl:register P48> P48 modules go right below this line.
         // <mrl:register P49> P49 modules go right below this line.

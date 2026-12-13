@@ -4223,6 +4223,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/feedback/rounds:
+    get:
+      tags:
+      - feedback
+      operationId: list_rlhf_rounds
+      parameters:
+      - name: prj
+        in: path
+        description: Project id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RlhfRound'
+    post:
+      tags:
+      - feedback
+      operationId: sample_rlhf_round
+      parameters:
+      - name: prj
+        in: path
+        description: Project id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RlhfSampleRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RlhfRound'
+        '409':
+          description: Pause with a committed checkpoint and paired answers first.
   /api/v1/projects/{prj}/feedback/tasks:
     get:
       tags:
@@ -4790,6 +4835,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/reward-agreement:
+    post:
+      tags:
+      - rewards
+      operationId: compare_rlhf_evaluators
+      parameters:
+      - name: prj
+        in: path
+        description: Project id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/RlhfPair'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RlhfAgreement'
+        '422':
+          description: Invalid pairs
   /api/v1/projects/{prj}/rewards:
     get:
       tags:
@@ -18235,6 +18310,110 @@ components:
           type: integer
           format: int64
         summary: {}
+    RlhfAgreement:
+      type: object
+      required:
+      - left
+      - right
+      - n
+      - agreement
+      - lo
+      - hi
+      - scatter
+      properties:
+        agreement:
+          type: number
+          format: double
+        hi:
+          type: number
+          format: double
+        left:
+          type: string
+        lo:
+          type: number
+          format: double
+        n:
+          type: integer
+          minimum: 0
+        right:
+          type: string
+        scatter:
+          type: array
+          items:
+            type: array
+            items:
+              type: number
+              format: double
+        spearman:
+          type:
+          - number
+          - 'null'
+          format: double
+    RlhfPair:
+      type: object
+      required:
+      - id
+      - human
+      - rm
+      - judge
+      - verifier
+      properties:
+        human:
+          type: number
+          format: double
+          description: Signed A versus B margins. Zero is a tie.
+        id:
+          type: string
+          description: Stable pair identity. Each pair has equal weight.
+        judge:
+          type: number
+          format: double
+        rm:
+          type: number
+          format: double
+        verifier:
+          type: number
+          format: double
+      additionalProperties: false
+    RlhfRound:
+      type: object
+      required:
+      - run_id
+      - checkpoint_id
+      - task_id
+      - pairs
+      properties:
+        checkpoint_id:
+          type: string
+        dataset_version_id:
+          type:
+          - string
+          - 'null'
+        pairs:
+          type: integer
+          format: int32
+        run_id:
+          type: string
+        task_id:
+          type: string
+        training_run_id:
+          type:
+          - string
+          - 'null'
+    RlhfSampleRequest:
+      type: object
+      required:
+      - run_id
+      - checkpoint_id
+      - guidelines
+      properties:
+        checkpoint_id:
+          type: string
+        guidelines:
+          type: string
+        run_id:
+          type: string
+      additionalProperties: false
     RoleInfo:
       type: object
       description: One role a person holds.

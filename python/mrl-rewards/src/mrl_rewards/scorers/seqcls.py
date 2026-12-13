@@ -23,10 +23,29 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(src, "sha256").hexdigest()
 
 
+def model_hash(root: Path) -> str:
+    """Match P26's sorted file list for an inspected model version."""
+    lines = sorted(f"{p.name}\0{digest(p)}\n" for p in root.iterdir())
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
 def verify(root: Path, expected: str) -> None:
     """Require an exact, flat, hash-verified merged export before loading any HF files."""
     manifest = root / "artifact-manifest.json"
-    if root.is_symlink() or manifest.stat().st_size > 1 << 20 or digest(manifest) != expected:
+    if root.is_symlink():
+        raise ValueError("The model folder must not be a symbolic link.")
+    if manifest.exists():
+        _verify_export(root, manifest, expected)
+    elif model_hash(root) != expected:
+        raise ValueError("The model manifest does not match the reward policy.")
+    if (root / "adapter_config.json").exists() or not (root / "model.safetensors").is_file():
+        raise ValueError("Choose a merged safetensors export.")
+    if json.loads((root / "preference.json").read_bytes()).get("role") != "reward_model":
+        raise ValueError("Choose a reward model export.")
+
+
+def _verify_export(root: Path, manifest: Path, expected: str) -> None:
+    if manifest.stat().st_size > 1 << 20 or digest(manifest) != expected:
         raise ValueError("The model manifest does not match the reward policy.")
     doc = json.loads(manifest.read_bytes())
     if doc["schema_version"] != "artifact-manifest/v1":
@@ -41,12 +60,7 @@ def verify(root: Path, expected: str) -> None:
         files[name] = item["role"]
     if {p.name for p in root.iterdir()} != {*files, manifest.name}:
         raise ValueError("Unexpected files in model export.")
-    if "model.safetensors" not in files or "adapter_config.json" in files:
-        raise ValueError("Export the merged reward model as a single safetensors file.")
-    if (
-        files.get("preference.json") != "reward_model"
-        or json.loads((root / "preference.json").read_bytes()).get("role") != "reward_model"
-    ):
+    if files.get("preference.json") != "reward_model":
         raise ValueError("Choose a reward model export.")
 
 
@@ -60,16 +74,19 @@ class SequenceClassifier:
         self.device = device
         local = {"local_files_only": True, "trust_remote_code": False}
         self.tokenizer: Any = hf.AutoTokenizer.from_pretrained(root, **local)
-        self.model: Any = (
-            hf.AutoModelForSequenceClassification.from_pretrained(
-                root,
-                **local,
-                use_safetensors=True,
-                dtype=self.torch.float32,
-            )
-            .to(device)
-            .eval()
+        model, info = hf.AutoModelForSequenceClassification.from_pretrained(
+            root,
+            **local,
+            use_safetensors=True,
+            dtype=self.torch.float32,
+            output_loading_info=True,
         )
+        if any(
+            info.get(k)
+            for k in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")
+        ):
+            raise ValueError("The model weights do not match the reward head.")
+        self.model: Any = model.to(device).eval()
         if self.model.config.num_labels != 1 or self.tokenizer.pad_token_id is None:
             raise ValueError("Choose a one-score reward model with a padding token.")
         self.model.config.pad_token_id = self.tokenizer.pad_token_id

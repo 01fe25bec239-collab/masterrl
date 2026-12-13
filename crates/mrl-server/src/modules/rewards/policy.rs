@@ -3,9 +3,7 @@
 //! and the test cases' shape. The server never runs reward code; the REWARD_PREVIEW job runs
 //! the version in the sandbox and decides whether its tests pass.
 //!
-//! Learned reward models (`*/model.*`) and judge models (`judge/…`, `*/judge.*`) are refused
-//! with MRL-RWD-290 until they exist (P41). `org/` and `hub/` components need a code bundle;
-//! the sandbox resolves them when it loads the bundle.
+//! Managed scorers accept only their pinned first-party references and settings.
 
 use super::codes;
 use super::hash::ComponentDigest;
@@ -210,12 +208,32 @@ pub fn check(
             .cloned()
             .unwrap_or_else(|| Value::Object(Default::default()));
         model_ids(&params, &mut models);
+        if reference == "builtin/learned_rm@1" && comps[..i].iter().any(|c| c["use"] == reference) {
+            out.push(problem(
+                &format!("{at}/use"),
+                codes::PARAMS_INVALID,
+                "Choose one reward model per policy.".into(),
+                "Compare models in separate versions.",
+            ));
+            continue;
+        }
+        if let Some(result) = crate::modules::reward_compare::managed_component(
+            reference,
+            &params,
+            code_bundle.is_some(),
+        ) {
+            match result {
+                Ok(code_sha256) => {digests.insert(ComponentDigest{reference:reference.to_owned(),code_sha256});}
+                Err(why) => out.push(problem(&format!("{at}/params"),codes::PARAMS_INVALID,why.into(),"Choose a verified reward model or a registered provider with weighted criteria.")),
+            }
+            continue;
+        }
         if let Some(what) = learned(reference) {
             out.push(problem(
                 &format!("{at}/use"),
                 codes::LEARNED_UNAVAILABLE,
-                format!("`{reference}` uses {what}, which aren't available yet."),
-                "Use built-in components or your own code for now.",
+                format!("`{reference}` is not a supported reference for {what}."),
+                "Use builtin/learned_rm@1 or judge/ai_judge@1.",
             ));
             continue;
         }
@@ -581,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn learned_reward_models_and_judges_are_refused_with_rwd_290() {
+    fn unknown_managed_references_are_refused() {
         for r in [
             "judge/helpfulness@1",
             "builtin/model.reward@1",

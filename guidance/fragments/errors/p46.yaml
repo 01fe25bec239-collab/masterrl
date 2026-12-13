@@ -1,0 +1,7 @@
+errors:
+  - code: MRL-RWD-460
+    title: An independent check rejected many high-scoring answers.
+    why: More than a quarter of the top answers failed a separate quality check.
+    what_to_do:
+      steps:
+        - Compare the answers with human labels and check the reward criteria before continuing.

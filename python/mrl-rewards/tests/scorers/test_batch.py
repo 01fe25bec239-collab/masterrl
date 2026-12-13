@@ -6,7 +6,7 @@ from threading import Event
 
 import pytest
 
-from mrl_rewards.scorers.seqcls import Batcher, digest, verify
+from mrl_rewards.scorers.seqcls import Batcher, digest, model_hash, verify
 from mrl_rewards.types import RewardSample
 
 
@@ -59,3 +59,12 @@ def test_only_complete_verified_exports(tmp_path):
     (tmp_path / "model.safetensors").write_bytes(b"changed")
     with pytest.raises(ValueError, match="does not match"):
         verify(tmp_path, pin)
+
+    manifest.unlink()
+    pin = model_hash(tmp_path)
+    verify(tmp_path, pin)
+    (tmp_path / "preference.json").write_text('{"role":"policy"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest"):
+        verify(tmp_path, pin)
+    with pytest.raises(ValueError, match="reward model"):
+        verify(tmp_path, model_hash(tmp_path))
