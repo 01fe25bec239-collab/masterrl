@@ -163,6 +163,16 @@ fn invalid(message: &str) -> ResolveError {
     )])
 }
 async fn policy(tx: &mut Tx, id: Uuid, owner: (Uuid, Uuid)) -> Result<Value, JobsError> {
+    find_policy(tx, id, owner)
+        .await?
+        .ok_or_else(|| JobsError::not_found("reward version"))
+}
+
+async fn find_policy(
+    tx: &mut Tx,
+    id: Uuid,
+    owner: (Uuid, Uuid),
+) -> Result<Option<Value>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT policy FROM reward_versions WHERE id=$1 AND org_id=$2 AND project_id=$3",
     )
@@ -170,8 +180,7 @@ async fn policy(tx: &mut Tx, id: Uuid, owner: (Uuid, Uuid)) -> Result<Value, Job
     .bind(owner.0)
     .bind(owner.1)
     .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| JobsError::not_found("reward version"))
+    .await
 }
 
 #[async_trait::async_trait]
@@ -188,8 +197,10 @@ impl SubmissionResolver for Managed {
     ) -> Result<(), JobsError> {
         if let Some(id) = sub.reward_version_id {
             let mut tx = self.0.begin().await?;
-            let doc = policy(&mut tx, id.as_uuid(), owner).await?;
-            check(&mut tx, owner, &doc, &ctx.principal.id).await?;
+            // RewardVersions validates missing and out-of-scope pins as field errors.
+            if let Some(doc) = find_policy(&mut tx, id.as_uuid(), owner).await? {
+                check(&mut tx, owner, &doc, &ctx.principal.id).await?;
+            }
         }
         Ok(())
     }
