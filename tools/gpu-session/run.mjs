@@ -84,8 +84,16 @@ export async function prepareSoak(
   const nodes = await doctors(call, names);
   await start();
   for (let attempt = 0; attempt < 360; attempt++) {
-    if ((await call('desktop/activity')).running.some((job) => job.state === 'RUNNING'))
-      return nodes;
+    if ((await call('desktop/activity')).running.some((job) => job.state === 'RUNNING')) {
+      // Wait for the selected agents' first busy heartbeat before timing the soak.
+      const { items } = await call('machines');
+      if (
+        nodes.every((node) =>
+          items.some((m) => m.id === node.id && m.status === 'ONLINE' && m.running_attempts > 0),
+        )
+      )
+        return nodes;
+    }
     await wait(5000);
   }
   throw Error('No running workload. Start a new session on idle machines.');

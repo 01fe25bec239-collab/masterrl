@@ -65,7 +65,14 @@ test('soak requires an idle preflight and waits for work after Link Doctor', asy
     order.push(path);
     if (path === 'desktop/activity') return { running: running ? [{ state: 'RUNNING' }] : [] };
     if (path === 'machines')
-      return { items: ['a', 'b'].map((id) => ({ id, status: 'ONLINE', gpu_count: 1 })) };
+      return {
+        items: ['a', 'b'].map((id) => ({
+          id,
+          status: 'ONLINE',
+          gpu_count: 1,
+          running_attempts: running ? 1 : 0,
+        })),
+      };
     if (path.endsWith('doctor/run')) return { report: { can: ['train'], checks: [] } };
     if (path === 'machines/link-checks') return { state: 'DONE', result: { ready: true } };
     throw Error(path);
@@ -78,7 +85,12 @@ test('soak requires an idle preflight and waits for work after Link Doctor', asy
     running = true;
   });
   assert.equal(chosen.length, 2);
-  assert.deepEqual(order.slice(-3), ['machines/link-checks', 'start', 'desktop/activity']);
+  assert.deepEqual(order.slice(-4), [
+    'machines/link-checks',
+    'start',
+    'desktop/activity',
+    'machines',
+  ]);
 });
 
 test('local suites and archived results cannot label a different machine as tested', async () => {
