@@ -4,6 +4,7 @@
 //! Job and attempt locks precede run and checkpoint row locks. The publisher uses a
 //! checkpoint advisory lock while it copies checked objects, then rechecks the row locks.
 
+pub(crate) use super::hf::ModelInventory;
 use super::CheckpointsConfig;
 use crate::db::{Db, DbError, Tx};
 use crate::modules::artifacts::{ArtifactStore, LOCAL_ORG};
@@ -83,8 +84,13 @@ macro_rules! has_training_state {
                 ELSE count(*) FILTER (WHERE (f.path,f.role) IN
                     (('optimizer.pt','optimizer'),('scheduler.pt','scheduler'),
                      ('rng_state.pth','rng'),('trainer_state.json','trainer_state'))) = 4 END
-                  AND c.hf_resume_files <@ array_agg(f.path) FILTER (WHERE f.role =
-                     CASE c.kind WHEN 'adapter_only' THEN 'adapter' ELSE 'weights' END)
+                  AND CASE WHEN EXISTS (SELECT FROM trainer_gangs WHERE attempt_id=c.attempt_id)
+                    THEN EXISTS (SELECT FROM trainer_gangs
+                            WHERE attempt_id=c.attempt_id AND effective_precision IS NOT NULL)
+                      AND c.hf_resume_files @> ARRAY['shards.json','model.safetensors.index.json']
+                      AND c.hf_resume_files <@ array_agg(f.path)
+                    ELSE c.hf_resume_files <@ array_agg(f.path) FILTER (WHERE f.role =
+                     CASE c.kind WHEN 'adapter_only' THEN 'adapter' ELSE 'weights' END) END
                   AND CASE c.kind
                     WHEN 'full_resume' THEN c.hf_resume_files && ARRAY['model.safetensors','model.safetensors.index.json']
                     WHEN 'adapter_only' THEN c.hf_resume_files @> ARRAY['adapter_model.safetensors','adapter_config.json']
@@ -103,21 +109,30 @@ pub(crate) use has_training_state;
 macro_rules! unchecked {
     () => {
         "c.state='COMMITTED' AND c.layout IN ('hf-trainer-v1','mlx-sft-v1')
-           AND c.kind <> 'weights_only' AND c.hf_resume_files IS NULL"
+           AND (c.kind <> 'weights_only' OR EXISTS (SELECT FROM trainer_gangs WHERE attempt_id=c.attempt_id))
+           AND c.hf_resume_files IS NULL"
     };
 }
 pub(crate) use unchecked;
 
 // Keep implicit selection and retention consistent with the scheduler, including a
 // failed staging checksum that is still waiting for a server rehash.
+macro_rules! verified_checkpoint {
+    () => {
+        "c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT'
+             AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
+                 AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
+                 AND s.ended_at > COALESCE(c.verified_at, '-infinity'))"
+    };
+}
+pub(crate) use verified_checkpoint;
+
 macro_rules! resumable {
     () => {
         concat!(
-            "c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT' AND ",
-            crate::modules::checkpoints::service::has_training_state!(),
-            " AND NOT EXISTS (SELECT 1 FROM job_attempts s WHERE s.resume_from_checkpoint_id = c.id
-                 AND s.exit_report #>> '{failure,sub_code}' = 'MRL-STORE-010'
-                 AND s.ended_at > COALESCE(c.verified_at, '-infinity'))"
+            crate::modules::checkpoints::service::verified_checkpoint!(),
+            " AND ",
+            crate::modules::checkpoints::service::has_training_state!()
         )
     };
 }
@@ -914,11 +929,27 @@ impl CheckpointService {
         {
             let store = self.org_store(&row.storage_org).await?;
             Some(
-                self.resume_files(&mut *tx, &store, &row, &files, engine.as_ref())
+                self.resume_files(&mut tx, &store, &row, &files, engine.as_ref())
                     .await?,
             )
         } else {
             None
+        };
+        let checked = if matches!(checked, Head::Ok(_))
+            && hf_files.as_ref().is_none_or(Vec::is_empty)
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM trainer_gangs WHERE attempt_id=$1)",
+            )
+            .bind(row.attempt_id)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            Head::Bad(
+                "The distributed checkpoint is incomplete or does not match this training group."
+                    .into(),
+            )
+        } else {
+            checked
         };
         let Some(job) = lock_job(&mut tx, row.job_id).await? else {
             return Ok(None);
@@ -1290,6 +1321,24 @@ impl CheckpointService {
         .await?)
     }
 
+    pub(crate) async fn require_known_precision(&self, checkpoint: Uuid) -> Result<(), JobsError> {
+        let unknown: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM checkpoints c JOIN trainer_gangs g ON g.attempt_id=c.attempt_id
+             WHERE c.id=$1 AND g.effective_precision IS NULL)",
+        )
+        .bind(checkpoint)
+        .fetch_one(self.db.pool())
+        .await?;
+        if unknown {
+            return Err(JobsError::domain(
+                crate::modules::submission::codes::RESUME_INCOMPATIBLE,
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "This checkpoint's training precision is unknown. Choose another checkpoint to resume or consolidate these weights for a new run.",
+            ));
+        }
+        Ok(())
+    }
+
     /// The checkpoint a new attempt of `run` resumes from: the latest safe COMMITTED one whose
     /// objects are unchanged since commit. A changed or missing one becomes CORRUPT and the
     /// previous COMMITTED one is tried.
@@ -1409,7 +1458,8 @@ impl CheckpointService {
                AND a.state = 'RUNNING' \
              JOIN agent_commands c ON c.attempt_id = a.id AND c.epoch = a.epoch \
                AND c.kind = 'LaunchAttempt' AND c.state IN ('SENT','RECEIVED','COMPLETED') \
-             WHERE j.id = $1 AND j.state = 'RUNNING' ORDER BY c.created_at DESC LIMIT 1",
+             WHERE j.id = $1 AND j.state = 'RUNNING'
+               AND trainer_writer(a.id, c.node_id) ORDER BY c.created_at DESC LIMIT 1",
         )
         .bind(job)
         .fetch_optional(self.db.pool())
@@ -1546,41 +1596,62 @@ impl CheckpointService {
 
     // Use only the producing run's immutable model blobs. A checkpoint's own
     // config, index and manifest cannot establish which tensors should exist.
-    async fn resume_files<'e>(
+    async fn resume_files(
         &self,
-        executor: impl sqlx::PgExecutor<'e>,
+        executor: &mut sqlx::PgConnection,
         store: &Store,
         row: &CheckpointRow,
         files: &[FileRow],
         engine: Option<&Engine>,
     ) -> Result<Vec<String>, JobsError> {
-        let mlx = if row.layout == "mlx-sft-v1" {
-            let Some(resolved) = engine.and_then(|e| e.mlx_config.as_ref()) else {
-                return Ok(vec![]);
-            };
-            let model = sqlx::query_as(
-                "SELECT f.path, f.object_key, f.size_bytes
+        let group = sqlx::query_as(
+            "SELECT jsonb_array_length(g.members) AS world,
+                 COALESCE(rc.resolved #>> '{common,parallelism}','') AS strategy,
+                 g.effective_precision AS precision
+               FROM trainer_gangs g LEFT JOIN run_configs rc ON rc.run_id=$2 AND rc.org_id=$3
+               WHERE g.attempt_id=$1",
+        )
+        .bind(row.attempt_id)
+        .bind(row.run_id)
+        .bind(row.org_id)
+        .fetch_optional(&mut *executor)
+        .await?;
+        if group.is_none() && row.layout != "mlx-sft-v1" {
+            return super::hf::verified_files(store, row, files, None, None).await;
+        }
+        let model: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT f.path, f.object_key, f.size_bytes
                    FROM runs r JOIN model_versions v ON v.id = r.base_model_version_id
                      AND v.project_id = r.project_id AND v.org_id = r.org_id
                    JOIN model_files f ON f.model_version_id = v.id AND f.org_id = v.org_id
                   WHERE r.id = $1 AND r.org_id = $2 AND v.state = 'READY'
                     AND v.kind = 'full_weights' AND v.quantization IS NULL
                     AND (f.path = 'config.json' OR
-                        (f.path LIKE 'model%.safetensors' AND f.path NOT LIKE '%/%'))",
-            )
-            .bind(row.run_id)
-            .bind(row.org_id)
-            .fetch_all(executor)
-            .await?;
-            Some(super::hf::MlxInput {
-                resolved,
-                store: self.org_store(&storage_org(row.org_id)).await?,
-                model,
-            })
-        } else {
-            None
+                         ($3 AND (f.path = 'model.safetensors.index.json' OR f.path LIKE '%.safetensors')) OR
+                         (NOT $3 AND f.path LIKE 'model%.safetensors' AND f.path NOT LIKE '%/%'))",
+        )
+        .bind(row.run_id)
+        .bind(row.org_id)
+        .bind(group.is_some())
+        .fetch_all(executor)
+        .await?;
+        let source = self.org_store(&storage_org(row.org_id)).await?;
+        if let Some(group) = group {
+            let Some(expected) = ModelInventory::read(&source, &model).await? else {
+                return Ok(vec![]);
+            };
+            return super::hf::verified_files(store, row, files, None, Some((group, expected)))
+                .await;
+        }
+        let Some(resolved) = engine.and_then(|e| e.mlx_config.as_ref()) else {
+            return Ok(vec![]);
         };
-        super::hf::verified_files(store, row, files, mlx).await
+        let input = super::hf::MlxInput {
+            resolved,
+            store: source,
+            model,
+        };
+        super::hf::verified_files(store, row, files, Some(input), None).await
     }
 
     // Pre-upgrade saves need the same proof as new ones. Until checked, they
@@ -1607,11 +1678,13 @@ impl CheckpointService {
             };
             sqlx::query(
                 "UPDATE checkpoints SET hf_resume_files=$2, hf_last_check=now() WHERE id=$1
-                AND state='COMMITTED' AND state_version=$3 AND hf_resume_files IS NULL",
+                AND state='COMMITTED' AND state_version=$3 AND hf_resume_files IS NULL
+                AND manifest_key IS NOT DISTINCT FROM $4",
             )
             .bind(row.id)
             .bind(verified)
             .bind(row.state_version)
+            .bind(&row.manifest_key)
             .execute(self.db.pool())
             .await?;
         }
@@ -1633,7 +1706,13 @@ impl CheckpointService {
                 let bytes = store.get(key).await.map_err(storage)?;
                 if manifest_problem(row, &files, &bytes, engine.as_ref()).is_none() {
                     verified = self
-                        .resume_files(self.db.pool(), &store, row, &files, engine.as_ref())
+                        .resume_files(
+                            &mut *self.db.pool().acquire().await?,
+                            &store,
+                            row,
+                            &files,
+                            engine.as_ref(),
+                        )
                         .await?;
                 }
             }
@@ -1958,7 +2037,8 @@ async fn launched_on(
 ) -> Result<bool, JobsError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM agent_commands WHERE node_id = $1 AND attempt_id = $2 \
-           AND epoch = $3 AND kind = 'LaunchAttempt' AND state IN ('SENT','RECEIVED','COMPLETED'))",
+           AND epoch = $3 AND kind = 'LaunchAttempt' AND state IN ('SENT','RECEIVED','COMPLETED')
+           AND trainer_writer(attempt_id, node_id))",
     )
     .bind(node)
     .bind(attempt)

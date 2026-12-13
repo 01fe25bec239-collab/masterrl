@@ -274,6 +274,17 @@ impl Envs {
         holder: &str,
         progress: &ProgressFn,
     ) -> Result<Materialized, AttemptError> {
+        self.materialize_for(rt, holder, progress, false).await
+    }
+
+    /// Distributed trainers must use a preloaded image, even on a cold cache.
+    pub(crate) async fn materialize_for(
+        &self,
+        rt: &RuntimeSpec,
+        holder: &str,
+        progress: &ProgressFn,
+        local_only: bool,
+    ) -> Result<Materialized, AttemptError> {
         let dir = self.dir_for(rt);
         // Held until the pin is written, so eviction (any `Envs` of this agent) never removes
         // it in between.
@@ -292,7 +303,10 @@ impl Envs {
                 self.process(rt, &lock_sha256, &dir, holder, &say).await?
             }
             RuntimeKind::Container { image } => {
-                container(rt, &image, &dir, &say, |bytes| self.make_room(&dir, bytes)).await?
+                container(rt, &image, &dir, &say, local_only, |bytes| {
+                    self.make_room(&dir, bytes)
+                })
+                .await?
             }
         };
         let pin = dir.join(PINS).join(holder);
@@ -940,6 +954,7 @@ async fn container(
     image: &str,
     dir: &Path,
     say: &(dyn Fn(&'static str, String) + Send + Sync),
+    local_only: bool,
     make_room: impl FnOnce(u64) -> Result<(), AttemptError>,
 ) -> Result<Materialized, AttemptError> {
     let docker = which("docker").ok_or_else(|| {
@@ -961,6 +976,12 @@ async fn container(
         .is_some_and(|out| String::from_utf8_lossy(&out).contains(digest))
     };
     let hit = has_digest(docker.clone()).await;
+    if !hit && local_only {
+        return Err(AttemptError::EnvInstall {
+            runtime_ref: rt.runtime_ref.clone(),
+            reason: "Preload the pinned trainer image on this machine before starting.".into(),
+        });
+    }
     if !hit {
         make_room(image_bytes(&docker, image).await)?;
         let mut cmd = tokio::process::Command::new(&docker);
@@ -1180,6 +1201,25 @@ mod tests {
             Some(bin.join(exe))
         );
         assert_eq!(which_in("uv-test", path, None), None);
+    }
+
+    #[tokio::test]
+    async fn distributed_cache_miss_never_prepares_a_pull() {
+        if which("docker").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let image = format!("localhost:1/missing@sha256:{}", "a".repeat(64));
+        let rt = RuntimeSpec {
+            runtime_ref: format!("oci:{image}"),
+            project: None,
+            package: None,
+        };
+        let result = container(&rt, &image, dir.path(), &|_, _| {}, true, |_| {
+            panic!("attempted to prepare a pull")
+        })
+        .await;
+        assert!(matches!(result, Err(AttemptError::EnvInstall { .. })));
     }
 
     fn envs(dir: &Path) -> Envs {

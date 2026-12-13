@@ -78,5 +78,9 @@ pub mod quotas;
 pub mod team;
 pub mod usage;
 // <mrl:modules P44> P44 `pub mod` lines go right below this line.
+#[path = "compute/ephemeral/mod.rs"]
+pub mod ephemeral;
+#[path = "scheduler/gang/mod.rs"]
+pub mod gang;
 // <mrl:modules P45> P45 `pub mod` lines go right below this line.
 // </mrl:modules>

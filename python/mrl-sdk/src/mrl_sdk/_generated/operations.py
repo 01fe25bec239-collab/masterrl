@@ -170,6 +170,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "consolidate_checkpoint": Operation(
+        "POST",
+        "/api/v1/checkpoints/{ckpt}:consolidate",
+        ("ckpt",),
+        (),
+        (),
+        False,
+    ),
     "create_ai_provider": Operation(
         "POST",
         "/api/v1/projects/{prj}/providers",

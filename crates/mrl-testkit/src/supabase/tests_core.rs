@@ -1195,6 +1195,7 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P43> P43 seed data for the role table goes right below this line.
     core.db.seed(&format!("INSERT INTO team_settings(org_id,address,transport,signing_key) VALUES('{}','https://core.example','lan',decode(repeat('42',32),'hex'))",org.as_uuid())).await;
     // <mrl:roles-seed P44> P44 seed data for the role table goes right below this line.
+    let consolidate = format!("/api/v1/checkpoints/{ckpt}:consolidate");
     // <mrl:roles-seed P45> P45 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
         &core.db,
@@ -2475,6 +2476,7 @@ async fn every_route_answers_by_role_in_team_mode() {
         row(Method::POST, format!("/api/v1/team/{org}/manage"), Action::TenancyManageMembers, Some(json!({"action":"invite","role":"viewer","hours":1}))),
         row(Method::POST, format!("/api/v1/team/{org}/import"), Action::TenancyManageOrg, Some(json!({"source":prj.to_string(),"name":"Copied","experiments":[],"runs":[]}))),
         // <mrl:roles-routes P44> P44 role-table rows go right below this line.
+        row(Method::POST, consolidate, Action::CheckpointsWrite, None),
         // <mrl:roles-routes P45> P45 role-table rows go right below this line.
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
@@ -2664,6 +2666,7 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("PUT", p) if p.starts_with("/api/v1/team/workspace/uploads/") => &[409],
             ("POST", p) if p.starts_with("/api/v1/team/") => &[200],
             // <mrl:roles-expected P44> P44 expected-status arms go right below this line.
+            ("POST", p) if p.ends_with(":consolidate") => &[409],
             // <mrl:roles-expected P45> P45 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],
             ("DELETE", "/api/v1/auth/session") => &[204],

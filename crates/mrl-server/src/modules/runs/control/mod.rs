@@ -345,6 +345,7 @@ async fn send_checkpoint(
            ON c.attempt_id = a.id AND c.epoch = a.epoch AND c.kind = 'LaunchAttempt'
               AND c.state IN ('SENT', 'RECEIVED', 'COMPLETED')
          WHERE a.id = $1 AND a.epoch = $2 AND a.state = 'RUNNING'
+           AND trainer_writer(a.id, c.node_id)
          ORDER BY c.created_at DESC, c.id DESC LIMIT 1",
     )
     .bind(job.current_attempt_id)

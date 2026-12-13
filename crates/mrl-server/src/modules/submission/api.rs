@@ -11,6 +11,7 @@ use super::{policy, Ctx};
 use crate::app::AppState;
 use crate::error::{ApiError, ErrorCode, FieldError};
 use crate::modules::estimates::{self, RunEstimate, Verdict};
+use crate::modules::gang;
 use crate::modules::jobs::{scope, JobSpec, JobsError, Rejection, ResolveError, Validation};
 use crate::modules::preflight::{self, PreflightInput, RunPreflight};
 use crate::modules::runs::api::{default_resources, RunSubmission};
@@ -189,7 +190,7 @@ async fn check_with_inventory(
     };
     let picker = Some((ctx.capability.as_ref(), &spec));
     let Resolved {
-        config,
+        mut config,
         method,
         preset,
     } = match resolve::resolve(&ctx.db, Some(&sub.algorithm_id), &sub.config, picker, None).await {
@@ -255,9 +256,13 @@ async fn check_with_inventory(
     let mut checked = "l0";
     let mut ok = true;
     let mut estimate = RunEstimate::unknown("No machine checked these settings.");
+    let gpu_group = gang::gpu_group(&resources);
+    let mut selected = None;
     let inventory;
     let all = match snapshot {
         Some(all) => all,
+        // GPU groups select from P24's full placement, including temporarily degraded pins.
+        None if gpu_group => &[][..],
         None => {
             inventory = preflight::machines(&ctx.db, org, None).await?;
             &inventory
@@ -287,7 +292,7 @@ async fn check_with_inventory(
                 ),
             ));
         }
-        (Some(_), Some(_)) if eligible.is_empty() => {
+        (Some(_), Some(_)) if !gpu_group && eligible.is_empty() => {
             issues.push(ValidateIssue::new(
                 IssueSeverity::Info,
                 codes::CHECKED_WITHOUT_MACHINE,
@@ -295,14 +300,53 @@ async fn check_with_inventory(
                 "No machine is connected, so the settings were checked by the app alone and the memory is not estimated.",
             ));
         }
-        (Some(_), Some(_)) if snapshot.is_some() => {
+        (_, Some(engine)) if gpu_group && snapshot.is_none() => {
+            let probe = gang::Probe {
+                db: &ctx.db,
+                spec: &spec,
+                engine,
+                placement: &placement,
+                who: &req.principal.id,
+                sub,
+                timeout: ctx.config.probe_timeout_seconds,
+            };
+            match probe.decide(false).await? {
+                Ok(pin) => {
+                    checked = "l1";
+                    config = pin.resolved;
+                    estimate = RunEstimate::of(&pin.estimate);
+                    estimate.estimate_id = None;
+                    issues.extend(
+                        pin.issues
+                            .into_iter()
+                            .filter_map(|i| serde_json::from_value::<ValidateIssue>(i).ok()),
+                    );
+                    let (id, gpu) = pin.weakest;
+                    // Fetch display facts for the selected pin, without filtering by ONLINE.
+                    selected = preflight::machines(&ctx.db, org, Some(id))
+                        .await?
+                        .pop()
+                        .map(|mut m| {
+                            m.gpus = vec![(gpu.vendor, gpu.vram_bytes as i64)];
+                            m
+                        });
+                }
+                Err(reason) => issues.push(ValidateIssue::new(
+                    IssueSeverity::Error,
+                    codes::DOES_NOT_FIT,
+                    Some("/resources/roles"),
+                    reason.to_string(),
+                )),
+            }
+        }
+        (Some(_), Some(_)) if snapshot.is_some() && !gpu_group => {
             if let Some(previous) =
                 estimates::latest(&ctx.db, org, project, &estimates::inputs_sha256(&spec)).await?
             {
                 estimate = RunEstimate::of(&previous);
             }
         }
-        (Some(m), Some(engine)) => {
+        (Some(m), Some(engine)) if !gpu_group => {
             let inputs_sha256 = estimates::inputs_sha256(&spec);
             let spec = ProbeSpec {
                 algorithm: sub.algorithm_id.clone(),
@@ -334,6 +378,8 @@ async fn check_with_inventory(
                         &ctx.db,
                         &eligible.iter().map(|n| n.as_uuid()).collect::<Vec<_>>(),
                         &resources,
+                        &placement,
+                        "auto",
                     )
                     .await?,
                     node_ids: eligible,
@@ -342,7 +388,7 @@ async fn check_with_inventory(
                 },
             )
             .await?;
-            match probe::wait(&ctx.db, id, job, budget).await? {
+            match probe::wait(&ctx.db,id,job,budget).await? {
                 Outcome::Answered { ok: worker_ok, issues: found } => {
                     checked = "l1";
                     ok = worker_ok;
@@ -383,6 +429,16 @@ async fn check_with_inventory(
         }
         _ => {}
     }
+    if gpu_group && selected.is_none() && issues.iter().all(|i| i.severity != IssueSeverity::Error)
+    {
+        issues.push(ValidateIssue::new(
+            IssueSeverity::Error,
+            codes::DOES_NOT_FIT,
+            Some("/resources/roles"),
+            gang::Refusal::Estimate.to_string(),
+        ));
+    }
+    let all = selected.as_ref().map_or(all, std::slice::from_ref);
     // The Guardian preflight.
     let input = PreflightInput {
         resources: &resources,
