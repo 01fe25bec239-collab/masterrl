@@ -268,7 +268,8 @@ async function run() {
     names.some((n) => !/^\w[\w.-]{0,79}$/.test(n))
   )
     throw Error('Use --machines NAME[,NAME] --suite wave-NN.');
-  const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+  const git = (...args) =>
+    execFileSync('git', args, { encoding: 'utf8', env: childEnv(process.env, false) }).trim();
   const base = join(
     dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir')),
     'docs/implementation/evidence',

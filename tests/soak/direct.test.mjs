@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -65,4 +66,14 @@ test('header validation never echoes malformed credentials', async () => {
       (e) => !e.stderr.includes('private-value') && /launch.secret/i.test(e.stderr),
     );
   }
+});
+
+test('metadata commands never inherit proxy or Solo credentials', () => {
+  const source = readFileSync('tools/gpu-session/run.mjs', 'utf8');
+  assert.match(source, /execFileSync\('git',[^;]+childEnv\(process.env, false\)/);
+  const env = core.childEnv(
+    { HtTp_PrOxY: 'test', ALL_PROXY: 'test', MRL_SECRET_FILE: 'x', MRL_LAUNCH_SECRET: 'example' },
+    false,
+  );
+  assert.deepEqual(env, { NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' });
 });
