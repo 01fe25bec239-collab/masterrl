@@ -277,8 +277,9 @@ class TrlEngine(PreferenceEngine):
                     names = check_weights(
                         ctx.resume_from, base=ctx.staged_paths["model"], adapter=adapter
                     )
-                    if adapter is None:
-                        restore_weights(self._trainer, ctx.resume_from, names)
+                    restore_weights(
+                        self._trainer, ctx.resume_from, names, adapter=adapter is not None
+                    )
                 return prepared
             return super().prepare(ctx)
         common, settings = parse(cfg)

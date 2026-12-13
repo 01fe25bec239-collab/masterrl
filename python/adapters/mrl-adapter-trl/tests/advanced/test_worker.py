@@ -388,3 +388,60 @@ def test_legacy_budget_and_conflict(method):
     assert parse(cfg)[0].max_steps == 2
     with pytest.raises(ConfigError):
         parse(ResolvedConfig(method, {"max_steps": 10}, {"max_steps": 2}, {}, {}))
+
+
+@pytest.mark.parametrize("method", [m for m in METHODS if m != "x-trl.mm_sft"])
+def test_conflicting_tied_checkpoint(method, tmp_path, model_dir):
+    from dataclasses import replace
+
+    from safetensors.torch import load_file, save_file
+
+    first = job(tmp_path, model_dir, method)
+    checkpoint = run(first).committed()[0][2]
+    weights = checkpoint / "model.safetensors"
+    state = load_file(weights)
+    state["lm_head.weight"] = state["model.embed_tokens.weight"].clone().zero_()
+    weights.unlink()
+    save_file(state, weights)
+    work = tmp_path / "restart"
+    work.mkdir()
+    retry = replace(
+        first, staging_dir=work, staged_paths={**first.staged_paths, "resume_from": str(checkpoint)}
+    )
+    result = run(retry)
+    assert result.exit_code != 0
+    assert not result.committed()
+    assert "MRL-CAP-251" in str(result.exit_report)
+
+
+@pytest.mark.parametrize("other", ["backup", "default", "pytorch_model.bin"])
+def test_cpt_restores_only_checked_adapter(other, tmp_path, model_dir):
+    import shutil
+    from dataclasses import replace
+
+    import torch
+    from safetensors.torch import load_file
+
+    first = job(tmp_path, model_dir, "cpt")
+    first.job_spec["engine"]["max_steps"] = 3
+    first.job_spec["common"]["update"] = {"strategy": "lora"}
+    baseline = run(first)
+    assert baseline.exit_code == 0, baseline.exit_report
+    early, checkpoint, final = [item[2] for item in baseline.committed()]
+    if other == "pytorch_model.bin":
+        torch.save({}, checkpoint / other)
+    else:
+        (checkpoint / other).mkdir()
+        for name in ("adapter_model.safetensors", "adapter_config.json"):
+            shutil.copyfile(early / name, checkpoint / other / name)
+    work = tmp_path / "restart"
+    work.mkdir()
+    retry = replace(
+        first, staging_dir=work, staged_paths={**first.staged_paths, "resume_from": str(checkpoint)}
+    )
+    result = run(retry)
+    assert result.exit_code == 0, result.exit_report
+    expected = load_file(final / "adapter_model.safetensors")
+    actual = load_file(result.committed()[-1][2] / "adapter_model.safetensors")
+    assert expected.keys() == actual.keys()
+    assert [k for k in expected if not expected[k].equal(actual[k])] == []

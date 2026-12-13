@@ -9,6 +9,30 @@ from mrl_adapter_trl.failures import ConfigError, DatasetError
 from mrl_runtime.model import ModelInspection
 
 
+def _check_ties(
+    path: Path,
+    shards: dict[str, str],
+    names: dict[str, str],
+    ties: dict[str, str],
+    invalid: ConfigError,
+) -> None:
+    """Only a duplicated tied parameter requires reading tensor data."""
+    from safetensors import safe_open
+
+    stored = {target: key for key, target in names.items()}
+
+    def tensor(name: str) -> Any:
+        key = stored[name]
+        with safe_open(path / shards[key], framework="pt", device="cpu") as file:
+            return file.get_tensor(key)
+
+    for alias, original in ties.items():
+        if alias in stored and original in stored:
+            left, right = tensor(alias), tensor(original)
+            if left.dtype != right.dtype or not left.equal(right):
+                raise invalid
+
+
 def check_weights(
     path: Path, *, base: Path | None = None, fresh: bool = False, adapter: Any = None
 ) -> dict[str, str]:
@@ -30,7 +54,9 @@ def check_weights(
         index = indexed_safetensors(path)
         single = "adapter_model.safetensors" if adapter is not None else "model.safetensors"
         files = index or [confined_model_file(path, single)]
-        if (index and (path / single).exists()) or set(path.glob("*.safetensors")) != set(files):
+        if (index and (adapter is not None or (path / single).exists())) or set(
+            path.glob("*.safetensors")
+        ) != set(files):
             raise invalid
         shapes = {}
         shards = {}
@@ -81,17 +107,28 @@ def check_weights(
             )
         ):
             raise invalid
+        _check_ties(path, shards, names, skeleton.all_tied_weights_keys, invalid)
         return names
     except (OSError, ValueError, KeyError, TypeError, MrlError) as exc:
         raise invalid from exc
 
 
-def restore_weights(trainer: Any, path: Path, names: dict[str, str]) -> None:
-    """Trainer restores optimizer and RNG. Map HF's saved VLM keys before strict loading."""
+def restore_weights(
+    trainer: Any, path: Path, names: dict[str, str], *, adapter: bool = False
+) -> None:
+    """Restore exactly the checked weights. Trainer still restores optimizer and RNG."""
     from safetensors.torch import load_file
 
     def restore(resume_from_checkpoint: str, model: Any = None) -> None:
         target = trainer.model if model is None else model
+        if adapter:
+            from peft import set_peft_model_state_dict
+
+            weights = load_file(path / "adapter_model.safetensors")
+            result = set_peft_model_state_dict(target, weights)
+            if result.unexpected_keys:
+                raise ConfigError("MRL-CAP-251", "Use adapter weights matching the training run.")
+            return
         state = {
             names[k]: v for file in path.glob("*.safetensors") for k, v in load_file(file).items()
         }
