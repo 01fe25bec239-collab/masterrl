@@ -16,7 +16,13 @@ from mrl_adapter_trl.multimodal import encode
 from mrl_adapter_trl.preference import TrlEngine as PreferenceEngine
 from mrl_adapter_trl.preference import _export_job
 from mrl_adapter_trl.preference.data import tokenizer_for
-from mrl_adapter_trl.pretrain import check_context, check_decoder, check_text, fresh_model
+from mrl_adapter_trl.pretrain import (
+    check_context,
+    check_text,
+    check_weights,
+    fresh_model,
+    restore_weights,
+)
 from mrl_adapter_trl.sft import (
     CANNOT_RESUME,
     DRY_RUN_RECORDS,
@@ -54,6 +60,7 @@ def _inspect(path: Path, method: str) -> ModelInspection:
         raise ConfigError("MRL-VAL-003", "Choose a LLaVA model with a CLIP tower.")
     if method != MM and not (model.architecture or "").endswith("ForCausalLM"):
         raise ConfigError("MRL-VAL-003", "Choose a causal language model.")
+    check_weights(path, fresh=method == "pretrain_clm")
     return model
 
 
@@ -128,8 +135,7 @@ def _resume_at(path: Path, identity: dict[str, Any]) -> int:
 def _cpt(cfg: ResolvedConfig, paths: Mapping[str, Path], limit: int | None) -> None:
     model = inspect_model(paths["model"])
     check_context(model, cfg.engine.get("max_length", 1024))
-    if not model.quantization:
-        check_decoder(paths["model"], model, fresh=False)
+    check_weights(paths["model"])
     for split in ("train", "eval"):
         if split in paths:
             for row in _rows(paths[split], "pretrain.text.v1", limit):
@@ -153,6 +159,11 @@ class TrlEngine(PreferenceEngine):
                     and "train" in req.staged_paths
                 ):
                     _cpt(cfg, req.staged_paths, L1_SAMPLE_RECORDS)
+                    cpt, _ = self._settings(cfg)
+                    if "resume_from" in req.staged_paths and cpt and cpt.strategy == "full":
+                        check_weights(
+                            req.staged_paths["resume_from"], base=req.staged_paths["model"]
+                        )
                 return report
             if _export_job(cfg):
                 return ValidationReport(
@@ -173,6 +184,7 @@ class TrlEngine(PreferenceEngine):
                 self._data(cfg, paths, settings, L1_SAMPLE_RECORDS)
             if "resume_from" in paths:
                 _resume_at(paths["resume_from"], _identity(cfg, common))
+                check_weights(paths["resume_from"], base=paths["model"])
         except (AdapterError, MrlError) as exc:
             return ValidationReport((Issue(exc.code, exc.message),))
         return ValidationReport()
@@ -187,8 +199,6 @@ class TrlEngine(PreferenceEngine):
             raise ConfigError("MRL-VAL-002", "Stage a full model and a training dataset.")
         self._inspection = model = _inspect(paths["model"], method)
         check_context(model, settings.max_length)
-        if method == "pretrain_clm":
-            check_decoder(paths["model"], model, fresh=True)
         tokenizer = tokenizer_for(paths["model"])
         self._teacher_params = 0
         if method == LOGIT:
@@ -258,6 +268,18 @@ class TrlEngine(PreferenceEngine):
                     dataset_roles(ctx.staged_paths, ctx.scratch_dir),
                     DRY_RUN_RECORDS if ctx.dry_run else None,
                 )
+                prepared = super().prepare(ctx)
+                if ctx.resume_from:
+                    settings, _ = self._settings(cfg)
+                    adapter = (
+                        self._trainer.model if settings and settings.strategy != "full" else None
+                    )
+                    names = check_weights(
+                        ctx.resume_from, base=ctx.staged_paths["model"], adapter=adapter
+                    )
+                    if adapter is None:
+                        restore_weights(self._trainer, ctx.resume_from, names)
+                return prepared
             return super().prepare(ctx)
         common, settings = parse(cfg)
         limit = DRY_RUN_RECORDS if ctx.dry_run else None
@@ -266,6 +288,7 @@ class TrlEngine(PreferenceEngine):
         identity = _identity(cfg, common)
         self._resume = ctx.resume_from
         self._start_step = _resume_at(ctx.resume_from, identity) if ctx.resume_from else 0
+        names = check_weights(ctx.resume_from, base=paths["model"]) if ctx.resume_from else {}
         self._total_steps = min(common.max_steps, ctx.smoke_steps or common.max_steps)
         effective = {
             "algorithm": cfg.algorithm,
@@ -287,6 +310,8 @@ class TrlEngine(PreferenceEngine):
                 samples_every=0,
             )
             self._trainer = self._build_advanced(ctx, settings, common.seed, tokenizer, rows)
+            if ctx.resume_from:
+                restore_weights(self._trainer, ctx.resume_from, names)
             save = self._bridge.on_save
 
             def saved(args: Any, state: Any, control: Any, **kwargs: Any) -> None:
@@ -351,7 +376,10 @@ class TrlEngine(PreferenceEngine):
 
         def pretrained(cls: Any, source: Path) -> Any:
             loaded, info = cls.from_pretrained(source, output_loading_info=True, **local)
-            if any(info.get(key) for key in ("missing_keys", "mismatched_keys", "error_msgs")):
+            if any(
+                info.get(key)
+                for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")
+            ):
                 raise ConfigError(
                     "MRL-VAL-003", "Choose complete weights matching the model configuration."
                 )

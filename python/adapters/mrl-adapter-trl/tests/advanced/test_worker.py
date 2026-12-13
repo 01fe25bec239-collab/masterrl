@@ -272,3 +272,119 @@ def test_logit_generation_matches_validated_ids(chat, model_dir, tmp_path, monke
     result = run(script)
     assert result.exit_code == 0, result.prepared
     assert seen == [expected, expected]
+
+
+METHODS = ["distill_offline", "distill_logit", "pretrain_clm", "x-trl.mm_sft", "cpt"]
+
+
+def alter_weights(folder, change):
+    from safetensors.torch import load_file, save_file
+
+    file = folder / "model.safetensors"
+    weights = load_file(file)
+    key = next(k for k in weights if k.endswith("q_proj.weight"))
+    if change == "index":
+        save_file(weights, folder / "shard.safetensors")
+        (folder / "model.safetensors.index.json").write_text(
+            json.dumps({"metadata": {}, "weight_map": dict.fromkeys(weights, "shard.safetensors")}),
+            encoding="utf-8",
+        )
+    if change == "extra":
+        save_file({key: weights[key]}, folder / "extra.safetensors")
+    if change == "unexpected":
+        weights["unused.weight"] = weights[key].clone()
+    else:
+        del weights[key]
+    file.unlink()
+    save_file(weights, file)
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("change", ["missing", "unexpected", "resume"])
+def test_exact_resume(method, change, tmp_path, model_dir):
+    from dataclasses import replace
+
+    from safetensors.torch import load_file
+
+    first = job(tmp_path, model_dir, method)
+    baseline = run(first)
+    assert baseline.exit_code == 0, baseline.exit_report
+    checkpoint = baseline.committed()[0][2]
+    if change != "resume":
+        alter_weights(checkpoint, change)
+    work = tmp_path / "restart"
+    work.mkdir()
+    retry = replace(
+        first, staging_dir=work, staged_paths={**first.staged_paths, "resume_from": str(checkpoint)}
+    )
+    resumed = run(retry)
+    if change != "resume":
+        assert resumed.exit_code != 0, resumed.exit_report
+        assert not resumed.committed()
+        assert "MRL-CAP-251" in str(resumed.exit_report)
+        return
+    assert resumed.exit_code == 0, resumed.exit_report
+    expected = load_file(baseline.committed()[-1][2] / "model.safetensors")
+    actual = load_file(resumed.committed()[-1][2] / "model.safetensors")
+    assert expected.keys() == actual.keys()
+    assert [k for k in expected if not expected[k].equal(actual[k])] == []
+
+
+@pytest.mark.parametrize(
+    ("method", "role"), [(m, "model") for m in METHODS] + [("distill_logit", "teacher")]
+)
+@pytest.mark.parametrize("change", ["extra", "index", "layers"])
+def test_only_loader_selected_weights(method, role, change, tmp_path, model_dir):
+    import shutil
+    from pathlib import Path
+
+    script = job(tmp_path, model_dir, method)
+    copy = shutil.copytree(Path(script.staged_paths[role]), tmp_path / "changed")
+    script.staged_paths = {**script.staged_paths, role: str(copy)}
+    if change == "layers":
+        config = copy / "config.json"
+        cfg = json.loads(config.read_text(encoding="utf-8"))
+        cfg.get("vision_config", cfg)["num_hidden_layers"] //= 2
+        config.write_text(json.dumps(cfg), encoding="utf-8")
+    else:
+        alter_weights(copy, change)
+    script.dry_run = True
+    result = run(script)
+    assert result.exit_code != 0, result.exit_report
+    assert not result.committed()
+    assert "MRL-VAL-003" in str(result.exit_report)
+
+
+@pytest.mark.parametrize("method", ["cpt", "distill_offline"])
+def test_valid_index_loads_every_shard(method, tmp_path, model_dir):
+    import shutil
+
+    from safetensors.torch import load_file, save_file
+
+    folder = shutil.copytree(model_dir, tmp_path / "sharded")
+    single = folder / "model.safetensors"
+    weights = load_file(single)
+    single.unlink()
+    index = {}
+    for i in (0, 1):
+        name = f"shard-{i}.safetensors"
+        part = {key: weights[key] for key in list(weights)[i::2]}
+        save_file(part, folder / name)
+        index.update(dict.fromkeys(part, name))
+    (folder / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {}, "weight_map": index}), encoding="utf-8"
+    )
+    result = run(job(tmp_path, folder, method))
+    assert result.exit_code == 0, result.exit_report
+
+
+@pytest.mark.parametrize("method", METHODS[:-1])
+def test_legacy_budget_and_conflict(method):
+    from mrl_adapter_trl.advanced.settings import parse
+    from mrl_adapter_trl.failures import ConfigError
+    from mrl_runtime.adapter import ResolvedConfig
+
+    cfg = ResolvedConfig(method, {}, {"max_steps": 2}, {}, {})
+    assert parse(cfg)[0].max_steps == 2
+    with pytest.raises(ConfigError):
+        parse(ResolvedConfig(method, {"max_steps": 10}, {"max_steps": 2}, {}, {}))
