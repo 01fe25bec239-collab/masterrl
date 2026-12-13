@@ -138,6 +138,21 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
 class Completion:
     """Peer drivers acknowledge a clean stop before the head shuts down."""
 
+    @classmethod
+    def on_head(cls, ray):
+        # The peer may exit as soon as it acknowledges. Keep the last read
+        # available to the primary even after Ray removes that peer.
+        from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy  # noqa: PLC0415
+
+        head = ray.get_runtime_context().get_node_id()
+        return (
+            ray.remote(num_cpus=0)(cls)
+            .options(
+                name="completion", scheduling_strategy=NodeAffinitySchedulingStrategy(head, False)
+            )
+            .remote()
+        )
+
     def __init__(self):
         self.done = False
         self.stopped = set()

@@ -69,7 +69,7 @@ def driver(port, mode):
             if mode == "failure":
                 raise ArithmeticError
             if mode == "pair":
-                control = ray.remote(num_cpus=0)(Completion).options(name="completion").remote()
+                control = Completion.on_head(ray)
                 release(ray, control, 1)
     except ArithmeticError:
         assert mode == "failure"

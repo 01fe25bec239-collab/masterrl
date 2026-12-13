@@ -405,7 +405,7 @@ class VerlEngine(BaseEngine):
             if ctx.allocation.world_size == 1:
                 yield from self._train(ctx, ray)
                 return
-            control = ray.remote(num_cpus=0)(Completion).options(name="completion").remote()
+            control = Completion.on_head(ray)
             yield from self._train(ctx, ray)
             release(ray, control, ctx.allocation.world_size - 1)
 
