@@ -59,3 +59,8 @@ spec:
     - kind: CONVERT
       sandbox: data_prep
     # <mrl:job-kinds P45> P45 job kinds go right below this line.
+    # <mrl:job-kinds P46> P46 job kinds go right below this line.
+    # <mrl:job-kinds P47> P47 job kinds go right below this line.
+    # <mrl:job-kinds P48> P48 job kinds go right below this line.
+    # <mrl:job-kinds P49> P49 job kinds go right below this line.
+    # <mrl:job-kinds P50> P50 job kinds go right below this line.

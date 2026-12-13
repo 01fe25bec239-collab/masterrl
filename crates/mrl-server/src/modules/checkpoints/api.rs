@@ -337,6 +337,11 @@ pub async fn action(
         return crate::modules::gang::consolidate(&state, &ctx, &service, row, scope).await;
     }
     // <mrl:checkpoint-actions P45> P45 actions go right below this line.
+    // <mrl:checkpoint-actions P46> P46 actions go right below this line.
+    // <mrl:checkpoint-actions P47> P47 actions go right below this line.
+    // <mrl:checkpoint-actions P48> P48 actions go right below this line.
+    // <mrl:checkpoint-actions P49> P49 actions go right below this line.
+    // <mrl:checkpoint-actions P50> P50 actions go right below this line.
     let Some(ckpt) = segment.strip_suffix(":verify") else {
         return Err(ApiError::new(ErrorCode::RouteNotFound, "No endpoint has this path.").into());
     };

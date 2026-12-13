@@ -66,4 +66,6 @@ export const settingsSections: readonly SettingsSection[] = [
     load: () => import('../features/team/TeamSettings'),
   },
   // <mrl:entries P45> P45 entries go right below this line.
+  // <mrl:entries P49> P49 entries go right below this line.
+  // <mrl:entries P50> P50 entries go right below this line.
 ];

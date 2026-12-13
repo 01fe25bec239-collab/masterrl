@@ -76,6 +76,7 @@ pub struct AgentConfig {
     pub source: Option<PathBuf>,
     // <mrl:config P44> P44 settings fields go right below this line.
     // <mrl:config P45> P45 settings fields go right below this line.
+    // <mrl:config P47> P47 settings fields go right below this line.
 }
 
 impl Default for AgentConfig {
@@ -97,6 +98,7 @@ impl Default for AgentConfig {
             source: None,
             // <mrl:config-default P44> P44 defaults go right below this line.
             // <mrl:config-default P45> P45 defaults go right below this line.
+            // <mrl:config-default P47> P47 defaults go right below this line.
         }
     }
 }

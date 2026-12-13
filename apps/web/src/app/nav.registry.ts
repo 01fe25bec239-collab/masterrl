@@ -180,4 +180,9 @@ export const navRegistry: readonly NavEntry[] = [
     keywords: ['chat', 'compare', 'serve'],
     load: () => import('../features/playground/PlaygroundPage'),
   },
+  // <mrl:entries P46> P46 entries go right below this line.
+  // <mrl:entries P47> P47 entries go right below this line.
+  // <mrl:entries P48> P48 entries go right below this line.
+  // <mrl:entries P49> P49 entries go right below this line.
+  // <mrl:entries P50> P50 entries go right below this line.
 ];

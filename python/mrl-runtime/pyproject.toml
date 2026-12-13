@@ -37,6 +37,11 @@ dependencies = [
     # <mrl:deps P43> P43 dependencies go right below this line.
     # <mrl:deps P44> P44 dependencies go right below this line.
     # <mrl:deps P45> P45 dependencies go right below this line.
+    # <mrl:deps P46> P46 dependencies go right below this line.
+    # <mrl:deps P47> P47 dependencies go right below this line.
+    # <mrl:deps P48> P48 dependencies go right below this line.
+    # <mrl:deps P49> P49 dependencies go right below this line.
+    # <mrl:deps P50> P50 dependencies go right below this line.
 ]
 
 [project.scripts]
@@ -85,6 +90,11 @@ generate = "mrl_runtime.providers.tasks.generate:GENERATE"
 # <mrl:builtin-tasks P44> P44 tasks go right below this line.
 consolidate = "mrl_runtime.checkpoint.sharded.consolidate:CONSOLIDATE"
 # <mrl:builtin-tasks P45> P45 tasks go right below this line.
+# <mrl:builtin-tasks P46> P46 tasks go right below this line.
+# <mrl:builtin-tasks P47> P47 tasks go right below this line.
+# <mrl:builtin-tasks P48> P48 tasks go right below this line.
+# <mrl:builtin-tasks P49> P49 tasks go right below this line.
+# <mrl:builtin-tasks P50> P50 tasks go right below this line.
 
 [dependency-groups]
 dev = ["hypothesis==6.170.14"]

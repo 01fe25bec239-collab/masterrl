@@ -46,6 +46,11 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             std::sync::Arc::new(crate::modules::policy::FairShare),
             // <mrl:placement-strategies P44> P44 entries go right below this line.
             // <mrl:placement-strategies P45> P45 entries go right below this line.
+            // <mrl:placement-strategies P46> P46 entries go right below this line.
+            // <mrl:placement-strategies P47> P47 entries go right below this line.
+            // <mrl:placement-strategies P48> P48 entries go right below this line.
+            // <mrl:placement-strategies P49> P49 entries go right below this line.
+            // <mrl:placement-strategies P50> P50 entries go right below this line.
         ],
         vec![
             Arc::new(RunConfigSpec::new(db.clone())),
@@ -102,6 +107,11 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             // <mrl:launch-contributors P44> P44 launch contributors go right below this line.
             std::sync::Arc::new(crate::modules::gang::Launch(db.clone())),
             // <mrl:launch-contributors P45> P45 launch contributors go right below this line.
+            // <mrl:launch-contributors P46> P46 launch contributors go right below this line.
+            // <mrl:launch-contributors P47> P47 launch contributors go right below this line.
+            // <mrl:launch-contributors P48> P48 launch contributors go right below this line.
+            // <mrl:launch-contributors P49> P49 launch contributors go right below this line.
+            // <mrl:launch-contributors P50> P50 launch contributors go right below this line.
         ],
         vec![
             // <mrl:pause-support> Engines that can pause go right below this line.

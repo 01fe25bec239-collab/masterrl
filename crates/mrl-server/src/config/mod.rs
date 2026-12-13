@@ -135,6 +135,11 @@ pub struct Config {
     // <mrl:config P45> P45 settings fields go right below this line.
     /// Loopback port for the OpenAI API. Zero chooses a free port.
     pub playground_port: u16,
+    // <mrl:config P46> P46 settings fields go right below this line.
+    // <mrl:config P47> P47 settings fields go right below this line.
+    // <mrl:config P48> P48 settings fields go right below this line.
+    // <mrl:config P49> P49 settings fields go right below this line.
+    // <mrl:config P50> P50 settings fields go right below this line.
 }
 
 /// `[server]`.
@@ -610,6 +615,11 @@ impl Config {
         problems.extend(self.team.problems());
         // <mrl:validate P44> P44 checks (push to `problems`) go right below this line.
         // <mrl:validate P45> P45 checks (push to `problems`) go right below this line.
+        // <mrl:validate P46> P46 checks (push to `problems`) go right below this line.
+        // <mrl:validate P47> P47 checks (push to `problems`) go right below this line.
+        // <mrl:validate P48> P48 checks (push to `problems`) go right below this line.
+        // <mrl:validate P49> P49 checks (push to `problems`) go right below this line.
+        // <mrl:validate P50> P50 checks (push to `problems`) go right below this line.
         if problems.is_empty() {
             Ok(())
         } else {

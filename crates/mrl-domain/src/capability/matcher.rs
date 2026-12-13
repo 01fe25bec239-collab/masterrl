@@ -932,6 +932,9 @@ pub fn check_with_placement(engine: Engine<'_>, req: &Request) -> Result<Placeme
     if m.metadata.name == "trl" {
         crate::capability::preference_rules::check(req, algo, &mut out);
     }
+    // <mrl:capability-rules P46> P46 rule calls (push to `out`) go right below this line.
+    // <mrl:capability-rules P47> P47 rule calls (push to `out`) go right below this line.
+    // <mrl:capability-rules P48> P48 rule calls (push to `out`) go right below this line.
     if out.is_empty() {
         Ok(placement)
     } else {

@@ -1199,6 +1199,11 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P45> P45 seed data for the role table goes right below this line.
     let p45 = format!("/api/v1/projects/{prj}/playground");
     let p45_id = uuid::Uuid::now_v7();
+    // <mrl:roles-seed P46> P46 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P47> P47 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P48> P48 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P49> P49 seed data for the role table goes right below this line.
+    // <mrl:roles-seed P50> P50 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
         &core.db,
         crate::p22_telemetry::Seeded {
@@ -2488,6 +2493,11 @@ async fn every_route_answers_by_role_in_team_mode() {
         row(Method::POST, format!("{p45}/sessions/{p45_id}/token"), Action::PlaygroundUse, None),
         row(Method::POST, format!("{p45}/chat"), Action::PlaygroundUse, Some(json!({"session_id":p45_id.to_string(),"messages":[{"role":"user","content":"Hello"}]}))),
         row(Method::PUT, format!("{p45}/prompts"), Action::PlaygroundUse, Some(json!({"name":"Test","prompts":["Hello"]}))),
+        // <mrl:roles-routes P46> P46 role-table rows go right below this line.
+        // <mrl:roles-routes P47> P47 role-table rows go right below this line.
+        // <mrl:roles-routes P48> P48 role-table rows go right below this line.
+        // <mrl:roles-routes P49> P49 role-table rows go right below this line.
+        // <mrl:roles-routes P50> P50 role-table rows go right below this line.
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
     let key_for = |method: &Method, path: &str| -> &'static [(&'static str, &'static str)] {
@@ -2681,6 +2691,11 @@ async fn every_route_answers_by_role_in_team_mode() {
             ("PUT", p) if p.ends_with("/playground/prompts") => &[204],
             ("GET", p) if p.ends_with("/playground") => &[200],
             (_, p) if p.contains("/playground/") => &[404],
+            // <mrl:roles-expected P46> P46 expected-status arms go right below this line.
+            // <mrl:roles-expected P47> P47 expected-status arms go right below this line.
+            // <mrl:roles-expected P48> P48 expected-status arms go right below this line.
+            // <mrl:roles-expected P49> P49 expected-status arms go right below this line.
+            // <mrl:roles-expected P50> P50 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],
             ("DELETE", "/api/v1/auth/session") => &[204],
             ("DELETE", p) if p.starts_with("/api/v1/auth/tokens/") => &[404],

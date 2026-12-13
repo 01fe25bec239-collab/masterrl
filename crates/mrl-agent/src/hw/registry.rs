@@ -12,6 +12,7 @@ pub fn backends() -> Vec<Arc<dyn HwBackend>> {
         // <mrl:register>
         Arc::new(super::nvml::NvmlBackend::new()),
         Arc::new(super::mps::MpsBackend::new()),
+        // <mrl:register P48> P48 backends go right below this line.
         // </mrl:register>
     ]
 }

@@ -113,4 +113,7 @@ export const wizardSteps: readonly WizardStepEntry[] = [
   },
   // <mrl:entries P42> P42 entries go right below this line.
   // <mrl:entries P44> P44 entries go right below this line.
+  // <mrl:entries P46> P46 entries go right below this line.
+  // <mrl:entries P47> P47 entries go right below this line.
+  // <mrl:entries P48> P48 entries go right below this line.
 ];

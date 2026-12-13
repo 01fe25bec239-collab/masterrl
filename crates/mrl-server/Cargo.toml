@@ -101,6 +101,11 @@ polars-parquet-format = "=0.1.0"
 # <mrl:deps P43> P43 dependencies go right below this line.
 # <mrl:deps P44> P44 dependencies go right below this line.
 # <mrl:deps P45> P45 dependencies go right below this line.
+# <mrl:deps P46> P46 dependencies go right below this line.
+# <mrl:deps P47> P47 dependencies go right below this line.
+# <mrl:deps P48> P48 dependencies go right below this line.
+# <mrl:deps P49> P49 dependencies go right below this line.
+# <mrl:deps P50> P50 dependencies go right below this line.
 
 [dev-dependencies]
 mrl-domain = { path = "../mrl-domain" }

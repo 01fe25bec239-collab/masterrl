@@ -201,6 +201,11 @@ impl RehomeLocalRows {
             // <mrl:rehome P43> P43 statements go right below this line.
             // <mrl:rehome P44> P44 statements go right below this line.
             // <mrl:rehome P45> P45 statements go right below this line.
+            // <mrl:rehome P46> P46 statements go right below this line.
+            // <mrl:rehome P47> P47 statements go right below this line.
+            // <mrl:rehome P48> P48 statements go right below this line.
+            // <mrl:rehome P49> P49 statements go right below this line.
+            // <mrl:rehome P50> P50 statements go right below this line.
         ] {
             sqlx::query(sql)
                 .bind(org)

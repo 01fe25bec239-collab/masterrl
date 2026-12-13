@@ -62,6 +62,11 @@ pub fn consumers_with_audit(db: &Db, audit: Arc<dyn AuditSink>) -> Vec<Arc<dyn E
         // <mrl:consumers P43> P43 consumers go right below this line.
         // <mrl:consumers P44> P44 consumers go right below this line.
         // <mrl:consumers P45> P45 consumers go right below this line.
+        // <mrl:consumers P46> P46 consumers go right below this line.
+        // <mrl:consumers P47> P47 consumers go right below this line.
+        // <mrl:consumers P48> P48 consumers go right below this line.
+        // <mrl:consumers P49> P49 consumers go right below this line.
+        // <mrl:consumers P50> P50 consumers go right below this line.
         // </mrl:consumers>
     ]
 }
@@ -213,6 +218,11 @@ pub fn modules_with_audit(
             db.clone(),
             config,
         )),
+        // <mrl:register P46> P46 modules go right below this line.
+        // <mrl:register P47> P47 modules go right below this line.
+        // <mrl:register P48> P48 modules go right below this line.
+        // <mrl:register P49> P49 modules go right below this line.
+        // <mrl:register P50> P50 modules go right below this line.
         // </mrl:register>
     ]
 }

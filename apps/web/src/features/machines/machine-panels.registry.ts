@@ -50,4 +50,6 @@ export const machinePanels: readonly MachinePanel[] = [
   // <mrl:entries P40> P40 entries go right below this line.
   // <mrl:entries P44> P44 entries go right below this line.
   // <mrl:entries P45> P45 entries go right below this line.
+  // <mrl:entries P47> P47 entries go right below this line.
+  // <mrl:entries P48> P48 entries go right below this line.
 ];

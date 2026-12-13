@@ -348,6 +348,11 @@ impl ArtifactStore {
         // <mrl:lineage-lookups P43> P43 lookups go right below this line.
         // <mrl:lineage-lookups P44> P44 lookups go right below this line.
         // <mrl:lineage-lookups P45> P45 lookups go right below this line.
+        // <mrl:lineage-lookups P46> P46 lookups go right below this line.
+        // <mrl:lineage-lookups P47> P47 lookups go right below this line.
+        // <mrl:lineage-lookups P48> P48 lookups go right below this line.
+        // <mrl:lineage-lookups P49> P49 lookups go right below this line.
+        // <mrl:lineage-lookups P50> P50 lookups go right below this line.
     }
 
     /// A new private scratch folder (see [`scratch`]).
@@ -404,6 +409,11 @@ impl ArtifactStore {
         // <mrl:download-guards P43> P43 guards go right below this line.
         // <mrl:download-guards P44> P44 guards go right below this line.
         // <mrl:download-guards P45> P45 guards go right below this line.
+        // <mrl:download-guards P46> P46 guards go right below this line.
+        // <mrl:download-guards P47> P47 guards go right below this line.
+        // <mrl:download-guards P48> P48 guards go right below this line.
+        // <mrl:download-guards P49> P49 guards go right below this line.
+        // <mrl:download-guards P50> P50 guards go right below this line.
     }
 
     /// Adds a check that runs before any artifact download, after the read check passed.

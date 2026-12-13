@@ -376,6 +376,11 @@ impl Chains {
             // <mrl:job-validators P44> P44 validators go right below this line.
             std::sync::Arc::new(crate::modules::gang::Preflight(db.clone())),
             // <mrl:job-validators P45> P45 validators go right below this line.
+            // <mrl:job-validators P46> P46 validators go right below this line.
+            // <mrl:job-validators P47> P47 validators go right below this line.
+            // <mrl:job-validators P48> P48 validators go right below this line.
+            // <mrl:job-validators P49> P49 validators go right below this line.
+            // <mrl:job-validators P50> P50 validators go right below this line.
         ]
     }
 
@@ -461,6 +466,11 @@ impl Chains {
                     crate::modules::artifacts::ArtifactsModule::new(db.clone(), config).store(),
                 )),
                 // <mrl:completion-verifiers P45> P45 verifiers go right below this line.
+                // <mrl:completion-verifiers P46> P46 verifiers go right below this line.
+                // <mrl:completion-verifiers P47> P47 verifiers go right below this line.
+                // <mrl:completion-verifiers P48> P48 verifiers go right below this line.
+                // <mrl:completion-verifiers P49> P49 verifiers go right below this line.
+                // <mrl:completion-verifiers P50> P50 verifiers go right below this line.
             ],
             vec![
                 // <mrl:submission-resolvers P29> P29 resolvers go right below this line.
@@ -487,6 +497,11 @@ impl Chains {
                 // <mrl:submission-resolvers P43> P43 resolvers go right below this line.
                 // <mrl:submission-resolvers P44> P44 resolvers go right below this line.
                 // <mrl:submission-resolvers P45> P45 resolvers go right below this line.
+                // <mrl:submission-resolvers P46> P46 resolvers go right below this line.
+                // <mrl:submission-resolvers P47> P47 resolvers go right below this line.
+                // <mrl:submission-resolvers P48> P48 resolvers go right below this line.
+                // <mrl:submission-resolvers P49> P49 resolvers go right below this line.
+                // <mrl:submission-resolvers P50> P50 resolvers go right below this line.
                 // <mrl:submission-resolvers> Resolvers go right below this line.
                 Arc::new(crate::modules::submission::resolve::Presets::new(
                     db.clone(),

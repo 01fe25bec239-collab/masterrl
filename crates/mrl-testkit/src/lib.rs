@@ -144,6 +144,11 @@ mod p44_distributed;
 #[cfg(test)]
 #[path = "../../mrl-server/src/modules/serving/integration_tests.rs"]
 mod p45_playground;
+// <mrl:testkit P46> P46 `pub mod` lines go right below this line.
+// <mrl:testkit P47> P47 `pub mod` lines go right below this line.
+// <mrl:testkit P48> P48 `pub mod` lines go right below this line.
+// <mrl:testkit P49> P49 `pub mod` lines go right below this line.
+// <mrl:testkit P50> P50 `pub mod` lines go right below this line.
 
 #[cfg(test)]
 #[path = "../../mrl-server/src/modules/rl/integration_tests.rs"]
