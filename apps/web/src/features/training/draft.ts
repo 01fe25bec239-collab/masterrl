@@ -65,6 +65,8 @@ export function submission(
     };
   }
   delete request.guided;
+  if (!['grpo', 'dapo', 'dr_grpo', 'gspo', 'rloo', 'reinforce_pp'].includes(method))
+    delete request.reward_version_id;
   delete request.model;
   delete request.dataset;
   return result as unknown as Schemas['RunSubmission'];

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button } from '@mrl/ui';
 import type { Goal } from '../../../../../guidance/build/index.js';
@@ -9,6 +9,9 @@ import { UploadPanel, uploadFile } from '../models/UploadPanel';
 import { object, text } from '../training/draft';
 import { ProjectPicker } from '../training/Pickers';
 import { useTrainingDraft } from '../training/TrainingDraft';
+import { guidedRewardSlots } from './guided-slots.registry';
+
+const rewards = guidedRewardSlots.map((slot) => ({ goalId: slot.goalId, Picker: lazy(slot.load) }));
 
 const templates: Record<Goal['dataset_schema'], { schema: string; example: unknown }> = {
   chat: {
@@ -37,7 +40,10 @@ const templates: Record<Goal['dataset_schema'], { schema: string; example: unkno
   },
   'prompt-with-answer': {
     schema: 'rl.prompt.v1',
-    example: { prompt: 'What is 2 + 3?', reference: '5' },
+    example: [
+      { prompt: 'What is 2 + 3?', reference: '5' },
+      { prompt: 'What is 3 + 4?', reference: '7' },
+    ],
   },
   prompts: {
     schema: 'distill.v1',
@@ -61,12 +67,20 @@ const sample =
     }),
   ).join('\n') + '\n';
 
-export function GuidedData({ goal }: { goal: Goal }) {
+export function GuidedData({
+  goal,
+  onRewardReady,
+}: {
+  goal: Goal;
+  onRewardReady?: (version: string) => void;
+}) {
   const { project, draft, onChange } = useTrainingDraft();
   const guided = object(draft.guided);
   const source = text(guided.source) || 'existing';
   const template = templates[goal.dataset_schema];
   const [files, setFiles] = useState<Record<string, string> | null>(null);
+  const rows = Array.isArray(template.example) ? template.example : [template.example];
+  const examples = rows.map((row) => JSON.stringify(row)).join('\n');
   const edited = text(guided.template);
   const current = text(
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
@@ -102,13 +116,11 @@ export function GuidedData({ goal }: { goal: Goal }) {
               await uploadFile(
                 project,
                 new File(
-                  [
-                    source === 'sample'
-                      ? sample
-                      : edited || JSON.stringify(template.example) + '\n',
-                  ],
+                  [source === 'sample' ? sample : edited || examples + '\n'],
                   source + '.jsonl',
-                  { type: 'application/json' },
+                  {
+                    type: 'application/json',
+                  },
                 ),
                 () => undefined,
               ),
@@ -181,11 +193,11 @@ export function GuidedData({ goal }: { goal: Goal }) {
           )}
           {source === 'template' && (
             <label className="grid gap-2">
-              Replace this example with your own. Put one example on each line.
+              Replace the sample data with your own. Put one example on each line.
               <textarea
                 rows={6}
                 className="rounded border border-border bg-bg p-2 text-fg"
-                value={edited || JSON.stringify(template.example)}
+                value={edited || examples}
                 onChange={(e) => {
                   invalidate({ ...guided, template: e.target.value });
                 }}
@@ -230,6 +242,14 @@ export function GuidedData({ goal }: { goal: Goal }) {
           <Failure error={prepare.error ?? status.error} />
         </>
       )}
+      {onRewardReady &&
+        rewards
+          .filter((slot) => slot.goalId === goal.id)
+          .map(({ goalId, Picker }) => (
+            <Suspense key={goalId}>
+              <Picker onReady={onRewardReady} />
+            </Suspense>
+          ))}
     </div>
   );
 }
