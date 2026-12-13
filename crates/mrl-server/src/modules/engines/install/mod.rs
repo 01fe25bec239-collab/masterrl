@@ -353,3 +353,28 @@ impl ServerModule for Installs {
         )]
     }
 }
+
+/// Pin the adapter's effective settings for both the checkpoint verifier and safety rollback.
+pub(crate) fn normalize_verl(name: &str, config: &mut serde_json::Value) {
+    if name != "verl"
+        || !config.is_object()
+        || ["common", "engine"]
+            .iter()
+            .any(|key| config.get(key).is_some_and(|v| !v.is_object()))
+    {
+        return;
+    }
+    // An explicit engine patch (including a rollback) wins over common settings.
+    for (key, default) in [
+        ("max_steps", serde_json::json!(10)),
+        ("learning_rate", serde_json::json!(1e-5)),
+    ] {
+        let value = config["engine"]
+            .get(key)
+            .or_else(|| config["common"].get(key))
+            .cloned()
+            .unwrap_or(default);
+        config["common"][key] = value.clone();
+        config["engine"][key] = value;
+    }
+}

@@ -7,7 +7,9 @@ use crate::modules::audit::{event, PgAuditSink};
 use crate::modules::engines::store;
 use crate::modules::jobs::{AttemptRow, JobRow};
 use crate::modules::nodes::commands::NewCommand;
-use crate::modules::scheduler::pipeline::{LaunchContributor, LaunchError, LaunchPlan, Placement};
+use crate::modules::scheduler::pipeline::{
+    LaunchContributor, LaunchError, LaunchPlan, Placement, Resume,
+};
 use crate::seams::{AuditOutcome, AuditSink};
 use mrl_domain::failure::FailureClass;
 use mrl_domain::ids::NodeId;
@@ -229,6 +231,41 @@ impl LaunchContributor for Launch {
     fn name(&self) -> &'static str {
         "installed_adapter"
     }
+
+    async fn before_launch(
+        &self,
+        tx: &mut Tx,
+        job: &JobRow,
+        _attempt: &AttemptRow,
+        _checkpoint: Resume,
+    ) -> Result<Option<&'static str>, JobsError> {
+        let estimate = crate::modules::submission::probe::probe_estimate(job);
+        if job.kind != "TRAIN" || (job.run_id.is_none() && estimate.is_none()) {
+            return Ok(None);
+        }
+        // Disable locks this same row before changing approval. Hold it until
+        // the scheduler has committed the command, including on a replay.
+        let approved: Option<bool> = sqlx::query_scalar(
+            "SELECT i.status='ENABLED' AND i.approved_by IS NOT NULL AND v.status='ENABLED'
+             FROM engine_installs i JOIN engine_versions v ON v.id=i.id
+             WHERE i.id IN (
+               SELECT engine_version_id FROM runs WHERE id=$1 AND org_id=$2 AND project_id=$3
+               UNION ALL
+               SELECT engine_version_id FROM resource_estimates WHERE $1 IS NULL AND id=$4
+                 AND job_id=$5 AND org_id=$2 AND project_id=$3
+             ) FOR SHARE OF i,v",
+        )
+        .bind(job.run_id)
+        .bind(job.org_id)
+        .bind(job.project_id)
+        .bind(estimate)
+        .bind(job.id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok((approved == Some(false))
+            .then_some("This adapter is no longer approved. Choose an enabled engine version."))
+    }
+
     async fn contribute(
         &self,
         job: &JobRow,

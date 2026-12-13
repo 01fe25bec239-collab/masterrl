@@ -473,3 +473,196 @@ async fn team_authority_and_terminal_commands() {
         assert_ne!(old, new, "{state}");
     }
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn verl_resolution_and_rollback_use_the_training_budget_and_rate() {
+    use crate::p22_telemetry::{points, send_metrics, World};
+    use crate::p37_guardian::{checkpoint, opt_in_to_rollback};
+    use mrl_server::modules::{
+        audit::PgAuditSink, engines, safety::SafetyModule, submission::resolve,
+    };
+    for (common, engine, steps, rate) in [
+        (
+            json!({"max_steps":50,"learning_rate":0.002}),
+            json!({}),
+            50,
+            0.002,
+        ),
+        (
+            json!({"max_steps":50,"learning_rate":0.002}),
+            json!({"max_steps":2,"learning_rate":0.001}),
+            2,
+            0.001,
+        ),
+        (json!({}), json!({}), 10, 0.00001),
+    ] {
+        let w = World::solo().await;
+        let db = &w.db;
+        let bundles = engines::embedded_bundles().unwrap();
+        engines::store::register(db.db(), &bundles.iter().collect::<Vec<_>>(), false)
+            .await
+            .unwrap();
+        for (name, method) in [("trl", "sft"), ("trl", "grpo"), ("verl", "grpo")] {
+            let mut input = json!({"common":common,"engine":engine});
+            input["common"]["engine"] = json!(name);
+            let resolved = resolve::resolve(db.db(), Some(method), &input, None, None)
+                .await
+                .unwrap();
+            let picked = resolved.method.unwrap();
+            if name == "trl" {
+                let mut original = resolve::layer(&input, None, picked.schema.as_ref());
+                original["common"]["engine"] = json!(picked.engine_ref());
+                assert_eq!(resolved.config, original);
+                continue;
+            }
+            let cfg = resolved.config;
+            verify_budget(db, cfg.clone(), steps).await;
+            for block in ["common", "engine"] {
+                assert_eq!(cfg[block]["max_steps"], steps);
+                assert_eq!(cfg[block]["learning_rate"], rate);
+            }
+            let s = crate::p22_telemetry::seed_run(db, uuid::Uuid::nil(), cfg).await;
+            sqlx::query("UPDATE jobs SET current_attempt_id=$1 WHERE id=$2")
+                .bind(s.attempt)
+                .bind(s.job)
+                .execute(db.pool())
+                .await
+                .unwrap();
+            opt_in_to_rollback(db, s.run).await;
+            let clean = checkpoint(db, &s, 1).await;
+            SafetyModule::with_observers(
+                db.db().clone(),
+                &w.observers,
+                Arc::new(PgAuditSink::new(db.db().clone())),
+            );
+            send_metrics(
+                &w,
+                &s,
+                1,
+                points("train/grad_norm", 2..3, |_| f64::INFINITY),
+            )
+            .await;
+            wait_for_safety(db, 1).await;
+            let rollback: (uuid::Uuid, f64) =
+                sqlx::query_as("SELECT checkpoint_id,learning_rate FROM safety_rollbacks")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(rollback, (clean, rate / 2.0));
+        }
+        w.srv.shutdown().await.unwrap();
+    }
+}
+
+async fn wait_for_safety(db: &TestDb, count: i64) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while db.count("safety_metric_receipts").await < count {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn launch_locks_approval_until_enqueue_for_runs_and_probes() {
+    use mrl_server::modules::{
+        engine_install::Launch,
+        engines,
+        jobs::JobTransitions,
+        scheduler::pipeline::{LaunchContributor, Resume},
+    };
+    let db = TestDb::new().await;
+    let bundles = engines::embedded_bundles().unwrap();
+    engines::store::register(db.db(), &bundles.iter().collect::<Vec<_>>(), false)
+        .await
+        .unwrap();
+    let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM engine_versions LIMIT 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let s = crate::p37_guardian::running(&db).await;
+    let estimate = uuid::Uuid::now_v7();
+    db.seed(&format!("INSERT INTO engine_installs(id,name,version,digest,document,signature,lock_hash,approved_by,status)
+        VALUES('{id}','ext-hello','1','d','doc','sig','lock','owner','ENABLED');
+        UPDATE engine_versions SET status='ENABLED' WHERE id='{id}';
+        UPDATE runs SET engine_version_id='{id}' WHERE id='{run}';
+        INSERT INTO resource_estimates(id,org_id,project_id,job_id,inputs_sha256,engine_version_id,algorithm_id,calibration_key,estimator_version,probe_spec,state,deadline)
+        VALUES('{estimate}','{org}','{project}','{job}',decode(repeat('00',32),'hex'),'{id}','x-ext-hello.unigram','key','1','{{}}','PENDING',now()+interval '1 minute')",
+        run=s.run,org=s.org,project=s.project,job=s.job)).await;
+    let contributor = Launch(db.db().clone());
+    for probe in [false, true] {
+        db.seed(&format!(
+            "UPDATE engine_installs SET status='ENABLED' WHERE id='{id}'"
+        ))
+        .await;
+        let mut tx = db.db().begin().await.unwrap();
+        let attempt = JobTransitions::lock_attempt(&mut tx, s.org, s.attempt)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut job = JobTransitions::lock(&mut tx, s.org, s.job)
+            .await
+            .unwrap()
+            .unwrap();
+        if probe {
+            job.run_id = None;
+            job.subject_ref = Some(json!({"kind":"run_probe","estimate_id":estimate.to_string()}));
+        }
+        assert!(contributor
+            .before_launch(&mut tx, &job, &attempt, Resume::Ready(None))
+            .await
+            .unwrap()
+            .is_none());
+        let locked: Option<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM engine_installs WHERE id=$1 FOR UPDATE SKIP LOCKED")
+                .bind(id)
+                .fetch_optional(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(locked, None);
+        tx.commit().await.unwrap();
+        db.seed(&format!(
+            "UPDATE engine_installs SET status='DISABLED' WHERE id='{id}'"
+        ))
+        .await;
+        let mut tx = db.db().begin().await.unwrap();
+        assert!(contributor
+            .before_launch(&mut tx, &job, &attempt, Resume::Ready(None))
+            .await
+            .unwrap()
+            .is_some());
+    }
+}
+
+async fn verify_budget(db: &TestDb, config: Value, steps: i64) {
+    use mrl_server::modules::{
+        checkpoints::FinalCheckpointVerifier,
+        jobs::{
+            chains::{CompletionVerifier, Verification},
+            JobTransitions,
+        },
+    };
+    let s = crate::p22_telemetry::seed_run(db, uuid::Uuid::nil(), config).await;
+    let saved = crate::p37_guardian::checkpoint(db, &s, steps).await;
+    db.seed(&format!("UPDATE checkpoints SET is_final=true WHERE id='{saved}';
+        UPDATE runs SET final_checkpoint_id='{saved}' WHERE id='{run}';
+        UPDATE job_attempts SET state='EXITED_OK',last_step={steps},ended_at=now() WHERE id='{attempt}';
+        UPDATE jobs SET current_attempt_id='{attempt}',state='FINALIZING' WHERE id='{job}'",
+        run=s.run,attempt=s.attempt,job=s.job)).await;
+    let mut tx = db.db().begin().await.unwrap();
+    let job = JobTransitions::lock(&mut tx, s.org, s.job)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        FinalCheckpointVerifier::new(db.db().clone())
+            .verify(&job)
+            .await
+            .unwrap(),
+        Verification::Verified
+    );
+}
