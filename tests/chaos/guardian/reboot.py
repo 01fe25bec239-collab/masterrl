@@ -69,6 +69,26 @@ def verify_recovery_notice(services: Stack, run: str) -> dict:
     return alert["details"]
 
 
+def newest_verified(services: Stack, run: str, cutoff: str, **params: object) -> dict | None:
+    """The newest committed, unsuspected checkpoint whose commit event precedes `cutoff`.
+
+    A pending save can commit after a kill. Commits and recovery decisions hold the same
+    job lock, so outbox order is the order core saw them in.
+    """
+    found = services.sql(
+        "SELECT json_build_object('id', e.payload->>'checkpoint_id', "
+        "'step', c.global_step, 'safety_status', c.safety_status) "
+        "FROM outbox_events e JOIN checkpoints c ON c.id = e.aggregate_id "
+        "WHERE e.type = 'checkpoint.committed' AND e.payload->>'run_id' = :'run' "
+        "AND c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT' "
+        f"AND e.id < ({cutoff}) "
+        "ORDER BY c.global_step DESC, c.id DESC LIMIT 1",
+        run=run,
+        **params,
+    )
+    return json.loads(found) if found else None
+
+
 def verify_resumed_checkpoint(services: Stack, run: str, number: int) -> dict:
     def restarted(expected: int = number + 1) -> str | None:
         state = services.run_state(run)["state"]
@@ -85,24 +105,16 @@ def verify_resumed_checkpoint(services: Stack, run: str, number: int) -> dict:
         )
 
     attempt_id = db_id(services.wait(restarted, 300, f"recovery {number}"))
-    # A pending save can commit after the kill. Both events hold the same job lock.
-    expected = services.sql(
-        "SELECT json_build_object('id', e.payload->>'checkpoint_id', "
-        "'step', c.global_step, 'safety_status', c.safety_status) "
-        "FROM outbox_events e JOIN checkpoints c ON c.id = e.aggregate_id "
-        "WHERE e.type = 'checkpoint.committed' AND e.payload->>'run_id' = :'run' "
-        "AND c.state = 'COMMITTED' AND c.safety_status <> 'SUSPECT' "
-        "AND e.id < (SELECT id FROM outbox_events WHERE type = 'attempt.created' "
-        "AND aggregate_id = :'attempt') "
-        "ORDER BY c.global_step DESC, c.id DESC LIMIT 1",
-        run=run,
+    expected_checkpoint = newest_verified(
+        services,
+        run,
+        "SELECT id FROM outbox_events WHERE type = 'attempt.created' AND aggregate_id = :'attempt'",
         attempt=attempt_id,
     )
     checkpoint = services.sql(
         "SELECT resume_from_checkpoint_id FROM job_attempts WHERE id = :'attempt'",
         attempt=attempt_id,
     )
-    expected_checkpoint = json.loads(expected) if expected else None
     if not expected_checkpoint or checkpoint != str(db_id(expected_checkpoint["id"])):
         raise StackError(f"Recovery chose {checkpoint}, expected {expected_checkpoint}.")
     return expected_checkpoint
@@ -142,8 +154,23 @@ def main() -> int:
                     )
             else:
                 recovery_notice = verify_recovery_notice(services, run)
-                if recovery_notice.get("resume_checkpoint_id") != first["id"]:
-                    raise StackError(f"Review offered an unsafe checkpoint: {recovery_notice}")
+                # Attempts 2 and 3 may save after `first`; the review offers the newest safe one.
+                expected_checkpoint = newest_verified(
+                    services,
+                    run,
+                    "SELECT min(id) FROM outbox_events WHERE type = 'guardian.alert.raised' "
+                    "AND payload->>'run_id' = :'run' AND payload->>'code' = 'MRL-NODE-371'",
+                )
+                offered = recovery_notice.get("resume_checkpoint_id")
+                if (
+                    offered == held["id"]
+                    or not expected_checkpoint
+                    or offered != expected_checkpoint["id"]
+                ):
+                    raise StackError(
+                        f"Review offered {offered}; expected {expected_checkpoint}, "
+                        f"never the held {held['id']}."
+                    )
             remaining = {
                 checkpoint["id"]
                 for checkpoint in e2e.checkpoints(run)
