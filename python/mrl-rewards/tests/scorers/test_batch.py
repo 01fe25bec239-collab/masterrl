@@ -48,6 +48,7 @@ def test_only_complete_verified_exports(tmp_path):
         json.dumps({"schema_version": "artifact-manifest/v1", "files": files}), encoding="utf-8"
     )
     pin = digest(manifest)
+    verify(tmp_path, model_hash(tmp_path))
     verify(tmp_path, pin)
     with pytest.raises(ValueError, match="manifest"):
         verify(tmp_path, "0" * 64)

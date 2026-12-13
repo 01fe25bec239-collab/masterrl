@@ -45,7 +45,9 @@ def verify(root: Path, expected: str) -> None:
 
 
 def _verify_export(root: Path, manifest: Path, expected: str) -> None:
-    if manifest.stat().st_size > 1 << 20 or digest(manifest) != expected:
+    if manifest.stat().st_size > 1 << 20 or (
+        digest(manifest) != expected and model_hash(root) != expected
+    ):
         raise ValueError("The model manifest does not match the reward policy.")
     doc = json.loads(manifest.read_bytes())
     if doc["schema_version"] != "artifact-manifest/v1":
