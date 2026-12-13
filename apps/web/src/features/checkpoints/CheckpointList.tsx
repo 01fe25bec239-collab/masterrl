@@ -19,8 +19,8 @@ function Checkpoint({
   const query = useQueryClient();
   const [confirm, setConfirm] = useState(false);
   const promote = useRegistrySubmission(() =>
-    submitTrainingAction('promote checkpoint:' + row.id, (headers) =>
-      mrl().POST('/api/v1/checkpoints/{ckpt}:promote', { path, headers }),
+    submitTrainingAction('promote checkpoint:' + row.id, (headers, client) =>
+      client.POST('/api/v1/checkpoints/{ckpt}:promote', { path, headers }),
     ),
   );
   const action = useMutation({
@@ -191,7 +191,9 @@ export function CheckpointList(
             key={row.id}
             row={row}
             queryKey={key}
-            runName={'project' in scope ? (scope.runNames.get(row.run_id) ?? row.run_id) : undefined}
+            runName={
+              'project' in scope ? (scope.runNames.get(row.run_id) ?? row.run_id) : undefined
+            }
           />
         ))}
       </ul>
