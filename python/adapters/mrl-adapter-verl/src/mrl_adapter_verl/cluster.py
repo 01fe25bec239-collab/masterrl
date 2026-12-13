@@ -3,7 +3,8 @@
 # pyright: reportMissingImports=false
 import os
 import secrets
-import tempfile
+import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from ipaddress import IPv4Address
@@ -38,6 +39,34 @@ def addresses(a: Allocation) -> tuple[str, str, int]:
 
 
 @contextmanager
+def session_dir(scratch: Path):
+    # Keep the session in attempt scratch. Ray appends a long Unix socket name,
+    # so give it a short alias. EOF also reaches this owner after driver SIGKILL.
+    owner = """
+import pathlib, sys, tempfile
+with (
+    tempfile.TemporaryDirectory(dir=sys.argv[1]) as real,
+    tempfile.TemporaryDirectory(dir="/tmp", prefix="") as short,
+):
+    alias = pathlib.Path(short) / "r"
+    alias.symlink_to(real, target_is_directory=True)
+    print(alias, flush=True)
+    sys.stdin.buffer.read()
+"""
+    scratch.mkdir(parents=True, exist_ok=True)
+    with subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", owner, str(scratch.resolve())],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env={},
+        start_new_session=True,
+    ) as process:
+        if process.stdout is None or not (name := process.stdout.readline().strip()):
+            raise RuntimeError("Could not prepare the Ray session folder.")
+        yield os.fsdecode(name)
+
+
+@contextmanager
 def cluster(allocation: Allocation, scratch: Path, attempt: str):
     """Use the pinned Ray node API so the head can bind the reserved GCS port."""
     head, local, port = addresses(allocation)
@@ -64,9 +93,7 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
             raise RuntimeError("A Ray driver is already active in this worker.")
         Config.initialize("")
         AuthenticationTokenLoader.instance().reset_cache()
-        # Ray appends its session ID and socket name. Unix paths have a 104-byte limit.
-        root = scratch if len(bytes(scratch)) < 20 else Path("/tmp")
-        with tempfile.TemporaryDirectory(dir=root, prefix="r-") as tmp:
+        with session_dir(scratch) as tmp:
             params = RayParams(
                 node_ip_address=local,
                 gcs_server_port=port if primary else None,

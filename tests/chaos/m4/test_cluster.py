@@ -1,12 +1,12 @@
 """Real Ray processes, with no global 'ray stop' or shared session."""
 
 # pyright: reportMissingImports=false
+import json
 import os
 import secrets
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 from pathlib import Path
 
@@ -90,12 +90,16 @@ from pathlib import Path
 from mrl_adapter_verl.cluster import cluster
 from mrl_runtime.adapter import Allocation
 with cluster(Allocation(), Path(sys.argv[2]), 'crash') as ray:
-    Path(sys.argv[1]).write_text(ray.get_runtime_context().gcs_address, encoding='utf-8')
+    import json
+    from ray._private.worker import _global_node
+    tmp = _global_node.get_temp_dir_path()
+    info = [ray.get_runtime_context().gcs_address, tmp, str(Path(tmp).resolve())]
+    Path(sys.argv[1]).write_text(json.dumps(info), encoding="utf-8")
     time.sleep(60)
 """
-    # The test parent owns the scratch space so a killed worker cannot leak its logs.
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="") as scratch:
-        run_killed_worker(script, marker, scratch)
+    scratch = tmp_path / "a-normal-agent-attempt-with-a-long-staging-path" / "scratch"
+    scratch.mkdir(parents=True)
+    run_killed_worker(script, marker, str(scratch))
 
 
 def run_killed_worker(script, marker, scratch):
@@ -109,13 +113,18 @@ def run_killed_worker(script, marker, scratch):
                 if marker.exists() and marker.stat().st_size:
                     break
                 time.sleep(0.1)
-            address = marker.read_text(encoding="utf-8")
+            address, temp, real = json.loads(marker.read_text(encoding="utf-8"))
         finally:
             p.kill()
+    assert Path(real).is_relative_to(Path(scratch).resolve())
     host, port = address.rsplit(":", 1)
     for _ in range(200):
         with socket.socket() as sock:
-            if sock.connect_ex((host, int(port))) != 0:
+            if (
+                sock.connect_ex((host, int(port))) != 0
+                and not Path(temp).is_symlink()
+                and not Path(real).exists()
+            ):
                 return
         time.sleep(0.1)
-    pytest.fail("The killed worker left its Ray head running.")
+    pytest.fail("The killed worker left its Ray head or temporary directory behind.")
