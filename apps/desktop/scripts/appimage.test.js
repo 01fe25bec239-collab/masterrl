@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { protectImage } from './appimage.js';
 
 test('the installed image always survives a failed move or a bad download', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'mrl-image-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const image = join(root, 'installed.AppImage');
   const download = join(root, 'candidate.AppImage');
   const hash = createHash('sha512').update('new').digest('base64');
@@ -19,7 +19,7 @@ test('the installed image always survives a failed move or a bad download', (t) 
     doInstall: AppImageUpdater.prototype.doInstall,
   };
   const old = process.env.APPIMAGE;
-  t.after(() => {
+  t.onTestFinished(() => {
     if (old === undefined) delete process.env.APPIMAGE;
     else process.env.APPIMAGE = old;
   });

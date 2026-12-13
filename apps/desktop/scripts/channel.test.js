@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { GitHubProvider } from 'electron-updater/out/providers/GitHubProvider.js';
 import { AppUpdater } from 'electron-updater/out/AppUpdater.js';
