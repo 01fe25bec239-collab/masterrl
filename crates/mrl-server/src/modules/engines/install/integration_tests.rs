@@ -22,7 +22,20 @@ const HELLO: &str =
     include_str!("../../../../../../examples/adapter-hello/src/adapter_hello/mrl-engine.yaml");
 
 fn signed(key: &rcgen::KeyPair, manifest: Value) -> Value {
-    let bundle = json!({"kind":"engine","source":"adapter-hello","dev_only":false,"schemas":{},"manifest":manifest}).to_string();
+    let code =
+        include_str!("../../../../../../examples/adapter-hello/src/adapter_hello/__init__.py");
+    let files = json!([
+        ["__init__.py", mrl_storage::sha256_hex(code.as_bytes())],
+        ["mrl-engine.yaml", mrl_storage::sha256_hex(HELLO.as_bytes())]
+    ]);
+    let source = format!(
+        "sha256:{}",
+        mrl_storage::sha256_hex(files.to_string().as_bytes())
+    );
+    let mut doc =
+        json!({"kind":"engine","source":source,"dev_only":false,"schemas":{},"manifest":manifest});
+    doc.sort_all_objects();
+    let bundle = doc.to_string();
     let signature = jsonwebtoken::crypto::sign(
         bundle.as_bytes(),
         &EncodingKey::from_ed_der(&key.serialize_der()),
@@ -192,15 +205,24 @@ async fn hello_installs_probes_and_runs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let hello = root.join("examples/adapter-hello");
     let hash = mrl_storage::sha256_hex(&std::fs::read(hello.join("uv.lock")).unwrap());
+    let digest = signed(&key, serde_json::from_str(HELLO).unwrap())["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut next: Value = serde_json::from_str(HELLO).unwrap();
+    next["metadata"]["version"] = json!("0.2.0");
+    let stale = signed(&key, next);
     let agent = TestAgent::new(0, |c| {
-        c.task_environments.insert(
-            mrl_agent::probe::task(&hash),
-            mrl_agent::config::TaskEnvironment {
-                runtime_ref: format!("uv:sha256:{hash}"),
-                python: Some(mrl_agent::probe::interpreter(&c.state_dir, &hash)),
-                package: Some("mrl-adapter-hello".into()),
-            },
-        );
+        for binding in [digest.as_str(), stale["digest"].as_str().unwrap()] {
+            c.task_environments.insert(
+                mrl_agent::probe::task(binding),
+                mrl_agent::config::TaskEnvironment {
+                    runtime_ref: format!("uv:sha256:{hash}"),
+                    python: Some(mrl_agent::probe::interpreter(&c.state_dir, &hash)),
+                    package: Some("mrl-adapter-hello".into()),
+                },
+            );
+        }
     });
     let state = agent.ctx.state.root();
     let project = state.join("runtimes").join(format!("uv-sha256-{hash}"));
@@ -248,6 +270,29 @@ async fn hello_installs_probes_and_runs() {
         assert!(fail.is_none(), "{fail:?}");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    // A new signature and version with the same lock cannot reuse the old installation.
+    let newer = post(&server, "engines", &stale).await.json();
+    let approve = format!("engine-installs/{}/approve", newer["id"].as_str().unwrap());
+    assert_eq!(post(&server, &approve, &Value::Null).await.status, 200);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            service.tick().await.unwrap();
+            let failed: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM engine_install_probes p
+                JOIN machine_environment_requests r ON p.request_id=r.request_id
+                WHERE p.state='FAILED' AND r.operation='check' AND r.result->>'phase'='failed')",
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+            if failed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
     cancel.cancel();
     task.await.unwrap().unwrap();
     assert_eq!(db.count("engine_versions").await, 1);
@@ -302,12 +347,14 @@ fn assert_machine_gate(
     };
     use mrl_domain::ids::NodeId;
     use mrl_domain::resources::Platform;
+    let mut linux = candidate.manifest.clone();
+    linux.spec.hardware.as_mut().unwrap().os = Some(vec!["linux".into()]);
     let engine = Engine {
-        manifest: &candidate.manifest,
+        manifest: &linux,
         schemas: &candidate.schemas,
         enabled: &candidate.enabled,
     };
-    let check = |id| {
+    let check = |id, mixed| {
         let machine = Machine {
             node_id: id,
             platform: Some(Platform::Linux),
@@ -330,15 +377,28 @@ fn assert_machine_gate(
                     gpu_mem_gib: None,
                 },
                 available: candidate.enabled.clone(),
-                machines: Some(vec![machine]),
+                machines: Some(if mixed {
+                    vec![
+                        machine,
+                        Machine {
+                            node_id: NodeId::from_uuid(node),
+                            platform: Some(Platform::AppleSilicon),
+                            arch: "arm64".into(),
+                            devices: vec![],
+                        },
+                    ]
+                } else {
+                    vec![machine]
+                }),
                 resources: None,
                 model_signals: Default::default(),
                 rollout: false,
             },
         )
     };
-    assert_eq!(check(NodeId::from_uuid(node)), vec![]);
-    assert!(!check(NodeId::new()).is_empty());
+    assert_eq!(check(NodeId::from_uuid(node), false), vec![]);
+    assert!(!check(NodeId::new(), false).is_empty());
+    assert!(!check(NodeId::new(), true).is_empty());
 }
 
 #[tokio::test]
@@ -370,4 +430,46 @@ async fn finite_critic_failure_triggers_a_real_hold() {
             .unwrap();
     assert_eq!(detector, "D-VL-01");
     w.srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn team_authority_and_terminal_commands() {
+    use mrl_domain::ids::OrgId;
+    let db = TestDb::new().await;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let org = OrgId::new();
+    let mut cfg = server_config(fast_config(), Mode::Team, 0);
+    cfg.engine_install.publisher_key =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.public_key_raw());
+    cfg.engine_install.authority_org = Some(org.to_string());
+    let service = Installs::new(db.db().clone(), &cfg);
+    let req = signed(&key, serde_json::from_str(HELLO).unwrap());
+    let hash = serde_json::from_str::<Value>(HELLO).unwrap()["spec"]["runtime"]["environments"][0]
+        ["lockSha256"]
+        .clone();
+    sqlx::query("INSERT INTO engine_installs (id,name,version,digest,document,signature,lock_hash,org,status,approved_by)
+      VALUES(gen_random_uuid(),'ext-hello','0.1.0',$1,$2,$3,$4,$5,'PROBING','owner')")
+      .bind(req["digest"].as_str()).bind(req["bundle"].as_str()).bind(req["signature"].as_str()).bind(hash.as_str()).bind(org.to_string()).execute(db.pool()).await.unwrap();
+    for tenant in [org, OrgId::new()] {
+        db.seed(&format!("INSERT INTO compute_pools(id,org_id,name) VALUES(gen_random_uuid(),'{0}','Shared machines');
+        INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status) SELECT gen_random_uuid(),id,'team','STATIC','ONLINE' FROM compute_pools WHERE org_id='{0}';",tenant.as_uuid())).await;
+    }
+    service.tick().await.unwrap();
+    assert_eq!(db.count("engine_install_probes").await, 1);
+    let tenant: uuid::Uuid = sqlx::query_scalar("SELECT pool.org_id FROM engine_install_probes p JOIN compute_nodes n ON n.id=p.node_id JOIN compute_pools pool ON pool.id=n.pool_id").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(tenant, org.as_uuid());
+    for state in ["EXPIRED", "FAILED", "SUPERSEDED"] {
+        let old: uuid::Uuid = sqlx::query_scalar("SELECT request_id FROM engine_install_probes")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agent_commands SET state=$1 WHERE id IN (SELECT command_id FROM machine_environment_requests)").bind(state).execute(db.pool()).await.unwrap();
+        service.tick().await.unwrap();
+        let new: uuid::Uuid = sqlx::query_scalar("SELECT request_id FROM engine_install_probes")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_ne!(old, new, "{state}");
+    }
 }

@@ -27,20 +27,31 @@ impl Installs {
             let Some(row) = sqlx::query("SELECT * FROM engine_installs WHERE id=$1 AND status IN ('PROBING','ENABLED') FOR UPDATE SKIP LOCKED")
                 .bind(id).fetch_optional(&mut *tx).await? else { continue };
             let req = request(&row)?;
-            let Ok((bundle, hash)) = verify(&req, &self.settings) else {
+            let Ok((bundle, _)) = verify(&req, &self.settings) else {
                 continue;
             };
-            let task = mrl_agent::probe::task(&hash);
+            let task = mrl_agent::probe::task(&req.digest);
+            let org: Option<String> = row.try_get("org")?;
+            let authority = org
+                .filter(|id| Some(id) == self.settings.authority_org.as_ref())
+                .and_then(|id| id.parse::<mrl_domain::ids::OrgId>().ok())
+                .map(|id| id.as_uuid());
             let completed = sqlx::query(
                 "SELECT p.node_id,p.request_id,p.state,
-                COALESCE(r.progress=4 AND r.result->>'phase'='ready' AND r.task=$2,false) AS passed
+                COALESCE(c.state IN ('FAILED','EXPIRED','SUPERSEDED'),true) AS retry,
+                COALESCE(r.progress=4 AND r.result->>'phase'='ready' AND r.task=$2
+                    AND c.state NOT IN ('FAILED','EXPIRED','SUPERSEDED')
+                    AND (pool.org_id IS NULL OR pool.org_id=$3),false) AS passed
                 FROM engine_install_probes p LEFT JOIN machine_environment_requests r
                   ON r.node_id=p.node_id AND r.request_id=p.request_id AND r.operation=CASE WHEN p.state='PENDING' THEN 'prepare' ELSE 'check' END
+                JOIN compute_nodes n ON n.id=p.node_id JOIN compute_pools pool ON pool.id=n.pool_id
+                LEFT JOIN agent_commands c ON c.id=r.command_id AND c.node_id=p.node_id
                 WHERE p.install_id=$1 AND p.state IN ('PENDING','CHECKING')
-                AND (r.progress=4 OR p.expires_at<=now() OR r.request_id IS NULL)",
+                AND (r.progress=4 OR p.expires_at<=now() OR c.id IS NULL OR c.state IN ('FAILED','EXPIRED','SUPERSEDED'))",
             )
             .bind(id)
             .bind(&task)
+            .bind(authority)
             .fetch_all(&mut *tx)
             .await?;
             for result in completed {
@@ -51,8 +62,8 @@ impl Installs {
                     (true, _) => "PASSED",
                     _ => "FAILED",
                 };
-                sqlx::query("UPDATE engine_install_probes SET state=$3,expires_at=now()+interval '5 minutes' WHERE install_id=$1 AND node_id=$2")
-                    .bind(id).bind(node).bind(state).execute(&mut *tx).await?;
+                sqlx::query("UPDATE engine_install_probes SET state=$3,expires_at=CASE WHEN $4 THEN now() ELSE now()+interval '5 minutes' END WHERE install_id=$1 AND node_id=$2")
+                    .bind(id).bind(node).bind(state).bind(result.try_get::<bool,_>("retry")?).execute(&mut *tx).await?;
                 if state == "PASSED" {
                     self.publish(&mut tx, id, &bundle, node, result.try_get("request_id")?)
                         .await?;
@@ -68,12 +79,13 @@ impl Installs {
             let nodes = sqlx::query("SELECT n.id,coalesce(p.state='PREPARED',false) AS prepared FROM compute_nodes n
                 JOIN compute_pools pool ON n.pool_id=pool.id
                 LEFT JOIN engine_install_probes p ON p.node_id=n.id AND p.install_id=$1
-                WHERE n.status='ONLINE' AND pool.org_id IS NULL
+                WHERE n.status='ONLINE' AND (pool.org_id IS NULL OR pool.org_id=$2)
                 AND (p.state IS NULL OR p.state='PREPARED' OR (p.state='FAILED' AND p.expires_at<=now()))
-                AND NOT EXISTS(SELECT 1 FROM machine_environment_requests r WHERE r.node_id=n.id
+                AND NOT EXISTS(SELECT 1 FROM machine_environment_requests r JOIN agent_commands c ON c.id=r.command_id
+                    WHERE r.node_id=n.id AND c.state NOT IN ('FAILED','EXPIRED','SUPERSEDED')
                     AND r.progress<4 AND r.expires_at>now())
                 ORDER BY n.id LIMIT 32 FOR UPDATE OF n SKIP LOCKED")
-                .bind(id).fetch_all(&mut *tx).await?;
+                .bind(id).bind(authority).fetch_all(&mut *tx).await?;
             for node in nodes {
                 self.send(
                     &mut tx,
@@ -228,15 +240,29 @@ impl LaunchContributor for Launch {
         if !launch.engine_name.starts_with("ext-") {
             return Ok(());
         }
-        let hash: Option<String> = sqlx::query_scalar("SELECT i.lock_hash FROM engine_installs i
-            JOIN runs r ON r.engine_version_id=i.id JOIN engine_install_probes p ON i.id=p.install_id
-            WHERE r.id=$1 AND r.org_id=$2 AND p.node_id=$3 AND p.state='PASSED' AND i.status='ENABLED'
-            AND i.name=$4 AND i.version=$5")
+        let mut spec: serde_json::Value = serde_json::from_str(&launch.job_spec_json)
+            .map_err(|e| LaunchError::Fail(FailureClass::HarnessError, e.to_string()))?;
+        let estimate = crate::modules::submission::probe::probe_estimate(job);
+        let approved: Option<(String,String)> = sqlx::query_as(
+            "SELECT i.lock_hash,i.digest FROM engine_installs i
+             JOIN engine_versions v ON v.id=i.id AND v.status='ENABLED'
+             JOIN engine_install_probes p ON i.id=p.install_id
+             JOIN algorithm_definitions a ON a.engine_version_id=i.id AND a.algorithm_id=$9
+             WHERE p.node_id=$3 AND p.state='PASSED' AND i.status='ENABLED' AND i.approved_by IS NOT NULL
+               AND i.name=$4 AND i.version=$5 AND i.id IN (
+                 SELECT engine_version_id FROM runs WHERE id=$1 AND org_id=$2 AND project_id=$6
+                 UNION ALL
+                 SELECT engine_version_id FROM resource_estimates WHERE $1 IS NULL AND id=$7
+                   AND job_id=$8 AND org_id=$2 AND project_id=$6
+               )")
             .bind(job.run_id).bind(job.org_id).bind(p.node_id).bind(&launch.engine_name).bind(&launch.engine_version)
+            .bind(job.project_id).bind(estimate).bind(job.id).bind(spec.get("algorithm").and_then(serde_json::Value::as_str))
             .fetch_optional(self.0.pool()).await.map_err(|e|LaunchError::Transient(e.to_string()))?;
-        if hash.is_some_and(|h| {
-            launch.roles.len() == 1 && launch.roles[0].runtime_ref == format!("uv:sha256:{h}")
+        if let Some((_, digest)) = approved.filter(|(hash, _)| {
+            launch.roles.len() == 1 && launch.roles[0].runtime_ref == format!("uv:sha256:{hash}")
         }) {
+            spec["adapter_task"] = json!(mrl_agent::probe::task(&digest));
+            plan.launch.job_spec_json = spec.to_string();
             return Ok(());
         }
         Err(LaunchError::Fail(

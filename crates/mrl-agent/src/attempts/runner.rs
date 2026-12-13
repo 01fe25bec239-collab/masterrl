@@ -193,6 +193,15 @@ async fn prepare(
             envs.insert(rt.runtime_ref.clone(), m);
         }
     }
+    if spec.engine.starts_with("ext-") {
+        let task = spec.job_spec["adapter_task"].as_str().unwrap_or_default();
+        if !crate::probe::verify(&sh.ctx.config, task, Some(&spec)).await {
+            return Err(AttemptError::EnvInstall {
+                runtime_ref: spec.engine.clone(),
+                reason: "Check the installed adapter files, version and methods against the approved bundle.".into(),
+            });
+        }
+    }
     // <mrl:runner-prepare P38> P38 prepares any host-only reward runtime here.
     if let Some(runtime) = reward_service::host_runtime(&spec, &sh.ctx.config.state_dir)? {
         let materialized = sh.envs.materialize(&runtime, &id, &say).await?;

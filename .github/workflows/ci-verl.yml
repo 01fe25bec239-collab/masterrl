@@ -79,6 +79,8 @@ jobs:
           docker compose -f deploy/local/compose.yaml up -d --wait postgres
           cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli -p mrl-invariants
           uv run --locked python tools/fixtures/make_fixtures.py
+      - name: Schedule a signed Hello validation and training job
+        run: uv run --locked python tests/chaos/m4/hello_run.py
       - name: Use P44's loopback-only network with the Ray test entry point
         run: |
           script=tests/chaos/distributed/stack_linux.sh

@@ -45,6 +45,9 @@ pub(crate) async fn run(shared: &Arc<Shared>, id: &str, probe: &EnvironmentProbe
             return json!({"phase": "failed", "detail": "Choose an existing Python and its adapter package in the agent settings."});
         };
         return match super::cli::check(python, package).await {
+            Ok(_) if !crate::probe::verify(&shared.ctx.config, &probe.task, None).await => {
+                json!({"phase":"failed","detail":"Check the installed adapter files, version and methods against the signed bundle."})
+            }
             Ok(_) => {
                 json!({"phase": "ready", "detail": "This Python has the adapter, the worker entry point and compatible dependencies."})
             }

@@ -84,6 +84,10 @@ fn verify(req: &EngineInstallRequest, settings: &Settings) -> Result<(Bundle, St
             .iter()
             .all(|a| a.id.starts_with(&prefix) && a.maturity == "experimental")
     }) && !bundle.dev_only
+        && bundle
+            .source
+            .strip_prefix("sha256:")
+            .is_some_and(mrl_agent::attempts::spec::is_sha256)
         && bundle.name.starts_with("ext-")
         && !bundle.schemas.contains_key("__mrl_nodes")
         && spec["adapter"]["workerProtocol"] == ">=1.0,<2"
@@ -112,7 +116,7 @@ fn verify(req: &EngineInstallRequest, settings: &Settings) -> Result<(Bundle, St
         && spec["capabilities"]["trustRemoteCode"] == "never"
         && spec["capabilities"]["multiNode"] == false;
     if !valid {
-        return Err(invalid("Use an ext- engine with experimental x-<engine> methods, one locked CPU trainer, no network and API and worker ranges >=1.0,<2."));
+        return Err(invalid("Include the package SHA-256 digest and use an ext- engine with experimental x-<engine> methods, one locked CPU trainer, no network and API and worker ranges >=1.0,<2."));
     }
     let hash = pin.to_owned();
     Ok((bundle, hash))

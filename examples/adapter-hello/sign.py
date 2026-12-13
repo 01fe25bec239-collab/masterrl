@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -25,14 +26,15 @@ def main() -> None:
         != hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest()
     ):
         parser.error("Update the manifest lock hash before signing.")
+    verifier = runpy.run_path(str(root.parents[1] / "crates/mrl-agent/src/probe/verify.py"))
     doc = {
         "kind": "engine",
-        "source": "adapter-hello",
+        "source": verifier["source_digest"](root / "src/adapter_hello"),
         "dev_only": False,
         "manifest": manifest,
         "schemas": {},
     }
-    data = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    data = verifier["canonical"](doc)
     der = subprocess.check_output(
         ["openssl", "pkey", "-in", args.key, "-pubout", "-outform", "DER"]
     )
@@ -45,6 +47,7 @@ def main() -> None:
             ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", args.key, "-in", path]
         )
     print(f'publisher_key = "{encode(der[-32:])}"', file=sys.stderr)
+    print(f"task = adapter-{hashlib.sha256(data).hexdigest()}", file=sys.stderr)
     print(
         json.dumps(
             {

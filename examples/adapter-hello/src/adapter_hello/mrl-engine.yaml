@@ -123,7 +123,8 @@
     },
     "hardware": {
       "os": [
-        "linux"
+        "linux",
+        "macos"
       ],
       "accelerators": [
         "cpu"
