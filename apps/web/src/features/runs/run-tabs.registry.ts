@@ -36,6 +36,7 @@ export const runTabs: readonly RunTab[] = [
   // <mrl:entries P35> P35 entries go right below this line.
   // <mrl:entries P36> P36 entries go right below this line.
   // <mrl:entries P37> P37 entries go right below this line.
+  { id: 'safety', label: 'Safety', order: 90, load: () => import('../safety/SafetyTab') },
   // <mrl:entries P38> P38 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.
   // <mrl:entries P40> P40 entries go right below this line.

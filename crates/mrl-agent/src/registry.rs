@@ -34,6 +34,7 @@ pub fn services() -> Vec<Box<dyn AgentService>> {
         Box::new(crate::doctor::DoctorService),
         // <mrl:register P35> P35 services go right below this line.
         // <mrl:register P37> P37 services go right below this line.
+        Box::new(crate::guard::GuardService),
         // </mrl:register>
     ]
 }

@@ -1,0 +1,251 @@
+//! CPU coverage for durable guard reports and safety holds.
+
+use crate::{invariants, p22_telemetry, pg::TestDb};
+use mrl_domain::ids::JobId;
+use mrl_proto::agent::v1::{
+    agent_message::Body, AgentMessage, GuardAction, GuardEvent, GuardLevel, GuardSignal, Lane,
+};
+use mrl_proto::common::v1::AttemptRef;
+use mrl_server::modules::{
+    guardian::GuardianModule,
+    nodes::lanes::{LaneItem, LaneKind, LaneRouter},
+    safety::{check_checkpoint, SafetyModule},
+    telemetry::{IngestedBatch, MetricObservers},
+};
+use serde_json::json;
+use std::time::Duration;
+use uuid::Uuid;
+
+pub(crate) async fn running(db: &TestDb) -> p22_telemetry::Seeded {
+    let s = p22_telemetry::seed_run(db, Uuid::nil(), json!({})).await;
+    let pool = Uuid::now_v7();
+    db.seed(&format!(
+        "INSERT INTO compute_pools (id, name) VALUES ('{pool}', 'guard test');
+         INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status)
+            VALUES ('{node}', '{pool}', 'guard test', 'STATIC', 'ONLINE');
+         UPDATE jobs SET current_attempt_id = '{attempt}' WHERE id = '{job}';",
+        node = s.node,
+        attempt = s.attempt,
+        job = s.job,
+    ))
+    .await;
+    s
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_guard_ack_replay_fences_machine_and_epoch() {
+    let db = TestDb::new().await;
+    let s = running(&db).await;
+    let router = LaneRouter::new();
+    let _module = GuardianModule::with_router(db.db().clone(), &router);
+    let sink = router.control_sink("guard").unwrap();
+    let item = |node_id, epoch| LaneItem {
+        node_id,
+        session_epoch: 1,
+        lane: LaneKind::Control,
+        stream: Lane::Control,
+        seq: 42,
+        dropped_before: 0,
+        message: AgentMessage {
+            seq: 42,
+            body: Some(Body::Guard(GuardEvent {
+                attempt: Some(AttemptRef {
+                    job_id: JobId::from_uuid(s.job).to_string(),
+                    attempt_id: s.attempt_id(),
+                    fencing_epoch: epoch,
+                }),
+                signal: GuardSignal::HostMemory as i32,
+                level: GuardLevel::Hard as i32,
+                action: GuardAction::Pause as i32,
+                value: 0.95,
+                threshold: 0.92,
+                message: "untrusted arbitrary text".into(),
+                ..GuardEvent::default()
+            })),
+            ..AgentMessage::default()
+        },
+    };
+    sink.deliver(item(Uuid::now_v7(), 1)).await.unwrap();
+    sink.deliver(item(s.node, 2)).await.unwrap();
+    assert_eq!(db.count("alerts").await, 0);
+    sink.deliver(item(s.node, 1)).await.unwrap();
+    sink.deliver(item(s.node, 1)).await.unwrap();
+    let state: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1")
+        .bind(s.job)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(state, "PAUSING");
+    let (count, title): (i32, String) = sqlx::query_as("SELECT fire_count, title FROM alerts")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    assert!(!title.contains("untrusted"));
+    assert_eq!(db.count("guardian_reports").await, 1);
+    assert!(invariants::check(db.db()).await.unwrap().is_empty());
+}
+
+pub(crate) async fn checkpoint(db: &TestDb, s: &p22_telemetry::Seeded, step: i64) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO checkpoints (id, org_id, storage_org, run_id, job_id, attempt_id,
+                attempt_epoch, global_step, kind, layout, state)
+         VALUES ($1, $2, 'local', $3, $4, $5, 1, $6, 'full_resume', 'test', 'COMMITTED')",
+    )
+    .bind(id)
+    .bind(s.org)
+    .bind(s.run)
+    .bind(s.job)
+    .bind(s.attempt)
+    .bind(step)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_divergence_keeps_committed_progress_and_blocks_suspect_weights() {
+    let db = TestDb::new().await;
+    let s = running(&db).await;
+    let earlier = checkpoint(&db, &s, 46).await;
+    let suspect = checkpoint(&db, &s, 52).await;
+    db.seed("CREATE TABLE IF NOT EXISTS p37_test_points PARTITION OF metric_points DEFAULT")
+        .await;
+    let batch: i64 = sqlx::query_scalar(
+        "INSERT INTO metric_batches (org_id, run_id, attempt_id, agent_seq, point_count, min_step, max_step)
+         VALUES ($1, $2, $3, 1, 44, 10, 53) RETURNING id",
+    ).bind(s.org).bind(s.run).bind(s.attempt).fetch_one(db.pool()).await.unwrap();
+    let series: i64 = sqlx::query_scalar(
+        "INSERT INTO metric_series (org_id, run_id, name, freshness, declared)
+         VALUES ($1, $2, 'train/loss', 'live', true) RETURNING id",
+    )
+    .bind(s.org)
+    .bind(s.run)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO metric_points (series_id, attempt_id, attempt_no, batch_id, step, ts, value)
+         SELECT $1, $2, 1, $3, step, now(), CASE WHEN step <= 50 THEN 1.0 ELSE 200.0 END
+           FROM generate_series(10, 53) step",
+    )
+    .bind(series)
+    .bind(s.attempt)
+    .bind(batch)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let observers = MetricObservers::new();
+    let _module = SafetyModule::with_observers(db.db().clone(), &observers);
+    let published = IngestedBatch {
+        run_id: s.run_id(),
+        attempt_id: s.attempt_id(),
+        batch_id: batch,
+        points: Vec::new(),
+    };
+    observers.publish(published.clone());
+    observers.publish(published);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while db.count("safety_metric_receipts").await == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(db.count("safety_holds").await, 1);
+    assert!(check_checkpoint(db.db(), earlier).await.is_ok());
+    let denied = check_checkpoint(db.db(), suspect).await.unwrap_err();
+    assert!(matches!(denied, mrl_server::modules::jobs::JobsError::Domain(p) if p.status == 409));
+    let late = checkpoint(&db, &s, 53).await;
+    assert!(check_checkpoint(db.db(), late).await.is_err());
+    let saved: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM checkpoints WHERE state = 'COMMITTED'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(saved, 3);
+    assert!(invariants::check(db.db()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p37_recovery_requires_a_checkpoint_and_honors_two_tries() {
+    use mrl_server::modules::{
+        guardian::GuardianLaunch,
+        jobs::transitions::JobTransitions,
+        scheduler::pipeline::{LaunchContributor, LaunchError, LaunchPlan, Placement},
+    };
+
+    let db = TestDb::new().await;
+    let s = running(&db).await;
+    let ckpt = checkpoint(&db, &s, 20).await;
+    let retry_id = Uuid::now_v7();
+    db.seed(&format!(
+        "UPDATE job_attempts SET state = 'LOST', failure_class = 'NODE_LOST/node_rebooted'
+            WHERE id = '{old}';
+         INSERT INTO job_attempts (id, org_id, job_id, attempt_no, epoch, state, resume_from_checkpoint_id)
+            VALUES ('{retry_id}', '{org}', '{job}', 2, 2, 'PENDING', '{ckpt}');
+         UPDATE jobs SET current_attempt_id = '{retry_id}', epoch = 2, state = 'PREPARING',
+                         retries_used = '{{\"NODE_LOST\": 1}}' WHERE id = '{job}';",
+        old = s.attempt, org = s.org, job = s.job,
+    )).await;
+    let mut tx = db.db().begin().await.unwrap();
+    let mut job = JobTransitions::lock(&mut tx, s.org, s.job)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut attempt = JobTransitions::lock_attempt(&mut tx, s.org, retry_id)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    let placement = Placement {
+        node_id: s.node,
+        roles: Vec::new(),
+        cpu_millis: 0,
+        mem_bytes: 0,
+    };
+    let contributor = GuardianLaunch(db.db().clone());
+    let mut plan = LaunchPlan::default();
+    plan.launch.job_spec_json = "{}".into();
+    contributor
+        .contribute(&job, &attempt, &placement, &mut plan)
+        .await
+        .unwrap();
+    job.retries_used = json!({"NODE_LOST": 2});
+    contributor
+        .contribute(&job, &attempt, &placement, &mut plan)
+        .await
+        .unwrap();
+    job.retries_used = json!({"NODE_LOST": 3});
+    for _ in 0..2 {
+        let denied = contributor
+            .contribute(&job, &attempt, &placement, &mut plan)
+            .await;
+        assert!(matches!(denied, Err(LaunchError::Fail(_, why)) if why.contains("twice")));
+    }
+    assert_eq!(db.count("alerts").await, 1);
+    job.retries_used = json!({"NODE_LOST": 1});
+    attempt.resume_from_checkpoint_id = None;
+    let denied = contributor
+        .contribute(&job, &attempt, &placement, &mut plan)
+        .await;
+    assert!(
+        matches!(denied, Err(LaunchError::Fail(_, why)) if why.contains("no committed checkpoint"))
+    );
+    attempt.resume_from_checkpoint_id = Some(ckpt);
+    db.seed(&format!(
+        "INSERT INTO guardian_settings VALUES ('{}', 0.1, false, 20);",
+        s.node
+    ))
+    .await;
+    let denied = contributor
+        .contribute(&job, &attempt, &placement, &mut plan)
+        .await;
+    assert!(matches!(denied, Err(LaunchError::Fail(_, why)) if why.contains("recovery is off")));
+}

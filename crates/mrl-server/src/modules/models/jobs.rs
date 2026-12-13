@@ -1058,6 +1058,7 @@ pub async fn promote(
     }
     let row = service.require_full_verification(row.id).await?;
     // <mrl:promote-checks P37> P37 checks (return a 409 to block) go right below this line.
+    crate::modules::safety::check_checkpoint(service.db(), row.id).await?;
     let files: Vec<InputFile> = service
         .files(row.id)
         .await?

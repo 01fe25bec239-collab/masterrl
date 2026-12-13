@@ -1,0 +1,30 @@
+name: ci-guardian
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-guardian-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  guardian:
+    name: guardian (CPU and PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: postgres://mrl:mrl-dev-only@127.0.0.1:55432/masterrl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
+      - run: "cargo test --locked -p mrl-agent --lib guard:: -- --nocapture"
+      - run: "cargo test --locked -p mrl-server --lib modules::safety::"
+      - run: cargo test --locked -p mrl-testkit --lib p37_ -- --ignored
+      - run: cargo test --locked -p mrl-testkit --lib every_route_answers_by_role_in_team_mode -- --ignored

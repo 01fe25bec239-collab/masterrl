@@ -46,5 +46,6 @@ export const machinePanels: readonly MachinePanel[] = [
     load: () => import('./panels/WslPanel'),
   },
   // <mrl:entries P37> P37 entries go right below this line.
+  { id: 'guardian', title: 'Guardian', order: 60, load: () => import('../guardian/GuardianPanel') },
   // <mrl:entries P40> P40 entries go right below this line.
 ];

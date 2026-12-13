@@ -265,6 +265,7 @@ impl crate::registry::AgentService for AttemptsService {
         let attempts = Attempts::new(Arc::clone(&ctx), tx, None)
             .map_err(|e| crate::AgentError::exec("the attempt runtime", e.explain()))?;
         // <mrl:attempts-handle P37> P37 hands the attempts manager to its guard right below this line.
+        crate::guard::attach(&ctx, Arc::clone(&attempts));
         let gate = Arc::new(RwLock::new(()));
         let starting = Arc::clone(&gate)
             .try_write_owned()
