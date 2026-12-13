@@ -109,6 +109,11 @@ pub trait ServerModule: Send + Sync {
         self.background_tasks()
     }
 
+    /// Tasks that invoke the same authorized operations as HTTP handlers.
+    fn background_tasks_with_state(&self, state: &AppState) -> Vec<Task> {
+        self.background_tasks_with_seams(&state.seams)
+    }
+
     /// Checks behind `/readyz`.
     fn readiness_checks(&self) -> Vec<Arc<dyn ReadinessCheck>> {
         Vec::new()

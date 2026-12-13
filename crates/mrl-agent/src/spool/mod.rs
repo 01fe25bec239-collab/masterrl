@@ -8,7 +8,7 @@
 //!
 //! The counter is saved on every use, so a restarted agent never reuses a seq the core already
 //! accepted. Limits: `max_entries` files and `max_bytes` bytes; when full, [`Spool::push`] fails
-//! with [`SpoolFull`] and the caller must hold back (nothing is dropped silently).
+//! with [`SpoolFull`] and the caller must hold back. Hard stops have a small emergency reserve.
 
 use crate::state::atomic_write;
 use crate::{AgentError, Result};
@@ -91,7 +91,14 @@ impl Spool {
             ..AgentMessage::default()
         };
         let len = msg.encoded_len() as u64 + 10;
-        if self.entries.len() >= self.max_entries || self.bytes + len > self.max_bytes {
+        // A disconnected agent still has to protect the machine. Keep the stop
+        // in this ordered journal even if ordinary reports filled their quota.
+        let emergency =
+            matches!(&msg.body, Some(Body::Guard(g)) if g.message == "guard_stop_intent");
+        let (entries, bytes) = if emergency { (64, 64 * 1024) } else { (0, 0) };
+        if self.entries.len() >= self.max_entries.saturating_add(entries)
+            || self.bytes.saturating_add(len) > self.max_bytes.saturating_add(bytes)
+        {
             return Ok(Err(SpoolFull {
                 entries: self.entries.len(),
                 bytes: self.bytes,

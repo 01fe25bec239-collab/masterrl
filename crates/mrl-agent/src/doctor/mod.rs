@@ -354,8 +354,9 @@ fn wsl2(f: &Facts) -> (Outcome, String, Option<&'static str>) {
         ),
         (Platform::Wsl2, Some(w)) => {
             let mem = w.limits.memory_bytes.map_or("default".into(), gib);
+            let swap = w.limits.swap_bytes.map_or("default".into(), gib);
             let line = format!(
-                "WSL2 {} (memory limit {mem}, networking {})",
+                "WSL2 {} (memory limit {mem}, swap limit {swap}, networking {}). In your Windows user folder, set memory and swap under [wsl2] in .wslconfig. For a 16 GiB PC, try memory=8GB and swap=2GB to leave room for Windows.",
                 w.distro.clone().unwrap_or_default(),
                 w.limits
                     .networking_mode
@@ -1074,6 +1075,27 @@ mod tests {
     fn outcome(r: &DoctorReport, name: &str) -> (Outcome, Option<&'static str>) {
         let c = r.checks.iter().find(|c| c.check == name).unwrap();
         (c.outcome, c.code)
+    }
+
+    #[test]
+    fn wsl_doctor_proposes_memory_and_swap_even_with_a_network_warning() {
+        let mut f = facts(1, 4 * GIB);
+        f.inventory.platform = Platform::Wsl2;
+        f.inventory.wsl = Some(crate::hw::wsl::WslInfo {
+            distro: None,
+            kernel: String::new(),
+            wslconfig_path: None,
+            limits: crate::hw::wsl::parse_wslconfig("[wsl2]\nmemory=12GB\nswap=0"),
+            host_gpu_visible: true,
+        });
+        let (outcome, detail, _) = wsl2(&f);
+        assert_eq!(outcome, Outcome::Warn);
+        assert!(detail.contains("12 GiB") && detail.contains("swap limit 0 GiB"));
+        assert!(
+            detail.contains(".wslconfig")
+                && detail.contains("memory=8GB")
+                && detail.contains("swap=2GB")
+        );
     }
 
     #[test]

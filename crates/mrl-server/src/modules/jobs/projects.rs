@@ -168,6 +168,13 @@ impl RehomeLocalRows {
             // <mrl:rehome P35> P35 statements go right below this line.
             // <mrl:rehome P36> P36 statements go right below this line.
             // <mrl:rehome P37> P37 statements go right below this line.
+            "UPDATE outbox_events SET org_id = $1 WHERE org_id = $3 AND aggregate_kind = 'alert' AND \
+               type IN ('guardian.alert.raised', 'safety.alert.raised', 'safety.alert.resolved') AND \
+               aggregate_id IN (SELECT id FROM alerts WHERE org_id = $3 AND scope_kind = 'run' \
+                                 AND project_id = ANY($2))",
+            "UPDATE alerts SET org_id = $1 WHERE org_id = $3 AND scope_kind = 'run' AND \
+               project_id = ANY($2) AND (dedup_key LIKE 'safety:%' OR (source = 'node' AND \
+                split_part(dedup_key, ':', 2) = scope_id::text))",
             // <mrl:rehome P38> P38 statements go right below this line.
             // <mrl:rehome P39> P39 statements go right below this line.
             // <mrl:rehome P40> P40 statements go right below this line.

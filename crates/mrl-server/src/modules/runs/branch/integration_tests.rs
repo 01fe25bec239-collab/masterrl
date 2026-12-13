@@ -66,6 +66,10 @@ async fn grant(core: &CoreServer, org: OrgId, user: UserId, role: Role) {
 
 /// A team core with one org and project, an owner, and a run with three checkpoints.
 async fn world() -> World {
+    world_with_config(json!({"common":{"update":{"strategy":"full"}}, "engine": {"learning_rate": 0.001, "max_steps": 40}})).await
+}
+
+async fn world_with_config(run_config: Value) -> World {
     let sb = MockSupabase::start().await;
     let objects = tempfile::tempdir().unwrap();
     let mut settings = config(Mode::Team, &sb);
@@ -98,7 +102,7 @@ async fn world() -> World {
                 "algorithm_id": "sft",
                 "base_model_version_id": ModelVersionId::new().to_string(),
                 "dataset_version_ids": [DatasetVersionId::new().to_string()],
-                "config": {"engine": {"learning_rate": 0.001, "max_steps": 40}},
+                "config": run_config,
             })),
             &[("idempotency-key", "parent")],
         )
@@ -125,6 +129,7 @@ async fn world() -> World {
              VALUES ('{e}', '{o}', '{org}', '{r}', '{job}', '{a}', 1, 10, 'full_resume', 'hf-trainer-v1', 'COMMITTED', now()),
                     ('{l}', '{o}', '{org}', '{r}', '{job}', '{a}', 1, 20, 'full_resume', 'hf-trainer-v1', 'COMMITTED', now()),
                     ('{w}', '{o}', '{org}', '{r}', '{job}', '{a}', 1, 30, 'full_resume', 'hf-trainer-v1', 'WRITING', NULL);
+             UPDATE checkpoints SET hf_resume_files = ARRAY['model.safetensors'] WHERE id IN ('{e}','{l}');
              UPDATE runs SET latest_committed_checkpoint_id = '{l}' WHERE id = '{r}';",
             a = Uuid::now_v7(),
             o = org.as_uuid(),
@@ -142,7 +147,10 @@ async fn world() -> World {
         objects_store.put(&path, "checkpoint".into()).await.unwrap();
         core.db.seed(&format!(
             "INSERT INTO checkpoint_files (checkpoint_id, org_id, path, role, object_key, sha256, size_bytes)
-             VALUES ('{}', '{}', 'file', 'weights', '{}', decode('{}', 'hex'), 10);",
+             SELECT '{}', '{}', path, role, '{}', decode('{}', 'hex'), 10
+             FROM (VALUES ('model.safetensors','weights'), ('optimizer.pt','optimizer'),
+               ('scheduler.pt','scheduler'), ('rng_state.pth','rng'),
+               ('trainer_state.json','trainer_state')) f(path,role);",
             checkpoint.as_uuid(), org.as_uuid(), path, mrl_storage::sha256_hex(b"checkpoint"),
         )).await;
     }
@@ -228,7 +236,7 @@ async fn a_branch_is_a_new_run_from_the_checkpoint_through_submit() {
     let sub = w.submitted(b["id"].as_str().unwrap()).await;
     assert_eq!(
         sub["config"],
-        json!({"engine": {"learning_rate": 0.001, "max_steps": 40}})
+        json!({"common":{"update":{"strategy":"full"}}, "engine": {"learning_rate": 0.001, "max_steps": 40}})
     );
     // The registered validators decided, exactly as they did for the parent.
     assert_eq!(b["state"], parent["state"]);
@@ -254,7 +262,7 @@ async fn a_branch_is_a_new_run_from_the_checkpoint_through_submit() {
     assert_eq!(c["parent_checkpoint_id"], w.early.to_string());
     assert_eq!(
         w.submitted(&child).await["config"],
-        json!({"engine": {"learning_rate": 0.0001, "max_steps": 40}})
+        json!({"common":{"update":{"strategy":"full"}}, "engine": {"learning_rate": 0.0001, "max_steps": 40}})
     );
 
     // Simulate a lost reply with no middleware cache. The run transaction owns replay.
@@ -565,7 +573,10 @@ async fn paused_run_with_no_checkpoint_cannot_restart_from_scratch() {
     w.set_state("PAUSED").await;
     w.core
         .db
-        .seed("UPDATE runs SET latest_committed_checkpoint_id = NULL")
+        .seed(
+            "UPDATE runs SET latest_committed_checkpoint_id = NULL;
+               UPDATE checkpoints SET state = 'CORRUPT' WHERE state = 'COMMITTED'",
+        )
         .await;
     let response = w
         .post(&w.owner, &format!("{}:resume", w.run), None, Some("pause"))
@@ -577,7 +588,7 @@ async fn paused_run_with_no_checkpoint_cannot_restart_from_scratch() {
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
-async fn branch_refuses_a_weights_only_checkpoint() {
+async fn p37_implicit_branch_and_resume_skip_weights_only_and_explicit_choice_fails() {
     let w = world().await;
     w.core
         .db
@@ -586,8 +597,21 @@ async fn branch_refuses_a_weights_only_checkpoint() {
             w.latest.as_uuid()
         ))
         .await;
+    w.set_state("FAILED").await;
+    for action in ["branch", "resume"] {
+        let response = w
+            .post(&w.owner, &format!("{}:{action}", w.run), None, None)
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert_eq!(response.json()["parent_checkpoint_id"], w.early.to_string());
+    }
     let response = w
-        .post(&w.owner, &format!("{}:branch", w.run), None, None)
+        .post(
+            &w.owner,
+            &format!("{}:branch", w.run),
+            Some(json!({"checkpoint_id": w.latest.to_string()})),
+            None,
+        )
         .await;
     assert_eq!(response.status, 422, "{}", response.text());
     assert!(
@@ -595,6 +619,25 @@ async fn branch_refuses_a_weights_only_checkpoint() {
         "{}",
         response.text()
     );
+    // Even with every state file and a valid hash, an index alone cannot be resumed.
+    w.core
+        .db
+        .seed(&format!(
+            "UPDATE checkpoints SET kind='full_resume', hf_resume_files='{{}}' WHERE id='{id}';
+         UPDATE checkpoint_files SET path='model.safetensors.index.json'
+           WHERE checkpoint_id='{id}' AND role='weights';",
+            id = w.latest.as_uuid()
+        ))
+        .await;
+    let response = w
+        .post(
+            &w.owner,
+            &format!("{}:branch", w.run),
+            Some(json!({"checkpoint_id": w.latest.to_string()})),
+            None,
+        )
+        .await;
+    assert_eq!(response.status, 422, "{}", response.text());
     w.core.stop().await;
 }
 
@@ -755,5 +798,81 @@ async fn the_invariant_checker_names_each_broken_rule() {
         )),
         "{broken:?}"
     );
+    w.core.stop().await;
+}
+
+async fn pending_rollback(w: &World) {
+    w.core
+        .db
+        .seed(&format!(
+            "UPDATE jobs SET state='CANCELLED', failure_class='SAFETY_HALT',
+         state_reason=jsonb_build_object('code','MRL-MODEL-370'),
+         current_attempt_id=(SELECT id FROM job_attempts WHERE job_id='{job}')
+         WHERE id='{job}';
+         INSERT INTO safety_rollbacks (run_id,attempt_id,checkpoint_id,learning_rate)
+         SELECT run_id, attempt_id, id, 0.0005 FROM checkpoints WHERE id='{early}';",
+            job = w.job,
+            early = w.early.as_uuid()
+        ))
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn p37_pending_rollback_without_opt_in_settles_for_review() {
+    let w = world().await;
+    pending_rollback(&w).await;
+    tokio::time::timeout(std::time::Duration::from_secs(18), async {
+        loop {
+            if let Some(action) = sqlx::query_scalar::<_, String>(
+                "SELECT details->>'action' FROM alerts WHERE code='MRL-MODEL-370'",
+            )
+            .fetch_optional(w.core.db.pool())
+            .await
+            .unwrap()
+            {
+                assert_eq!(action, "review_resume");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(w.core.db.count("runs").await, 1);
+    w.core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn p37_rollback_uses_the_parent_permissions_and_p31_ledger_once() {
+    let w = world_with_config(json!({
+        "common":{"update":{"strategy":"full"}},
+        "engine": {"learning_rate": 0.001, "max_steps": 40},
+        "safety": {"rollback": {"policy": "auto_resume", "mitigation": "halve_learning_rate"}}
+    }))
+    .await;
+    pending_rollback(&w).await;
+    for delivery in 0..2 {
+        let child = tokio::time::timeout(std::time::Duration::from_secs(18),async {
+            loop {
+                if let Some(id)=sqlx::query_scalar::<_,Uuid>(
+                    "SELECT child_id FROM safety_rollbacks WHERE finished_at IS NOT NULL AND child_id IS NOT NULL"
+                ).fetch_optional(w.core.db.pool()).await.unwrap(){break id;}
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }).await.unwrap();
+        let sub = w.submitted(&RunId::from_uuid(child).to_string()).await;
+        assert_eq!(sub["config"]["engine"]["learning_rate"], 0.0005);
+        assert_eq!(sub["parent_checkpoint_id"], w.early.to_string());
+        assert_eq!(w.core.db.count("runs").await, 2);
+        // Crash after P31 committed the child but before the safety receipt.
+        if delivery == 0 {
+            w.core
+                .db
+                .seed("UPDATE safety_rollbacks SET child_id=NULL,finished_at=NULL")
+                .await;
+        }
+    }
     w.core.stop().await;
 }

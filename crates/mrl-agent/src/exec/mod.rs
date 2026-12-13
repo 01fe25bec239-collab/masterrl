@@ -2,8 +2,8 @@
 //!
 //! An [`Executor`] starts an [`ExecSpec`] and returns an [`Execution`] to watch and stop it.
 //! The [`process::ProcessExecutor`] runs plain OS processes: on Linux each one gets its own
-//! cgroup v2 (CPU, memory and process-count limits, OOM detection, whole-tree kill); on macOS
-//! and Windows it has the same interface and reports limits as unsupported. Sandboxing is a
+//! cgroup v2 (CPU, memory and process-count limits, OOM detection, whole-tree kill). Windows
+//! helpers use Job Objects. macOS reports hard limits as unsupported. Sandboxing is a
 //! separate step: [`crate::sandbox::SandboxBackend::wrap`] rewrites the spec first.
 
 #[cfg(target_os = "linux")]

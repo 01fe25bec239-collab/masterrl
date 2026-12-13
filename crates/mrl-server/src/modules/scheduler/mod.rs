@@ -282,6 +282,7 @@ pub static KINDS: &[CommandKind] = &[
     CommandKind::UpdateCredentials,
     CommandKind::CancelAttempt,
     CommandKind::PauseAttempt,
+    CommandKind::CheckpointAttempt,
 ];
 
 /// `pg_notify` channel that wakes the scheduler leader on any replica.
@@ -658,6 +659,15 @@ impl SchedulerModule {
     /// The module for this build: commands through the gateway on this database, the CONTROL
     /// sink on [`LaneRouter::global`], P17's registered chains and this part's registry.
     pub fn new(db: Db, config: &crate::Config) -> Self {
+        let audit = Arc::new(crate::modules::audit::PgAuditSink::new(db.clone()));
+        Self::with_audit(db, config, audit)
+    }
+
+    pub(crate) fn with_audit(
+        db: Db,
+        config: &crate::Config,
+        audit: Arc<dyn crate::seams::AuditSink>,
+    ) -> Self {
         let gw = crate::modules::nodes::NodesModule::from_config(db.clone(), config).gateway();
         Self::with_parts(
             db.clone(),
@@ -665,7 +675,7 @@ impl SchedulerModule {
             &gw,
             &LaneRouter::global(),
             Chains::registered(&db, config),
-            registry::pipeline(&db, &config.scheduler),
+            registry::pipeline(&db, config, audit),
             launch::Transfer::from_config(&db, config),
         )
     }

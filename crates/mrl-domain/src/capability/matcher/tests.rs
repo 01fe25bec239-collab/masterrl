@@ -217,6 +217,7 @@ fn accepted_sft() -> Request {
 
 fn device(class: HardwareClass, cc: &str) -> Device {
     Device {
+        id: GpuId::new(),
         class,
         memory: 24 << 30,
         compute_capability: Some(cc.into()),
@@ -226,6 +227,7 @@ fn device(class: HardwareClass, cc: &str) -> Device {
 
 fn linux(devices: Vec<Device>) -> Machine {
     Machine {
+        node_id: NodeId::new(),
         platform: Some(Platform::Linux),
         arch: "x86_64".into(),
         devices,
@@ -285,11 +287,20 @@ fn constraints_try_other_vendors_and_the_listing_checks_the_gpu_minimum() {
     let nvidia = linux(vec![device(HardwareClass::Nvidia, "8.0")]);
     req.machines = Some(vec![nvidia.clone()]);
     assert_eq!(check(engine, &req)[0].code, Cap::KtoBatchTooSmall.code());
-    req.machines
-        .as_mut()
-        .unwrap()
-        .push(linux(vec![device(HardwareClass::Amd, "8.0")]));
-    assert!(check(engine, &req).is_empty());
+    let amd = linux(vec![device(HardwareClass::Amd, "8.0")]);
+    req.machines.as_mut().unwrap().push(amd.clone());
+    req.resources = Some(
+        serde_json::from_value(json!({"roles": [
+            {"role":"trainer", "replicas":1, "gpu_count":1, "cpu_millis":1, "mem_bytes":1}
+        ]}))
+        .unwrap(),
+    );
+    let placement = check_with_placement(engine, &req).unwrap();
+    assert_eq!(
+        placement[&WorkloadRole::Trainer].nodes,
+        [amd.node_id].into()
+    );
+    req.resources = None;
 
     req.config = None;
     req.hardware.wanted = Wanted::Any;
@@ -305,6 +316,98 @@ fn constraints_try_other_vendors_and_the_listing_checks_the_gpu_minimum() {
         },
         &req
     ));
+}
+
+#[test]
+fn qlora_discovery_and_submission_require_the_declared_format_and_runtime() {
+    use HardwareClass::{Apple, Cpu, Nvidia};
+
+    let b = bundle("golden");
+    let mut raw = b.raw;
+    raw["spec"]["capabilities"]["quantizedTraining"] = json!(["mlx-4bit"]);
+    raw["spec"]["hardware"]["accelerators"] = json!(["apple", "nvidia", "cpu"]);
+    raw["spec"]["hardware"]["os"] = json!(["macos", "linux"]);
+    let envs = raw["spec"]["runtime"]["environments"]
+        .as_array_mut()
+        .unwrap();
+    envs.push(json!({
+        "id": "mlx-uv", "kind": "uv", "lockfile": "uv.lock", "lockSha256": "a".repeat(64),
+        "python": "3.12", "platform": "darwin/arm64", "mrlRuntime": "0.1.0",
+        "accelerator": {"vendor": "apple", "runtime": "mlx"}
+    }));
+    raw["spec"]["runtimes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role": "trainer", "runtime_ref": "mlx-uv"}));
+    let manifest = EngineManifest::check(&raw, &b.schemas).unwrap();
+    let hardware = Some(Cap::NoEngineForHardware.code());
+    let unprobed = Some(codes::NOT_PROBED);
+    let unsupported = Some(codes::SETTING_UNSUPPORTED);
+    for (format, runtime, arch, class, probed, expected) in [
+        ("mlx-4bit", "mlx", "aarch64", Apple, true, None),
+        ("mlx-4bit", "mps", "aarch64", Apple, true, hardware),
+        ("mlx-4bit", "mlx", "x86_64", Apple, true, hardware),
+        ("mlx-4bit", "mlx", "aarch64", Apple, false, unprobed),
+        ("mlx-4bit", "mlx", "aarch64", Cpu, true, hardware),
+        ("mlx-4bit", "mlx", "aarch64", Nvidia, true, hardware),
+        ("bnb-4bit", "mlx", "aarch64", Apple, true, hardware),
+        ("bnb-4bit", "mlx", "aarch64", Nvidia, true, None),
+        ("bnb-8bit", "mlx", "aarch64", Apple, true, unsupported),
+    ] {
+        let mut m = manifest.clone();
+        m.spec.capabilities.quantized_training = vec![format.into()];
+        m.spec
+            .runtime
+            .environments
+            .last_mut()
+            .unwrap()
+            .accelerator
+            .as_mut()
+            .unwrap()
+            .runtime = Some(runtime.into());
+        let enabled = if probed {
+            [class].into()
+        } else {
+            BTreeSet::new()
+        };
+        let engine = Engine {
+            manifest: &m,
+            schemas: &b.schemas,
+            enabled: &enabled,
+        };
+        let machine = match class {
+            Apple => Machine {
+                node_id: NodeId::new(),
+                platform: Some(Platform::AppleSilicon),
+                arch: arch.into(),
+                devices: vec![device(Apple, "0.0")],
+            },
+            Nvidia => linux(vec![device(Nvidia, "8.0")]),
+            Cpu => linux(vec![]),
+            _ => unreachable!(),
+        };
+        let mut req = accepted_sft();
+        req.available = machine.classes().collect();
+        req.machines = Some(vec![machine]);
+        req.config = None;
+        req.hardware.wanted = Wanted::Any;
+        req.hardware.gpus = 0;
+        assert_eq!(
+            offers_qlora(engine, &req),
+            expected.is_none(),
+            "{format} {runtime} {arch} {class:?}"
+        );
+
+        req.config = Some(json!({"common": {"update": {"strategy": "qlora"}}}));
+        req.hardware.wanted = Wanted::Class(class);
+        req.hardware.gpus = u32::from(class != Cpu);
+        let problems = check(engine, &req);
+        assert_eq!(
+            problems.first().map(|p| p.code),
+            expected,
+            "{format} {runtime} {arch} {class:?}: {problems:?}"
+        );
+    }
 }
 
 #[test]
@@ -380,12 +483,14 @@ fn processor_runtimes_run_on_any_allowed_platform_but_gpu_runtimes_need_their_ow
     let fake = bundle("fake");
     let fake = fake.engine.as_ref().unwrap();
     let mac = Machine {
+        node_id: NodeId::new(),
         platform: Some(Platform::AppleSilicon),
         arch: "aarch64".into(),
         devices: vec![],
     };
     assert!(mac.supports(fake, HardwareClass::Cpu));
     let unknown = Machine {
+        node_id: NodeId::new(),
         platform: None,
         arch: String::new(),
         devices: vec![],
@@ -405,6 +510,7 @@ fn processor_runtimes_run_on_any_allowed_platform_but_gpu_runtimes_need_their_ow
     assert!(!arm.supports(golden, HardwareClass::Nvidia));
     assert!(arm.supports(golden, HardwareClass::Cpu));
     let unknown_gpu = Machine {
+        node_id: NodeId::new(),
         platform: None,
         ..arm
     };
@@ -482,4 +588,44 @@ fn auto_precision_lets_the_engine_choose() {
     };
     assert!(!unsupported("auto"));
     assert!(unsupported("int3"));
+}
+
+#[test]
+fn role_pins_are_independent_and_only_compatible_gpus_are_eligible() {
+    use HardwareClass::Nvidia;
+    use WorkloadRole::{Rollout, Trainer};
+
+    let b = bundle("golden");
+    let mut manifest = b.engine.unwrap();
+    let mut rollout = manifest.spec.topology.roles[0].clone();
+    rollout.id = "rollout".into();
+    rollout.kind = "rollout_server".into();
+    manifest.spec.topology.roles.push(rollout);
+    let enabled = [Nvidia].into();
+    let engine = Engine {
+        manifest: &manifest,
+        schemas: &b.schemas,
+        enabled: &enabled,
+    };
+    let trainer = linux(vec![
+        device(Nvidia, "7.5"),
+        device(Nvidia, "8.0"),
+        device(Nvidia, "8.6"),
+    ]);
+    let rollout = linux(vec![device(Nvidia, "8.0")]);
+    let mut req = accepted_sft();
+    req.machines = Some(vec![trainer.clone(), rollout.clone()]);
+    req.resources = Some(serde_json::from_value(json!({"roles": [
+        {"role":"rollout","replicas":1,"gpu_count":1,"cpu_millis":1,"mem_bytes":1,"node_ids":[rollout.node_id]},
+        {"role":"trainer","replicas":1,"gpu_count":1,"cpu_millis":1,"mem_bytes":1,"node_ids":[trainer.node_id]}
+    ]})).unwrap());
+    let placement = check_with_placement(engine, &req).unwrap();
+    assert_eq!(placement[&Trainer].nodes, [trainer.node_id].into());
+    assert_eq!(
+        placement[&Trainer].devices,
+        [trainer.devices[1].id, trainer.devices[2].id].into()
+    );
+    assert_eq!(placement[&Rollout].nodes, [rollout.node_id].into());
+    req.resources.as_mut().unwrap().roles[0].node_ids = vec![NodeId::new()];
+    assert_eq!(check(engine, &req)[0].code, Cap::NoEngineForHardware.code());
 }

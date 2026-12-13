@@ -7,7 +7,7 @@
 //! - Unix: each job leads its own process group, so the tree can be signalled without cgroups.
 //!   Every job also carries a unique `MRL_JOB_TOKEN`; without a cgroup, processes that left
 //!   the group or lost their parent are found by it (see `tree`).
-//!   Windows: the tree is ended with `taskkill /T`.
+//!   Windows: a Job Object limits native helper memory and closes the tree on exit.
 //! - stdout and stderr go to rotating files in the spec's `log_dir`.
 
 use std::path::Path;
@@ -112,7 +112,17 @@ impl Executor for ProcessExecutor {
                 },
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            LimitSupport {
+                memory: true,
+                note: Some(
+                    "Windows Job Objects limit memory per process. CPU and process-count limits are off. Tree cleanup is best-effort.".into()
+                ),
+                ..LimitSupport::default()
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         LimitSupport {
             note: Some(format!("This OS has no cgroups. {BEST_EFFORT}")),
             ..LimitSupport::default()
@@ -193,6 +203,17 @@ impl Executor for ProcessExecutor {
         #[cfg(unix)]
         cmd.process_group(0);
 
+        #[cfg(windows)]
+        let (mut child, job) = {
+            let mut limits = job_limits::Limits::new();
+            if let Some(bytes) = spec.limits.memory_bytes {
+                limits = limits.process_memory(bytes);
+            }
+            limits
+                .spawn_tokio(&mut cmd)
+                .map_err(|e| AgentError::exec(&spec.program, e))?
+        };
+        #[cfg(not(windows))]
         let mut child = cmd.spawn().map_err(|e| {
             #[cfg(target_os = "linux")]
             if let Some(cg) = &cgroup {
@@ -231,6 +252,8 @@ impl Executor for ProcessExecutor {
         Ok(Box::new(ProcessExecution {
             program: spec.program,
             child,
+            #[cfg(windows)]
+            job: Some(job),
             pid,
             pumps,
             started: Instant::now(),
@@ -254,6 +277,7 @@ impl Executor for ProcessExecutor {
 }
 
 /// The plain note for running without a cgroup.
+#[cfg(not(windows))]
 const BEST_EFFORT: &str = "Without a cgroup, CPU, memory and process limits are off, and stopping a job is best-effort: a process that detaches from the job can keep running";
 
 /// How often the process tree is rescanned when there is no cgroup.
@@ -263,6 +287,8 @@ const TREE_SCAN: Duration = Duration::from_millis(500);
 struct ProcessExecution {
     program: String,
     child: tokio::process::Child,
+    #[cfg(windows)]
+    job: Option<job_limits::Guard>,
     pid: Option<u32>,
     pumps: Vec<JoinHandle<std::io::Result<()>>>,
     started: Instant,
@@ -331,6 +357,8 @@ impl Execution for ProcessExecution {
         let oom_killed = self.cgroup.as_ref().is_some_and(|cg| cg.oom_kills() > 0);
         #[cfg(not(target_os = "linux"))]
         let oom_killed = false;
+        #[cfg(windows)]
+        drop(self.job.take());
         // The main process is gone: end whatever it left running, so the logs reach EOF.
         self.signal_tree(true);
         if let Some(t) = self.tracker.take() {
@@ -644,7 +672,19 @@ mod tests {
         assert_eq!(e.code(), "MRL-NODE-123");
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn native_helper_runs_in_a_memory_limited_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = ExecSpec::new("native", "cmd.exe", &["/D", "/C", "exit 0"], dir.path());
+        spec.limits.memory_bytes = Some(128 << 20);
+        let mut helper = executor().spawn(spec).await.unwrap();
+        let report = helper.wait().await.unwrap();
+        assert!(report.limits.memory);
+        assert_eq!(report.code, Some(0));
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     #[test]
     fn limits_are_reported_as_unsupported_without_cgroups() {
         let s = executor().limit_support();

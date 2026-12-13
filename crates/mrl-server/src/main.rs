@@ -206,7 +206,7 @@ async fn serve(
     let seams = production_seams(&config, &db, secrets, &secret)
         .await?
         .build(mode)?;
-    let modules = registry::modules(&db, &config);
+    let modules = registry::modules_with_audit(&db, &config, seams.audit.clone());
     let running = App::new(config, seams, modules).start().await?;
     if !headless {
         println!(

@@ -4967,6 +4967,37 @@ paths:
                   $ref: '#/components/schemas/SafetyRunMonitor'
         '403': {}
         '404': {}
+  /api/v1/runs/{run}/safety-events:
+    get:
+      tags: []
+      operationId: list_run_safety_events
+      parameters:
+      - name: run
+        in: path
+        description: Run id
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Page size, 1–200 (default 50).
+        required: false
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        description: '`next_cursor` from the previous page.'
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_SafetyActionEvent'
+        '403': {}
+        '404': {}
   /api/v1/runs/{run}/samples:
     get:
       tags:
@@ -13293,6 +13324,39 @@ components:
           - string
           - 'null'
           description: Pass as `cursor` for the next page; `null` on the last page.
+    Page_SafetyActionEvent:
+      type: object
+      description: One page of results.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - at
+            - code
+            - title
+            - details
+            properties:
+              at:
+                type: string
+                format: date-time
+              code:
+                type: string
+              details: {}
+              id:
+                type: string
+              title:
+                type: string
+          description: The items on this page.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; `null` on the last page.
     Page_TimelineEntry:
       type: object
       description: One page of results.
@@ -15280,13 +15344,35 @@ components:
       - default
       - alert
       - pause
+    SafetyActionEvent:
+      type: object
+      required:
+      - id
+      - at
+      - code
+      - title
+      - details
+      properties:
+        at:
+          type: string
+          format: date-time
+        code:
+          type: string
+        details: {}
+        id:
+          type: string
+        title:
+          type: string
     SafetyDetectorSchema:
       type: object
       required:
       - id
       - title
       - inputs
+      - condition
       properties:
+        condition:
+          type: string
         id:
           type: string
         inputs:

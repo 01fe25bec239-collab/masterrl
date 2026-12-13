@@ -1108,11 +1108,13 @@ async fn every_route_answers_by_role_in_team_mode() {
     )
     .await
     .run_id();
-    let path = format!("/api/v1/runs/{p37_foreign_run}/safety");
-    let response = core
-        .call(Method::GET, &path, &Auth::Bearer(seed_jwt.clone()), None)
-        .await;
-    assert_eq!(response.status, 404, "{path}: {}", response.text());
+    for suffix in ["safety", "safety-events"] {
+        let path = format!("/api/v1/runs/{p37_foreign_run}/{suffix}");
+        let response = core
+            .call(Method::GET, &path, &Auth::Bearer(seed_jwt.clone()), None)
+            .await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
     // <mrl:roles-seed P38> P38 seed data for the role table goes right below this line.
     // <mrl:roles-seed P39> P39 seed data for the role table goes right below this line.
     // <mrl:roles-seed P40> P40 seed data for the role table goes right below this line.
@@ -2164,6 +2166,12 @@ async fn every_route_answers_by_role_in_team_mode() {
         row(
             Method::GET,
             format!("/api/v1/runs/{run}/safety"),
+            Action::MetricsLogsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/safety-events"),
             Action::MetricsLogsRead,
             None,
         ),

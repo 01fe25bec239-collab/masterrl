@@ -5008,7 +5008,31 @@ SafetyAction = Literal["default", "alert", "pause"]
 """Run-wide action preference. The default uses each detector's recommended action."""
 
 
+class SafetyActionEvent(TypedDict):
+    at: str
+
+    code: str
+
+    details: dict[str, Any]
+
+    id: str
+
+    title: str
+
+
+class SafetyActionEventPage(TypedDict):
+    """One page of results."""
+
+    items: list[SafetyActionEvent]
+    """The items on this page."""
+
+    next_cursor: NotRequired[str | None]
+    """Pass as `cursor` for the next page; `null` on the last page."""
+
+
 class SafetyDetectorSchema(TypedDict):
+    condition: str
+
     id: str
 
     inputs: list[str]
@@ -5843,6 +5867,8 @@ __all__ = [
     "RunResumeRequest",
     "RunSubmission",
     "SafetyAction",
+    "SafetyActionEvent",
+    "SafetyActionEventPage",
     "SafetyDetectorSchema",
     "SafetyMonitorSchema",
     "SafetyMonitorStatus",

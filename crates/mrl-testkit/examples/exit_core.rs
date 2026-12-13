@@ -131,6 +131,23 @@ async fn main() -> Result<(), String> {
     );
     let secret = std::env::var("MRL_LAUNCH_SECRET").map_err(|_| "set MRL_LAUNCH_SECRET")?;
 
+    // The server's own seams and keychain, as in `mrl-server`'s main: checkpoints sign transfer
+    // links with the keychain's key, which the transfer endpoint checks.
+    let secrets_dir = mrl_server::pgbundle::data_dir(&config.pgbundle)
+        .map_err(|e| e.explain())?
+        .join("secrets");
+    let store: Arc<dyn mrl_server::seams::SecretStore> = Arc::new(
+        KeychainStore::open(
+            &config.auth.keychain_service,
+            &secrets_dir,
+            config.keychain.backend,
+        )
+        .await,
+    );
+    let seams = production_seams(&config, &db, store, &secret)
+        .await
+        .and_then(|b| b.build(config.server.mode))
+        .map_err(|e| e.explain())?;
     let fixture = TinyFixture {
         model: id_from_env("MRL_EXIT_MODEL", ModelVersionId::new()),
         dataset: id_from_env("MRL_EXIT_DATASET", DatasetVersionId::new()),
@@ -151,16 +168,20 @@ async fn main() -> Result<(), String> {
     );
     let gateway = NodesModule::from_config(db.clone(), &config).gateway();
     let lanes = LaneRouter::global();
-    let pipeline = mrl_server::modules::scheduler::registry::pipeline(&db, &config.scheduler)
-        .without_launch("model_inputs")
-        .with_launch(Arc::new(FixtureLaunch {
-            model: fixture.model,
-        }));
+    let pipeline =
+        mrl_server::modules::scheduler::registry::pipeline(&db, &config, seams.audit.clone())
+            .without_launch("model_inputs")
+            .with_launch(Arc::new(FixtureLaunch {
+                model: fixture.model,
+            }));
     // ponytail: `registry::modules` with three members swapped. Built here rather than swapped
     // afterwards: the scheduler and engines modules register lane sinks when constructed.
     // Keep in step with `registry::modules`.
     let modules: Vec<Box<dyn ServerModule>> = vec![
-        Box::new(EventsModule::new(db.clone(), registry::consumers(&db))),
+        Box::new(EventsModule::new(
+            db.clone(),
+            registry::consumers_with_audit(&db, seams.audit.clone()),
+        )),
         Box::new(TenancyModule::new(db.clone(), config.server.mode)),
         Box::new(AuditModule::new(db.clone())),
         Box::new(AuthModule::new(db.clone(), &config)),
@@ -193,23 +214,6 @@ async fn main() -> Result<(), String> {
             records.clone(),
         )),
     ];
-    // The server's own seams and keychain, as in `mrl-server`'s main: checkpoints sign transfer
-    // links with the keychain's key, which the transfer endpoint checks.
-    let secrets_dir = mrl_server::pgbundle::data_dir(&config.pgbundle)
-        .map_err(|e| e.explain())?
-        .join("secrets");
-    let store: Arc<dyn mrl_server::seams::SecretStore> = Arc::new(
-        KeychainStore::open(
-            &config.auth.keychain_service,
-            &secrets_dir,
-            config.keychain.backend,
-        )
-        .await,
-    );
-    let seams = production_seams(&config, &db, store, &secret)
-        .await
-        .and_then(|b| b.build(config.server.mode))
-        .map_err(|e| e.explain())?;
     let running = App::new(config, seams, modules)
         .start()
         .await

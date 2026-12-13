@@ -13,6 +13,7 @@ import torch
 from helpers import DATASETS, FAST, FULL, LORA, attempt, copy_model, issue_codes
 from peft import PeftModel
 from safetensors.numpy import load_file, save_file
+from torch.optim.optimizer import register_optimizer_step_pre_hook
 from transformers import AutoModelForCausalLM, AutoTokenizer, GPT2Config, GPT2LMHeadModel
 
 from mrl_runtime._generated.mrl.common.v1 import common_pb2 as common
@@ -92,6 +93,36 @@ def test_pause_then_resume_continues_the_same_loss_series(
     ref = _losses(reference)
     assert max(abs(after[s] - ref[s]) for s in after) < 1e-4
     assert _manifest_of(resumed.committed()[-1][2])["parent_checkpoint_id"] == doc["checkpoint_id"]
+
+
+def test_rollback_halves_actual_resumed_optimizer_steps(
+    tmp_path: Path, model_dir: Path, train_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = {"model": model_dir, "train": train_file}
+    engine = {**FAST, "max_steps": STEPS, "save_steps": 4, "lr_scheduler_type": "linear"}
+    rates: list[float] = []
+
+    def capture(optimizer: Any, _args: Any, _kwargs: Any) -> None:
+        rates.append(optimizer.param_groups[0]["lr"])
+
+    # Observe the optimizer before each update, including the first one after restore.
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    with register_optimizer_step_pre_hook(capture):
+        original = attempt(tmp_path, "sft", engine, staged)
+        [where] = [path for _, step, path in original.committed() if step == 4]
+        expected = [rate / 2 for rate in rates[4:]]
+        assert len(expected) == STEPS - 4
+        assert expected[0] > expected[1] > 0
+        rates.clear()
+        resumed = attempt(
+            tmp_path,
+            "sft",
+            {**engine, "learning_rate": engine["learning_rate"] / 2},
+            {**staged, "resume_from": where},
+        )
+        assert resumed.exit_report is not None
+        assert resumed.exit_report.kind == pb.EXIT_KIND_COMPLETED
+        assert rates == pytest.approx(expected)
 
 
 def test_cancel_stops_at_the_next_step_without_a_final_checkpoint(

@@ -168,7 +168,7 @@ impl CoreServer {
             mrl_server::modules::auth::production_seams(&config, &app_db, store, TEST_SECRET)
                 .await?
                 .build(config.server.mode)?;
-        let modules = registry::modules(&app_db, &config);
+        let modules = registry::modules_with_audit(&app_db, &config, seams.audit.clone());
         let server = TestServer::start(config.clone(), seams, modules).await?;
         Ok(Self {
             server,

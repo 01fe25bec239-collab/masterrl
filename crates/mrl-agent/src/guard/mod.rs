@@ -1,6 +1,9 @@
 //! Machine-side training guard. Uses the existing attempt command and durable control paths.
 
 mod power;
+#[cfg(unix)]
+mod prune;
+pub(crate) mod sizing;
 mod threshold;
 
 use std::collections::HashMap;
@@ -109,13 +112,32 @@ fn memory(signal: GuardSignal, usage: f64, headroom: f64) -> Reading {
 struct AttemptGuard {
     signals: HashMap<GuardSignal, Threshold>,
     pending: HashMap<(GuardSignal, GuardLevel), Pending>,
+    inhibitor: Option<tokio::process::Child>,
+    tried_inhibitor: bool,
     sleep_reported: bool,
+    local_pause: bool,
+    local_stop: bool,
 }
 
 struct Pending {
     event: GuardEvent,
     reported: bool,
+    warning_reported: bool,
     issued: bool,
+}
+
+impl Pending {
+    // The fsynced CONTROL spool orders this intent before any exit or startup
+    // reconcile. A command timeout can mean the runner already acted.
+    fn save_stop(&mut self, link: &Link) -> std::result::Result<(), crate::session::LinkError> {
+        if !self.reported {
+            let mut intent = self.event.clone();
+            intent.message = "guard_stop_intent".into();
+            link.send_control(agent_message::Body::Guard(intent))?;
+            self.reported = true;
+        }
+        Ok(())
+    }
 }
 
 impl AttemptGuard {
@@ -170,26 +192,97 @@ impl AttemptGuard {
         self.pending.entry((signal, level)).or_insert(Pending {
             event,
             reported: false,
-            issued: action != GuardAction::EmergencyCheckpoint,
+            warning_reported: false,
+            issued: !matches!(
+                action,
+                GuardAction::EmergencyCheckpoint | GuardAction::Pause
+            ),
         });
     }
 
-    async fn dispatch(&mut self, attempts: &Arc<Attempts>, link: &Link) {
+    fn update_sleep(&mut self, attempt: &AttemptRef, on_ac: bool) {
+        if !on_ac {
+            self.inhibitor = None;
+            self.tried_inhibitor = false;
+            self.sleep_reported = false;
+            return;
+        }
+        if !self.tried_inhibitor {
+            self.tried_inhibitor = true;
+            match power::inhibit() {
+                Ok(child) => self.inhibitor = child,
+                Err(err) => eprintln!("mrl-agent: could not keep the machine awake: {err}"),
+            }
+        } else if let Some(child) = &mut self.inhibitor {
+            match child.try_wait() {
+                Ok(None) => {
+                    if !self.sleep_reported {
+                        self.event(
+                            attempt,
+                            GuardSignal::SystemSleep,
+                            GuardLevel::Soft,
+                            GuardAction::BlockSleep,
+                            1.0,
+                            1.0,
+                        );
+                        self.sleep_reported = true;
+                    }
+                }
+                Ok(Some(status)) => {
+                    eprintln!("mrl-agent: sleep inhibitor exited ({status})");
+                    self.inhibitor = None;
+                }
+                Err(err) => eprintln!("mrl-agent: could not check sleep inhibitor: {err}"),
+            }
+        }
+    }
+
+    async fn dispatch(&mut self, attempts: &Arc<Attempts>, link: &Link, deadline: u32) {
+        // Disk exhaustion takes priority over any request that writes another save.
+        let no_save = self
+            .pending
+            .contains_key(&(GuardSignal::DiskFree, GuardLevel::Hard));
+        if no_save {
+            self.pending
+                .retain(|(signal, _), _| *signal == GuardSignal::DiskFree);
+        }
         for pending in self.pending.values_mut() {
+            let hard = pending.event.action == GuardAction::Pause as i32;
+            if hard && (self.local_stop || (!no_save && self.local_pause)) {
+                pending.issued = true;
+            }
+            if hard {
+                if let Err(err) = pending.save_stop(link) {
+                    eprintln!("mrl-agent: could not save guard stop: {}", err.explain());
+                    continue;
+                }
+            }
             if !pending.issued {
-                if let Some(command) = command_for(&pending.event) {
+                if let Some(command) = command_for(&pending.event, deadline) {
                     // A runner with a backed-up command queue cannot delay the sampler.
                     if let Ok(Some(result)) =
                         tokio::time::timeout(Duration::from_millis(200), attempts.handle(&command))
                             .await
                     {
                         pending.issued = result.accepted;
+                        if hard && result.accepted {
+                            if no_save {
+                                self.local_stop = true;
+                            } else {
+                                self.local_pause = true;
+                            }
+                        }
                     }
                 }
             }
-            if !pending.reported {
-                match link.send_control(agent_message::Body::Guard(pending.event.clone())) {
-                    Ok(_) => pending.reported = true,
+            if !pending.reported && (pending.issued || !pending.warning_reported) {
+                let mut report = pending.event.clone();
+                if !pending.issued {
+                    report.action = GuardAction::Warn as i32;
+                }
+                match link.send_control(agent_message::Body::Guard(report)) {
+                    Ok(_) if pending.issued => pending.reported = true,
+                    Ok(_) => pending.warning_reported = true,
                     Err(err) => {
                         eprintln!("mrl-agent: could not save guard event: {}", err.explain())
                     }
@@ -201,7 +294,7 @@ impl AttemptGuard {
     }
 }
 
-fn command_for(event: &GuardEvent) -> Option<Command> {
+fn command_for(event: &GuardEvent, deadline: u32) -> Option<Command> {
     let attempt = event.attempt.clone()?;
     let time = event.time.as_ref()?;
     let id = format!(
@@ -212,8 +305,22 @@ fn command_for(event: &GuardEvent) -> Option<Command> {
         GuardAction::EmergencyCheckpoint => command::Kind::CheckpointAttempt(CheckpointAttempt {
             attempt: Some(attempt),
             request_id: id.clone(),
-            deadline_s: 120,
+            deadline_s: deadline,
             reason: "guard_soft_threshold".into(),
+        }),
+        GuardAction::Pause if event.signal == GuardSignal::DiskFree as i32 => {
+            command::Kind::CancelAttempt(mrl_proto::agent::v1::CancelAttempt {
+                attempt: Some(attempt),
+                request_id: id.clone(),
+                grace_s: 0,
+                reason: "GUARD".into(),
+            })
+        }
+        GuardAction::Pause => command::Kind::PauseAttempt(mrl_proto::agent::v1::PauseAttempt {
+            attempt: Some(attempt),
+            request_id: id.clone(),
+            deadline_s: deadline,
+            reason: mrl_proto::worker::v1::PauseReason::Guard as i32,
         }),
         _ => return None,
     };
@@ -240,9 +347,15 @@ impl AgentService for GuardService {
         let link = Link::of(&ctx)?;
         let mut tick = tokio::time::interval(Duration::from_millis(1500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let inventory = ctx.inventory();
+        let gpu_indices = Arc::new(
+            inventory
+                .gpus
+                .into_iter()
+                .map(|gpu| (gpu.uuid, gpu.index))
+                .collect(),
+        );
         let mut guards = HashMap::<_, AttemptGuard>::new();
-        let mut inhibitor = None::<tokio::process::Child>;
-        let mut may_inhibit = true;
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => return Ok(()),
@@ -252,7 +365,6 @@ impl AgentService for GuardService {
                 continue;
             };
             let running = attempts.running();
-            guards.retain(|id, _| running.iter().any(|a| &a.attempt_id == id));
             let records: Vec<_> = running
                 .into_iter()
                 .filter_map(|a| {
@@ -264,58 +376,71 @@ impl AgentService for GuardService {
                         .then_some((a, r))
                 })
                 .collect();
+            guards.retain(|id, _| records.iter().any(|(a, _)| &a.attempt_id == id));
             if records.is_empty() {
-                inhibitor = None;
-                may_inhibit = true;
                 continue;
             }
-            let was_inhibited = inhibitor.is_some();
             let hardware = ctx.clone();
-            let Ok(sample) = tokio::task::spawn_blocking(move || sample(&hardware)).await else {
+            let indices = Arc::clone(&gpu_indices);
+            #[allow(unused_mut)]
+            let Ok(mut sample) =
+                tokio::task::spawn_blocking(move || sample(&hardware, &indices)).await
+            else {
                 continue;
             };
-            if cfg.block_sleep && matches!(sample.power, Power::Ac) {
-                if may_inhibit {
-                    may_inhibit = false;
-                    match power::inhibit() {
-                        Ok(child) => inhibitor = child,
-                        Err(e) => eprintln!("mrl-agent: could not keep the machine awake: {e}"),
-                    }
-                }
-            } else {
-                inhibitor = None;
-                may_inhibit = true;
-            }
-            // Reap an inhibitor refused by the OS. A new AC interval can try again.
-            if let Some(child) = &mut inhibitor {
-                if let Ok(Some(status)) = child.try_wait() {
-                    eprintln!("mrl-agent: sleep inhibitor exited ({status})");
-                    inhibitor = None;
-                }
-            }
             let now = Instant::now();
             for (a, r) in records {
                 let guard = guards.entry(a.attempt_id.clone()).or_default();
-                let inhibited = was_inhibited && inhibitor.is_some();
-                if inhibited && !guard.sleep_reported {
-                    guard.event(
-                        &a,
-                        GuardSignal::SystemSleep,
-                        GuardLevel::Soft,
-                        GuardAction::BlockSleep,
-                        1.0,
-                        1.0,
-                    );
+                let deadline = r.spec.job_spec["mrl_guard"]["emergency_deadline_seconds"]
+                    .as_u64()
+                    .filter(|n| r.spec.lease_s > 0 && (1..=3600).contains(n))
+                    .unwrap_or(120) as u32;
+                guard.update_sleep(&a, cfg.block_sleep && matches!(sample.power, Power::Ac));
+                #[cfg(unix)]
+                if r.spec.lease_s > 0
+                    && r.adhoc_uploads.is_empty()
+                    && sample.readings(&r, cfg).iter().any(|reading| {
+                        reading.signal == GuardSignal::DiskFree && reading.value >= reading.soft
+                    })
+                {
+                    let staging =
+                        crate::attempts::runner::staging_dir(&ctx.state.job_dir(&a.attempt_id));
+                    prune::committed_copies(&staging, &r.checkpoints);
+                    sample.free_disk =
+                        crate::hw::cpu::volume_of(ctx.state.root()).map(|(_, free)| free);
                 }
-                guard.sleep_reported = inhibited;
                 for reading in sample.readings(&r, cfg) {
+                    #[cfg(target_os = "macos")]
+                    if reading.signal == GuardSignal::HostMemory && reading.value >= reading.soft {
+                        for worker in &r.workers {
+                            lower_priority(&worker.identity);
+                        }
+                    }
                     guard.measure(&a, reading, now);
                 }
                 tokio::select! {
                     () = shutdown.cancelled() => return Ok(()),
-                    () = guard.dispatch(&attempts, &link) => {}
+                    () = guard.dispatch(&attempts, &link, deadline) => {}
                 }
             }
+        }
+    }
+}
+
+// Lower only this attempt's live workers. Raising priority again can require
+// elevated privileges, so leave the lower priority in place until they exit.
+#[cfg(target_os = "macos")]
+fn lower_priority(identity: &crate::attempts::record::ProcIdentity) {
+    use rustix::process::{getpriority_process, setpriority_process, Pid};
+    let crate::attempts::record::ProcIdentity::Pid { pid, .. } = identity else {
+        return;
+    };
+    let Some(pid) = i32::try_from(*pid).ok().and_then(Pid::from_raw) else {
+        return;
+    };
+    if identity.alive() && getpriority_process(Some(pid)).is_ok_and(|nice| nice < 10) {
+        if let Err(e) = setpriority_process(Some(pid), 10) {
+            eprintln!("mrl-agent: could not lower training priority: {e}");
         }
     }
 }
@@ -328,7 +453,15 @@ struct Sample {
     power: Power,
 }
 
-fn sample(ctx: &AgentContext) -> Sample {
+fn assigned_sample(
+    indices: &HashMap<String, u32>,
+    mut gpu: crate::hw::GpuSample,
+) -> Option<crate::hw::GpuSample> {
+    gpu.index = *indices.get(&gpu.uuid)?;
+    Some(gpu)
+}
+
+fn sample(ctx: &AgentContext, indices: &HashMap<String, u32>) -> Sample {
     Sample {
         // The attempts runtime owns the hardware-event drain.
         gpus: ctx
@@ -337,6 +470,7 @@ fn sample(ctx: &AgentContext) -> Sample {
             .filter(|b| b.name() != "mps")
             .filter_map(|b| b.sample().ok())
             .flatten()
+            .filter_map(|gpu| assigned_sample(indices, gpu))
             .collect(),
         memory: crate::hw::cpu::memory(),
         pressure: crate::hw::apple::memory_pressure(),
@@ -383,6 +517,18 @@ impl Sample {
                 .filter(|v| (15..=90).contains(v))
             {
                 battery_pause = value as u32;
+            }
+            if let Some(value) = launch["run_memory_headroom"]
+                .as_f64()
+                .filter(|v| (0.04..=0.35).contains(v))
+            {
+                headroom = headroom.max(value);
+            }
+            if let Some(value) = launch["run_battery_pause_percent"]
+                .as_u64()
+                .filter(|v| (15..=90).contains(v))
+            {
+                battery_pause = battery_pause.max(value as u32);
             }
         }
         if let Some(usage) = self.host_pressure() {
@@ -436,7 +582,19 @@ impl Sample {
                     .iter()
                     .fold(0u64, |sum, f| sum.saturating_add(f.size))
             });
-        if let Some((free, bytes)) = self.free_disk.zip(last_size.filter(|s| *s > 0)) {
+        let resume_bytes = (r.spec.lease_s > 0)
+            .then(|| r.spec.job_spec["mrl_guard"]["resume_checkpoint_bytes"].as_u64())
+            .flatten();
+        if let Some((free, bytes)) = self.free_disk.zip(
+            last_size
+                .filter(|s| *s > 0)
+                .or(resume_bytes.filter(|s| *s > 0))
+                .or_else(|| {
+                    r.spec.job_spec["mrl_guard"]["first_checkpoint_bytes"]
+                        .as_u64()
+                        .filter(|n| r.spec.lease_s > 0 && *n > 0)
+                }),
+        ) {
             out.push(Reading {
                 signal: GuardSignal::DiskFree,
                 value: -(free as f64),
@@ -471,6 +629,133 @@ impl Sample {
 mod tests {
     use super::*;
     use crate::hw::{fake::FakeHw, HwBackend};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_pressure_lowers_only_the_recorded_worker_priority() {
+        use crate::attempts::record::ProcIdentity;
+        use rustix::process::{getpriority_process, Pid};
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let nice = || getpriority_process(Pid::from_raw(pid as i32)).unwrap();
+        let before = nice();
+        lower_priority(&ProcIdentity::Pid { pid, start_time: 0 });
+        assert_eq!(nice(), before);
+        lower_priority(&ProcIdentity::of_pid(pid).unwrap());
+        let after = nice();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(after, before.max(10));
+    }
+
+    #[test]
+    fn samples_use_inventory_indices_and_skip_unknown_devices() {
+        let fake = FakeHw::with_gpus(1, "GPU from another backend", 4 << 30);
+        let raw = fake.sample().unwrap().remove(0);
+        assert_eq!(raw.index, 0);
+        let inventory = HashMap::from([(raw.uuid.clone(), 1)]);
+        assert_eq!(assigned_sample(&inventory, raw.clone()).unwrap().index, 1);
+        assert!(assigned_sample(&HashMap::new(), raw).is_none());
+    }
+
+    #[test]
+    fn stop_intent_survives_full_queue_and_restart_before_runner_ack() {
+        use agent_message::Body;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = crate::session::GatewaySettings {
+            spool_max_entries: 1,
+            ..Default::default()
+        };
+        let link = Link::open(dir.path(), &settings).unwrap();
+        link.send_control(Body::AttemptStatus(Default::default()))
+            .unwrap();
+        assert!(link
+            .send_control(Body::Reconcile(Default::default()))
+            .is_err());
+        let attempt = AttemptRef {
+            job_id: "job".into(),
+            attempt_id: "attempt".into(),
+            fencing_epoch: 19,
+        };
+        let mut guard = AttemptGuard::default();
+        guard.event(
+            &attempt,
+            GuardSignal::DiskFree,
+            GuardLevel::Hard,
+            GuardAction::Pause,
+            1.,
+            2.,
+        );
+        let pending = guard.pending.values_mut().next().unwrap();
+        pending.save_stop(&link).unwrap();
+        pending.save_stop(&link).unwrap();
+        drop(link);
+        // The process died without observing the result. Its next reconcile
+        // cannot overtake the stop, even after a second replay.
+        let mut spool =
+            crate::spool::Spool::open(&dir.path().join("gateway/spool"), 4, 4096).unwrap();
+        spool
+            .push(Body::Reconcile(Default::default()))
+            .unwrap()
+            .unwrap();
+        for _ in 0..2 {
+            let (messages, _) = spool.pending(1, false).unwrap();
+            assert_eq!(messages.len(), 2);
+            let Some(Body::Guard(intent)) = &messages[0].body else {
+                panic!("missing intent")
+            };
+            assert_eq!(intent.attempt.as_ref(), Some(&attempt));
+            assert_eq!(intent.signal, GuardSignal::DiskFree as i32);
+            assert_eq!(intent.message, "guard_stop_intent");
+            assert!(matches!(messages[1].body, Some(Body::Reconcile(_))));
+        }
+    }
+
+    #[test]
+    fn p37_commands_preserve_deadline_fence_and_disk_stop() {
+        let a = AttemptRef {
+            job_id: "job".into(),
+            attempt_id: "att".into(),
+            fencing_epoch: 7,
+        };
+        for (signal, level, action) in [
+            (
+                GuardSignal::GpuMemory,
+                GuardLevel::Soft,
+                GuardAction::EmergencyCheckpoint,
+            ),
+            (GuardSignal::GpuMemory, GuardLevel::Hard, GuardAction::Pause),
+            (GuardSignal::DiskFree, GuardLevel::Hard, GuardAction::Pause),
+        ] {
+            let mut g = AttemptGuard::default();
+            g.event(&a, signal, level, action, 1.0, 1.0);
+            let p = &g.pending[&(signal, level)];
+            assert!(!p.issued);
+            match command_for(&p.event, 37).unwrap().kind.unwrap() {
+                command::Kind::CheckpointAttempt(c) => {
+                    assert_eq!(level, GuardLevel::Soft);
+                    assert_eq!(c.deadline_s, 37);
+                    assert_eq!(c.attempt.as_ref(), Some(&a));
+                }
+                command::Kind::PauseAttempt(c) => {
+                    assert_eq!(signal, GuardSignal::GpuMemory);
+                    assert_eq!(c.reason, mrl_proto::worker::v1::PauseReason::Guard as i32);
+                    assert_eq!(c.deadline_s, 37);
+                    assert_eq!(c.attempt.as_ref(), Some(&a));
+                }
+                command::Kind::CancelAttempt(c) => {
+                    assert_eq!(signal, GuardSignal::DiskFree);
+                    assert_eq!(c.grace_s, 0);
+                    assert_eq!(c.reason, "GUARD");
+                    assert_eq!(c.attempt.as_ref(), Some(&a));
+                }
+                _ => panic!("unexpected guard command"),
+            }
+        }
+    }
 
     #[test]
     fn p37_fake_gpu_ramps_request_checkpoint_before_pause() {
@@ -510,7 +795,7 @@ mod tests {
                         .get(&(GuardSignal::GpuMemory, GuardLevel::Soft))
                         .is_some_and(|p| {
                             matches!(
-                                command_for(&p.event).and_then(|c| c.kind),
+                                command_for(&p.event, 37).and_then(|c| c.kind),
                                 Some(command::Kind::CheckpointAttempt(_))
                             )
                         })

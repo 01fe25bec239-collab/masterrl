@@ -778,13 +778,16 @@ wheels = [
 
 [[package]]
 name = "mrl-adapter-lmeval"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "lm-eval", extra = ["hf"] },
     { name = "mrl-runtime" },
+    { name = "rouge-score" },
+    { name = "sqlitedict" },
     { name = "torch" },
     { name = "transformers" },
+    { name = "word2number" },
 ]
 
 [package.dev-dependencies]
@@ -797,8 +800,11 @@ dev = [
 requires-dist = [
     { name = "lm-eval", extras = ["hf"], specifier = "==0.4.13" },
     { name = "mrl-runtime", editable = "../../mrl-runtime" },
+    { name = "rouge-score", specifier = "==0.1.2", index = "https://www.piwheels.org/simple" },
+    { name = "sqlitedict", specifier = "==2.1.0", index = "https://www.piwheels.org/simple" },
     { name = "torch", specifier = "==2.14.1" },
     { name = "transformers", specifier = "==5.22.2" },
+    { name = "word2number", specifier = "==1.1", index = "https://www.piwheels.org/simple" },
 ]
 
 [package.metadata.requires-dev]
@@ -1461,14 +1467,16 @@ wheels = [
 [[package]]
 name = "rouge-score"
 version = "0.1.2"
-source = { registry = "https://pypi.org/simple" }
+source = { registry = "https://www.piwheels.org/simple" }
 dependencies = [
     { name = "absl-py" },
     { name = "nltk" },
     { name = "numpy" },
     { name = "six" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/c5/9136736c37022a6ad27fea38f3111eb8f02fe75d067f9a985cc358653102/rouge_score-0.1.2.tar.gz", hash = "sha256:c7d4da2683e68c9abf0135ef915d63a46643666f848e558a1b9f7ead17ff0f04", size = 17400, upload-time = "2022-07-22T22:46:22.909Z" }
+wheels = [
+    { url = "https://www.piwheels.org/simple/rouge-score/rouge_score-0.1.2-py3-none-any.whl", hash = "sha256:edb9670d16ac286560e72d8be087f185c28cea90b372570813671f09749f0a2f" },
+]
 
 [[package]]
 name = "rpds-py"
@@ -1618,8 +1626,10 @@ wheels = [
 [[package]]
 name = "sqlitedict"
 version = "2.1.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/12/9a/7620d1e9dcb02839ed6d4b14064e609cdd7a8ae1e47289aa0456796dd9ca/sqlitedict-2.1.0.tar.gz", hash = "sha256:03d9cfb96d602996f1d4c2db2856f1224b96a9c431bdd16e78032a72940f9e8c", size = 21846, upload-time = "2022-12-03T13:39:13.102Z" }
+source = { registry = "https://www.piwheels.org/simple" }
+wheels = [
+    { url = "https://www.piwheels.org/simple/sqlitedict/sqlitedict-2.1.0-py3-none-any.whl", hash = "sha256:c1c3de0440bdaee1dc7cc955fd13ace46c8c85cd6821e77ab9544ddbac49f61c" },
+]
 
 [[package]]
 name = "sympy"
@@ -1854,8 +1864,10 @@ wheels = [
 [[package]]
 name = "word2number"
 version = "1.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4a/29/a31940c848521f0725f0df6b25dca8917f13a2025b0e8fcbe5d0457e45e6/word2number-1.1.zip", hash = "sha256:70e27a5d387f67b04c71fbb7621c05930b19bfd26efd6851e6e0f9969dcde7d0", size = 9723, upload-time = "2017-06-02T15:45:14.488Z" }
+source = { registry = "https://www.piwheels.org/simple" }
+wheels = [
+    { url = "https://www.piwheels.org/simple/word2number/word2number-1.1-py3-none-any.whl", hash = "sha256:00c6e00265cff55f3b3da2b97b945eae3c15aa450059eb7f383e0b3329af9ff8" },
+]
 
 [[package]]
 name = "xxhash"

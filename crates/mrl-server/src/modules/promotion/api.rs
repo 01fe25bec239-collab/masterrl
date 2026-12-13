@@ -259,6 +259,20 @@ fn gates_doc(o: &Outcome) -> Value {
     json!({"gates": o.gates, "reason": o.reason})
 }
 
+async fn lock_stage(tx: &mut Tx, id: Uuid, promoting: bool) -> Result<String, EvalsError> {
+    let version = crate::modules::models::store::lock_version(tx, id)
+        .await?
+        .ok_or_else(|| JobsError::not_found("model version"))?;
+    if promoting && !crate::modules::models::gates::source_eligible(tx, &version).await? {
+        return Err(EvalsError::problem(
+            crate::modules::safety::SUSPECT,
+            StatusCode::CONFLICT,
+            "The source checkpoint is no longer eligible. Choose an earlier committed checkpoint.",
+        ));
+    }
+    Ok(version.stage)
+}
+
 /// Moves the model version's stage (locked by the caller) and records the event.
 async fn move_stage(
     tx: &mut Tx,
@@ -605,12 +619,7 @@ async fn request_inner(
     let outcome =
         gates::evaluate(&db, &evals_config(&db), (org, project), id.as_uuid(), &p).await?;
     let mut tx = db.begin().await?;
-    let stage_now: Option<String> =
-        sqlx::query_scalar("SELECT stage FROM model_versions WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(id.as_uuid())
-            .fetch_optional(&mut *tx)
-            .await?;
-    let stage_now = stage_now.ok_or_else(|| JobsError::not_found("model version"))?;
+    let stage_now = lock_stage(&mut tx, id.as_uuid(), true).await?;
     if !matches!(stage_now.as_str(), "EXPERIMENTAL" | "CANDIDATE") {
         return Err(closed(format!(
             "This model version is already {stage_now}."
@@ -877,11 +886,7 @@ async fn decide(
             ),
         ));
     }
-    let stage: String =
-        sqlx::query_scalar("SELECT stage FROM model_versions WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(r.model_version_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let stage = lock_stage(&mut tx, r.model_version_id, approve).await?;
     let decision = if approve { "APPROVE" } else { "REJECT" };
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT decision FROM promotion_approvals WHERE promotion_id = $1 AND approver = $2",
