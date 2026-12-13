@@ -1,0 +1,92 @@
+{
+  "additionalProperties": false,
+  "description": "Shared settings. The form and parser both exclude inapplicable fields.",
+  "properties": {
+    "beta": {
+      "default": 0.1,
+      "exclusiveMinimum": 0,
+      "maximum": 100,
+      "title": "Beta",
+      "type": "number"
+    },
+    "gradient_accumulation_steps": {
+      "default": 1,
+      "maximum": 1024,
+      "minimum": 1,
+      "title": "Gradient Accumulation Steps",
+      "type": "integer"
+    },
+    "gradient_checkpointing": {
+      "default": false,
+      "title": "Gradient Checkpointing",
+      "type": "boolean"
+    },
+    "learning_rate": {
+      "default": 1e-05,
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Learning Rate",
+      "type": "number"
+    },
+    "logging_steps": {
+      "default": 1,
+      "maximum": 100000,
+      "minimum": 1,
+      "title": "Logging Steps",
+      "type": "integer"
+    },
+    "loss_type": {
+      "const": "sigmoid",
+      "default": "sigmoid",
+      "readOnly": true,
+      "type": "string"
+    },
+    "max_length": {
+      "default": 512,
+      "maximum": 1048576,
+      "minimum": 16,
+      "title": "Max Length",
+      "type": "integer"
+    },
+    "max_new_tokens": {
+      "default": 32,
+      "maximum": 8192,
+      "minimum": 1,
+      "title": "Max New Tokens",
+      "type": "integer"
+    },
+    "max_steps": {
+      "default": 100,
+      "maximum": 1000000,
+      "minimum": 1,
+      "title": "Max Steps",
+      "type": "integer"
+    },
+    "optim": {
+      "default": "adamw_torch",
+      "enum": [
+        "adamw_torch",
+        "adamw_8bit",
+        "paged_adamw_8bit"
+      ],
+      "title": "Optim",
+      "type": "string"
+    },
+    "per_device_train_batch_size": {
+      "default": 2,
+      "maximum": 1024,
+      "minimum": 1,
+      "title": "Per Device Train Batch Size",
+      "type": "integer"
+    },
+    "save_steps": {
+      "default": 50,
+      "maximum": 1000000,
+      "minimum": 1,
+      "title": "Save Steps",
+      "type": "integer"
+    }
+  },
+  "title": "TRL online_dpo",
+  "type": "object"
+}

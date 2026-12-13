@@ -1,0 +1,22 @@
+[
+  {"id":"dpo","schema":"pref.pairwise.v1","config":{"engine":{"precompute_ref_log_probs":true}}},
+  {"id":"kto","schema":"pref.unpaired.v1"},
+  {"id":"online_dpo","schema":"rl.prompt.v1","reward":true},
+  {"id":"reward_model","schema":"pref.pairwise.v1"},
+  {"id":"dpo","schema":"sft.messages.v1","expected":"MRL-CAP-003"},
+  {"id":"ipo","schema":"pref.unpaired.v1","expected":"MRL-CAP-243"},
+  {"id":"kto","schema":"pref.pairwise.v1","expected":"MRL-CAP-243"},
+  {"id":"kto","schema":"pref.unpaired.v1","config":{"engine":{"per_device_train_batch_size":1}},"expected":"MRL-CAP-005"},
+  {"id":"orpo","schema":"pref.unpaired.v1","expected":"MRL-CAP-243"},
+  {"id":"cpo","schema":"pref.unpaired.v1","expected":"MRL-CAP-243"},
+  {"id":"simpo","schema":"pref.unpaired.v1","expected":"MRL-CAP-243"},
+  {"id":"reward_model","schema":"pref.unpaired.v1","expected":"MRL-CAP-243"},
+  {"id":"online_dpo","schema":"pref.pairwise.v1","reward":true,"expected":"MRL-CAP-243"},
+  {"id":"online_dpo","schema":"rl.prompt.v1","expected":"MRL-CAP-242"},
+  {"id":"online_dpo","schema":"rl.prompt.v1","reward":true,"policy":{"spec":{"aggregation":{"where":"platform"},"failure":{"on_error":{"action":"mask"}}}},"expected":"MRL-CAP-383"},
+  {"id":"dpo","expected":"MRL-CAP-242"},
+  {"id":"dpo","schema":"pref.pairwise.v1","config":{"inputs":{"reference_model_version_id":"other"}},"expected":"MRL-VAL-003"},
+  {"id":"reward_model","schema":"pref.pairwise.v1","config":{"engine":{"precompute_ref_log_probs":true}},"expected":"MRL-VAL-003"},
+  {"id":"simpo","schema":"pref.pairwise.v1","config":{"engine":{"cpo_alpha":1}},"expected":"MRL-CAP-012"},
+  {"id":"orpo","schema":"pref.pairwise.v1","mislabel":true,"expected":"MRL-CAP-022"}
+]
