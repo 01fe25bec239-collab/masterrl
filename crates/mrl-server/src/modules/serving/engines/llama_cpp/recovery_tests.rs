@@ -15,6 +15,23 @@ async fn advanced_checkpoint_recovery() {
     engines::store::register(env.db.db(), &[trl], false)
         .await
         .unwrap();
+    // Compare the unchanged resolution rule (layer defaults, then pin the engine)
+    // with the full resolver, including a verl choice on installations without verl.
+    use mrl_server::modules::submission::resolve::{layer, resolve};
+    for (method, engine) in [("sft", "trl"), ("grpo", "trl"), ("grpo", "verl")] {
+        let cfg = json!({"common":{"engine":engine,"max_steps":10},"engine":{"max_steps":2}});
+        let result = resolve(env.db.db(), Some(method), &cfg, None, None)
+            .await
+            .unwrap();
+        let mut expected = cfg.clone();
+        if let Some(selected) = result.method {
+            expected = layer(&cfg, None, selected.schema.as_ref());
+            expected["common"]["engine"] = json!(selected.engine_ref());
+        } else {
+            assert_eq!(engine, "verl");
+        }
+        assert_eq!(result.config, expected);
+    }
     for method in [
         "distill_logit",
         "distill_offline",
@@ -39,6 +56,21 @@ async fn advanced_checkpoint_recovery() {
             submitted["common"] = json!({"teacher_model_version_id":mrl_domain::ids::ModelVersionId::new().to_string()});
         }
         let resolved = chains.resolve(&mut scope, &submitted).await.unwrap();
+        let resolve = |config| {
+            mrl_server::modules::submission::resolve::resolve(
+                env.db.db(),
+                Some(method),
+                config,
+                None,
+                None,
+            )
+        };
+        let validation = resolve(&submitted).await.unwrap();
+        assert_eq!(validation.config, resolved);
+        let mut conflicting = submitted.clone();
+        conflicting["common"]["max_steps"] = json!(10);
+        assert!(resolve(&conflicting).await.is_err());
+        assert!(chains.resolve(&mut scope, &conflicting).await.is_err());
         let (run, job) = env.running_run(resolved.clone()).await;
         env.db.seed(&format!("UPDATE runs SET engine_version_id=(SELECT ev.id FROM engine_versions ev JOIN training_engines te ON te.id=ev.engine_id WHERE te.name='trl') WHERE id='{run}'")).await;
         let checkpoint = env
