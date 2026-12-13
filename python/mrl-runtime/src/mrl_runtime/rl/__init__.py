@@ -99,7 +99,7 @@ def reward_policy_requirements(document: object) -> tuple[str, RewardInputs]:
     from mrl_rewards.policy.model import load_policy  # noqa: PLC0415
     from mrl_rewards.types import JSONValue, RewardError  # noqa: PLC0415
 
-    registry = full_registry()
+    registry = full_registry(catalog=True)
     try:
         policy = load_policy(cast("JSONValue", document))
         required: set[str] = set()

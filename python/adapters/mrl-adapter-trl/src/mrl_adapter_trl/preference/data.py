@@ -50,6 +50,7 @@ def columns(row: dict[str, Any], method: str, tokenizer: Any) -> dict[str, Any]:
     """Render mixed text/chat records to one Arrow layout and omit annotation metadata."""
     if method == "online_dpo":
         result = dict(row)
+        result["mrl_messages"] = row["prompt"] if isinstance(row["prompt"], list) else None
         keys = ()
     elif method == "kto":
         keys = ("completion",)

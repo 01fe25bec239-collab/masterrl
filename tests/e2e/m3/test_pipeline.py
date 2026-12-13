@@ -39,6 +39,7 @@ from mrl_runtime.testkit.agent import AgentScript
 from mrl_runtime.testkit.runner import job_spec, run_in_process
 
 from .test_judge import exercise_preview
+from .test_managed_training import check_presets
 
 BASE = Path(__file__).resolve().parents[2] / "fixtures/models/.cache/tiny-llama"
 VERSION = "rwdv_" + "0" * 26
@@ -96,8 +97,8 @@ def policy(sha):
             ],
             "aggregation": {"method": "weighted_sum", "where": "platform"},
             "failure": {
-                "on_timeout": {"action": "mask"},
-                "on_error": {"action": "mask"},
+                "on_timeout": {"action": "fail_batch"},
+                "on_error": {"action": "fail_batch"},
                 "max_failure_rate": 0.05,
             },
             "tests": "tests.yaml",
@@ -296,6 +297,7 @@ def test_m3(tmp_path):
             sync = PolicySync("m3", 1, None, events.append)
             sync.active = 1
             rewards = Rewards(client, sync, 4, 1, events.append)
+            rewards.allow_samples = True
             rewards.eos_token_ids = set(
                 tok.encode("A", add_special_tokens=False)
                 + tok.encode("B", add_special_tokens=False)
@@ -353,6 +355,13 @@ def test_m3(tmp_path):
 
             write_evaluation(base, held, final)
             write_rounds(events)
+            check_presets(
+                tmp_path / "offline",
+                client,
+                Path(tmp) / "m3.sock",
+                policy(digest(rm / "artifact-manifest.json")),
+                BASE,
+            )
 
 
 def write_rounds(events):

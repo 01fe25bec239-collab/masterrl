@@ -87,6 +87,7 @@ def reward_function(client: RewardClient, eos_token_ids: set[int]) -> Callable[.
         **columns: Any,
     ) -> list[float]:
         samples = []
+        messages = columns.get("mrl_messages")
         half = len(prompts) // 2
         for i, (prompt, text, ids) in enumerate(
             zip(prompts, completions, completion_ids, strict=True)
@@ -104,6 +105,7 @@ def reward_function(client: RewardClient, eos_token_ids: set[int]) -> Callable[.
                     text,
                     group_id=str(i % half),
                     reference=target,
+                    episode={"mrl_messages": messages[i]} if messages and messages[i] else None,
                     completion_token_count=stop or len(ids),
                     finish_reason="stop" if stop else "length",
                 )

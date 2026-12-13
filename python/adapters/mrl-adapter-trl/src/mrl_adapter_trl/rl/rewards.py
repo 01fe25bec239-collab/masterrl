@@ -14,6 +14,7 @@ from mrl_runtime.rewards_client import (
     RewardClient,
     RewardDescription,
     RewardInfraError,
+    RewardOutcome,
     Sample,
 )
 from mrl_runtime.rl import (
@@ -79,6 +80,7 @@ class Rewards:
         self.group_size = group_size
         self.max_tokens = max_tokens
         self.emit = emit
+        self.allow_samples = False
         self.batch = 0
         self.optimizer_batch_size: int | None = None
         self.components: tuple[RewardComponent, ...] = ()
@@ -212,6 +214,35 @@ class Rewards:
                 "The reward policy masked a completion group. "
                 "Use a published reward with a fallback score.",
             )
+        self._emit_samples(step, samples, outcomes, values, version)
+        self.emit(
+            RolloutBatch(
+                pb.RolloutBatchSummary(
+                    batch_no=self.batch,
+                    trainer_step=step,
+                    policy_version_min=version,
+                    policy_version_max=version,
+                    lag_histogram={0: len(samples)},
+                    n_prompts=len(groups),
+                    n_samples=len(samples),
+                    tokens_generated=sum(s.completion_token_count for s in samples),
+                    truncated_frac=sum(s.finish_reason == "length" for s in samples) / len(samples),
+                    reward_version_id=self.client.version,
+                )
+            )
+        )
+        return values
+
+    def _emit_samples(
+        self,
+        step: int,
+        samples: list[Sample],
+        outcomes: list[RewardOutcome],
+        values: list[float],
+        version: int,
+    ) -> None:
+        if not self.allow_samples:
+            return
         # Keep complete groups together in one P22 batch for feedback rounds.
         archived = tuple(
             RolloutSample(
@@ -232,20 +263,3 @@ class Rewards:
             for i, sample in enumerate(samples[: (128 // self.group_size) * self.group_size])
         )
         self.emit(Samples(step, archived))
-        self.emit(
-            RolloutBatch(
-                pb.RolloutBatchSummary(
-                    batch_no=self.batch,
-                    trainer_step=step,
-                    policy_version_min=version,
-                    policy_version_max=version,
-                    lag_histogram={0: len(samples)},
-                    n_prompts=len(groups),
-                    n_samples=len(samples),
-                    tokens_generated=sum(s.completion_token_count for s in samples),
-                    truncated_frac=sum(s.finish_reason == "length" for s in samples) / len(samples),
-                    reward_version_id=self.client.version,
-                )
-            )
-        )
-        return values

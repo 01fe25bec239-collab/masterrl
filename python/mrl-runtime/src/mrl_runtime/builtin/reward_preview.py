@@ -339,6 +339,7 @@ def _case_sample(case: Mapping[str, Any]) -> Sample:
         completion=str(s.get("completion", "")),
         group_id=str(s.get("group_id") or f"case:{case.get('position', 0)}"),
         reference=s.get("reference"),
+        episode=s.get("episode"),
         completion_token_count=int(s.get("completion_token_count", 0) or 0),
         finish_reason=str(s.get("finish_reason", "stop")),
     )
@@ -433,15 +434,21 @@ def _preview_samples(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> l
     )
     out: list[Sample] = []
     for i, row in enumerate(picked):
-        prompt = _prompt_text(row.get(pf))
+        source = row.get(pf)
+        prompt = _prompt_text(source)
+        episode = {"mrl_messages": cast(list[object], source)} if isinstance(source, list) else None
         ref = row.get(rf)
         group = hashlib.sha256(prompt.encode()).hexdigest()[:16] + f":{i}"
         if gen is not None:
             for text, tokens, finish in gen(prompt, gens, int(p.get("max_new_tokens", 64))):
-                out.append(Sample(prompt, text, group, ref, tokens, finish))
+                out.append(Sample(prompt, text, group, ref, tokens, finish, episode=episode))
         else:
             completion = str(row.get(cf, ""))
-            out.append(Sample(prompt, completion, group, ref, len(completion.split()), "stop"))
+            out.append(
+                Sample(
+                    prompt, completion, group, ref, len(completion.split()), "stop", episode=episode
+                )
+            )
     return out
 
 

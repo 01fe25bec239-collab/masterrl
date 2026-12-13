@@ -378,6 +378,8 @@ class TrlEngine(TrlSftEngine):
                     f"{engine.max_completion_length} completion tokens. "
                     f"The model's context holds {context}.",
                 )
+        if ctx.dry_run and cfg.raw.get("managed_reward_probe") is True:
+            return PreparedJob(effective, self._total_steps)
         if ctx.dry_run and (use_vllm or (target is not None and target.kind != device.kind)):
             client = _reward_client(ctx)
             client.close()
@@ -445,6 +447,7 @@ class TrlEngine(TrlSftEngine):
         rewards = Rewards(
             client, sync, engine.num_generations, engine.max_completion_length, bridge.emit
         )
+        rewards.allow_samples = cfg.raw.get("allow_reward_samples") is True
         rewards.components = needs.components
         if state:
             rewards.batch = state["batch"]
