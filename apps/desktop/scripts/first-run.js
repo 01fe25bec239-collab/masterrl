@@ -1,0 +1,103 @@
+// Exercise the installed binary, with a fresh database and no developer core override.
+import { _electron as electron } from '@playwright/test';
+import assert from 'node:assert/strict';
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  createReadStream,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+
+const [exe, action] = process.argv.slice(2);
+const update = action === '--update';
+const home = mkdtempSync(join(tmpdir(), 'mrl-first-'));
+const feed = createServer();
+let desktop;
+try {
+  const env = {
+    ...process.env,
+    MRL_USER_DATA: join(home, 'app'),
+    MRL_CORE_CONFIG: join(home, 'core.toml'),
+    MRL_AGENT_CONFIG: join(home, 'agent.toml'),
+    MRL_NO_PROTOCOL_REGISTER: '1',
+    HOME: home,
+    XDG_CACHE_HOME: join(home, 'cache'),
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  mkdirSync(env.MRL_USER_DATA);
+  writeFileSync(
+    env.MRL_CORE_CONFIG,
+    '[keychain]\nbackend="file"\n[pgbundle]\ndata_dir=' + JSON.stringify(join(home, 'pg')) + '\n',
+  );
+  writeFileSync(
+    join(env.MRL_USER_DATA, 'desktop-settings.json'),
+    JSON.stringify({ closeToTray: false, checkForUpdates: false }),
+  );
+  if (update) {
+    const dir = resolve('release/candidate');
+    const manifest = JSON.parse(readFileSync(join(dir, 'latest-linux.yml'), 'utf8'));
+    const image = manifest.files.find((f) => f.url.endsWith('.AppImage')).url;
+    feed.on('request', (req, res) => {
+      const url = req.url.split('?')[0];
+      if (url === '/latest-linux.yml')
+        return res.end(JSON.stringify({ ...manifest, stagingPercentage: 100 }));
+      if (url === '/' + image) return createReadStream(join(dir, image)).pipe(res);
+      res.writeHead(404).end();
+    });
+    feed.listen(0, '127.0.0.1');
+    await once(feed, 'listening');
+    env.MRL_SMOKE_FEED = 'http://127.0.0.1:' + feed.address().port + '/';
+    env.APPIMAGE_EXTRACT_AND_RUN = '1';
+  }
+  desktop = await electron.launch({ executablePath: resolve(exe), env, timeout: 120000 });
+  const page = await desktop.firstWindow({ timeout: 120000 });
+  await page.waitForFunction(
+    async () => globalThis.mrl && (await globalThis.mrl.core.status()).phase === 'ready',
+    null,
+    { timeout: 120000 },
+  );
+  assert.equal(
+    await page.evaluate(() => globalThis.mrl.app.getVersion()),
+    update ? '1.0.0-rc.1' : '1.0.0-rc.2',
+  );
+  assert.ok(existsSync(join(home, 'pg/pgdata/PG_VERSION')));
+  const resources = await desktop.evaluate(() => process.resourcesPath);
+  for (const item of [
+    'bin/guidance/catalog.json',
+    'legal/NOTICE',
+    'legal/sbom.cdx.json',
+    'app-update.yml',
+  ])
+    assert.ok(existsSync(join(resources, item)), item);
+  assert.equal(await page.evaluate(() => typeof globalThis.require), 'undefined');
+  if (update) {
+    const status = await page.evaluate(() => globalThis.mrl.update.check());
+    assert.equal(status.phase, 'available', JSON.stringify(status));
+    const closed = once(desktop, 'close');
+    await page.evaluate(() => globalThis.mrl.update.install()).catch(() => null);
+    await Promise.race([
+      closed,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(Error('Update did not quit')), 120000).unref(),
+      ),
+    ]);
+    assert.ok(readdirSync(join(home, 'pg/backups')).some((f) => f.endsWith('-before-update.dump')));
+    desktop = null;
+  }
+  console.log('Passed first run', exe);
+} finally {
+  try {
+    await desktop?.close();
+  } finally {
+    feed.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+}

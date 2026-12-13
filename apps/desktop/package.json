@@ -15,7 +15,9 @@
     "test:smoke": "playwright test",
     "test:e2e": "playwright test -c playwright.e2e.config.ts",
     "package": "pnpm run build:main && node scripts/stage-core.ts && electron-builder --dir",
-    "package:local": "pnpm run build:main && node scripts/stage-core.ts --local-only && electron-builder --dir"
+    "package:local": "pnpm run build:main && node scripts/stage-core.ts --local-only && electron-builder --dir",
+    "build:release": "node scripts/build-release.js",
+    "candidate": "node scripts/stage-core.ts && node scripts/stage-release.js && pnpm run build:release && electron-builder --config electron-builder.yml --publish never"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
