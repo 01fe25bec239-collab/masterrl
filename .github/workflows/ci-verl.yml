@@ -23,3 +23,9 @@ jobs:
         run: |
           uv run --locked python tools/capability-evidence/matrix.py --check
           uv run --locked python -m pytest -q --import-mode=prepend tools/capability-evidence
+      - name: Run tiny HF jobs and exercise Ray teardown
+        run: |
+          uv run --locked python tools/fixtures/make_fixtures.py
+          adapter=python/adapters/mrl-adapter-verl
+          uv sync --locked --project "$adapter"
+          "$adapter/.venv/bin/python" -m pytest -q "$adapter/tests" tests/chaos/m4

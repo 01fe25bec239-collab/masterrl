@@ -414,5 +414,61 @@
     "hardware": "nvidia",
     "bundle_sha256": "f0c14c10d484b3e2fe321d8a86717c0842785caf0c864fd46cf53d1cbdd906b4",
     "label": "Estimated"
+  },
+  {
+    "engine": "verl",
+    "version": "0.1.0",
+    "algorithm": "grpo",
+    "hardware": "cpu",
+    "bundle_sha256": "922a01f90af4d7b0bb1bcc9912f479429e5ba1d1ea6c0b964c8ebc19bd7321c6",
+    "label": "Estimated"
+  },
+  {
+    "engine": "verl",
+    "version": "0.1.0",
+    "algorithm": "dr_grpo",
+    "hardware": "cpu",
+    "bundle_sha256": "922a01f90af4d7b0bb1bcc9912f479429e5ba1d1ea6c0b964c8ebc19bd7321c6",
+    "label": "Estimated"
+  },
+  {
+    "engine": "verl",
+    "version": "0.1.0",
+    "algorithm": "dapo",
+    "hardware": "cpu",
+    "bundle_sha256": "922a01f90af4d7b0bb1bcc9912f479429e5ba1d1ea6c0b964c8ebc19bd7321c6",
+    "label": "Estimated"
+  },
+  {
+    "engine": "verl",
+    "version": "0.1.0",
+    "algorithm": "gspo",
+    "hardware": "cpu",
+    "bundle_sha256": "922a01f90af4d7b0bb1bcc9912f479429e5ba1d1ea6c0b964c8ebc19bd7321c6",
+    "label": "Estimated"
+  },
+  {
+    "engine": "verl",
+    "version": "0.1.0",
+    "algorithm": "rloo",
+    "hardware": "cpu",
+    "bundle_sha256": "922a01f90af4d7b0bb1bcc9912f479429e5ba1d1ea6c0b964c8ebc19bd7321c6",
+    "label": "Estimated"
+  },
+  {
+    "engine": "verl",
+    "version": "0.1.0",
+    "algorithm": "reinforce_pp",
+    "hardware": "cpu",
+    "bundle_sha256": "922a01f90af4d7b0bb1bcc9912f479429e5ba1d1ea6c0b964c8ebc19bd7321c6",
+    "label": "Estimated"
+  },
+  {
+    "engine": "verl",
+    "version": "0.1.0",
+    "algorithm": "ppo",
+    "hardware": "cpu",
+    "bundle_sha256": "922a01f90af4d7b0bb1bcc9912f479429e5ba1d1ea6c0b964c8ebc19bd7321c6",
+    "label": "Estimated"
   }
 ]

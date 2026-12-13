@@ -1,0 +1,144 @@
+"""One Ray node per P44 allocation. Never discover or stop another job's cluster."""
+
+# pyright: reportMissingImports=false
+import os
+import secrets
+import tempfile
+import time
+from contextlib import contextmanager
+from ipaddress import IPv4Address
+from pathlib import Path
+
+from mrl_runtime.adapter import Allocation
+
+
+def addresses(a: Allocation) -> tuple[str, str, int]:
+    """Only the measured P44 addresses may participate in a multi-node attempt."""
+    if a.world_size == 1 and a.node_rank == 0:
+        return "127.0.0.1", "127.0.0.1", 0
+    fields = a.role_endpoints
+    head = IPv4Address(fields.get("master_addr", ""))
+    local = IPv4Address(fields.get("local_addr", ""))
+    port = int(fields.get("master_port", "0"))
+    peers = {IPv4Address(p) for p in fields.get("peers", "").split(",")}
+    if not (
+        a.world_size == 2
+        and 0 <= a.node_rank < a.world_size
+        and 1024 <= port <= 65535
+        and len(peers) == a.world_size - 1
+        and (head == local if a.node_rank == 0 else head in peers)
+        and all(
+            ip.is_private and not ip.is_unspecified and not ip.is_multicast
+            for ip in peers | {local}
+        )
+        and int(fields.get("fencing_epoch", "0")) > 0
+    ):
+        raise ValueError("Use a fenced group of machines checked by Link Doctor.")
+    return str(head), str(local), port
+
+
+@contextmanager
+def cluster(allocation: Allocation, scratch: Path, attempt: str):
+    """Use the pinned Ray node API so the head can bind the reserved GCS port."""
+    head, local, port = addresses(allocation)
+    primary = allocation.node_rank == 0
+    token = secrets.token_hex(32) if not port else os.environ.get("MRL_RAY_TOKEN", "")
+    if len(token) < 32:
+        raise ValueError("The group has no private Ray credential for this attempt.")
+    flags = {"RAY_USAGE_STATS_ENABLED": "0", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN": token}
+    previous = {k: os.environ.get(k) for k in flags}
+    os.environ.update(flags)
+    try:
+        import ray  # noqa: PLC0415
+        from ray._private.node import Node  # noqa: PLC0415
+        from ray._private.parameter import RayParams  # noqa: PLC0415
+        from ray._raylet import AuthenticationTokenLoader, Config  # noqa: PLC0415
+
+        if ray.is_initialized():
+            raise RuntimeError("A Ray driver is already active in this worker.")
+        Config.initialize("")
+        AuthenticationTokenLoader.instance().reset_cache()
+        # Ray appends its session ID and socket name. Unix paths have a 104-byte limit.
+        root = scratch if len(bytes(scratch)) < 20 else Path("/tmp")
+        with tempfile.TemporaryDirectory(dir=root, prefix="r-") as tmp:
+            params = RayParams(
+                node_ip_address=local,
+                gcs_server_port=port if primary else None,
+                gcs_address=None if primary else f"{head}:{port}",
+                num_cpus=1,
+                num_gpus=0,
+                object_store_memory=96 << 20,
+                include_dashboard=False,
+                temp_dir=tmp,
+                no_monitor=True,
+                include_log_monitor=False,
+            )
+            node = Node(params, head=primary, shutdown_at_exit=False, spawn_reaper=True)
+            try:
+                ray.init(
+                    address=node.address,
+                    namespace=attempt,
+                    _temp_dir=tmp,
+                    _node_ip_address=local,
+                    log_to_driver=False,
+                )
+                deadline = time.monotonic() + 60
+                while True:
+                    alive = [n for n in ray.nodes() if n["Alive"]]
+                    if len(alive) == allocation.world_size:
+                        break
+                    if len(alive) > allocation.world_size or time.monotonic() > deadline:
+                        raise TimeoutError("The reserved Ray group did not form.")
+                    time.sleep(0.1)
+                yield ray
+            finally:
+                ray.shutdown()
+                node.kill_all_processes(check_alive=False, allow_graceful=False, wait=True)
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+class Completion:
+    """Peer drivers acknowledge a clean stop before the head shuts down."""
+
+    def __init__(self):
+        self.done = False
+        self.stopped = set()
+
+    def finish(self):
+        self.done = True
+        return len(self.stopped)
+
+    def poll(self, rank):
+        if self.done:
+            self.stopped.add(rank)
+        return self.done
+
+
+def wait_for_head(ray, allocation, cancel):
+    until = time.monotonic() + 60
+    while True:
+        try:
+            control = ray.get_actor("completion")
+            break
+        except ValueError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.1)
+    while not cancel.wait(0.2):
+        if ray.get(control.poll.remote(allocation.node_rank), timeout=10):
+            return
+        if sum(n["Alive"] for n in ray.nodes()) != allocation.world_size:
+            raise RuntimeError("A training machine left the Ray group.")
+
+
+def release(ray, control, count):
+    until = time.monotonic() + 30
+    while ray.get(control.finish.remote(), timeout=10) != count:
+        if time.monotonic() >= until:
+            raise TimeoutError("A Ray worker did not confirm shutdown.")
+        time.sleep(0.1)
