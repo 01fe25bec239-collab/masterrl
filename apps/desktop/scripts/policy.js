@@ -1,3 +1,4 @@
+import { protectImage } from './appimage.js';
 import { stableChannel } from './channel.js';
 import { linkMlx } from './mlx.js';
 import { agentConfigPath } from '../src/main/core/agent-config';
@@ -20,6 +21,11 @@ export class Updates extends DesktopUpdates {
       updater: async () => {
         const updater = await options.updater();
         if (!process.env.MRL_UPDATE_FEED_URL) stableChannel(updater);
+        if (process.platform === 'linux' && process.env.APPIMAGE)
+          protectImage(updater, process.env.APPIMAGE, (execPath) => {
+            // The local smoke launches the updated image under Playwright itself.
+            if (!process.env.MRL_UPDATE_FEED_URL) app.relaunch({ execPath, args: [] });
+          });
         // The combined release feed describes complete installers only.
         updater.disableDifferentialDownload = true;
         return updater;
