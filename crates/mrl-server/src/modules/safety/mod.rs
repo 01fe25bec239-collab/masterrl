@@ -533,24 +533,21 @@ impl Watch {
             job.current_attempt_id == Some(batch.attempt_id) && job.epoch == batch.epoch;
         // A late input can change later evaluations that already used its window.
         let baseline_changed = steps.iter().any(baseline_step);
+        // On retry the audit immediately before this batch can belong to an
+        // earlier attempt. Use the same winner as the full replay for that step.
+        let first_audit = match &evidence {
+            Evidence::Delivery(_, first) => *first,
+            Evidence::LateBaseline(_) => None,
+        };
         let rows = sqlx::query_as::<_, Reading>(
-            "WITH audit_neighbors AS (
-               SELECT neighbor.step FROM unnest($4::bigint[]) AS changed(step)
-               CROSS JOIN LATERAL (
-                 SELECT DISTINCT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
-                  WHERE s.run_id=$1 AND s.name=$7 AND s.rank IS NULL AND s.split IN ('', 'train')
-                    AND p.attempt_id=$3 AND COALESCE(p.declared,s.declared) AND p.step < changed.step
-                  ORDER BY p.step DESC LIMIT 1
-               ) neighbor
-             ), current_points AS (
+            "WITH current_points AS (
                SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value,
                       CASE WHEN $6 AND p.declared AND s.split = 'train' AND
                            count(*) OVER (PARTITION BY s.id, p.step, p.batch_id) = 1
                            THEN p.batch_id END AS snapshot
                FROM metric_series s JOIN metric_points p ON p.series_id = s.id
                WHERE s.run_id = $1 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL AND s.split IN ('', 'train')
-                 AND s.name = ANY($2) AND p.attempt_id = $3 AND ($5 OR
-                   (s.name=$7 AND p.step IN (SELECT step FROM audit_neighbors)) OR EXISTS (
+                 AND s.name = ANY($2) AND p.attempt_id = $3 AND ($5 OR EXISTS (
                    SELECT 1 FROM unnest($4::bigint[]) AS changed(step)
                    WHERE p.step BETWEEN changed.step - 300 AND changed.step + 300))
                ORDER BY s.name, p.step, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
@@ -569,8 +566,18 @@ impl Watch {
                ORDER BY s.name, p.step, p.attempt_no DESC, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
              )
              SELECT name, step, value, NULL AS baseline, snapshot FROM current_points
-             UNION ALL SELECT name, step, value, batch_id, NULL FROM baseline_points",
-        ).bind(batch.run_id).bind(&inputs.names).bind(batch.attempt_id).bind(steps).bind(baseline_changed).bind(inputs.policy.enabled()).bind(crate::modules::rh04::INPUT)
+             UNION ALL SELECT name, step, value, batch_id, NULL FROM baseline_points
+             UNION ALL (
+               SELECT s.name,p.step,p.value,NULL,NULL FROM metric_series s JOIN metric_points p ON p.series_id=s.id
+               JOIN job_attempts a ON a.id=$3 AND p.attempt_no <= a.attempt_no
+               JOIN job_attempts source ON source.id=p.attempt_id AND source.job_id=a.job_id
+                 AND source.attempt_no=p.attempt_no
+               WHERE s.run_id=$1 AND s.name=$7 AND s.rank IS NULL AND s.split IN ('','train')
+                 AND COALESCE(p.declared,s.declared) AND p.step < $8
+               ORDER BY p.step DESC,p.attempt_no DESC,(s.split='train') DESC,p.ts DESC,p.batch_id DESC
+               LIMIT 1
+             )",
+        ).bind(batch.run_id).bind(&inputs.names).bind(batch.attempt_id).bind(steps).bind(baseline_changed).bind(inputs.policy.enabled()).bind(crate::modules::rh04::INPUT).bind(first_audit)
             .fetch_all(&mut **tx).await?;
         let mut history = History {
             max_grad_norm: batch
@@ -605,10 +612,10 @@ impl Watch {
             series.entry(name).or_default().insert(step, value);
         }
         inputs.policy.populate(&mut history, &batches);
-        let (nonfinite, first_audit) = match evidence {
-            Evidence::Delivery(points, first) => (points, first),
+        let nonfinite = match evidence {
+            Evidence::Delivery(points, _) => points,
             Evidence::LateBaseline(_) if affected.is_empty() => return Ok(job),
-            Evidence::LateBaseline(_) => (Vec::new(), None),
+            Evidence::LateBaseline(_) => Vec::new(),
         };
         for (name, step) in nonfinite {
             history
@@ -656,8 +663,9 @@ impl Watch {
             .filter(|d| affected.is_empty() || d.inputs.iter().any(|name| affected.contains(*name)))
             .collect();
         // Only the current attempt can reconcile a run's live audit alert.
-        let replay = first_audit
-            .is_some_and(|first| monitors.get("D-RH-04").is_some_and(|m| first <= m.step))
+        let replay = was_current
+            && first_audit
+                .is_some_and(|first| monitors.get("D-RH-04").is_none_or(|m| first <= m.step))
             && matches!(job.job_state()?, JobState::Running | JobState::Pausing);
         if replay {
             if let Some(detector) = detectors.iter().find(|d| d.id == "D-RH-04") {
@@ -846,6 +854,16 @@ impl Watch {
         finding: Finding,
         (action, message, resume): (&str, Option<&str>, Option<Uuid>),
     ) -> Result<(), JobsError> {
+        let mut detail = json!({
+            "detector": detector.id,
+            "step": finding.step,
+            "action": action,
+            "message": message,
+            "resume_checkpoint_id": resume.map(|id| CheckpointId::from_uuid(id).to_string()),
+        });
+        if detector.id == "D-RH-04" && action == "pause" {
+            detail["onset"] = json!(finding.onset);
+        }
         guardian::notify(
             tx,
             job,
@@ -859,13 +877,7 @@ impl Watch {
                 } else {
                     Severity::Warning
                 },
-                detail: json!({
-                    "detector": detector.id,
-                    "step": finding.step,
-                    "action": action,
-                    "message": message,
-                    "resume_checkpoint_id": resume.map(|id| CheckpointId::from_uuid(id).to_string()),
-                }),
+                detail,
             },
         )
         .await?;
@@ -899,16 +911,15 @@ impl Watch {
         .await?;
         // P37 retains committed pause events even after outbox cleanup. A
         // newly inserted reading can move the first failing pair in a streak.
-        let requested = sqlx::query_scalar::<_, i64>(
-            "SELECT (payload #>> '{details,step}')::bigint FROM safety_action_events
+        let requested = sqlx::query_as::<_, (i64, Option<i64>)>(
+            "SELECT (payload #>> '{details,step}')::bigint, (payload #>> '{details,onset}')::bigint
+             FROM safety_action_events
              WHERE run_id=$1 AND payload->>'code'=$2 AND payload #>> '{details,action}'='pause'",
         )
         .bind(batch.run_id)
         .bind(detector.code)
         .fetch_all(&mut **tx)
-        .await?
-        .into_iter()
-        .collect::<std::collections::HashSet<_>>();
+        .await?;
         let action = batch.options["detectors"][detector.id]
             .as_str()
             .unwrap_or(&batch.action);
@@ -917,6 +928,7 @@ impl Watch {
         let mut missing = None;
         let mut pause = None;
         let mut covered = false;
+        let mut streak = None;
         monitors.remove(detector.id);
         for (step, value, attempt) in rows {
             history
@@ -929,7 +941,16 @@ impl Watch {
             };
             Self::record_finding(tx, attempt, detector, finding).await?;
             let (raised, resolved) = update_monitor(monitors, detector.id, finding, true);
-            covered |= requested.contains(&step);
+            // Both steps of a committed pause must still belong to this
+            // failing streak. A retry can replace either reading with a clear.
+            if finding.level == Level::Clear {
+                streak = None;
+            } else {
+                let start = *streak.get_or_insert(step);
+                covered |= requested
+                    .iter()
+                    .any(|&(end, onset)| end == step && onset.is_some_and(|first| first >= start));
+            }
             if raised {
                 active = Some(finding);
                 if should_pause(action, finding.level) {

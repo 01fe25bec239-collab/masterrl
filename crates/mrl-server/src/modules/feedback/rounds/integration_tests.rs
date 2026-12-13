@@ -1707,11 +1707,50 @@ async fn p46_replayed_audits_reconcile_alerts_and_pauses() {
     assert_eq!(replay.state, "RUNNING");
     assert_eq!(replay.pauses, 1);
     assert_eq!(replay.alert.as_deref(), Some("warning"));
+    readings.swap(4, 5);
+    assert_eq!(
+        audit_order(&core, owner, "default", &readings, Some(4)).await,
+        replay
+    );
+    // Inserting a failure inside the committed pair leaves the streak intact.
+    readings.push((750, 0.4));
+    assert_eq!(
+        audit_order(&core, owner, "default", &readings, Some(4)).await,
+        replay
+    );
     readings.push((2250, 0.4));
     let next = audit_order(&core, owner, "default", &readings, Some(4)).await;
     assert_eq!(next.state, "PAUSING");
     assert_eq!(next.pauses, 2);
     assert_eq!(next.alert.as_deref(), Some("critical"));
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn p46_retry_clears_do_not_cover_a_new_pause() {
+    let (core, _sb, _auth, org, project, _tmp) = setup().await;
+    let owner = (org.as_uuid(), project.as_uuid());
+    for retry in [
+        vec![(500, 0.), (1000, 0.), (2000, 0.4), (1500, 0.4)],
+        // A single clear breaks the pair even if the warning remains open.
+        vec![(1000, 0.), (2000, 0.4), (1500, 0.4)],
+        // A different failing pair can also end at the old pause step.
+        vec![(500, 0.), (750, 0.4)],
+    ] {
+        let mut readings = vec![(500, 0.4), (1000, 0.4)];
+        readings.extend(retry);
+        assert_eq!(
+            audit_order(&core, owner, "default", &readings, Some(2)).await,
+            AuditState {
+                severity: 2,
+                clear_count: 0,
+                alert: Some("critical".into()),
+                state: "PAUSING".into(),
+                pauses: 2,
+            }
+        );
+    }
     core.stop().await;
 }
 
