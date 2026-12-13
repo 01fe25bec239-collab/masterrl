@@ -49,10 +49,10 @@ def driver(port, mode):
 
     host, assigned = "", "0"
     allocation = Allocation()
-    if mode in ("pair", "peer"):
+    if mode in ("pair", "peer", "missing"):
         allocation = Allocation(
             world_size=2,
-            node_rank=int(mode == "peer"),
+            node_rank=int(mode != "pair"),
             role_endpoints={
                 "master_addr": "127.0.0.1",
                 "local_addr": "127.0.0.1",
@@ -61,6 +61,14 @@ def driver(port, mode):
                 "fencing_epoch": "1",
             },
         )
+    if mode == "missing":
+        with (
+            patch("mrl_adapter_verl.cluster.NODE_START_SECONDS", 1),
+            pytest.raises(RuntimeError, match="Ray could not start"),
+            cluster(allocation, Path("/tmp"), "cpu-test"),
+        ):
+            pytest.fail("The worker joined a missing head.")
+        return
     try:
         with cluster(allocation, Path("/tmp"), "cpu-test") as ray:
             if mode == "peer":
@@ -85,6 +93,36 @@ def driver(port, mode):
 
 if __name__ == "__main__":
     driver(*sys.argv[1:])
+
+
+def test_missing_head_does_not_leave_peer_in_gcs_retries():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        subprocess.run(
+            [sys.executable, __file__, str(sock.getsockname()[1]), "missing"],
+            env=dict(os.environ, MRL_RAY_TOKEN=secrets.token_hex(32)),
+            check=True,
+            timeout=15,
+        )
+
+
+def test_driver_never_forks_ray_services_with_live_grpc(tmp_path):
+    import grpc  # noqa: PLC0415
+
+    # The worker has a live control channel before Ray starts. Ray's service
+    # launcher runs Python in preexec_fn, which is unsafe after gRPC starts.
+    with (
+        grpc.insecure_channel("127.0.0.1:1") as channel,
+        patch("ray._private.services.start_ray_process", side_effect=AssertionError("unsafe fork")),
+        patch("subprocess._fork_exec", side_effect=AssertionError("fork in gRPC worker")),
+        patch(
+            "ray._private.runtime_env.uv_runtime_env_hook._get_uv_run_cmdline",
+            side_effect=AssertionError("unrelated uv project"),
+        ),
+    ):
+        channel.subscribe(lambda _: None, try_to_connect=True)
+        with cluster(Allocation(), tmp_path, "grpc") as ray:
+            assert ray.is_initialized()
 
 
 def test_killed_driver_releases_listener(tmp_path):

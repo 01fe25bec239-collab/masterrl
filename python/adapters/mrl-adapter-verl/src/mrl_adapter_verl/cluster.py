@@ -10,7 +10,15 @@ from contextlib import contextmanager
 from ipaddress import IPv4Address
 from pathlib import Path
 
+# Ray probes accelerators on import (system_profiler on macOS). Load it
+# with the engine, before the harness opens its gRPC control channel.
+import ray
+from ray._private import ray_constants
+from ray._raylet import AuthenticationTokenLoader, Config
+
 from mrl_runtime.adapter import Allocation, Progress
+
+NODE_START_SECONDS = 60
 
 
 def addresses(a: Allocation) -> tuple[str, str, int]:
@@ -38,12 +46,26 @@ def addresses(a: Allocation) -> tuple[str, str, int]:
     return str(head), str(local), port
 
 
+def _owner(args, env=None):
+    # On supported CPython 3.12 hosts these options select posix_spawn.
+    # Even a plain fork can deadlock in gRPC's atfork hooks. Python pipes
+    # are non-inheritable and each helper calls setsid after exec.
+    return subprocess.Popen(
+        [sys.executable, *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        close_fds=False,
+        env=env,
+    )
+
+
 @contextmanager
 def session_dir(scratch: Path):
     # Keep the session in attempt scratch. Ray appends a long Unix socket name,
     # so give it a short alias. EOF also reaches this owner after driver SIGKILL.
     owner = """
-import pathlib, sys, tempfile
+import os, pathlib, sys, tempfile
+os.setsid()
 with (
     tempfile.TemporaryDirectory(dir=sys.argv[1]) as real,
     tempfile.TemporaryDirectory(dir="/tmp", prefix="") as short,
@@ -54,13 +76,7 @@ with (
     sys.stdin.buffer.read()
 """
     scratch.mkdir(parents=True, exist_ok=True)
-    with subprocess.Popen(
-        [sys.executable, "-I", "-S", "-c", owner, str(scratch.resolve())],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        env={},
-        start_new_session=True,
-    ) as process:
+    with _owner(["-I", "-S", "-c", owner, str(scratch.resolve())], env={}) as process:
         if process.stdout is None or not (name := process.stdout.readline().strip()):
             raise RuntimeError("Could not prepare the Ray session folder.")
         yield os.fsdecode(name)
@@ -70,7 +86,6 @@ with (
 def cluster(allocation: Allocation, scratch: Path, attempt: str):
     """Use the pinned Ray node API so the head can bind the reserved GCS port."""
     head, local, port = addresses(allocation)
-    primary = allocation.node_rank == 0
     token = secrets.token_hex(32) if not port else os.environ.get("MRL_RAY_TOKEN", "")
     if len(token) < 32:
         raise ValueError("The group has no private Ray credential for this attempt.")
@@ -83,33 +98,33 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
     }
     previous = {k: os.environ.get(k) for k in flags}
     os.environ.update(flags)
+    # The driver caches this flag at import, before these per-job settings.
+    previous_uv = ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV
+    ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV = False
     try:
-        import ray  # noqa: PLC0415
-        from ray._private.node import Node  # noqa: PLC0415
-        from ray._private.parameter import RayParams  # noqa: PLC0415
-        from ray._raylet import AuthenticationTokenLoader, Config  # noqa: PLC0415
-
         if ray.is_initialized():
             raise RuntimeError("A Ray driver is already active in this worker.")
         Config.initialize("")
         AuthenticationTokenLoader.instance().reset_cache()
-        with session_dir(scratch) as tmp:
-            params = RayParams(
-                node_ip_address=local,
-                gcs_server_port=port if primary else None,
-                gcs_address=None if primary else f"{head}:{port}",
-                num_cpus=1,
-                num_gpus=0,
-                object_store_memory=96 << 20,
-                include_dashboard=False,
-                temp_dir=tmp,
-                no_monitor=True,
-                include_log_monitor=False,
-            )
-            node = Node(params, head=primary, shutdown_at_exit=False, spawn_reaper=True)
+        # Ray forks with preexec_fn. Only the clean node owner can safely
+        # do that while the driver has live control and reward channels.
+        command = [
+            "-m",
+            "mrl_adapter_verl._node",
+            str(scratch.resolve()),
+            local,
+            head,
+            str(port),
+            str(allocation.node_rank),
+            str(NODE_START_SECONDS),
+        ]
+        with _owner(command) as owner:
+            if owner.stdout is None or not (ready := owner.stdout.readline()):
+                raise RuntimeError("Ray could not start. Check the group address and peer logs.")
+            tmp, address = ready.decode().split()
             try:
                 ray.init(
-                    address=node.address,
+                    address=address,
                     namespace=attempt,
                     _temp_dir=tmp,
                     _node_ip_address=local,
@@ -126,8 +141,8 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
                 yield ray
             finally:
                 ray.shutdown()
-                node.kill_all_processes(check_alive=False, allow_graceful=True, wait=True)
     finally:
+        ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV = previous_uv
         for key, value in previous.items():
             if value is None:
                 os.environ.pop(key, None)

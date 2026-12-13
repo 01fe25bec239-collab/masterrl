@@ -229,7 +229,8 @@ def diagnostics(stack, peer):
         "nodes": """
             SELECT id,status,status_reason,last_heartbeat_at,running_attempts FROM compute_nodes""",
         "reservations and barrier": """
-            SELECT r.attempt_id,r.node_id,r.state,s.seq,s.prepared,s.trainer_completed
+            SELECT r.attempt_id,r.node_id,r.state,s.seq,s.prepared,
+                   s.trainer_running,s.trainer_completed
             FROM resource_reservations r LEFT JOIN scheduler_attempt_reports s
             USING(attempt_id,node_id) ORDER BY r.created_at DESC LIMIT 12""",
         "commands": """
@@ -250,6 +251,8 @@ def diagnostics(stack, peer):
         jobs = agent.work / "agent-state" / "jobs"
         for staging in sorted(jobs.glob("*/staging"), reverse=True)[:2]:
             paths.extend(staging.glob("logs/trainer.*.log"))
+            paths.extend((staging.parent / "logs/trainer").glob("*.log"))
+            paths.append(staging / "failure/traceback.txt")
             for folder in staging.glob("scratch/*/session_*/logs"):
                 if folder.parent.name == "session_latest":
                     continue
@@ -258,8 +261,12 @@ def diagnostics(stack, peer):
     for path in paths:
         try:
             with path.open("rb") as file:
-                file.seek(max(0, os.fstat(file.fileno()).st_size - 4096))
-                tail = file.read(4096).decode(errors="replace").splitlines()[-12:]
+                offset = max(0, os.fstat(file.fileno()).st_size - 4096)
+                file.seek(offset)
+                # Drop a partial first line before redacting any credentials.
+                tail = (
+                    file.read(4096).decode(errors="replace").splitlines()[int(offset > 0) :][-12:]
+                )
         except OSError:
             continue
         lines.append(str(path.relative_to(stack.work)))
