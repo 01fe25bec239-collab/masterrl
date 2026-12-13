@@ -29,21 +29,47 @@ def agent_session(model: Path, digest: str) -> None:
         (home / "model").mkdir()
         os.link(model, home / "model/model.gguf")
         address = str(home / "agent.sock")
+        writable = home / "g"
+        writable.mkdir(mode=0o700)
+        sandbox = []
+        if sys.platform == "linux":
+            sandbox = [
+                "bwrap",
+                "--die-with-parent",
+                "--unshare-all",
+                "--ro-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--bind",
+                str(writable),
+                str(writable),
+                "--chdir",
+                str(home),
+                "--",
+            ]
+
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(address)
             server.listen(1)
             server.settimeout(30)
             with subprocess.Popen(
                 [
+                    *sandbox,
                     sys.executable,
                     "-I",
-                    str(TOOLS / "service.py"),
+                    "-u",
+                    "-c",
+                    (ROOT / "crates/mrl-agent/src/serving/inference.py").read_text(),
                     "llama_cpp",
-                    str(os.getpid()),
+                    "0",
                     address,
                 ],
                 cwd=home,
-                env={"MRL_SERVICE_NONCE": "test"},
+                env={"MRL_SERVICE_NONCE": "test", "HOME": str(writable)},
             ) as worker:
                 try:
                     channel, _ = server.accept()
@@ -54,7 +80,7 @@ def agent_session(model: Path, digest: str) -> None:
                             "ready": True,
                             "template": digest,
                         }
-                        assert (home / "l.sock").is_socket()
+                        assert (writable / "l.sock").is_socket()
                         channel.sendall(b'{"max_tokens":0}\n')
                         assert "error" in json.loads(frames.readline())
                         channel.sendall(

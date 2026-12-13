@@ -29,6 +29,10 @@ jobs:
         with:
           version: "0.11.28"
           enable-cache: true
+      - name: Enable the Linux serving sandbox
+        run: |
+          .github/scripts/install-ubuntu-packages.sh --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install CPU trainer and pinned llama.cpp tools
         run: |
           uv run --locked python tools/fixtures/make_fixtures.py

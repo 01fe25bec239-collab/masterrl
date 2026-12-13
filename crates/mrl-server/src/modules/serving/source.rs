@@ -61,6 +61,32 @@ fn checkpoint_base(id: Uuid, kind: Option<&str>, base: Option<Uuid>) -> Result<U
 }
 
 impl Core {
+    async fn training_template(
+        &self,
+        (org, project): Scope,
+        v: &store::VersionRow,
+    ) -> Result<Option<Vec<u8>>> {
+        let training = if let Some(run) = v.source_ref["run_id"]
+            .as_str()
+            .and_then(|s| s.parse::<mrl_domain::ids::RunId>().ok())
+        {
+            sqlx::query_scalar::<_, Option<Vec<u8>>>(
+                "SELECT mv.chat_template_sha256 FROM runs r JOIN model_versions mv ON
+                     mv.id=r.base_model_version_id AND mv.org_id=r.org_id AND
+                     mv.project_id=r.project_id WHERE r.id=$1 AND r.org_id=$2 AND r.project_id=$3",
+            )
+            .bind(run.as_uuid())
+            .bind(org)
+            .bind(project)
+            .fetch_optional(self.db.pool())
+            .await?
+            .flatten()
+        } else {
+            None
+        };
+        Ok(training.or_else(|| v.chat_template_sha256.clone()))
+    }
+
     async fn version(&self, (org, project): Scope, id: Uuid) -> Result<store::VersionRow> {
         let v = gates::ready_in(&self.db, org, project, id)
             .await?
@@ -215,7 +241,11 @@ impl Core {
                 file: None,
                 headers: ticket.headers,
             }],
-            training_template: v.chat_template_sha256.as_deref().map(store::hex),
+            training_template: self
+                .training_template(scope, &v)
+                .await?
+                .as_deref()
+                .map(store::hex),
             versions: vec![v.id],
             checkpoint: None,
         })
@@ -235,24 +265,6 @@ impl Core {
             let v = self.version(scope, mv.as_uuid()).await?;
             versions.push(v.id);
             let adapter = v.kind.as_deref() == Some("adapter");
-            let training = if let Some(run) = v.source_ref["run_id"]
-                .as_str()
-                .and_then(|s| s.parse::<mrl_domain::ids::RunId>().ok())
-            {
-                sqlx::query_scalar::<_, Option<Vec<u8>>>(
-                    "SELECT mv.chat_template_sha256 FROM runs r JOIN model_versions mv ON
-                     mv.id=r.base_model_version_id AND mv.org_id=r.org_id AND
-                     mv.project_id=r.project_id WHERE r.id=$1 AND r.org_id=$2 AND r.project_id=$3",
-                )
-                .bind(run.as_uuid())
-                .bind(org)
-                .bind(project)
-                .fetch_optional(self.db.pool())
-                .await?
-                .flatten()
-            } else {
-                None
-            };
             (
                 self.files(v.id).await?,
                 if adapter {
@@ -263,7 +275,7 @@ impl Core {
                 } else {
                     None
                 },
-                training.or(v.chat_template_sha256),
+                self.training_template(scope, &v).await?,
             )
         } else {
             let ckpt: CheckpointId = scope::parse_id(subject, "checkpoint")?;

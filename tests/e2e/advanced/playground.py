@@ -46,7 +46,7 @@ def chat(s, path, session):
     answer = s.api("POST", path + "/chat", body, "first-gguf-chat")
     print(f"Playground chat in {time.monotonic() - begin:.3f}s {answer!r}", flush=True)
     assert answer["text"]
-    assert not answer["warning"]
+    assert answer["warning"], answer
     print(
         "Prompt and answer tokens",
         s.sql(
@@ -77,10 +77,80 @@ def server_sockets(s):
             yield line.split(" --host ", 1)[1].split(" --offline", 1)[0]
 
 
+def promote(s, prj, version, base):
+    """A promoted full checkpoint used template A in training and now ships B."""
+    public_id = importlib.import_module("stack").public_id
+    run, checkpoint = uuid.uuid4(), uuid.uuid4()
+    org = s.sql("SELECT org_id FROM projects WHERE id=:'prj'", prj=p45.db_id(prj))
+    s.sql(
+        """
+        UPDATE model_versions SET chat_template_sha256=decode(repeat('ab',32),'hex')
+        WHERE id=:'base';
+        INSERT INTO experiments(id,org_id,project_id,name,created_by)
+        VALUES (:'exp',:'org',:'prj','p48','seed');
+        INSERT INTO runs(id,org_id,project_id,experiment_id,name,kind,algorithm_id,
+                         base_model_version_id,submit_key,submit_fingerprint,created_by)
+        VALUES (:'run',:'org',:'prj',:'exp','sft','TRAIN','sft',:'base',:'run','','seed');
+        INSERT INTO jobs(id,org_id,project_id,kind,run_id,state,resource_request,retry_policy,
+                         created_by)
+        VALUES (:'job',:'org',:'prj','TRAIN',:'run','COMPLETED','{}','{}','seed');
+        INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state)
+        VALUES (:'attempt',:'org',:'job',1,1,'EXITED_OK');
+        INSERT INTO checkpoints(id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,
+                                global_step,kind,layout,state)
+        VALUES (:'ckpt',:'org','local',:'run',:'job',:'attempt',1,2,'weights_only',
+                'hf-trainer-v1','COMMITTED');
+        UPDATE model_versions SET source_kind='checkpoint',
+        source_ref=jsonb_build_object('run_id',:'rid'::text,'checkpoint_id',:'cid'::text)
+        WHERE id=:'mv';
+    """,
+        prj=p45.db_id(prj),
+        org=org,
+        base=p45.db_id(base),
+        mv=p45.db_id(version),
+        exp=uuid.uuid4(),
+        job=uuid.uuid4(),
+        attempt=uuid.uuid4(),
+        run=run,
+        ckpt=checkpoint,
+        rid=public_id("run", run),
+        cid=public_id("ckpt", checkpoint),
+    )
+
+
+def kill_upstream(s, start, released):
+    start()
+    commands = subprocess.check_output(["ps", "-axo", "pid=,command="], text=True)
+    (upstream,) = [
+        int(line.split()[0])
+        for line in commands.splitlines()
+        if str(s.work / "agent-state/envs") in line
+        and "/mrl-llama-b9000/llama-server -m " in line
+        and "supervise.py" not in line
+    ]
+    os.kill(upstream, signal.SIGKILL)
+    released()
+    print("Upstream death released the reservation", flush=True)
+
+
+def disconnect(s, start, released):
+    start()
+    (worker,) = p45.workers(s.agent)
+    os.kill(int(worker), signal.SIGKILL)
+    released()
+    print("Worker death released the reservation", flush=True)
+    start()
+    p45.kill_agent(s)
+    s.start_agent()
+    released()
+    print("Agent disconnect and reconnect released the reservation", flush=True)
+
+
 def exercise(s):
     source = s.work / "tiny"
     build(ROOT / "tests/fixtures/models/.cache/tiny-llama", source)
-    prj, version, _, _, _ = p45.seed(s, False, source)
+    prj, version, _, base, _ = p45.seed(s, False, source)
+    promote(s, prj, version, base)
     path = f"/projects/{prj}/playground"
     catalog = s.api("GET", path)
     assert any(e["id"] == "llama_cpp" and not e.get("unavailable") for e in catalog["engines"])
@@ -144,16 +214,8 @@ def exercise(s):
     s.api("DELETE", f"{path}/sessions/{session}")
     released()
     print("Stop released the reservation", flush=True)
-    start()
-    (worker,) = p45.workers(s.agent)
-    os.kill(int(worker), signal.SIGKILL)
-    released()
-    print("Worker death released the reservation", flush=True)
-    start()
-    p45.kill_agent(s)
-    s.start_agent()
-    released()
-    print("Agent disconnect and reconnect released the reservation", flush=True)
+    kill_upstream(s, start, released)
+    disconnect(s, start, released)
     p45.late_renewal(s, start, released)
 
 

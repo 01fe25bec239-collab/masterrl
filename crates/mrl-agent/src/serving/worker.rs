@@ -254,6 +254,13 @@ impl Service {
             &self.folder,
         );
         spec.gpus = self.spec.roles[0].gpus.iter().map(u32::to_string).collect();
+        #[cfg(unix)]
+        if self.spec.engine == "llama_cpp" {
+            // Only this short, private subdirectory is writable under bubblewrap.
+            // Agent stop and recovery already remove its parent.
+            spec.staging_dir = socket_dir(self.ctx.state.root(), holder).join("g");
+            private_dir(&spec.staging_dir).map_err(|_| failed())?;
+        }
         let home = spec.staging_dir.display().to_string();
         for (k, v) in [
             ("HF_HUB_OFFLINE", "1"),

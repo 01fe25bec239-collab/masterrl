@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -48,14 +49,15 @@ def _request(path: Path, route: str, body: dict[str, Any] | None = None) -> dict
 
 
 @contextlib.contextmanager
-def running(model: Path, work: Path) -> Iterator[tuple[Path, str | None]]:
+def running(
+    model: Path, work: Path, channel: socket.socket | None = None
+) -> Iterator[tuple[Path, str | None]]:
     """Wait for health and reap the server on startup failure, disconnect or stop."""
     if model.is_symlink() or not model.is_file() or model.suffix != ".gguf":
         raise ValueError("Choose a single GGUF file.")
     info = inspect_model(model)
     if info.format != "gguf" or info.kind != "inference_only" or not info.tensors:
         raise ValueError("Choose a GGUF model with weights.")
-    # Beside w.sock, so agent stop and startup recovery also clean up after SIGKILL.
     path = work / "l.sock"
     args = [
         sys.executable,
@@ -99,6 +101,14 @@ def running(model: Path, work: Path) -> Iterator[tuple[Path, str | None]]:
                 except (OSError, ValueError, http.client.HTTPException):
                     pass
                 time.sleep(0.05)
+            if channel is not None:
+                # Wake a blocked request reader even when the agent sends no more messages.
+                def monitor(control: socket.socket) -> None:
+                    process.wait()
+                    with contextlib.suppress(OSError):
+                        control.shutdown(socket.SHUT_RDWR)
+
+                threading.Thread(target=monitor, args=(channel,), daemon=True).start()
             yield path, info.chat_template_sha256
         finally:
             if process.stdin:
@@ -148,13 +158,15 @@ def generate(path: Path, request: dict[str, Any]) -> tuple[str, int, int]:
     return text, usage["prompt_tokens"], usage["completion_tokens"]
 
 
-def respond(model: Path, requests: TextIO, output: TextIO, work: Path) -> None:
+def respond(
+    model: Path, requests: TextIO, output: TextIO, work: Path, channel: socket.socket
+) -> None:
     """Serve a single authenticated P45 session until the control socket closes."""
 
     def send(**data: Any) -> None:
         print(json.dumps(data, ensure_ascii=False), file=output, flush=True)
 
-    with running(model, work) as (path, digest):
+    with running(model, work, channel) as (path, digest):
         send(ready=True, template=digest, nonce=os.environ.pop("MRL_SERVICE_NONCE", ""))
         for line in requests:
             try:
@@ -177,7 +189,7 @@ def serve() -> None:
             channel.makefile("r", encoding="utf-8") as requests,
             channel.makefile("w", encoding="utf-8") as output,
         ):
-            respond(Path.cwd() / "model" / "model.gguf", requests, output, Path(sys.argv[3]).parent)
+            respond(Path.cwd() / "model" / "model.gguf", requests, output, Path.home(), channel)
 
 
 if __name__ == "__main__":
