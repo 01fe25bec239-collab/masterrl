@@ -70,7 +70,9 @@ test('an update from the recovery AppImage replaces the installed image and surv
   updater.doInstall({ isForceRunAfter: true });
   assert.equal(readFileSync(running, 'utf8'), 'v1');
   assert.equal(relaunched, installed);
+  const started = Date.now();
   remember(dir, '3', relaunched, relaunched);
+  assert.ok(JSON.parse(readFileSync(join(dir, 'last-good.json'))).readyAt >= started);
   assert.equal(readFileSync(relaunched, 'utf8'), 'v3');
   assert.equal(readFileSync(recover(dir, '3', installed), 'utf8'), 'v3');
 });

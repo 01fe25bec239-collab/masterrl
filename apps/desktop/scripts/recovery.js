@@ -53,10 +53,11 @@ function physicalFiles(action) {
 
 export function remember(dir, version, program, root) {
   const old = read(dir);
-  if (old?.version === version && old.release) return;
+  const readyAt = Date.now();
   const release = 'release-' + randomUUID();
   const folder = join(dir, release);
   try {
+    if (old?.version === version && old.release) return save(dir, { ...old, readyAt });
     // The database now needs this version. Invalidate the old copy even if the disk is full.
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     rmSync(join(dir, 'last-good.json'), { force: true });
@@ -70,7 +71,7 @@ export function remember(dir, version, program, root) {
       const entry = join(basename(root), relative(root, program));
       const hash = digest(copy);
       if (hash !== digest(root)) throw Error();
-      save(dir, { version, release, entry, hash });
+      save(dir, { version, release, entry, hash, readyAt });
     });
   } catch {
     rmSync(folder, { recursive: true, force: true });

@@ -22,7 +22,7 @@ export async function verify(call, phase, file, metadata) {
     throw Error('Use before or after and a receipt path.');
   if (!metadata && !process.env.MRL_SECRET_FILE)
     throw Error('Set MRL_SECRET_FILE to the desktop launch-secret file.');
-  const { version, failed } = JSON.parse(
+  const { version, failed, readyAt } = JSON.parse(
     readFileSync(metadata ?? join(dirname(process.env.MRL_SECRET_FILE), 'last-good.json'), 'utf8'),
   );
   if (failed) throw Error('The desktop is in recovery. Reinstall the previous version.');
@@ -100,10 +100,12 @@ export async function verify(call, phase, file, metadata) {
         next.run_id !== c.run ||
         next.state !== 'COMMITTED' ||
         !Number.isSafeInteger(next.step) ||
-        next.step <= c.step
+        next.step <= c.step ||
+        !Number.isSafeInteger(readyAt) ||
+        !(Date.parse(next.committed_at) > readyAt)
       )
         throw Error(
-          'No later training progress yet. Wait for the next committed checkpoint and try again.',
+          'No later training progress yet. Wait for a checkpoint committed after startup and try again.',
         );
     }
     console.log('Running jobs and backup preserved.', old.version, '→', version);
