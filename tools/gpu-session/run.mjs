@@ -71,12 +71,43 @@ export async function doctors(call, names) {
   return results;
 }
 
+// Pin the training placement chosen after Link Doctor. Heartbeats include CPU work.
+async function checkPlacement(call, node) {
+  const { items } = await call('machines/' + encodeURIComponent(node.id) + '/attempts');
+  const attempts = items.filter((a) => a.kind === 'TRAIN' && a.state === 'RUNNING');
+  if (!node.placement && !attempts.length) return false;
+  const matches = [];
+  for (const { job_id, run_id, attempt_id, role } of attempts) {
+    const job = await call('jobs/' + encodeURIComponent(job_id));
+    if (
+      job.id === job_id &&
+      job.run_id === run_id &&
+      run_id &&
+      job.current_attempt_id === attempt_id &&
+      attempt_id &&
+      job.state === 'RUNNING' &&
+      job.resource_request.roles.some((r) => r.role === role && r.gpu_count > 0)
+    )
+      matches.push({ job_id, run_id, attempt_id, role });
+  }
+  if (
+    matches.length !== 1 ||
+    (node.placement &&
+      Object.entries(node.placement).some(([key, value]) => matches[0][key] !== value))
+  )
+    throw Error(
+      'Keep the same GPU training workload on each selected machine for the entire soak.',
+    );
+  node.placement = matches[0];
+  return true;
+}
+
 export async function prepareSoak(
   call,
   names,
   start = () =>
     console.log(
-      'Checks passed. Start the long workload on the selected machines now. Waiting up to 30 minutes.',
+      'Checks passed. Start one long GPU training workload on each selected machine now. Waiting up to 30 minutes.',
     ),
 ) {
   if ((await call('desktop/activity')).running.length)
@@ -91,8 +122,10 @@ export async function prepareSoak(
         nodes.every((node) =>
           items.some((m) => m.id === node.id && m.status === 'ONLINE' && m.running_attempts > 0),
         )
-      )
-        return nodes;
+      ) {
+        const ready = await Promise.all(nodes.map((node) => sample(call, node, true, true)));
+        if (ready.every(Boolean)) return nodes;
+      }
     }
     await wait(5000);
   }
@@ -198,7 +231,8 @@ export function command(suite, nodes, dir) {
   throw Error('Choose a supported wave and machine count. See tools/gpu-session/README.md.');
 }
 
-async function sample(call, machine, requireAttempt) {
+export async function sample(call, machine, requireAttempt, starting = false) {
+  if ((starting || machine.placement) && !(await checkPlacement(call, machine))) return false;
   const stream = await call(
     'machines/' + encodeURIComponent(machine.id) + '/live',
     'GET',
@@ -218,9 +252,13 @@ async function sample(call, machine, requireAttempt) {
       : reading.gpus.map((g) => g.memory_used_bytes);
     if (reading.status !== 'ONLINE' || !used.length || !used.every(Number.isSafeInteger)) break;
     if (requireAttempt && !(reading.running_attempts > 0)) break;
+    if (machine.placement && !used.some((bytes) => bytes > 0)) {
+      if (starting) return false;
+      break;
+    }
     machine.peakBytes = Math.max(machine.peakBytes, ...used);
     machine.samples++;
-    return;
+    return true;
   }
   throw Error('No live GPU memory sample.');
 }
@@ -339,6 +377,7 @@ async function run() {
     clearInterval(timer);
     while (active) await wait(100);
     if (report.code !== 0) throw Error('The suite failed. Check the filtered log.');
+    if (suite === 'wave-10') await collect();
     if (archived) {
       report.validated = true;
       delete report.passed;

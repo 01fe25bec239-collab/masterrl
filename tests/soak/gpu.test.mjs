@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { command, doctors } from '../../tools/gpu-session/run.mjs';
+import { command, doctors, prepareSoak, sample } from '../../tools/gpu-session/run.mjs';
 test('require working GPUs and a measured link before starting the suite', async () => {
   const items = ['a', 'b'].map((id) => ({ id, status: 'ONLINE', gpu_count: 1 }));
   const report = { can: ['sft'], checks: [] };
@@ -57,13 +57,34 @@ print("continued hidden-value")`;
   },
 );
 
-test('soak requires an idle preflight and waits for work after Link Doctor', async () => {
-  const { prepareSoak } = await import('../../tools/gpu-session/run.mjs');
+function soakSetup() {
+  const jobs = ['a', 'b'].map((id) => ({
+    id: 'job_' + id,
+    run_id: 'run_' + id,
+    current_attempt_id: 'att_' + id,
+    state: 'RUNNING',
+    kind: 'TRAIN',
+    resource_request: { roles: [{ role: 'trainer', gpu_count: 1 }] },
+  }));
+  const placements = jobs.map((job) => ({
+    job_id: job.id,
+    run_id: job.run_id,
+    attempt_id: job.current_attempt_id,
+    role: 'trainer',
+    state: 'RUNNING',
+    kind: 'TRAIN',
+  }));
+  const reading = { status: 'ONLINE', running_attempts: 1, gpus: [{ memory_used_bytes: 1024 }] };
   const order = [];
   let running = true;
   const call = async (path) => {
     order.push(path);
-    if (path === 'desktop/activity') return { running: running ? [{ state: 'RUNNING' }] : [] };
+    if (path === 'desktop/activity') return { running: running ? placements : [] };
+    if (path.endsWith('/attempts'))
+      return { items: [placements[path === 'machines/a/attempts' ? 0 : 1]] };
+    if (path.startsWith('jobs/')) return jobs.find((j) => path === 'jobs/' + j.id);
+    if (path.endsWith('/live'))
+      return new Response('data: ' + JSON.stringify(reading) + '\n\n').body;
     if (path === 'machines')
       return {
         items: ['a', 'b'].map((id) => ({
@@ -77,20 +98,64 @@ test('soak requires an idle preflight and waits for work after Link Doctor', asy
     if (path === 'machines/link-checks') return { state: 'DONE', result: { ready: true } };
     throw Error(path);
   };
+  const begin = () => {
+    running = false;
+    return prepareSoak(call, ['a', 'b'], async () => {
+      order.push('start');
+      running = true;
+    });
+  };
+  return { call, begin, order, jobs, placements, reading };
+}
+
+test('soak requires an idle preflight and waits for work after Link Doctor', async () => {
+  const { call, begin, order } = soakSetup();
   await assert.rejects(prepareSoak(call, ['a', 'b']), /idle/);
   assert.deepEqual(order, ['desktop/activity']);
-  running = false;
-  const chosen = await prepareSoak(call, ['a', 'b'], async () => {
-    order.push('start');
-    running = true;
-  });
+  const chosen = await begin();
   assert.equal(chosen.length, 2);
-  assert.deepEqual(order.slice(-4), [
+  const link = order.indexOf('machines/link-checks');
+  assert.ok(link >= 0);
+  assert.deepEqual(order.slice(link, link + 4), [
     'machines/link-checks',
     'start',
     'desktop/activity',
     'machines',
   ]);
+  assert.deepEqual(
+    chosen.map((n) => n.placement.job_id),
+    ['job_a', 'job_b'],
+  );
+});
+
+test('busy CPU attempts on both nodes cannot start a GPU soak', async () => {
+  const { begin, jobs, reading } = soakSetup();
+  reading.gpus[0].memory_used_bytes = 0;
+  for (const job of jobs) job.resource_request.roles[0].gpu_count = 0;
+  await assert.rejects(begin(), /GPU/);
+});
+
+test('a replacement GPU job, attempt or role cannot keep the soak alive', async () => {
+  const { call, begin, placements, jobs } = soakSetup();
+  const [node] = await begin();
+  await sample(call, node, true);
+  placements.reverse();
+  await assert.rejects(sample(call, node, true), /workload/);
+  placements.reverse();
+  placements[0].attempt_id = jobs[0].current_attempt_id = 'att_new';
+  await assert.rejects(sample(call, node, true), /workload/);
+  placements[0].attempt_id = jobs[0].current_attempt_id = 'att_a';
+  placements[0].role = jobs[0].resource_request.roles[0].role = 'rollout';
+  await assert.rejects(sample(call, node, true), /workload/);
+});
+
+test('a zero GPU reading cannot count toward a soak', async () => {
+  const { call, begin, reading } = soakSetup();
+  const [node] = await begin();
+  const count = node.samples;
+  reading.gpus[0].memory_used_bytes = 0;
+  await assert.rejects(sample(call, node, true), /GPU/);
+  assert.equal(node.samples, count);
 });
 
 test('local suites and archived results cannot label a different machine as tested', async () => {
