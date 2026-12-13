@@ -3,13 +3,13 @@
 Run on laptop day from the checkout root with Node 24. Use an isolated Solo test setup. Set `MRL_SERVER` to its loopback origin and `MRL_SECRET_FILE` to the desktop launch-secret file. Use machine hostnames or node IDs. For aliases set `MRL_NODE_LAPTOP_A` and `MRL_NODE_LAPTOP_B` to the enrolled node IDs.
 
 ```sh
-node tools/gpu-session/run.mjs --machines laptop-a,laptop-b --suite wave-09
+just gpu-session --machines laptop-a,laptop-b --suite wave-09
 ```
 
 - Wave 07 runs M1 on one SSH host. Set MRL_SSH_HOST, MRL_HOST_FINGERPRINT, MRL_REMOTE_CHECKOUT and MRL_VRAM (4 or 6). Follow the prerequisites in tests/gpu/m1/tier_g.py.
 - Wave 08 on one Apple Silicon Mac runs tests/mac. Build the CLI, server and agent and cache the test model first. With two laptops it checks the M2 results collected per tests/gpu/m2/README.md. Set MRL_M2_GPU_RESULTS after DG-20.
 - Wave 09 with two GPUs runs distributed parity and recovery. Set MRL_PROJECT, MRL_MODEL and MRL_DATASET to the approved test IDs. On a single Linux or WSL2 GPU it runs S13. Set MODEL and MRL_VRAM per tests/gpu/s13/README.md.
-- Wave 10 monitors Solo for seven days. Start the long workload first. A failed or missed sample fails the soak. Keep the desktop open.
+- Wave 10 monitors Solo for seven days. Begin with both GPUs idle. Start the long workload on the selected machines only when prompted after Link Doctor. The wrapper waits up to 30 minutes for work. A failed or missed sample fails the soak. Keep the desktop open.
 
 The wrapper runs Environment Doctor and, for a pair, Link Doctor. It records live peak bytes (system memory for unified memory), versions, results and a filtered log in the main checkout under docs/implementation/evidence/wave-NN/gpu. Keep logs private. P28 records calibration from completed platform runs. The wrapper removes its own temporary files and leaves shared model and environment caches alone.
 

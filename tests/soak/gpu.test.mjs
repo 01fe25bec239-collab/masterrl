@@ -56,3 +56,27 @@ print("continued hidden-value")`;
     }
   },
 );
+
+test('soak requires an idle preflight and waits for work after Link Doctor', async () => {
+  const { prepareSoak } = await import('../../tools/gpu-session/run.mjs');
+  const order = [];
+  let running = true;
+  const call = async (path) => {
+    order.push(path);
+    if (path === 'desktop/activity') return { running: running ? [{ state: 'RUNNING' }] : [] };
+    if (path === 'machines')
+      return { items: ['a', 'b'].map((id) => ({ id, status: 'ONLINE', gpu_count: 1 })) };
+    if (path.endsWith('doctor/run')) return { report: { can: ['train'], checks: [] } };
+    if (path === 'machines/link-checks') return { state: 'DONE', result: { ready: true } };
+    throw Error(path);
+  };
+  await assert.rejects(prepareSoak(call, ['a', 'b']), /idle/);
+  assert.deepEqual(order, ['desktop/activity']);
+  running = false;
+  const chosen = await prepareSoak(call, ['a', 'b'], async () => {
+    order.push('start');
+    running = true;
+  });
+  assert.equal(chosen.length, 2);
+  assert.deepEqual(order.slice(-3), ['machines/link-checks', 'start', 'desktop/activity']);
+});

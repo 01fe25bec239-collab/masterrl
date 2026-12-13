@@ -59,6 +59,26 @@ export async function doctors(call, names) {
   return results;
 }
 
+export async function prepareSoak(
+  call,
+  names,
+  start = () =>
+    console.log(
+      'Checks passed. Start the long workload on the selected machines now. Waiting up to 30 minutes.',
+    ),
+) {
+  if ((await call('desktop/activity')).running.length)
+    throw Error('Start the soak with idle GPUs. Link Doctor needs free GPUs on both machines.');
+  const nodes = await doctors(call, names);
+  await start();
+  for (let attempt = 0; attempt < 360; attempt++) {
+    if ((await call('desktop/activity')).running.some((job) => job.state === 'RUNNING'))
+      return nodes;
+    await wait(5000);
+  }
+  throw Error('No running workload. Start a new session on idle machines.');
+}
+
 export function command(suite, nodes, dir) {
   const [a, b] = nodes;
   if (suite === 'wave-07' && !b)
@@ -215,7 +235,8 @@ async function run() {
   let timer;
   try {
     const call = solo();
-    const nodes = (report.machines = await doctors(call, names));
+    const nodes = (report.machines =
+      suite === 'wave-10' ? await prepareSoak(call, names) : await doctors(call, names));
     const [file, ...args] = command(suite, nodes, dir);
     const env = childEnv({ ...process.env, TMPDIR: scratch, MRL_MAC_E2E: '1' });
     const secrets = [env.MRL_LAUNCH_SECRET, env.DATABASE_URL, env.MRL_DATABASE__URL].filter(
