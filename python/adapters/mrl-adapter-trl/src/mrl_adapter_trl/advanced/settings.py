@@ -24,6 +24,7 @@ class Common(BaseModel):
     """These trainers use full updates and single precision."""
 
     model_config = ConfigDict(strict=True, extra="ignore", allow_inf_nan=False)
+    max_steps: int = Field(10, ge=1, le=1000000)
     seed: int = Field(0, ge=0, le=2**32 - 1)
     update: UpdateSettings = UpdateSettings(strategy="full")
     precision: Literal["auto", "fp32"] = "auto"
@@ -33,7 +34,6 @@ class Train(BaseModel):
     """A bounded budget and optimizer for full training."""
 
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-    max_steps: int = Field(10, ge=1, le=1000000)
     max_length: int = Field(128, ge=16, le=8192)
     learning_rate: float = Field(0.00005, gt=0, le=1)
     save_steps: int = Field(100, ge=1, le=1000000)
@@ -49,8 +49,14 @@ class Logit(Train):
 
 def parse(cfg: ResolvedConfig) -> tuple[Common, Train]:
     try:
-        common = Common.model_validate(cfg.common)
-        settings = (Logit if cfg.algorithm == LOGIT else Train).model_validate(cfg.engine)
+        common_fields = dict(cfg.common)
+        engine = dict(cfg.engine)
+        if "max_steps" in engine:
+            steps = engine.pop("max_steps")
+            if common_fields.setdefault("max_steps", steps) != steps:
+                raise ConfigError("MRL-VAL-003", "Set the step count only in common.max_steps.")
+        common = Common.model_validate(common_fields)
+        settings = (Logit if cfg.algorithm == LOGIT else Train).model_validate(engine)
     except ValidationError as exc:
         field = exc.errors()[0]["loc"]
         raise ConfigError(

@@ -9,20 +9,31 @@ from mrl_adapter_trl.failures import ConfigError, DatasetError
 from mrl_runtime.model import ModelInspection
 
 
-def fresh_model(path: Path, inspection: ModelInspection) -> Any:
-    """Initialize from the staged decoder shape without loading its weights."""
+def check_decoder(path: Path, inspection: ModelInspection, *, fresh: bool) -> None:
+    """Compare the expected parameter shapes with safetensors headers, without weights."""
     import torch
     from transformers import AutoConfig, AutoModelForCausalLM
 
     cfg = AutoConfig.from_pretrained(path, local_files_only=True, trust_remote_code=False)
+    if fresh and (inspection.param_count or 0) > 250_000_000:
+        raise ConfigError("MRL-VAL-003", "Use a decoder with up to 250 million parameters.")
+    if getattr(cfg, "num_hidden_layers", 0) > len(inspection.tensors):
+        raise ConfigError("MRL-VAL-003", "Use weights matching the decoder layer count.")
     with torch.device("meta"):
         skeleton = AutoModelForCausalLM.from_config(cfg, trust_remote_code=False)
-    if sum(p.numel() for p in skeleton.parameters()) > min(
-        250_000_000, inspection.param_count or 0
+    shapes = {t.name: t.shape for t in inspection.tensors}
+    if (fresh and sum(p.numel() for p in skeleton.parameters()) > 250_000_000) or any(
+        shapes.get(name) != param.shape for name, param in skeleton.named_parameters()
     ):
-        raise ConfigError(
-            "MRL-VAL-003", "Use a matching decoder configuration with up to 250 million parameters."
-        )
+        raise ConfigError("MRL-VAL-003", "Use complete weights matching the decoder configuration.")
+
+
+def fresh_model(path: Path) -> Any:
+    """Initialize the checked decoder without loading its weights."""
+    import torch
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg = AutoConfig.from_pretrained(path, local_files_only=True, trust_remote_code=False)
     return AutoModelForCausalLM.from_config(cfg, trust_remote_code=False, dtype=torch.float32)
 
 

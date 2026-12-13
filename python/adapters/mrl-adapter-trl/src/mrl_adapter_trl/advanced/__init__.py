@@ -16,7 +16,7 @@ from mrl_adapter_trl.multimodal import encode
 from mrl_adapter_trl.preference import TrlEngine as PreferenceEngine
 from mrl_adapter_trl.preference import _export_job
 from mrl_adapter_trl.preference.data import tokenizer_for
-from mrl_adapter_trl.pretrain import check_context, check_text, fresh_model
+from mrl_adapter_trl.pretrain import check_context, check_decoder, check_text, fresh_model
 from mrl_adapter_trl.sft import (
     CANNOT_RESUME,
     DRY_RUN_RECORDS,
@@ -57,6 +57,10 @@ def _inspect(path: Path, method: str) -> ModelInspection:
     return model
 
 
+def _prompt_ids(tokenizer: Any, prompt: str) -> list[int]:
+    return tokenizer.encode(prompt, add_special_tokens=False)
+
+
 def _example(row: dict[str, Any], tokenizer: Any, settings: Train, config: Any) -> dict[str, Any]:
     if config is not None:
         return encode(row, tokenizer, config, settings.max_length)
@@ -75,7 +79,7 @@ def _example(row: dict[str, Any], tokenizer: Any, settings: Train, config: Any) 
             raise ConfigError("MRL-CAP-016", "Choose a tokenizer with a chat template.")
         prompt = tokenizer.apply_chat_template(prompt, tokenize=False, add_generation_prompt=True)
     check_text(prompt)
-    ids = tokenizer.encode(prompt, add_special_tokens=False)
+    ids = _prompt_ids(tokenizer, prompt)
     if isinstance(settings, Logit):
         if not ids or len(ids) + settings.max_completion_length > settings.max_length:
             raise DatasetError(
@@ -122,7 +126,10 @@ def _resume_at(path: Path, identity: dict[str, Any]) -> int:
 
 
 def _cpt(cfg: ResolvedConfig, paths: Mapping[str, Path], limit: int | None) -> None:
-    check_context(inspect_model(paths["model"]), cfg.engine.get("max_length", 1024))
+    model = inspect_model(paths["model"])
+    check_context(model, cfg.engine.get("max_length", 1024))
+    if not model.quantization:
+        check_decoder(paths["model"], model, fresh=False)
     for split in ("train", "eval"):
         if split in paths:
             for row in _rows(paths[split], "pretrain.text.v1", limit):
@@ -180,6 +187,8 @@ class TrlEngine(PreferenceEngine):
             raise ConfigError("MRL-VAL-002", "Stage a full model and a training dataset.")
         self._inspection = model = _inspect(paths["model"], method)
         check_context(model, settings.max_length)
+        if method == "pretrain_clm":
+            check_decoder(paths["model"], model, fresh=True)
         tokenizer = tokenizer_for(paths["model"])
         self._teacher_params = 0
         if method == LOGIT:
@@ -219,11 +228,11 @@ class TrlEngine(PreferenceEngine):
             return super().estimate(cfg, hw)
         if _export_job(cfg):
             return ResourceEstimate()
-        _, settings = parse(cfg)
+        common, settings = parse(cfg)
         model = self._inspection
         if model is None:
             return ResourceEstimate(
-                total_steps=settings.max_steps, assumptions=("Model not inspected.",)
+                total_steps=common.max_steps, assumptions=("Model not inspected.",)
             )
         weights = ((model.param_count or 0) * 16 + self._teacher_params * 4) / 2**30
         tokens = (
@@ -236,7 +245,7 @@ class TrlEngine(PreferenceEngine):
         )
         return ResourceEstimate(
             (weights, weights + tokens),
-            settings.max_steps,
+            common.max_steps,
             assumptions=("One example per step, full precision, Adam and any frozen teacher.",),
         )
 
@@ -257,12 +266,16 @@ class TrlEngine(PreferenceEngine):
         identity = _identity(cfg, common)
         self._resume = ctx.resume_from
         self._start_step = _resume_at(ctx.resume_from, identity) if ctx.resume_from else 0
-        self._total_steps = min(settings.max_steps, ctx.smoke_steps or settings.max_steps)
+        self._total_steps = min(common.max_steps, ctx.smoke_steps or common.max_steps)
         effective = {
             "algorithm": cfg.algorithm,
             "schema": SCHEMAS[cfg.algorithm],
-            "common": {**common.model_dump(), "teacher_model_version_id": identity["teacher"]},
-            "engine": settings.model_dump() | {"max_steps": self._total_steps},
+            "common": {
+                **common.model_dump(),
+                "max_steps": self._total_steps,
+                "teacher_model_version_id": identity["teacher"],
+            },
+            "engine": settings.model_dump(),
         }
         if not ctx.dry_run:
             self._bridge = make_bridge(
@@ -335,29 +348,46 @@ class TrlEngine(PreferenceEngine):
             "use_safetensors": True,
             "dtype": "float32",
         }
+
+        def pretrained(cls: Any, source: Path) -> Any:
+            loaded, info = cls.from_pretrained(source, output_loading_info=True, **local)
+            if any(info.get(key) for key in ("missing_keys", "mismatched_keys", "error_msgs")):
+                raise ConfigError(
+                    "MRL-VAL-003", "Choose complete weights matching the model configuration."
+                )
+            return loaded
+
         if ctx.config.algorithm == MM:
             trainer = Trainer
-            model = LlavaForConditionalGeneration.from_pretrained(path, **local)
+            model = pretrained(LlavaForConditionalGeneration, path)
             args = TrainingArguments(**opts)
             kwargs.update(train_dataset=rows, data_collator=default_data_collator)
         else:
             if ctx.config.algorithm == "pretrain_clm":
                 if self._inspection is None:
                     raise ConfigError("MRL-VAL-002", "Stage the model configuration.")
-                model = fresh_model(path, self._inspection)
+                model = fresh_model(path)
             else:
-                model = AutoModelForCausalLM.from_pretrained(path, **local)
+                model = pretrained(AutoModelForCausalLM, path)
             kwargs["train_dataset"] = Dataset.from_list(rows)
             if isinstance(settings, Logit):
-                trainer = DistillationTrainer
+
+                class RenderedPrompts(DistillationTrainer):
+                    # Chat templates already supplied any special tokens during validation.
+                    def _tokenize_prompts(
+                        self, prompts: list[str]
+                    ) -> tuple[list[list[int]], None, dict[str, Any]]:
+                        return [_prompt_ids(self.processing_class, p) for p in prompts], None, {}
+
+                trainer = RenderedPrompts
                 args = DistillationConfig(
                     **opts,
                     beta=settings.beta,
                     temperature=settings.temperature,
                     max_completion_length=settings.max_completion_length,
                 )
-                kwargs["teacher_model"] = AutoModelForCausalLM.from_pretrained(
-                    ctx.staged_paths["teacher"], **local
+                kwargs["teacher_model"] = pretrained(
+                    AutoModelForCausalLM, ctx.staged_paths["teacher"]
                 )
             else:
                 args = SFTConfig(

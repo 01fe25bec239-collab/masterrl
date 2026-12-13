@@ -19,8 +19,8 @@ spec:
             title: Small model, full update
             tier: advanced
             patch:
-              common: { update: { strategy: full } }
-              engine: { max_steps: 10, max_length: 128 }
+              common: { max_steps: 10, update: { strategy: full } }
+              engine: { max_length: 128 }
       metrics:
         - { name: train/loss, source: loss, kind: live, required: true }
         - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
@@ -46,8 +46,8 @@ spec:
             title: Small model, full update
             tier: advanced
             patch:
-              common: { update: { strategy: full } }
-              engine: { max_steps: 10, max_length: 128 }
+              common: { max_steps: 10, update: { strategy: full } }
+              engine: { max_length: 128 }
       metrics:
         - { name: train/loss, source: loss, kind: live, required: true }
         - { name: train/learning_rate, source: learning_rate, kind: live, required: true }

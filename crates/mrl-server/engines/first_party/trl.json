@@ -29,13 +29,13 @@
                 "id": "distill-offline-small",
                 "patch": {
                   "common": {
+                    "max_steps": 10,
                     "update": {
                       "strategy": "full"
                     }
                   },
                   "engine": {
-                    "max_length": 128,
-                    "max_steps": 10
+                    "max_length": 128
                   }
                 },
                 "tier": "advanced",
@@ -106,13 +106,13 @@
                 "id": "distill-logit-small",
                 "patch": {
                   "common": {
+                    "max_steps": 10,
                     "update": {
                       "strategy": "full"
                     }
                   },
                   "engine": {
-                    "max_length": 128,
-                    "max_steps": 10
+                    "max_length": 128
                   }
                 },
                 "tier": "advanced",
@@ -183,13 +183,13 @@
                 "id": "mm-sft-small",
                 "patch": {
                   "common": {
+                    "max_steps": 10,
                     "update": {
                       "strategy": "full"
                     }
                   },
                   "engine": {
-                    "max_length": 128,
-                    "max_steps": 10
+                    "max_length": 128
                   }
                 },
                 "tier": "advanced",
@@ -1546,13 +1546,13 @@
                 "id": "pretrain-clm-small",
                 "patch": {
                   "common": {
+                    "max_steps": 10,
                     "update": {
                       "strategy": "full"
                     }
                   },
                   "engine": {
-                    "max_length": 128,
-                    "max_steps": 10
+                    "max_length": 128
                   }
                 },
                 "tier": "advanced",
@@ -3290,8 +3290,16 @@
       "additionalProperties": false,
       "properties": {
         "common": {
+          "default": {},
           "description": "These trainers use full updates and single precision.",
           "properties": {
+            "max_steps": {
+              "default": 10,
+              "maximum": 1000000,
+              "minimum": 1,
+              "title": "Max Steps",
+              "type": "integer"
+            },
             "precision": {
               "default": "auto",
               "enum": [
@@ -3364,13 +3372,6 @@
               "maximum": 8192,
               "minimum": 16,
               "title": "Max Length",
-              "type": "integer"
-            },
-            "max_steps": {
-              "default": 10,
-              "maximum": 1000000,
-              "minimum": 1,
-              "title": "Max Steps",
               "type": "integer"
             },
             "save_steps": {
@@ -3492,8 +3493,16 @@
       "additionalProperties": false,
       "properties": {
         "common": {
+          "default": {},
           "description": "These trainers use full updates and single precision.",
           "properties": {
+            "max_steps": {
+              "default": 10,
+              "maximum": 1000000,
+              "minimum": 1,
+              "title": "Max Steps",
+              "type": "integer"
+            },
             "precision": {
               "default": "auto",
               "enum": [
@@ -3548,13 +3557,6 @@
               "maximum": 8192,
               "minimum": 16,
               "title": "Max Length",
-              "type": "integer"
-            },
-            "max_steps": {
-              "default": 10,
-              "maximum": 1000000,
-              "minimum": 1,
-              "title": "Max Steps",
               "type": "integer"
             },
             "save_steps": {

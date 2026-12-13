@@ -68,7 +68,10 @@ def run(script):
     "method", ["pretrain_clm", "distill_offline", "distill_logit", "x-trl.mm_sft", "cpt"]
 )
 def test_training(method, model_dir, tmp_path):
-    result = run(job(tmp_path, model_dir, method))
+    script = job(tmp_path, model_dir, method)
+    if method != "cpt":
+        script.job_spec["common"]["max_steps"] = script.job_spec["engine"].pop("max_steps")
+    result = run(script)
     assert result.exit_code == 0, (result.prepared, result.exit_report)
     assert result.exit_report is not None
     assert result.exit_report.kind == pb.EXIT_KIND_COMPLETED
@@ -177,3 +180,95 @@ def test_cpt_context(model_dir, tmp_path):
     assert result.prepared is not None
     assert not result.prepared.ok
     assert result.prepared.issues[0].code == "MRL-VAL-003"
+
+
+@pytest.mark.parametrize(
+    ("method", "role"),
+    [
+        ("distill_offline", "model"),
+        ("distill_logit", "model"),
+        ("distill_logit", "teacher"),
+        ("x-trl.mm_sft", "model"),
+        ("cpt", "model"),
+    ],
+)
+def test_missing_weight(method, role, model_dir, tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from safetensors.torch import load_file, save_file
+
+    script = job(tmp_path, model_dir, method)
+    copy = shutil.copytree(Path(script.staged_paths[role]), tmp_path / "incomplete")
+    script.staged_paths = {**script.staged_paths, role: str(copy)}
+    weights = copy / "model.safetensors"
+    state = load_file(weights)
+    del state[next(key for key in state if key.endswith("q_proj.weight"))]
+    weights.unlink()
+    save_file(state, weights)
+    result = run(script)
+    assert result.exit_code != 0
+    assert not result.committed()
+    assert "MRL-VAL-003" in str(result.exit_report), result.exit_report
+
+
+@pytest.mark.parametrize("size", [2, 1000000])
+def test_pretrain_rejects_wrong_shape_before_training(size, model_dir, tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from mrl_runtime.adapter import HardwareProfile, ResolvedConfig, ValidationRequest
+
+    copy = shutil.copytree(model_dir, tmp_path / "wrong")
+    config = copy / "config.json"
+    cfg = json.loads(config.read_text(encoding="utf-8"))
+    cfg["intermediate_size"] *= size
+    config.write_text(json.dumps(cfg), encoding="utf-8")
+    script = job(tmp_path, copy, "pretrain_clm")
+    paths = {k: Path(v) for k, v in script.staged_paths.items()}
+    report = load_engine(resolve_engine("trl")).validate(
+        ValidationRequest(ResolvedConfig("pretrain_clm", {}, {}, {}, {}), paths, HardwareProfile())
+    )
+    assert not report.ok
+    assert report.issues[0].code == "MRL-VAL-003"
+    script.dry_run = True
+    result = run(script)
+    assert result.prepared is not None
+    assert not result.prepared.ok
+
+
+@pytest.mark.parametrize("chat", [True, False])
+def test_logit_generation_matches_validated_ids(chat, model_dir, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from tokenizers.processors import TemplateProcessing
+    from trl import DistillationTrainer
+
+    from mrl_adapter_trl.preference.data import tokenizer_for
+
+    script = job(tmp_path, model_dir, "distill_logit")
+    tok = tokenizer_for(model_dir)
+    tok.backend_tokenizer.post_processor = TemplateProcessing(
+        single="<|im_start|> $A",
+        special_tokens=[("<|im_start|>", tok.convert_tokens_to_ids("<|im_start|>"))],
+    )
+    monkeypatch.setattr("mrl_adapter_trl.advanced.tokenizer_for", lambda _: tok)
+    prompt = [{"role": "user", "content": "hello"}] if chat else "<|im_start|>hello"
+    text = (
+        tok.apply_chat_template(prompt, tokenize=False, add_generation_prompt=True)
+        if chat
+        else prompt
+    )
+    expected = tok.encode(text, add_special_tokens=False)
+    Path(script.staged_paths["train"]).write_text(json.dumps({"prompt": prompt}), encoding="utf-8")
+    seen = []
+    generate = DistillationTrainer._generate_single_turn
+
+    def capture(self, prompt_ids, *args, **kwargs):
+        seen.extend(prompt_ids)
+        return generate(self, prompt_ids, *args, **kwargs)
+
+    monkeypatch.setattr(DistillationTrainer, "_generate_single_turn", capture)
+    result = run(script)
+    assert result.exit_code == 0, result.prepared
+    assert seen == [expected, expected]

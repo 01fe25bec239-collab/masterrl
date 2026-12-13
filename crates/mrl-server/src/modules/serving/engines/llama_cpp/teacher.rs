@@ -95,6 +95,51 @@ impl LaunchContributor for TeacherInputs {
     }
 }
 
+/// Move the original P48 step setting to the key used by checkpoint recovery.
+pub(crate) struct AdvancedSteps;
+
+#[async_trait::async_trait]
+impl crate::modules::jobs::SubmissionResolver for AdvancedSteps {
+    fn name(&self) -> &'static str {
+        "advanced_steps"
+    }
+
+    async fn resolve(
+        &self,
+        scope: &mut crate::modules::jobs::SubmitScope,
+        _: &Value,
+        mut config: Value,
+    ) -> Result<Value, crate::modules::jobs::ResolveError> {
+        use crate::error::{ErrorCode, FieldError};
+        use crate::modules::jobs::ResolveError;
+        if !matches!(
+            scope.algorithm_id.as_str(),
+            "distill_offline" | "distill_logit" | "pretrain_clm" | "x-trl.mm_sft"
+        ) {
+            return Ok(config);
+        }
+        if let Some(steps) = config
+            .get_mut("engine")
+            .and_then(Value::as_object_mut)
+            .and_then(|e| e.remove("max_steps"))
+        {
+            let common = &mut config["common"];
+            if (!common.is_null() && !common.is_object())
+                || common.get("max_steps").is_some_and(|s| s != &steps)
+            {
+                return Err(ResolveError::Invalid(vec![FieldError::new(
+                    "/config/common/max_steps",
+                    ErrorCode::FieldValue,
+                    "The step counts disagree.",
+                    "Set the step count only in common.max_steps.",
+                )]));
+            }
+            common["max_steps"] = steps;
+        }
+        Ok(config)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::modules::providers::notices;

@@ -100,13 +100,6 @@
       "additionalProperties": false,
       "description": "On-policy generation and generalized Jensen-Shannon loss.",
       "properties": {
-        "max_steps": {
-          "default": 10,
-          "maximum": 1000000,
-          "minimum": 1,
-          "title": "Max Steps",
-          "type": "integer"
-        },
         "max_length": {
           "default": 128,
           "maximum": 8192,
@@ -193,10 +186,18 @@
         "teacher_model_version_id": {
           "type": "string",
           "minLength": 1
+        },
+        "max_steps": {
+          "default": 10,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
         }
       },
       "title": "Common",
-      "type": "object"
+      "type": "object",
+      "default": {}
     }
   }
 }
