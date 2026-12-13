@@ -76,6 +76,17 @@ export function remember(dir, version, program, root) {
     rmSync(join(dir, old.release), { recursive: true, force: true });
 }
 
+// A recovered AppImage runs from the saved release. Updates still belong at the installed path.
+export function installedImage(dir, image) {
+  const old = read(dir);
+  if (old?.release && image === join(dir, old.release, old.entry)) {
+    if (!old.installed || old.installed === image)
+      throw Error('Reopen the installed AppImage before updating.');
+    return old.installed;
+  }
+  return image;
+}
+
 // Persist the failure separately so a missing or damaged copy cannot cause an update loop.
 export function recover(dir, version, original, stderr) {
   const confirmed =
@@ -91,11 +102,12 @@ export function recover(dir, version, original, stderr) {
       return original;
     const old = read(dir);
     if (!old?.release || old.version === version) throw Error();
-    if (old.failed !== version) save(dir, { ...old, failed: version });
     const folder = join(dir, old.release);
     const copy = join(folder, old.entry.split(sep)[0]);
     const program = join(folder, old.entry);
     if (!existsSync(program) || physicalFiles(() => digest(copy)) !== old.hash) throw Error();
+    if (old.failed !== version || old.installed !== original)
+      save(dir, { ...old, failed: version, installed: original });
     return program;
   } catch {
     throw Error(

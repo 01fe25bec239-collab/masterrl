@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { Updates as DesktopUpdates } from '../src/main/updates';
 import { CoreSupervisor as DesktopSupervisor } from '../src/main/core/supervisor';
-import { remember, recover } from './recovery.js';
+import { installedImage, remember, recover } from './recovery.js';
 
 const manual =
   process.platform === 'darwin' && !existsSync(join(process.resourcesPath, 'legal', 'signed-mac'));
@@ -21,11 +21,13 @@ export class Updates extends DesktopUpdates {
       updater: async () => {
         const updater = await options.updater();
         if (!process.env.MRL_UPDATE_FEED_URL) stableChannel(updater);
-        if (process.platform === 'linux' && process.env.APPIMAGE)
-          protectImage(updater, process.env.APPIMAGE, (execPath) => {
+        if (process.platform === 'linux' && process.env.APPIMAGE) {
+          const image = installedImage(join(app.getPath('userData'), 'core'), process.env.APPIMAGE);
+          protectImage(updater, image, (execPath) => {
             // The local smoke launches the updated image under Playwright itself.
             if (!process.env.MRL_UPDATE_FEED_URL) app.relaunch({ execPath, args: [] });
           });
+        }
         // The combined release feed describes complete installers only.
         updater.disableDifferentialDownload = true;
         return updater;
