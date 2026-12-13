@@ -410,7 +410,36 @@ impl CompletionVerifier for GgufOutputs {
             .get_range(&key, 0..weights.size.min(32 * 1024 * 1024))
             .await
             .map_err(seam)?;
-        let Some((format, template)) = header::facts(&prefix) else {
+        let file = |path: &str| files.iter().find(|f| f.path == path);
+        let (Some(cfg), Some(source)) = (file("config.json"), file("model.safetensors")) else {
+            return Ok(failed());
+        };
+        if !(1..=1024 * 1024).contains(&cfg.size_bytes) || source.size_bytes < 8 {
+            return Ok(failed());
+        }
+        let config = st
+            .get_range(&cfg.object_key, 0..cfg.size_bytes as u64)
+            .await
+            .map_err(seam)?;
+        let raw = st.get_range(&source.object_key, 0..8).await.map_err(seam)?;
+        let Ok(raw) = raw.as_ref().try_into() else {
+            return Ok(failed());
+        };
+        let length = u64::from_le_bytes(raw);
+        if !(1..=32 * 1024 * 1024).contains(&length) || length + 8 >= source.size_bytes as u64 {
+            return Ok(failed());
+        }
+        let source_header = st
+            .get_range(&source.object_key, 8..8 + length)
+            .await
+            .map_err(seam)?;
+        let (Ok(cfg), Ok(tensors)) = (
+            serde_json::from_slice(&config),
+            serde_json::from_slice(&source_header),
+        ) else {
+            return Ok(failed());
+        };
+        let Some((format, template)) = header::facts(&prefix, weights.size, &cfg, &tensors) else {
             return Ok(failed());
         };
         let mut conn = self.0.pool().acquire().await.map_err(seam)?;

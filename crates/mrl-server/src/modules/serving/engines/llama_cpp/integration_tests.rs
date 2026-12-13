@@ -81,6 +81,30 @@ async fn scenario(case: &str) {
     VALUES ('{mv}','{org}','{project}','{model}',1,'full_weights','upload','{{}}','READY','spdx',decode(repeat('ab',32),'hex'),decode(repeat('cd',32),'hex'),decode(repeat('ef',32),'hex'),'llama','seed');
     INSERT INTO model_files(model_version_id,org_id,path,role,object_key,sha256,size_bytes,format)
     SELECT '{mv}','{org}',name,role,'blob/'||name,decode(repeat('ab',32),'hex'),512,fmt FROM (VALUES ('model.safetensors','weights','safetensors'),('config.json','config','json'),('tokenizer.model','tokenizer','other')) AS f(name,role,fmt);")).await;
+    let org_key = storage_org(org);
+    let storage = ArtifactsModule::new(core.db.db().clone(), &core.config)
+        .store()
+        .org_store(&org_key)
+        .await
+        .unwrap();
+    // HF LlamaForCausalLM, all parameters zero, converted with pinned b9000.
+    // Keep only the nonzero prefix of each file and restore the exact data length.
+    let mut source = include_bytes!("fixtures/source.header").to_vec();
+    source.resize(87512, 0);
+    for (name, data) in [
+        ("model.safetensors", source),
+        (
+            "config.json",
+            include_bytes!("fixtures/config.json").to_vec(),
+        ),
+    ] {
+        let sha = sha256_hex(&data);
+        let size = data.len();
+        let key = storage.keys().blob(&sha).unwrap();
+        storage.put(&key, data.into()).await.unwrap();
+        sqlx::query("UPDATE model_files SET sha256=decode($1,'hex'),size_bytes=$2,object_key=$3 WHERE model_version_id=$4 AND path=$5")
+            .bind(sha).bind(size as i64).bind(key).bind(mv).bind(name).execute(core.db.pool()).await.unwrap();
+    }
     let files = store::files(core.db.db(), mv).await.unwrap();
     sqlx::query("UPDATE model_versions SET weights_sha256=$2,manifest_sha256=$3 WHERE id=$1")
         .bind(mv)
@@ -164,12 +188,6 @@ async fn scenario(case: &str) {
             ("QUANTIZE".into(), "quantize".into(), 3)
         ]
     );
-    let org_key = storage_org(org);
-    let storage = ArtifactsModule::new(core.db.db().clone(), &core.config)
-        .store()
-        .org_store(&org_key)
-        .await
-        .unwrap();
     // We hold the job lock to keep the live scheduler out of the fixture. Its
     // waiters must not consume the connections used to prepare the verdict.
     let verifier_db = core.db.replica_with(&core.config.database);
@@ -207,35 +225,62 @@ async fn scenario(case: &str) {
             "source_files",
             "chat_template_sha256",
             "wrong_file_type",
+            "empty_header",
+            "bad_name",
+            "bad_shape",
+            "bad_dtype",
+            "bad_offset",
+            "truncated",
+            "overlap",
             "valid",
         ] {
             if (case == "metadata") == (field == "valid") {
                 continue;
             }
             let mut doc = info.clone();
-            let mut header = b"GGUF".to_vec();
-            header.extend(3u32.to_le_bytes());
-            header.extend(1u64.to_le_bytes());
-            header.extend(1u64.to_le_bytes());
-            header.extend(17u64.to_le_bytes());
-            header.extend(b"general.file_type");
-            header.extend(4u32.to_le_bytes());
-            let kind: u32 = if field == "wrong_file_type" {
-                2
-            } else if fmt == "f16" {
-                1
+            let mut header = if (fmt == "f16") != (field == "wrong_file_type") {
+                let mut data = include_bytes!("fixtures/f16.header").to_vec();
+                data.resize(53248, 0);
+                data
             } else {
-                7
+                let mut data = include_bytes!("fixtures/q8_0.header").to_vec();
+                data.resize(33088, 0);
+                data
             };
-            header.extend(kind.to_le_bytes());
-            header.resize(512, 0);
+            let name = b"blk.0.attn_q.weight";
+            let start = header.windows(name.len()).position(|s| s == name).unwrap();
+            let dims = start + name.len() + 4;
+            match field {
+                "empty_header" => {
+                    header = b"GGUF".to_vec();
+                    header.extend(3u32.to_le_bytes());
+                    header.extend(1u64.to_le_bytes());
+                    header.extend(1u64.to_le_bytes());
+                    header.extend(17u64.to_le_bytes());
+                    header.extend(b"general.file_type");
+                    header.extend(4u32.to_le_bytes());
+                    header.extend(if fmt == "f16" { 1u32 } else { 7u32 }.to_le_bytes());
+                    header.resize(512, 0);
+                }
+                "bad_name" => header[start] = b'x',
+                "bad_shape" => header[dims] = 64,
+                "bad_dtype" => header[dims + 16] = 0,
+                "bad_offset" => header[dims + 20..dims + 28].fill(255),
+                "overlap" => header[dims + 20..dims + 28].fill(0),
+                "truncated" => header.truncate(header.len() - 256),
+                "quantization" | "source_files" | "chat_template_sha256" => {
+                    doc[field] = json!("wrong")
+                }
+                _ => {}
+            }
+            let length = header.len();
             let digest = sha256_hex(&header);
             storage
                 .put(&storage.keys().blob(&digest).unwrap(), header.into())
                 .await
                 .unwrap();
             doc["sha256"] = json!(digest);
-            if field != "valid" && field != "wrong_file_type" {
+            if field == "sha256" {
                 doc[field] = json!("wrong");
             }
             let bytes = doc.to_string().into_bytes();
@@ -246,12 +291,12 @@ async fn scenario(case: &str) {
                 .await
                 .unwrap();
             let manifest = json!({"schema_version":"artifact-manifest/v1","created_at":"2026-01-01T00:00:00Z","kind":"model","source":{"task":task},"files":[
-                {"path":"model.gguf","role":"weights","format":"gguf","size":512,"sha256":digest},
+                {"path":"model.gguf","role":"weights","format":"gguf","size":length,"sha256":digest},
                 {"path":"inference.json","role":"config","format":"json","size":size,"sha256":sha}
             ]});
             core.db.seed(&format!("INSERT INTO artifacts (id,org_id,project_id,name,kind,prefix,manifest,size_bytes,state,created_by,files_checked)
             VALUES ('{artifact}','{org_key}','{}','tiny-{fmt}','model','{artifact}','{manifest}',{},'COMMITTED','system',true) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest;
-            UPDATE builtin_jobs SET upload_attempt_id='{attempt}',artifact_id='{artifact}' WHERE job_id='{job}';",ProjectId::from_uuid(project),size+512)).await;
+            UPDATE builtin_jobs SET upload_attempt_id='{attempt}',artifact_id='{artifact}' WHERE job_id='{job}';",ProjectId::from_uuid(project),size+length)).await;
             let mut tx = core.db.db().begin().await.unwrap();
             let row:JobRow=sqlx::query_as("UPDATE jobs SET state='FINALIZING',epoch=1,current_attempt_id=$2 WHERE id=$1 RETURNING *").bind(job).bind(attempt).fetch_one(&mut *tx).await.unwrap();
             if case == "success" {
