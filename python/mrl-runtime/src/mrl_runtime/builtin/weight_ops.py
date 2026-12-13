@@ -13,7 +13,7 @@ import numpy as np
 from mrl_runtime.adapter.events import Progress
 from mrl_runtime.adapter.types import Issue
 from mrl_runtime.builtin.import_model import MODEL_DIR, license_of, report, write_outputs
-from mrl_runtime.builtin.merge_adapter import f32_to_bf16, merge
+from mrl_runtime.builtin.merge_adapter import bf16_to_f32, f32_to_bf16, merge
 from mrl_runtime.builtin.tasks import BuiltinTask, TaskContext, TaskEvent
 from mrl_runtime.builtin.weight_stats import FLOATS, Index, index
 from mrl_runtime.errors import TASK_INPUT_INVALID
@@ -94,6 +94,52 @@ def _full(folder: Path) -> Index:
     return tensors
 
 
+def _layout(folder: Path) -> dict[str, Any]:
+    config: dict[str, Any] = json.loads(
+        confined_model_file(folder, "config.json").read_text(encoding="utf8")
+    )
+    # Equal matrix shapes alone do not define attention or expert routing.
+    keys = (
+        "hidden_size",
+        "num_hidden_layers",
+        "num_attention_heads",
+        "num_key_value_heads",
+        "head_dim",
+        "intermediate_size",
+        "num_local_experts",
+        "num_experts",
+        "num_experts_per_tok",
+        "vocab_size",
+        "n_head",
+        "n_head_kv",
+        "n_embd",
+        "n_layer",
+        "multi_query",
+        "num_key_value_groups",
+        "rope_theta",
+        "rope_scaling",
+        "partial_rotary_factor",
+        "sliding_window",
+        "layer_types",
+        "qk_rope_head_dim",
+        "qk_nope_head_dim",
+        "v_head_dim",
+        "kv_lora_rank",
+        "q_lora_rank",
+        "attention_bias",
+        "tie_word_embeddings",
+        "hidden_act",
+    )
+    return {
+        f"{section}.{k}": cfg.get(k)
+        for section, cfg in (
+            ("model", config),
+            ("text", config.get("text_config") or dict[str, Any]()),
+        )
+        for k in keys
+    }
+
+
 def _compatible(base: Path, folder: Path, tensors: Index) -> Index:
     other = _full(folder)
     a, b = inspect_model(base), inspect_model(folder)
@@ -101,6 +147,7 @@ def _compatible(base: Path, folder: Path, tensors: Index) -> Index:
         not a.architecture
         or a.architecture != b.architecture
         or a.model_type != b.model_type
+        or _layout(base) != _layout(folder)
         or not a.tokenizer_sha256
         or a.tokenizer_sha256 != b.tokenizer_sha256
         or other.keys() != tensors.keys()
@@ -115,6 +162,10 @@ def _scale(base: Path, other: Path, out: Path, ratio: float) -> None:
         raise ValueError("Choose a LoRA adapter for this base.")
     cfg = json.loads(confined_model_file(other, "adapter_config.json").read_text(encoding="utf8"))
     confined_model_file(other, "adapter_model.safetensors")
+    if cfg.get("modules_to_save") or any(
+        not re.search(r"\.lora_(?:embedding_)?[AB](?:\.|$)", name) for name in index(other)
+    ):
+        raise ValueError("Use a LoRA adapter without replacement weights (modules_to_save).")
     cfg["lora_alpha"] = float(cfg.get("lora_alpha", cfg["r"])) * ratio
     # Reuse the registry's PEFT merge with a private copy of the scaled configuration.
     temp = out.parent / "scaled"
@@ -125,6 +176,27 @@ def _scale(base: Path, other: Path, out: Path, ratio: float) -> None:
         merge(base, temp, out, "auto")
     finally:
         shutil.rmtree(temp)
+
+
+def _check_output(out: Path) -> None:
+    # Check the stored values after rounding, including BF16 bit patterns, copied
+    # layers and LoRA merges. Do not publish the manifest until all shards pass.
+    for name, shard in index(out).items():
+        entry = shard.entries[name]
+        dtype = entry["dtype"]
+        data = np.memmap(
+            shard.path,
+            dtype=FLOATS[dtype],
+            mode="r",
+            offset=shard.start + entry["data_offsets"][0],
+            shape=(math.prod(entry["shape"]),),
+        )
+        for start in range(0, data.size, 262144):
+            block = data[start : start + 262144]
+            if not np.isfinite(bf16_to_f32(block) if dtype == "BF16" else block).all():
+                raise ValueError(
+                    f"These settings overflow {name}. Check the strength and source weights."
+                )
 
 
 def _run(ctx: TaskContext) -> Iterator[TaskEvent]:
@@ -175,13 +247,12 @@ def _run(ctx: TaskContext) -> Iterator[TaskEvent]:
             entry = st.entries[name]
             dtype = entry["dtype"]
             encoded = f32_to_bf16(values) if dtype == "BF16" else values.astype(FLOATS[dtype])
-            if not np.isfinite(values).all() or not np.isfinite(encoded).all():
-                raise ValueError(f"These settings overflow {name}. Reduce the strength.")
             with (out / st.path.relative_to(base)).open("r+b") as file:
                 file.seek(st.start + entry["data_offsets"][0])
                 file.write(encoded.tobytes())
         if method == "blend" and seen != layers:
             raise ValueError("Choose layer numbers present in this model.")
+    _check_output(out)
     doc = report(out, license=license_of(out), source={})
     yield from write_outputs(root, out, doc, copied=True)
 

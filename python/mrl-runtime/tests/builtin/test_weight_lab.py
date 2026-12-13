@@ -9,6 +9,7 @@ import pytest
 from safetensors.numpy import load_file, save_file
 
 from mrl_runtime.builtin.engine import discover_tasks
+from mrl_runtime.builtin.merge_adapter import write_safetensors
 from mrl_runtime.builtin.tasks import TaskContext
 from mrl_runtime.builtin.weight_ops import WEIGHT_OPS
 from mrl_runtime.builtin.weight_stats import LIMIT, WEIGHT_STATS
@@ -126,4 +127,73 @@ def test_incompatible(tmp_path: Path, reason: str) -> None:
             {"base": base, "other": b},
             method="linear",
             ratio=3 if reason == "strength" else 0.5,
+        )
+
+
+def test_constant_extrema(tmp_path: Path) -> None:
+    paths = {"model": model(tmp_path / "a", [1, 1])}
+    list(WEIGHT_STATS.run(TaskContext({}, paths, tmp_path, lambda: False)))
+    row = json.loads((tmp_path / "stats.json").read_text())["tensors"][0]
+    assert row["min"] == row["max"] == 1
+
+
+@pytest.mark.parametrize("source", ["other", "origin"])
+@pytest.mark.parametrize("dimension", ["num_attention_heads", "num_key_value_heads", "head_dim"])
+def test_attention_layout(tmp_path: Path, source: str, dimension: str) -> None:
+    paths = {
+        key: model(tmp_path / key, [1, 2], **{dimension: 2 if source == key else 1})
+        for key in ("base", "other", "origin")
+    }
+    with pytest.raises(ValueError, match="architecture"):
+        run(tmp_path / "out", paths, method="ties" if source == "origin" else "linear")
+
+
+@pytest.mark.parametrize("method", ["linear", "unmerge"])
+def test_nonfinite_encoded_weights(tmp_path: Path, method: str) -> None:
+    base = model(tmp_path / "base", [0])
+    other = model(tmp_path / "other", [float(np.finfo(np.float32).max)])
+    raw = b"\x80\x7f" if method == "unmerge" else b"\x00\x00"
+    write_safetensors(
+        base / "model.safetensors", [(n, "BF16", [1, 1], raw) for n in (NAME, "head.weight")], {}
+    )
+    with pytest.raises(ValueError, match=r"overflow|finite"):
+        list(
+            WEIGHT_OPS.run(
+                TaskContext(
+                    {"method": method, "ratio": 1},
+                    {"base": base, "other": other},
+                    tmp_path / "out",
+                    lambda: False,
+                )
+            )
+        )
+    assert not (tmp_path / "out/inspection.json").exists()
+
+
+@pytest.mark.parametrize("case", ["replacement", "undeclared", "overflow"])
+def test_unsafe_adapter(tmp_path: Path, case: str) -> None:
+    base = model(tmp_path / "base", [1])
+    save_file(
+        {NAME: np.ones((1, 1), dtype=np.float16), "head.weight": np.ones((1, 1), dtype=np.float16)},
+        base / "model.safetensors",
+    )
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    cfg: dict[str, Any] = {"r": 1, "lora_alpha": 1, "peft_type": "LORA"}
+    if case == "replacement":
+        cfg["modules_to_save"] = ["head"]
+    (adapter / "adapter_config.json").write_text(json.dumps(cfg))
+    tensors = {
+        f"base_model.model.{NAME[:-7]}.lora_{side}.weight": np.full((1, 1), 200, dtype=np.float32)
+        for side in ("A", "B")
+    }
+    if case != "overflow":
+        tensors["base_model.model.head.weight"] = np.array([[3]], dtype=np.float32)
+    save_file(tensors, adapter / "adapter_model.safetensors")
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match=r"overflow|replacement"):
+        run(
+            tmp_path / "out",
+            {"base": base, "other": adapter},
+            method="scale",
+            ratio=2 if case == "overflow" else 0,
         )

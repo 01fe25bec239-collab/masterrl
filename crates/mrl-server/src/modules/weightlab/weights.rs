@@ -82,13 +82,20 @@ pub(crate) async fn queue_stats(c: &Call, id: &str) -> Result<Value> {
             inputs.extend(files(c, &b, "base").await?);
         }
     }
+    // Do not reuse a malformed result accepted by an older verifier.
+    let invalid_job = match cached(c, v.id).await? {
+        Some((job, state)) if state == "COMPLETED" && !valid_stats(&stats(c, job).await?) => {
+            Some(job)
+        }
+        _ => None,
+    };
     let mut tx = c.db().begin().await?;
     store::lock_version(&mut tx, v.id).await?;
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT i.job_id FROM weight_inspections i JOIN jobs j ON j.id=i.job_id
-        WHERE version_id=$1 AND j.state NOT IN ('CANCELLED','FAILED','REJECTED')",
+        WHERE version_id=$1 AND j.id IS DISTINCT FROM $2 AND j.state NOT IN ('CANCELLED','FAILED','REJECTED')",
     )
-    .bind(v.id)
+    .bind(v.id).bind(invalid_job)
     .fetch_optional(&mut *tx)
     .await?;
     let job = if let Some(job) = existing {
@@ -119,6 +126,12 @@ pub(crate) async fn queue_stats(c: &Call, id: &str) -> Result<Value> {
     Ok(json!({"job_id":JobId::from_uuid(job)}))
 }
 
+async fn stats(c: &Call, job: Uuid) -> Result<Value> {
+    let out = builtin::outputs(c.db(), c.org, job)
+        .await?
+        .ok_or_else(unreadable)?;
+    read_file(&c.lab, c.org, &out, "stats.json").await
+}
 fn unreadable() -> JobsError {
     invalid("The statistics file is missing or damaged. Inspect a ready safetensors version.")
 }
@@ -129,10 +142,11 @@ pub(crate) async fn inspect(c: &Call, id: &str) -> Result<Value> {
     };
     let mut result = json!({"job_id":JobId::from_uuid(job),"state":state});
     if state == "COMPLETED" {
-        let out = builtin::outputs(c.db(), c.org, job)
-            .await?
-            .ok_or_else(unreadable)?;
-        result["stats"] = read_file(&c.lab, c.org, &out, "stats.json").await?;
+        let doc = stats(c, job).await?;
+        if !valid_stats(&doc) {
+            return Err(unreadable());
+        }
+        result["stats"] = doc;
     }
     Ok(result)
 }
@@ -151,6 +165,19 @@ fn incompatible() -> JobsError {
 }
 fn full(v: &VersionRow) -> Result<()> {
     if v.kind.as_deref() != Some("full_weights") || v.quantization.is_some() {
+        return Err(incompatible());
+    }
+    Ok(())
+}
+
+fn compatible(a: &VersionRow, b: &VersionRow) -> Result<()> {
+    full(b)?;
+    if a.architecture.is_none()
+        || a.tokenizer_sha256.is_none()
+        || a.architecture != b.architecture
+        || a.model_type != b.model_type
+        || a.tokenizer_sha256 != b.tokenizer_sha256
+    {
         return Err(incompatible());
     }
     Ok(())
@@ -189,14 +216,7 @@ pub(crate) async fn control(
             return Err(incompatible());
         }
     } else if method != "unmerge" {
-        full(&b)?;
-        if a.architecture.is_none()
-            || a.tokenizer_sha256.is_none()
-            || a.architecture != b.architecture
-            || a.tokenizer_sha256 != b.tokenizer_sha256
-        {
-            return Err(incompatible());
-        }
+        compatible(&a, &b)?;
     }
     let mut staged = files(c, &a, "base").await?;
     if method != "unmerge" {
@@ -208,7 +228,7 @@ pub(crate) async fn control(
             .filter(|id| Some(*id) == b.base_model_version_id)
             .ok_or_else(incompatible)?;
         let origin = ready(c, &mv(origin)).await?;
-        full(&origin)?;
+        compatible(&a, &origin)?;
         staged.extend(files(c, &origin, "origin").await?);
     }
     let request = json!({"model_version_id":version,"control":params});
@@ -362,27 +382,7 @@ impl CompletionVerifier for Lab {
                         })
                     })
             }
-            Ok(doc) => {
-                doc["parameters"].is_u64()
-                    && doc["sampled"].is_boolean()
-                    && doc["tensors"].as_array().is_some_and(|rows| {
-                        !rows.is_empty()
-                            && rows.len() <= 40000
-                            && rows.iter().all(|r| {
-                                r["name"].is_string()
-                                    && r["bins"].as_array().is_some_and(|a| {
-                                        a.len() == 12 && a.iter().all(Value::is_u64)
-                                    })
-                                    && r["sampled"].is_boolean()
-                                    && [
-                                        "mean", "std", "norm", "sparsity", "samples", "count",
-                                        "min", "max",
-                                    ]
-                                    .iter()
-                                    .all(|k| r[*k].is_number())
-                            })
-                    })
-            }
+            Ok(doc) => valid_stats(&doc),
             Err(JobsError::Seam(e)) => return Err(e),
             Err(_) => false,
         };
@@ -395,5 +395,39 @@ impl CompletionVerifier for Lab {
                 "The weight job did not produce a usable result.",
             ))
         })
+    }
+}
+
+fn valid_stats(doc: &Value) -> bool {
+    doc["parameters"].is_u64()
+        && doc["sampled"].is_boolean()
+        && doc["tensors"].as_array().is_some_and(|rows| {
+            !rows.is_empty()
+                && rows.len() <= 40000
+                && rows.iter().all(|r| {
+                    r["name"].is_string()
+                        && r.get("change").is_none_or(Value::is_number)
+                        && r.get("adapter_rank").is_none_or(Value::is_u64)
+                        && r["bins"]
+                            .as_array()
+                            .is_some_and(|a| a.len() == 12 && a.iter().all(Value::is_u64))
+                        && r["sampled"].is_boolean()
+                        && [
+                            "mean", "std", "norm", "sparsity", "samples", "count", "min", "max",
+                        ]
+                        .iter()
+                        .all(|k| r[*k].is_number())
+                })
+        })
+}
+
+#[test]
+fn inspection_rejects_malformed_optional_fields() {
+    let doc = json!({"parameters":1,"sampled":false,"tensors":[{"name":"weight","bins":vec![0;12],"sampled":false,"mean":1,"std":0,"norm":1,"sparsity":0,"samples":1,"count":1,"min":1,"max":1,"change":0.1,"adapter_rank":1}]});
+    assert!(valid_stats(&doc));
+    for field in ["change", "adapter_rank"] {
+        let mut bad = doc.clone();
+        bad["tensors"][0][field] = json!("bad");
+        assert!(!valid_stats(&bad), "{field}");
     }
 }

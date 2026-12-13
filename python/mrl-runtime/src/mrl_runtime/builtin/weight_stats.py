@@ -64,7 +64,7 @@ def describe(name: str, shard: SafetensorsFile, base: Index) -> dict[str, Any]:
     shape = entry["shape"]
     count = math.prod(shape)
     values = sample(shard, name)
-    bins, edges = np.histogram(values, bins=12)
+    bins, _ = np.histogram(values, bins=12)
     factor = math.sqrt(count / values.size)
     row: dict[str, Any] = {
         "name": name,
@@ -77,8 +77,8 @@ def describe(name: str, shard: SafetensorsFile, base: Index) -> dict[str, Any]:
         "std": float(values.std()),
         "sparsity": float((values == 0).mean()),
         "bins": bins.tolist(),
-        "min": float(edges[0]),
-        "max": float(edges[-1]),
+        "min": float(values.min()),
+        "max": float(values.max()),
     }
     if ".lora_" in name and len(shape) == 2:
         row["adapter_rank"] = shape[0 if "_A" in name else 1]

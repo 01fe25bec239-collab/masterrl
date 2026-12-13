@@ -26,7 +26,8 @@ In **Controls**, choose a method and adjust the slider.
 | Return to the recorded base | **Un-merge to base**. |
 
 Merges need unquantized weights with matching architectures and tokenizers. TIES and DARE
-also need the same recorded base.
+also need the same recorded base. If an adapter includes replacement weights, choose
+one saved without `modules_to_save`. Those weights cannot be scaled like LoRA updates.
 
 Choose **Create experimental version**. When it's ready, choose a machine and engine under
 **Playground preview**. Select **Start preview** and compare both versions on five prompts.
