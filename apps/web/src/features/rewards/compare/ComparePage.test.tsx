@@ -29,7 +29,7 @@ it('shows confidence intervals and accessible scatter plots alongside round hist
           n: 2,
           lo: 1,
           hi: 1,
-          spearman: 1,
+          spearman: null,
           scatter: [
             [1, 2],
             [0, 0],
@@ -57,6 +57,7 @@ it('shows confidence intervals and accessible scatter plots alongside round hist
       fireEvent.change(item, { target: { value: '1\n0' } });
     fireEvent.click(screen.getByRole('button', { name: 'Compare scores' }));
     await screen.findByText('100.0%');
+    expect(screen.getByText('At least 3 pairs needed')).toBeTruthy();
     expect(screen.getByRole('img', { name: /human and reward model/ })).toBeTruthy();
     expect(await axeViolations(container)).toEqual([]);
   } finally {

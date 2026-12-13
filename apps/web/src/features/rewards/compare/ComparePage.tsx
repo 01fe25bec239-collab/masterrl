@@ -157,7 +157,10 @@ export function Compare({ prj }: { prj: string }) {
                     </td>
                     {advanced && (
                       <>
-                        <td>{row.spearman?.toFixed(3) ?? 'No variation'}</td>
+                        <td>
+                          {row.spearman?.toFixed(3) ??
+                            (row.n < 3 ? 'At least 3 pairs needed' : 'No variation')}
+                        </td>
                         <td>
                           <Scatter points={row.scatter} label={label} />
                         </td>
