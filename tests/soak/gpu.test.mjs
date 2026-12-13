@@ -80,3 +80,46 @@ test('soak requires an idle preflight and waits for work after Link Doctor', asy
   assert.equal(chosen.length, 2);
   assert.deepEqual(order.slice(-3), ['machines/link-checks', 'start', 'desktop/activity']);
 });
+
+test('local suites and archived results cannot label a different machine as tested', async () => {
+  const { bindWorkload } = await import('../../tools/gpu-session/run.mjs');
+  for (const suite of ['wave-08', 'wave-09']) {
+    assert.throws(() => bindWorkload(suite, [{ hostname: 'another-machine' }]), /local/);
+  }
+  const nodes = [{ id: 'a' }, { id: 'b' }];
+  for (const ids of [['b', 'a'], ['a', 'x'], undefined]) {
+    assert.throws(
+      () => bindWorkload('wave-08', nodes, { node_ids: ids, revision: 'a'.repeat(40) }),
+      /recorded/,
+    );
+  }
+  assert.equal(
+    bindWorkload('wave-08', nodes, { node_ids: ['a', 'b'], revision: 'a'.repeat(40) }),
+    'archived',
+  );
+});
+test('isolated measurements come from the executed suite and its actual node', async () => {
+  const { measure } = await import('../../tools/gpu-session/run.mjs');
+  const node = { hostname: 'mac' };
+  const summary = {
+    hostname: 'mac',
+    ok: true,
+    steps: { stack: { node: 'local-session' } },
+    numbers: { peak_memory_gib: 3 },
+  };
+  measure('wave-08', node, summary);
+  assert.equal(node.peakBytes, 3 * 2 ** 30);
+  assert.equal(node.workloadNode, 'local-session');
+  assert.throws(() => measure('wave-07', node, summary), /measurements/);
+  const m1 = {
+    hostname: 'laptop',
+    ok: true,
+    steps: { connect: { node: 'ssh-session' } },
+    cases: { full: { peak_gib: 2 } },
+  };
+  assert.throws(() => measure('wave-07', node, m1), /measurements/);
+  node.hostname = 'laptop';
+  measure('wave-07', node, m1);
+  assert.equal(node.peakBytes, 2 * 2 ** 30);
+  assert.equal(node.workloadNode, 'ssh-session');
+});

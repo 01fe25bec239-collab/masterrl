@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  appendFileSync,
+} from 'node:fs';
+import { tmpdir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -13,10 +20,14 @@ function required(key) {
   return value;
 }
 
+function nodeId(name) {
+  return process.env['MRL_NODE_' + name.replaceAll('-', '_').toUpperCase()] ?? name;
+}
+
 export async function doctors(call, names) {
   const machines = (await call('machines')).items;
   const selected = names.map((name) => {
-    const id = process.env['MRL_NODE_' + name.replaceAll('-', '_').toUpperCase()] ?? name;
+    const id = nodeId(name);
     const matches = machines.filter((m) => m.id === id || m.hostname === id);
     if (matches.length !== 1 || matches[0].status !== 'ONLINE' || !matches[0].gpu_count)
       throw Error('Choose one online GPU machine for ' + name + '.');
@@ -25,7 +36,7 @@ export async function doctors(call, names) {
   if (new Set(selected.map((m) => m.id)).size !== names.length)
     throw Error('Use different machines.');
   const results = [];
-  for (const { id, agent_version, gpu_models } of selected) {
+  for (const { id, hostname, agent_version, gpu_models } of selected) {
     const { report } = await call(
       'machines/' + encodeURIComponent(id) + '/doctor/run',
       'POST',
@@ -36,6 +47,7 @@ export async function doctors(call, names) {
       throw Error('Resolve Environment Doctor failures on ' + id + ' first.');
     results.push({
       id,
+      hostname,
       agent_version,
       gpu_models,
       platform: report.platform,
@@ -79,14 +91,56 @@ export async function prepareSoak(
   throw Error('No running workload. Start a new session on idle machines.');
 }
 
+export function bindWorkload(suite, nodes, archive) {
+  if (suite === 'wave-08' && nodes.length === 2) {
+    if (
+      !Array.isArray(archive?.node_ids) ||
+      archive.node_ids.length !== 2 ||
+      !/^[a-f0-9]{40}$/.test(archive.revision) ||
+      nodes[0].id === nodes[1].id ||
+      !nodes.every((n, i) => n.id === archive.node_ids[i])
+    )
+      throw Error('Check the recorded commit and the trainer and rollout node IDs in order.');
+    return 'archived';
+  }
+  if (
+    nodes.length === 1 &&
+    ['wave-08', 'wave-09'].includes(suite) &&
+    nodes[0].hostname !== hostname()
+  )
+    throw Error('Select the local machine for this suite.');
+  return suite === 'wave-07' || suite === 'wave-08' ? 'isolated' : 'live';
+}
+
+export function measure(suite, node, summary) {
+  const mac = suite === 'wave-08';
+  const actual = summary.steps?.[mac ? 'stack' : 'connect']?.node;
+  const peaks = mac
+    ? [summary.numbers?.peak_memory_gib]
+    : Object.values(summary.cases ?? {}).map((c) => c.peak_gib);
+  const peak = Math.max(...peaks.filter(Number.isFinite));
+  if (!summary.ok || summary.hostname !== node.hostname || !actual || !(peak > 0))
+    throw Error('Missing measurements for the selected machine.');
+  node.peakBytes = Math.round(peak * 2 ** 30);
+  node.workloadNode = actual;
+  node.samples = peaks.filter(Number.isFinite).length;
+}
+
 export function command(suite, nodes, dir) {
   const [a, b] = nodes;
+  const isolated = [
+    'uv',
+    'run',
+    '--locked',
+    'python',
+    'tools/gpu-session/isolated.py',
+    suite,
+    a.hostname,
+    join(dir, 'summary.json'),
+  ];
   if (suite === 'wave-07' && !b)
     return [
-      'uv',
-      'run',
-      '--script',
-      'tests/gpu/m1/tier_g.py',
+      ...isolated,
       '--ssh-host',
       required('MRL_SSH_HOST'),
       '--host-fingerprint',
@@ -97,7 +151,7 @@ export function command(suite, nodes, dir) {
       required('MRL_VRAM'),
     ];
   if (suite === 'wave-08' && !b && process.platform === 'darwin' && process.arch === 'arm64')
-    return ['uv', 'run', '--locked', 'pytest', '-q', '-rs', 'tests/mac'];
+    return isolated;
   if (suite === 'wave-08' && b) {
     required('MRL_M2_GPU_RESULTS');
     return ['uv', 'run', '--locked', 'pytest', '-q', 'tests/gpu/m2'];
@@ -136,7 +190,7 @@ export function command(suite, nodes, dir) {
   throw Error('Choose a supported wave and machine count. See tools/gpu-session/README.md.');
 }
 
-async function sample(call, machine) {
+async function sample(call, machine, requireAttempt) {
   const stream = await call(
     'machines/' + encodeURIComponent(machine.id) + '/live',
     'GET',
@@ -155,6 +209,7 @@ async function sample(call, machine) {
       ? [reading.ram_used_bytes]
       : reading.gpus.map((g) => g.memory_used_bytes);
     if (reading.status !== 'ONLINE' || !used.length || !used.every(Number.isSafeInteger)) break;
+    if (requireAttempt && !(reading.running_attempts > 0)) break;
     machine.peakBytes = Math.max(machine.peakBytes, ...used);
     machine.samples++;
     return;
@@ -234,11 +289,25 @@ async function run() {
   save();
   let timer;
   try {
-    const call = solo();
-    const nodes = (report.machines =
-      suite === 'wave-10' ? await prepareSoak(call, names) : await doctors(call, names));
+    const archived = suite === 'wave-08' && names.length === 2;
+    const call = archived ? null : solo();
+    const nodes = (report.machines = archived
+      ? names.map((name) => ({ id: nodeId(name) }))
+      : suite === 'wave-10'
+        ? await prepareSoak(call, names)
+        : await doctors(call, names));
+    const archive = archived
+      ? JSON.parse(readFileSync(required('MRL_M2_GPU_RESULTS'), 'utf8'))
+      : null;
+    report.kind = bindWorkload(suite, nodes, archive);
     const [file, ...args] = command(suite, nodes, dir);
-    const env = childEnv({ ...process.env, TMPDIR: scratch, MRL_MAC_E2E: '1' });
+    const env = childEnv({ ...process.env, TMPDIR: scratch }, report.kind === 'live');
+    if (archived) {
+      // Validate exactly the private snapshot we retain. This is not a new hardware run.
+      env.MRL_M2_GPU_RESULTS = join(dir, 'm2-results.json');
+      writeFileSync(env.MRL_M2_GPU_RESULTS, JSON.stringify(archive), { mode: 0o600 });
+      report.sourceRevision = archive.revision;
+    }
     const secrets = [env.MRL_LAUNCH_SECRET, env.DATABASE_URL, env.MRL_DATABASE__URL].filter(
       Boolean,
     );
@@ -247,20 +316,33 @@ async function run() {
       if (active) return;
       active = true;
       try {
-        for (const machine of nodes) await sample(call, machine).catch(() => report.missed++);
+        for (const machine of nodes)
+          await sample(call, machine, suite === 'wave-10' || nodes.length === 2).catch(
+            () => report.missed++,
+          );
         save();
       } finally {
         active = false;
       }
     };
-    await collect();
-    timer = setInterval(() => void collect(), 15000);
+    if (report.kind === 'live') timer = setInterval(() => void collect(), 5000);
     report.code = await runSuite([file, ...args], env, log, secrets);
-    if (
-      report.code !== 0 ||
-      (suite === 'wave-10' && report.missed) ||
-      !nodes.every((n) => n.samples)
-    )
+    clearInterval(timer);
+    while (active) await wait(100);
+    if (report.code !== 0) throw Error('The suite failed. Check the filtered log.');
+    if (archived) {
+      report.validated = true;
+      delete report.passed;
+      return;
+    }
+    if (report.kind === 'isolated')
+      measure(suite, nodes[0], JSON.parse(readFileSync(join(dir, 'summary.json'))));
+    if (suite === 'wave-09' && nodes.length === 1) {
+      const device = JSON.parse(readFileSync(join(dir, 's13.json'))).device;
+      if (!nodes[0].gpu_models.includes(device))
+        throw Error('The GPU used by S13 differs from the selected machine.');
+    }
+    if ((suite === 'wave-10' && report.missed) || !nodes.every((n) => n.samples))
       throw Error('The suite or GPU measurements failed. Check the evidence.');
     report.passed = true;
   } finally {

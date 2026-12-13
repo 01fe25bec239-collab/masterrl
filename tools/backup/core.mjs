@@ -11,12 +11,16 @@ function launchSecret({ MRL_SECRET_FILE, MRL_LAUNCH_SECRET }) {
   return value;
 }
 
-export function childEnv(source) {
+export function childEnv(source, needsSolo = true) {
   const env = Object.fromEntries(
     Object.entries(source).filter(([key]) => !/_proxy$/i.test(key) && key !== 'MRL_TOKEN'),
   );
   env.NO_PROXY = env.no_proxy = '127.0.0.1,localhost';
-  env.MRL_LAUNCH_SECRET = launchSecret(source);
+  if (needsSolo) env.MRL_LAUNCH_SECRET = launchSecret(source);
+  else {
+    delete env.MRL_LAUNCH_SECRET;
+    delete env.MRL_SECRET_FILE;
+  }
   return env;
 }
 
