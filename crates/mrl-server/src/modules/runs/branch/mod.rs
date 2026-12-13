@@ -688,6 +688,7 @@ async fn resume_in_place(
         .record(&mut tx, row.id, &scope)
         .await
         .map_err(resolve_error)?;
+    crate::modules::reward_compare::record_use(&mut tx, &scope, job.id, &ctx.principal.id).await?;
     sqlx::query("INSERT INTO run_manual_resumes (run_id) VALUES ($1) ON CONFLICT DO NOTHING")
         .bind(row.id)
         .execute(&mut *tx)

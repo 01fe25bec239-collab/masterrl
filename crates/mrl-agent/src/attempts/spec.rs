@@ -568,10 +568,47 @@ impl AttemptSpec {
                 .is_none_or(|k| k.eq_ignore_ascii_case("TRAIN"))
     }
 
+    /// Only trusted managed reward components consume a Reward role directly.
+    pub(super) fn managed_rewards(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &serde_json::Value)> {
+        let job = &self.job_spec;
+        let entries = match job["job_kind"].as_str() {
+            Some("TRAIN") => [("A", &job["reward"]), ("B", &serde_json::Value::Null)],
+            Some("REWARD_PREVIEW")
+                if self.engine == "builtin" && job["task"] == "reward_preview" =>
+            {
+                [
+                    ("A", &job["inputs"]["reward"]),
+                    ("B", &job["inputs"]["other"]),
+                ]
+            }
+            _ => [
+                ("A", &serde_json::Value::Null),
+                ("B", &serde_json::Value::Null),
+            ],
+        };
+        entries.into_iter().filter(|(_, pin)| {
+            pin["policy"]["spec"]["components"]
+                .as_array()
+                .is_some_and(|cs| {
+                    cs.iter().any(|c| {
+                        matches!(
+                            c["use"].as_str(),
+                            Some("builtin/learned_rm@1" | "judge/ai_judge@1")
+                        )
+                    })
+                })
+        })
+    }
+
     /// Every worker process to start: `(role id, role, primary)`.
     pub fn workers(&self) -> Vec<(String, &RoleSpec, bool)> {
         let mut out = Vec::new();
         for role in &self.roles {
+            if role.kind == "reward" && !role.primary && self.managed_rewards().next().is_some() {
+                continue;
+            }
             for n in 0..role.count.max(1) {
                 let id = if role.count <= 1 {
                     role.role_id.clone()

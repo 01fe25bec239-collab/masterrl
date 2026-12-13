@@ -652,6 +652,16 @@ impl Ingest {
         b: &SampleBatch,
     ) -> Result<(), SinkError> {
         let err = |e: &dyn std::fmt::Display| sink_error("telemetry.metrics", e);
+        if !sqlx::query_scalar::<_, bool>("SELECT rollout_archive_allowed($1,$2)")
+            .bind(o.org)
+            .bind(o.run)
+            .fetch_one(self.db.pool())
+            .await
+            .map_err(|e| err(&e))?
+        {
+            dropped("restricted_source");
+            return Ok(());
+        }
         let Ok(step) = i64::try_from(b.step) else {
             dropped("invalid_sample");
             return Ok(());

@@ -2,6 +2,7 @@ import type { ComponentType } from 'react';
 import type { CatalogItem, Component } from './model';
 import { custom, judgeRef } from './model';
 import { Builtin, Python, Rubric } from './Widgets';
+import { RewardModel } from './rm/RewardModel';
 
 /** P46 widgets edit one policy component. The caller owns its ID and weight. */
 export interface WidgetProps {
@@ -52,6 +53,19 @@ export const widgets: Readonly<Record<string, ComponentWidget>> = {
       'Describe what a good answer must do. The server currently refuses judge policies.',
   },
   // <mrl:entries P46> P46 entries go right below this line.
+  'builtin/learned_rm@1': {
+    title: 'Reward model',
+    editor: RewardModel,
+    explain: () => 'Choose a merged reward model from this project.',
+  },
+  ...({
+    [judgeRef]: {
+      title: 'AI judge',
+      editor: Rubric,
+      explain: () =>
+        'Choose a provider and weight each criterion. Review the notice before sending answers.',
+    },
+  } as Record<string, ComponentWidget>),
 };
 
 export const widgetFor = (ref: string): ComponentWidget =>

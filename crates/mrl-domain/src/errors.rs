@@ -1171,6 +1171,14 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     // <mrl:errors P44> rows for P44 go right below this line.
     // <mrl:errors P45> rows for P45 go right below this line.
     // <mrl:errors P46> rows for P46 go right below this line.
+    (
+        code(ErrorFamily::Rwd, 461),
+        "Choose a web provider for the judge.",
+    ),
+    (
+        code(ErrorFamily::Rwd, 460),
+        "An independent check rejected many high-scoring answers.",
+    ),
     // <mrl:errors P47> rows for P47 go right below this line.
     // <mrl:errors P48> rows for P48 go right below this line.
     // <mrl:errors P49> rows for P49 go right below this line.

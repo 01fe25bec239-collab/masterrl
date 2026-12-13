@@ -2611,6 +2611,17 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                     'improved.',
              'what_to_do': {'steps': ['Review the reward weights and score each component '
                                       'separately.']}},
+            {'code': 'MRL-RWD-460',
+             'title': 'An independent check rejected many high-scoring answers.',
+             'why': 'More than a quarter of the top answers failed a separate quality check.',
+             'what_to_do': {'steps': ['Compare the answers with human labels and check the reward '
+                                      'criteria before continuing.']}},
+            {'code': 'MRL-RWD-461',
+             'title': 'Choose a web provider for the judge.',
+             'why': 'Custom commands run only on the Solo core. Judges run on the selected '
+                    'training machine.',
+             'what_to_do': {'steps': ['Choose a registered web provider, then read and accept its '
+                                      'judge notice.']}},
             {'code': 'MRL-STATE-160',
              'title': "Setup sync isn't turned on yet.",
              'why': 'Sync needs a passphrase first. The app locks your setup with it before it '

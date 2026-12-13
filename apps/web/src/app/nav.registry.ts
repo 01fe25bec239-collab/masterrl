@@ -181,6 +181,15 @@ export const navRegistry: readonly NavEntry[] = [
     load: () => import('../features/playground/PlaygroundPage'),
   },
   // <mrl:entries P46> P46 entries go right below this line.
+  {
+    id: 'reward-agreement',
+    label: 'Reward agreement',
+    path: '/reward-agreement',
+    icon: 'beaker',
+    section: 'project',
+    keywords: ['feedback rounds', 'judge', 'reward model'],
+    load: () => import('../features/rewards/compare/ComparePage'),
+  },
   // <mrl:entries P47> P47 entries go right below this line.
   // <mrl:entries P48> P48 entries go right below this line.
   // <mrl:entries P49> P49 entries go right below this line.

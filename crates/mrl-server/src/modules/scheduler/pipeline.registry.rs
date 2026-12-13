@@ -108,6 +108,7 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             std::sync::Arc::new(crate::modules::gang::Launch(db.clone())),
             // <mrl:launch-contributors P45> P45 launch contributors go right below this line.
             // <mrl:launch-contributors P46> P46 launch contributors go right below this line.
+            std::sync::Arc::new(crate::modules::reward_compare::ManagedLaunch::new(db, cfg)),
             // <mrl:launch-contributors P47> P47 launch contributors go right below this line.
             // <mrl:launch-contributors P48> P48 launch contributors go right below this line.
             // <mrl:launch-contributors P49> P49 launch contributors go right below this line.

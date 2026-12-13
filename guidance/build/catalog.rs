@@ -4784,6 +4784,26 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-RWD-460")),
+            ("title", Value::Str("An independent check rejected many high-scoring answers.")),
+            ("why", Value::Str("More than a quarter of the top answers failed a separate quality check.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Compare the answers with human labels and check the reward criteria before continuing."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-RWD-461")),
+            ("title", Value::Str("Choose a web provider for the judge.")),
+            ("why", Value::Str("Custom commands run only on the Solo core. Judges run on the selected training machine.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Choose a registered web provider, then read and accept its judge notice."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-STATE-160")),
             ("title", Value::Str("Setup sync isn't turned on yet.")),
             ("why", Value::Str("Sync needs a passphrase first. The app locks your setup with it before it leaves this computer.")),

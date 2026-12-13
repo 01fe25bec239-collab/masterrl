@@ -17,6 +17,12 @@ from mrl_runtime.data.adapter import DatasetAdapter, canonical_json
 from mrl_runtime.data.readers import Limits, read_records
 from mrl_runtime.data.validate import RecordValidator
 from mrl_runtime.model.errors import TOKENIZER_UNUSABLE
+from mrl_runtime.model.reward_preprocessing import (
+    answer_text,
+    normalize_tokenizer,
+    prefix_text,
+    render,
+)
 
 
 def tokenizer_for(path: Path) -> Any:
@@ -27,13 +33,7 @@ def tokenizer_for(path: Path) -> Any:
         tokenizer = AutoTokenizer.from_pretrained(
             path, local_files_only=True, trust_remote_code=False
         )
-        # TRL appends EOS to text itself. Keep any automatic BOS when disabling a
-        # second EOS, including when both come from tokenizer.json's post-processor.
-        probe = tokenizer("x", return_special_tokens_mask=True)
-        ids, special = probe["input_ids"], probe["special_tokens_mask"]
-        if ids and special[-1] and ids[-1] == tokenizer.eos_token_id:
-            tokenizer.add_bos_token = bool(special[0] and ids[0] == tokenizer.bos_token_id)
-            tokenizer.add_eos_token = False
+        normalize_tokenizer(tokenizer)
     except Exception as exc:
         # The native tokenizer reader also raises plain Exception on malformed JSON.
         raise ConfigError(
@@ -50,6 +50,7 @@ def columns(row: dict[str, Any], method: str, tokenizer: Any) -> dict[str, Any]:
     """Render mixed text/chat records to one Arrow layout and omit annotation metadata."""
     if method == "online_dpo":
         result = dict(row)
+        result["mrl_messages"] = row["prompt"] if isinstance(row["prompt"], list) else None
         keys = ()
     elif method == "kto":
         keys = ("completion",)
@@ -69,21 +70,13 @@ def columns(row: dict[str, Any], method: str, tokenizer: Any) -> dict[str, Any]:
     if not tokenizer.chat_template:
         raise ConfigError(NO_CHAT_TEMPLATE, "This model needs a chat template for message data.")
     prompt = result["prompt"]
-    if isinstance(prompt, str):
-        prompt = [{"role": "user", "content": prompt}]
     try:
-        prefix = tokenizer.apply_chat_template(prompt, tokenize=False, add_generation_prompt=True)
-        result["prompt"] = prefix
+        if not keys:
+            result["prompt"] = tokenizer.apply_chat_template(
+                prompt, tokenize=False, add_generation_prompt=True
+            )
         for key in keys:
-            answer = result[key]
-            if isinstance(answer, str):
-                answer = [{"role": "assistant", "content": answer}]
-            full = tokenizer.apply_chat_template(prompt + answer, tokenize=False)
-            if not full.startswith(prefix) or not full[len(prefix) :].strip():
-                raise DatasetError(
-                    DATASET_INVALID, "The template did not preserve the prompt and answer."
-                )
-            result[key] = full[len(prefix) :]
+            result["prompt"], result[key] = render(tokenizer, prompt, result[key])
     except (TemplateError, ValueError, TypeError, KeyError, IndexError) as exc:
         raise DatasetError(
             DATASET_INVALID, "The chat template could not render this record."
@@ -177,21 +170,11 @@ def _check_tokens(
         # Stable trainers use the tokenizer defaults. ORPO and CPO add BOS and EOS by ID.
         defaults = method not in EXPERIMENTAL
         bos = tokenizer.bos_token_id
-        if (
-            defaults
-            and tokenizer.bos_token
-            and prompt.startswith(tokenizer.bos_token)
-            and tokenizer(prompt)["input_ids"][:2] == [bos, bos]
-        ):
-            row["prompt"] = prompt = prompt.removeprefix(tokenizer.bos_token)
+        if defaults:
+            row["prompt"] = prompt = prefix_text(tokenizer, prompt)
         sequences = []
         for key in keys:
-            answer = row[key]
-            # Templates can leave a newline after EOS. TRL checks for an exact suffix.
-            if answer.rstrip().endswith(tokenizer.eos_token):
-                answer = answer.rstrip()
-            else:
-                answer += tokenizer.eos_token
+            answer = answer_text(tokenizer, row[key])
             row[key] = answer
             ids = tokenizer(prompt + answer, add_special_tokens=defaults)["input_ids"]
             if not defaults and bos is not None and ids[:1] != [bos]:

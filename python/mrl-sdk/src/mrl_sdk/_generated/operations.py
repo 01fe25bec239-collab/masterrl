@@ -162,6 +162,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         True,
     ),
+    "compare_rlhf_evaluators": Operation(
+        "POST",
+        "/api/v1/projects/{prj}/reward-agreement",
+        ("prj",),
+        (),
+        (),
+        True,
+    ),
     "compare_runs": Operation(
         "POST",
         "/api/v1/runs:compare",
@@ -1300,6 +1308,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "list_rlhf_rounds": Operation(
+        "GET",
+        "/api/v1/projects/{prj}/feedback/rounds",
+        ("prj",),
+        (),
+        (),
+        False,
+    ),
     "list_run_attempts": Operation(
         "GET",
         "/api/v1/runs/{run}/attempts",
@@ -1886,6 +1902,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         (),
         False,
+    ),
+    "sample_rlhf_round": Operation(
+        "POST",
+        "/api/v1/projects/{prj}/feedback/rounds",
+        ("prj",),
+        (),
+        (),
+        True,
     ),
     "save_playground_prompts": Operation(
         "PUT",

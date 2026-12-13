@@ -116,30 +116,8 @@ export async function mockCore() {
         return send(definition, 201);
       case '/rewards/rwd_math':
         return send(definition);
-      case '/rewards/rwd_math/versions': {
-        if (body.policy.spec.components.some((c) => c.use.startsWith('judge/'))) {
-          const message = 'This reward uses judge models, which are not available yet.';
-          return send(
-            {
-              type: 'about:blank',
-              title: message,
-              code: 'MRL-RWD-290',
-              status: 422,
-              detail: message,
-              errors: [
-                {
-                  path: '/policy/spec/components/0/use',
-                  code: 'MRL-RWD-290',
-                  message,
-                  hint: 'Use built-in components.',
-                },
-              ],
-            },
-            422,
-          );
-        }
+      case '/rewards/rwd_math/versions':
         return send(save(body), 201);
-      }
       case '/rewards:compare':
         return send(
           report(
@@ -312,6 +290,11 @@ export async function mockCore() {
         return send(report(version, 'regression', { newly_failing: ['Addition'] }, 'rwdv_1'), 202);
       }
       if (path.endsWith(':publish')) {
+        if (!state.ack && version.policy.spec.components.some((c) => c.use === 'judge/ai_judge@1'))
+          return send(
+            { status: 409, code: 'MRL-STATE-390', title: 'Accept the current judge notice.' },
+            409,
+          );
         if (!version.publishable.ok) return send({ status: 409, title: 'Tests must pass.' }, 409);
         version.state = 'PUBLISHED';
       }

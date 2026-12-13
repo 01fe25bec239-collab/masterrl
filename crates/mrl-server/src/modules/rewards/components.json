@@ -331,6 +331,47 @@
     },
     {
       "beta": false,
+      "code_sha256": "aec61ceed863c221261b7e973eeb30820f2aae86c778141ab17f99996935cd7e",
+      "description": "Clip the raw reward before applying the policy's normalization and weights.",
+      "deterministic": true,
+      "kind": "builtin",
+      "needs": [],
+      "param_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "clip": {
+            "default": 10,
+            "maximum": 100,
+            "minimum": 1e-06,
+            "type": "number"
+          },
+          "manifest_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "model_version_id": {
+            "pattern": "^mv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_version_id",
+          "manifest_sha256"
+        ],
+        "type": "object"
+      },
+      "ref": "builtin/learned_rm@1",
+      "shape": "scalar.sequence",
+      "stateful": false,
+      "tier": 1,
+      "value_range": [
+        -100,
+        100
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "beta": false,
       "code_sha256": "e5a110524abf22bef3d1e350232c4c55621fb92f1ba0a362dc73ed91f587c94a",
       "description": "0 up to `free_tokens`, then falls linearly to -1 at `max_tokens` and stays there.",
       "deterministic": true,
@@ -683,7 +724,7 @@
     }
   ],
   "executor": {
-    "components_digest": "e65d9d4a4e7376f8134ca38e0321774d1a745042dfeafb73d0ad7a25f79b4f7e",
+    "components_digest": "c2ee7dea2d691de3868202fd02e5317d8d422b0977c473358949e45d1573e40c",
     "dependencies": [
       "google-re2==1.1.20251105",
       "grpcio==1.85.1",
@@ -695,7 +736,7 @@
     "package": "mrl-rewards",
     "version": "0.1.0"
   },
-  "executor_sha256": "6d3ffe9ca2b005ea62a6216882db14a32626145b8dc77f87ea635926f7d92eea",
+  "executor_sha256": "b60514194b02d031cc78d59495950203d63b5f4e527cf90451dbb30d8e680e33",
   "format": "mrl-reward-components/1",
   "sdk_contract": "mrl-rewards/1"
 }

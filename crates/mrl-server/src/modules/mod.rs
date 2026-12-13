@@ -86,6 +86,12 @@ pub mod gang;
 pub mod playground;
 pub mod serving;
 // <mrl:modules P46> P46 `pub mod` lines go right below this line.
+#[path = "feedback/rounds/mod.rs"]
+pub mod feedback_rounds;
+#[path = "rewards/compare/mod.rs"]
+pub mod reward_compare;
+#[path = "safety/rh04/mod.rs"]
+pub(crate) mod rh04;
 // <mrl:modules P47> P47 `pub mod` lines go right below this line.
 // <mrl:modules P48> P48 `pub mod` lines go right below this line.
 // <mrl:modules P49> P49 `pub mod` lines go right below this line.

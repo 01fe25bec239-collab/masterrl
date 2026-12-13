@@ -498,6 +498,7 @@ impl Chains {
                 // <mrl:submission-resolvers P44> P44 resolvers go right below this line.
                 // <mrl:submission-resolvers P45> P45 resolvers go right below this line.
                 // <mrl:submission-resolvers P46> P46 resolvers go right below this line.
+                std::sync::Arc::new(crate::modules::reward_compare::Managed(db.clone())),
                 // <mrl:submission-resolvers P47> P47 resolvers go right below this line.
                 // <mrl:submission-resolvers P48> P48 resolvers go right below this line.
                 // <mrl:submission-resolvers P49> P49 resolvers go right below this line.

@@ -8,12 +8,13 @@ from typing import Any
 
 from mrl_adapter_trl.failures import ConfigError
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
-from mrl_runtime.adapter.events import Metrics, RolloutBatch
+from mrl_runtime.adapter.events import Metrics, RolloutBatch, RolloutSample, Samples
 from mrl_runtime.errors import MrlError
 from mrl_runtime.rewards_client import (
     RewardClient,
     RewardDescription,
     RewardInfraError,
+    RewardOutcome,
     Sample,
 )
 from mrl_runtime.rl import (
@@ -72,13 +73,14 @@ class Rewards:
         sync: PolicySync,
         group_size: int,
         max_tokens: int,
-        emit: Callable[[Metrics | RolloutBatch | RewardStats], None],
+        emit: Callable[[Metrics | RolloutBatch | RewardStats | Samples], None],
     ) -> None:
         self.client = client
         self.sync = sync
         self.group_size = group_size
         self.max_tokens = max_tokens
         self.emit = emit
+        self.allow_samples = False
         self.batch = 0
         self.optimizer_batch_size: int | None = None
         self.components: tuple[RewardComponent, ...] = ()
@@ -129,6 +131,7 @@ class Rewards:
         self.batch += 1
         step = trainer_state.global_step
         verifier_tests = columns.get("verifier_tests")
+        messages = columns.get("mrl_messages")
         samples = [
             Sample(
                 _text(prompt),
@@ -144,6 +147,7 @@ class Rewards:
                 finish_reason="length"
                 if len(tokens) >= self.max_tokens and tokens[-1] not in self.eos_token_ids
                 else "stop",
+                episode={"mrl_messages": messages[i]} if messages and messages[i] else None,
                 policy_version=version,
             )
             for i, (prompt, completion, tokens, target) in enumerate(
@@ -210,6 +214,7 @@ class Rewards:
                 "The reward policy masked a completion group. "
                 "Use a published reward with a fallback score.",
             )
+        self._emit_samples(step, samples, outcomes, values, version)
         self.emit(
             RolloutBatch(
                 pb.RolloutBatchSummary(
@@ -227,3 +232,34 @@ class Rewards:
             )
         )
         return values
+
+    def _emit_samples(
+        self,
+        step: int,
+        samples: list[Sample],
+        outcomes: list[RewardOutcome],
+        values: list[float],
+        version: int,
+    ) -> None:
+        if not self.allow_samples:
+            return
+        # Keep complete groups together in one P22 batch for feedback rounds.
+        archived = tuple(
+            RolloutSample(
+                sample_id=f"{self.batch}:{i}",
+                prompt=sample.prompt,
+                completion=sample.completion,
+                group_id=sample.group_id,
+                reward_total=values[i],
+                reward_components={
+                    name: value
+                    for name, value in outcomes[i].components.items()
+                    if value is not None
+                },
+                truncated=sample.finish_reason == "length",
+                completion_tokens=sample.completion_token_count,
+                policy_version=version,
+            )
+            for i, sample in enumerate(samples[: (128 // self.group_size) * self.group_size])
+        )
+        self.emit(Samples(step, archived))

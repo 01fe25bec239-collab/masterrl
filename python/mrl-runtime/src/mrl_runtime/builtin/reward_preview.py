@@ -141,6 +141,24 @@ class Service:
         self, workdir: Path, staged: Mapping[str, Path], reward: Mapping[str, Any], prefix: str
     ) -> None:
         self.version = str(reward["version_id"])
+        self.managed = any(
+            c["use"] in {"builtin/learned_rm@1", "judge/ai_judge@1"}
+            for c in reward["policy"]["spec"]["components"]
+        )
+        if self.managed:
+            if not reward.get("managed_socket") or reward.get("code_dir"):
+                raise MrlError(SERVICE_FAILED, "The managed reward service is missing.")
+            self.user_code = False
+            self.socket = Path(reward["managed_socket"])
+            self.client = RewardClient(
+                str(self.socket),
+                nonce=os.environ["MRL_WORKER_NONCE"],
+                reward_version_id=self.version,
+                attempt_id=f"preview:{self.version}:{secrets.token_hex(12)}",
+                expected_sha256=cast(str | None, reward.get("exec_sha256")),
+                timeout_s=60.0,
+            )
+            return
         self.dir = Path(tempfile.mkdtemp(prefix="rs", dir=workdir))
         bundle = self.dir / "bundle"
         bundle.mkdir()
@@ -208,7 +226,7 @@ class Service:
         """Waits until it answers Describe; returns the content hash it reports."""
         deadline = time.monotonic() + START_TIMEOUT_S
         while time.monotonic() < deadline:
-            if self.proc.poll() is not None:
+            if not self.managed and self.proc.poll() is not None:
                 code, message = self.start_failure()
                 raise MrlError(code, message, detail=self.excerpt())
             if self.socket.exists():
@@ -243,7 +261,9 @@ class Service:
     def violated_sandbox(self) -> bool:
         """Whether the service was stopped by the sandbox's system-call filter."""
         sigsys = getattr(signal, "SIGSYS", None)
-        return sigsys is not None and self.proc.poll() in (-sigsys, 128 + sigsys)
+        return (
+            not self.managed and sigsys is not None and self.proc.poll() in (-sigsys, 128 + sigsys)
+        )
 
     def score(self, samples: Sequence[Sample]) -> list[RewardOutcome]:
         """Scores a batch and reports sandbox termination distinctly from service downtime."""
@@ -256,6 +276,8 @@ class Service:
 
     def excerpt(self) -> str:
         """The end of the service's log."""
+        if self.managed:
+            return ""
         self.log.flush()
         self.log.seek(0, os.SEEK_END)
         size = self.log.tell()
@@ -264,6 +286,8 @@ class Service:
 
     def close(self) -> None:
         self.client.close()
+        if self.managed:
+            return
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -315,6 +339,7 @@ def _case_sample(case: Mapping[str, Any]) -> Sample:
         completion=str(s.get("completion", "")),
         group_id=str(s.get("group_id") or f"case:{case.get('position', 0)}"),
         reference=s.get("reference"),
+        episode=s.get("episode"),
         completion_token_count=int(s.get("completion_token_count", 0) or 0),
         finish_reason=str(s.get("finish_reason", "stop")),
     )
@@ -409,15 +434,21 @@ def _preview_samples(inputs: Mapping[str, Any], staged: Mapping[str, Path]) -> l
     )
     out: list[Sample] = []
     for i, row in enumerate(picked):
-        prompt = _prompt_text(row.get(pf))
+        source = row.get(pf)
+        prompt = _prompt_text(source)
+        episode = {"mrl_messages": cast(list[object], source)} if isinstance(source, list) else None
         ref = row.get(rf)
         group = hashlib.sha256(prompt.encode()).hexdigest()[:16] + f":{i}"
         if gen is not None:
             for text, tokens, finish in gen(prompt, gens, int(p.get("max_new_tokens", 64))):
-                out.append(Sample(prompt, text, group, ref, tokens, finish))
+                out.append(Sample(prompt, text, group, ref, tokens, finish, episode=episode))
         else:
             completion = str(row.get(cf, ""))
-            out.append(Sample(prompt, completion, group, ref, len(completion.split()), "stop"))
+            out.append(
+                Sample(
+                    prompt, completion, group, ref, len(completion.split()), "stop", episode=episode
+                )
+            )
     return out
 
 

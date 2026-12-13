@@ -1172,6 +1172,42 @@ fn workload(kind: &str) -> WorkloadRole {
     }
 }
 
+// The agent starts this companion alongside TRL, outside the trainer's topology.
+fn managed_scorer(engine: &str, role: WorkloadRole, policy: Option<&Value>) -> bool {
+    engine == "trl"
+        && role == WorkloadRole::Reward
+        && policy
+            .and_then(|p| p.pointer("/spec/components"))
+            .and_then(Value::as_array)
+            .is_some_and(|components| {
+                components.iter().any(|c| {
+                    matches!(
+                        c["use"].as_str(),
+                        Some("builtin/learned_rm@1" | "judge/ai_judge@1")
+                    )
+                })
+            })
+}
+
+#[test]
+fn only_scoped_managed_trl_rewards_allow_the_companion() {
+    let reward = WorkloadRole::Reward;
+    assert!(!managed_scorer("trl", reward, None));
+    for name in [
+        "builtin/learned_rm@1",
+        "judge/ai_judge@1",
+        "builtin/text.exact_match@1",
+    ] {
+        let p = json!({"spec":{"components":[{"use":name}]}});
+        assert_eq!(
+            managed_scorer("trl", reward, Some(&p)),
+            name != "builtin/text.exact_match@1"
+        );
+        assert!(!managed_scorer("mlx", reward, Some(&p)));
+        assert!(!managed_scorer("trl", WorkloadRole::Service, Some(&p)));
+    }
+}
+
 fn check_topology(
     m: &EngineManifest,
     req: &Request,
@@ -1198,7 +1234,9 @@ fn check_topology(
             );
             continue;
         }
-        if !roles.iter().any(|r| workload(&r.kind) == role.role) {
+        if !roles.iter().any(|r| workload(&r.kind) == role.role)
+            && !managed_scorer(&m.metadata.name, role.role, req.reward_policy.as_ref())
+        {
             problem(
                 out,
                 format!("{} has no {} role.", m.metadata.display_name, role.role),

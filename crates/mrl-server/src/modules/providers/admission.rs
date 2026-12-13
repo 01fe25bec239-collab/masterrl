@@ -111,6 +111,103 @@ impl LaunchContributor for ProviderLaunch {
     }
 }
 
+/// Grants only for policies verified by the managed launch contributor.
+pub(crate) struct JudgeGrants {
+    db: Db,
+    mode: crate::config::Mode,
+    transfer: crate::modules::scheduler::launch::Transfer,
+}
+
+impl JudgeGrants {
+    pub(crate) fn new(db: &Db, cfg: &crate::Config) -> Self {
+        Self {
+            db: db.clone(),
+            mode: cfg.server.mode,
+            transfer: crate::modules::scheduler::launch::Transfer::from_config(db, cfg),
+        }
+    }
+
+    pub(crate) async fn issue(
+        &self,
+        job: &JobRow,
+        attempt: &AttemptRow,
+        placement: &Placement,
+        plan: &mut LaunchPlan,
+        slot: &str,
+        provider: Uuid,
+    ) -> Result<Value, LaunchError> {
+        let invalid = || {
+            LaunchError::Fail(
+                FailureClass::UserConfig,
+                "Check the judge provider and its key, then try again.".into(),
+            )
+        };
+        let retry = |_| LaunchError::Transient("Could not prepare judge admission.".into());
+        let row = super::api::fetch(&self.db, provider)
+            .await
+            .map_err(retry)?
+            .filter(|p| {
+                (p.org_id, p.project_id) == (job.org_id, job.project_id)
+                    && p.kind != "custom_command"
+            })
+            .ok_or_else(invalid)?;
+        let (settings, grants) = super::work::provider_inputs(&self.db, &row, self.mode)
+            .await
+            .map_err(|_| invalid())?;
+        // A retry after credential delivery must never reuse an old key for a new endpoint.
+        let prefix = format!("JUDGE_{slot}_{}_", row.limits_revision);
+        let org = crate::modules::checkpoints::service::storage_org(job.org_id);
+        for g in grants {
+            let seams = self.transfer.seams(&self.db).await?;
+            let value = crate::modules::secrets::SecretResolver::new(self.db.clone(), self.mode)
+                .resolve(
+                    seams.secrets.as_ref(),
+                    g.storage_org.as_deref().unwrap_or(&org),
+                    g.secret,
+                    &g.allowed_use,
+                )
+                .await
+                .map_err(|_| invalid())?;
+            plan.credentials.push(Credential {
+                name: format!("{prefix}KEY"),
+                value: value.expose().as_bytes().to_vec(),
+                expires_at: None,
+            });
+        }
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| LaunchError::Transient("Could not prepare judge admission.".into()))?;
+        let token = crate::modules::datasets::store::hex(&bytes);
+        let saved = sqlx::query(
+            "INSERT INTO provider_call_grants (digest, attempt_id, node_id, provider_id, revision)
+            SELECT $1,a.id,$3,p.id,p.limits_revision FROM ai_providers p
+            JOIN jobs j ON j.org_id=p.org_id AND j.project_id=p.project_id
+            JOIN job_attempts a ON a.id=j.current_attempt_id AND a.job_id=j.id
+            WHERE a.id=$2 AND p.id=$4 AND j.id=$5 AND j.epoch=a.epoch
+              AND j.kind IN ('TRAIN','REWARD_PREVIEW') AND p.limits_revision=$6
+              AND p.deleted_at IS NULL AND p.kind<>'custom_command'",
+        )
+        .bind(Sha256::digest(token.as_bytes()).to_vec())
+        .bind(attempt.id)
+        .bind(placement.node_id)
+        .bind(provider)
+        .bind(job.id)
+        .bind(row.limits_revision)
+        .execute(self.db.pool())
+        .await
+        .map_err(retry)?;
+        if saved.rows_affected() != 1 {
+            return Err(invalid());
+        }
+        plan.credentials.push(Credential {
+            name: format!("{prefix}ADMISSION"),
+            value: token.into_bytes(),
+            expires_at: None,
+        });
+        Ok(settings)
+    }
+}
+
 pub(super) fn routes(db: Db) -> Router<AppState> {
     Router::new()
         .route("/transfer/provider-permit", post(permit))
@@ -157,7 +254,7 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
          JOIN jobs j ON j.current_attempt_id = a.id AND j.id = a.job_id AND j.org_id = a.org_id
          JOIN ai_providers p ON p.id = g.provider_id AND p.org_id = j.org_id AND p.project_id = j.project_id
          WHERE g.digest = $1 AND a.id = $2 AND a.epoch = $3 AND j.epoch = a.epoch
-           AND j.kind = 'GENERATE' AND j.state IN ('PREPARING','RUNNING')
+           AND j.kind IN ('GENERATE','TRAIN','REWARD_PREVIEW') AND j.state IN ('PREPARING','RUNNING')
            AND a.state IN ('PENDING','LAUNCHING','RUNNING')
            AND (a.state = 'PENDING' OR a.lease_expires_at > clock_timestamp())
            AND p.deleted_at IS NULL AND p.limits_revision = g.revision
@@ -184,8 +281,9 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
         // timeout, bare release, repeated settlement or replacement of an attempt.
         if !req.release {
             let reserved = sqlx::query(
-                "INSERT INTO provider_job_spend (job_id, call_id, attempt_id)
-                 SELECT $1, $2, $3 FROM provider_job_spend WHERE job_id = $1
+                "INSERT INTO provider_job_spend (job_id, call_id, attempt_id, provider_id)
+                 SELECT $1, $2, $3, $5 FROM provider_job_spend WHERE job_id = $1
+                    AND provider_id IN ($5, '00000000-0000-0000-0000-000000000000')
                  HAVING count(*) = count(cost_microusd)
                     AND coalesce(sum(cost_microusd), 0) < $4::text::numeric * 1000000
                  ON CONFLICT DO NOTHING",
@@ -194,6 +292,7 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
             .bind(call)
             .bind(req.attempt.as_uuid())
             .bind(cap.to_string())
+            .bind(provider)
             .execute(&mut *tx)
             .await?;
             if reserved.rows_affected() == 0 {
@@ -206,7 +305,7 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
                    + $5::text::numeric * (p.limits->>'price_out_per_mtok')::numeric
                  FROM ai_providers p
                  WHERE s.job_id = $1 AND s.call_id = $2 AND s.attempt_id = $3
-                   AND s.cost_microusd IS NULL AND p.id = $6",
+                   AND s.cost_microusd IS NULL AND p.id = $6 AND s.provider_id = p.id",
             )
             .bind(job)
             .bind(call)

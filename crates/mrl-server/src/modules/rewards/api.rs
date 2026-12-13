@@ -965,6 +965,7 @@ async fn publish_version(
             blockers.join(" "),
         ));
     }
+    crate::modules::reward_compare::check_publish(&mut tx, &v, &ctx.principal.id).await?;
     store::freeze_golden_samples(&mut tx, &v).await?;
     let v = store::step(&mut tx, &v, RewardVersionEvent::Publish, json!({})).await?;
     scope::audit(

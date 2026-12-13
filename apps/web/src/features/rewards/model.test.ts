@@ -1,3 +1,4 @@
+import { RewardModel } from './rm/RewardModel';
 import { describe, it, expect, vi } from 'vitest';
 import type { Schemas } from '../../app/session';
 import {
@@ -95,7 +96,8 @@ describe('reward policies', () => {
     expect(widgetFor('builtin/code.unit_tests@1').editor).toBe(Builtin);
     expect(widgetFor('org/check@1').editor).toBe(Python);
     expect(widgetFor(judgeRef).editor).toBe(Rubric);
-    expect(Object.keys(widgets).filter((k) => k.startsWith('builtin/'))).toHaveLength(14);
+    expect(Object.keys(widgets).filter((k) => k.startsWith('builtin/'))).toHaveLength(15);
+    expect(widgetFor('builtin/learned_rm@1').editor).toBe(RewardModel);
     const d = example();
     const judge = addComponent([], judgeRef);
     d.policy.spec.components.push(judge);

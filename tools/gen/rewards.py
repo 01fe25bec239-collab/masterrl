@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run python
 """Write the reward component list the server embeds. Run by `just gen`.
 
-It reads the components the reward sandbox ships (mrl-rewards built-ins plus the Tier-2
+It reads the catalog, including managed reward models (mrl-rewards built-ins plus the Tier-2
 `code.*` components, `mrl_rewards.code.full_registry`) and the executor's identity (the
 mrl-rewards version and its pinned dependencies), and writes
 crates/mrl-server/src/modules/rewards/components.json. The server seeds `reward_components`
@@ -27,7 +27,7 @@ PYPROJECT = ROOT / "python/mrl-rewards/pyproject.toml"
 
 def build() -> str:
     project = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]
-    reg = full_registry()
+    reg = full_registry(catalog=True)
     executor: dict[str, Any] = {
         "package": project["name"],
         "version": project["version"],

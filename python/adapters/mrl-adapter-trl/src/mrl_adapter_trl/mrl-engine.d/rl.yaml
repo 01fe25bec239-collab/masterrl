@@ -14,7 +14,15 @@ spec:
         datasetSchemas: { train: [rl.prompt.v1] }
         signals: { reward: required, reference: optional, critic: none, rolloutEngine: optional, teacher: none }
         modelFamilies: [decoder, decoder-moe]
-      config: { schema: rl/grpo.schema.json }
+      config:
+        schema: rl/grpo.schema.json
+        presets:
+          - id: grpo-learned-rm
+            title: Train with a reward model
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 4, alpha: 8 } } }
+              engine: { num_generations: 2, per_device_train_batch_size: 2, max_completion_length: 64, gradient_checkpointing: true, learning_rate: 0.000005, beta: 0.04 }
       metrics: &metrics
         - { name: train/loss, source: loss, kind: live, required: true }
         - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
@@ -24,6 +32,7 @@ spec:
         - { name: rl/clip_fraction, source: clip_ratio/region_mean, kind: live, required: false }
         - { name: rl/entropy, source: entropy, kind: live, required: false }
         # Platform rewards share the rollout's pre-update trainer step.
+        - { name: rl/audit/top_reward_rejection_rate, kind: delayed, required: false }
         - { name: rl/reward/mean, kind: live, required: false }
         - { name: rl/reward/frac_zero_std_groups, kind: live, required: false }
         - { name: rl/reward/failure_rate, kind: live, required: false }
@@ -90,7 +99,15 @@ spec:
       maturity: beta
       fidelity: full
       requires: *requires
-      config: { schema: rl/rloo.schema.json }
+      config:
+        schema: rl/rloo.schema.json
+        presets:
+          - id: rloo-learned-rm
+            title: Train with a reward model
+            tier: beginner
+            patch:
+              common: { update: { strategy: lora, lora: { r: 4, alpha: 8 } } }
+              engine: { num_generations: 2, per_device_train_batch_size: 2, max_completion_length: 64, gradient_checkpointing: true, learning_rate: 0.000005, beta: 0.04 }
       metrics: *metrics
       resume: true
       pause: true

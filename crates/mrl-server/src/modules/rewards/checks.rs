@@ -175,7 +175,9 @@ pub(super) async fn start(
             (n.saturating_mul(generations), path)
         }
     };
+    let mut managed = false;
     for version in std::iter::once(v).chain(check.other) {
+        managed |= crate::modules::reward_compare::managed(&version.policy);
         super::policy::check_normalizer(&version.policy)
             .map_err(|error| RewardsError::fields(vec![error]))?;
         if count > super::policy::MAX_WHOLE_BATCH && super::policy::whole_batch(&version.policy) {
@@ -206,6 +208,26 @@ pub(super) async fn start(
         },
     )
     .await?;
+    if managed {
+        for version in std::iter::once(v).chain(check.other) {
+            crate::modules::reward_compare::record_preview(
+                tx,
+                version,
+                job.id,
+                &check.created_by,
+                &check.request,
+            )
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE jobs SET resource_request=jsonb_set(resource_request,'{roles}',
+                     (resource_request->'roles') || jsonb_build_array($2::jsonb)) WHERE id=$1",
+        )
+        .bind(job.id)
+        .bind(json!(crate::modules::reward_compare::reward_role()))
+        .execute(&mut **tx)
+        .await?;
+    }
     Ok(sqlx::query_as::<_, ReportRow>(concat!(
         "INSERT INTO reward_reports
             (id, org_id, project_id, version_id, other_version_id, mode, job_id, state, request,

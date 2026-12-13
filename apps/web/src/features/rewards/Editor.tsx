@@ -2,7 +2,6 @@ import { GuidedLink } from './GuidedLink';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button, type JsonObject } from '@mrl/ui';
-import { ProblemError } from '@mrl/api-client';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, panel } from '../models/registry-ui';
 import { submitReward } from './submission';
@@ -244,9 +243,6 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
     ...(judge ? [] : [judgeRef]),
   ];
   const current = choices.includes(choice) ? choice : (choices[0] ?? customRef);
-  const judgeError =
-    save.error instanceof ProblemError &&
-    save.error.problem.errors?.find((e) => e.code === 'MRL-RWD-290');
   return (
     <div className="grid min-w-0 gap-5">
       <fieldset
@@ -390,7 +386,7 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
               });
             }}
           >
-            {judge ? 'Publish judge policy' : version ? 'Save new version' : 'Save version'}
+            {version ? 'Save new version' : 'Save version'}
           </Button>
           {changed && (
             <Button
@@ -406,11 +402,6 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
           )}
         </div>
         {blocked && <p>Choose a judge provider and accept its notices before publishing.</p>}
-        {judgeError && (
-          <p role="alert">
-            {judgeError.code} · {judgeError.message}
-          </p>
-        )}
         <Failure error={save.error} />
       </fieldset>
       {version && (
@@ -454,7 +445,7 @@ export function Editor({ definition, version, catalog, saved, select }: Props) {
                 <div>
                   <Button
                     variant="primary"
-                    disabled={changed || !!judge || !version.publishable.ok || action.isPending}
+                    disabled={changed || blocked || !version.publishable.ok || action.isPending}
                     onClick={() => {
                       action.mutate('publish');
                     }}
