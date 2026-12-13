@@ -143,8 +143,11 @@ pub fn spec(backend: &dyn SandboxBackend, l: &RewardExecLaunch) -> Result<ExecSp
     spec.limits = effective_limits(&h, l.limits);
     let isolating = backend.isolates() && backend.name() == "bubblewrap";
     if !isolating {
-        // Built-ins only (the gate refused custom code): the nonce still goes through a file
-        // descriptor, opened by a shell from a private file it deletes.
+        // Built-ins only (the gate refused custom code): the shipped components are trusted,
+        // so they may start on a machine with a network (macOS, Windows), as the preview task
+        // does. The nonce still goes through a file descriptor, opened by a shell from a
+        // private file it deletes.
+        spec.args.push("--allow-network".into());
         let files = l.job_dir.join(super::SANDBOX_DIR).join(&l.name);
         let nonce_path = files.join("nonce");
         super::write_private(&nonce_path, l.nonce.as_bytes())?;
@@ -336,6 +339,7 @@ mod tests {
             .windows(2)
             .any(|w| w[0] == "--nonce-fd" && w[1] == "5"));
         assert_eq!(s.limits, hardening().default_limits);
+        assert!(s.args.iter().any(|a| a == "--allow-network"));
     }
 
     #[cfg(unix)]
@@ -353,6 +357,7 @@ mod tests {
         assert_eq!(s.program, "/bin/sh");
         let joined = s.args.join(" ");
         assert!(!joined.contains("secret-nonce"));
+        assert!(!joined.contains("--allow-network"));
         let pos = |needle: &[&str]| {
             s.args
                 .windows(needle.len())
