@@ -1,5 +1,5 @@
 // Exercise the installed binary, with a fresh database and no developer core override.
-import { _electron as electron } from '@playwright/test';
+import { _electron as electron, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
 import {
   mkdtempSync,
@@ -70,11 +70,12 @@ try {
   }
   desktop = await electron.launch({ executablePath: resolve(exe), env, timeout: 120000 });
   const page = await desktop.firstWindow({ timeout: 120000 });
-  await page.waitForFunction(
-    async () => globalThis.mrl && (await globalThis.mrl.core.status()).phase === 'ready',
-    null,
-    { timeout: 120000 },
-  );
+  await expect
+    .poll(
+      () => page.evaluate(async () => globalThis.mrl && (await globalThis.mrl.core.status()).phase),
+      { timeout: 120000 },
+    )
+    .toBe('ready');
   assert.equal(
     await page.evaluate(() => globalThis.mrl.app.getVersion()),
     update ? '1.0.0-rc.1' : '1.0.0-rc.2',
