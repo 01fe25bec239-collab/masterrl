@@ -138,12 +138,31 @@ def test_constant_extrema(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("source", ["other", "origin"])
-@pytest.mark.parametrize("dimension", ["num_attention_heads", "num_key_value_heads", "head_dim"])
+@pytest.mark.parametrize(
+    "dimension",
+    [
+        "num_attention_heads",
+        "num_key_value_heads",
+        "head_dim",
+        "n_heads",
+        "num_heads",
+        "num_kv_heads",
+        "kv_channels",
+        "rope_parameters",
+        "rope_scaling",
+        "moe_topk",
+    ],
+)
 def test_attention_layout(tmp_path: Path, source: str, dimension: str) -> None:
-    paths = {
-        key: model(tmp_path / key, [1, 2], **{dimension: 2 if source == key else 1})
-        for key in ("base", "other", "origin")
-    }
+    paths = {}
+    for key in ("base", "other", "origin"):
+        value = 2 if source == key else 1
+        setting: Any = value
+        if dimension == "rope_parameters":
+            setting = {"rope_type": "linear", "factor": value}
+        elif dimension == "rope_scaling":
+            setting = {"rope_type": "llama3", "factor": 8, "low_freq_factor": value}
+        paths[key] = model(tmp_path / key, [1, 2], num_local_experts=3, **{dimension: setting})
     with pytest.raises(ValueError, match="architecture"):
         run(tmp_path / "out", paths, method="ties" if source == "origin" else "linear")
 
@@ -170,7 +189,7 @@ def test_nonfinite_encoded_weights(tmp_path: Path, method: str) -> None:
     assert not (tmp_path / "out/inspection.json").exists()
 
 
-@pytest.mark.parametrize("case", ["replacement", "undeclared", "overflow"])
+@pytest.mark.parametrize("case", ["replacement", "undeclared", "indexed", "overflow"])
 def test_unsafe_adapter(tmp_path: Path, case: str) -> None:
     base = model(tmp_path / "base", [1])
     save_file(
@@ -187,13 +206,46 @@ def test_unsafe_adapter(tmp_path: Path, case: str) -> None:
         f"base_model.model.{NAME[:-7]}.lora_{side}.weight": np.full((1, 1), 200, dtype=np.float32)
         for side in ("A", "B")
     }
+    if case == "indexed":
+        add_index(adapter, tensors)
     if case != "overflow":
         tensors["base_model.model.head.weight"] = np.array([[3]], dtype=np.float32)
     save_file(tensors, adapter / "adapter_model.safetensors")
-    with np.errstate(over="ignore"), pytest.raises(ValueError, match=r"overflow|replacement"):
+    with (
+        np.errstate(over="ignore"),
+        pytest.raises(ValueError, match=r"overflow|replacement|ambiguous"),
+    ):
         run(
             tmp_path / "out",
             {"base": base, "other": adapter},
             method="scale",
             ratio=2 if case == "overflow" else 0,
         )
+
+
+def add_index(folder: Path, tensors: dict[str, np.ndarray]) -> None:
+    name = "model-00001-of-00001.safetensors"
+    save_file(tensors, folder / name)
+    (folder / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(tensors, name)})
+    )
+
+
+@pytest.mark.parametrize("method", ["linear", "unmerge"])
+def test_ambiguous_checkpoint(tmp_path: Path, method: str) -> None:
+    base = model(tmp_path / "base", [float("nan")])
+    other = model(tmp_path / "other", [1])
+    add_index(base, load_file(other / "model.safetensors"))
+    with pytest.raises(ValueError, match="ambiguous"):
+        run(tmp_path / "out", {"base": base, "other": other}, method=method)
+    assert not (tmp_path / "out/inspection.json").exists()
+
+
+def test_shards_with_equivalent_layout_aliases(tmp_path: Path) -> None:
+    base = model(tmp_path / "base", [1], num_attention_heads=2)
+    other = model(tmp_path / "other", [3], n_heads=2)
+    add_index(other, load_file(other / "model.safetensors"))
+    (other / "model.safetensors").unlink()
+    np.testing.assert_array_equal(
+        run(tmp_path / "out", {"base": base, "other": other}, method="linear")[NAME], [[2]]
+    )

@@ -18,7 +18,8 @@ from mrl_runtime.builtin.tasks import BuiltinTask, TaskContext, TaskEvent
 from mrl_runtime.builtin.weight_stats import FLOATS, Index, index
 from mrl_runtime.errors import TASK_INPUT_INVALID
 from mrl_runtime.model import inspect_model
-from mrl_runtime.model.inspection import confined_model_file
+from mrl_runtime.model._json import obj
+from mrl_runtime.model.inspection import confined_model_file, read_json
 
 METHODS = ("linear", "slerp", "ties", "dare", "blend", "scale", "unmerge")
 
@@ -94,30 +95,12 @@ def _full(folder: Path) -> Index:
     return tensors
 
 
-def _layout(folder: Path) -> dict[str, Any]:
-    config: dict[str, Any] = json.loads(
-        confined_model_file(folder, "config.json").read_text(encoding="utf8")
-    )
-    # Equal matrix shapes alone do not define attention or expert routing.
+def _extra_layout(folder: Path) -> dict[str, Any]:
+    # Only settings absent from the inspector's normalized shape, MoE and RoPE.
+    config = read_json(confined_model_file(folder, "config.json"))
     keys = (
-        "hidden_size",
-        "num_hidden_layers",
-        "num_attention_heads",
-        "num_key_value_heads",
-        "head_dim",
-        "intermediate_size",
-        "num_local_experts",
-        "num_experts",
-        "num_experts_per_tok",
-        "vocab_size",
-        "n_head",
-        "n_head_kv",
-        "n_embd",
-        "n_layer",
-        "multi_query",
         "num_key_value_groups",
         "rope_theta",
-        "rope_scaling",
         "partial_rotary_factor",
         "sliding_window",
         "layer_types",
@@ -127,17 +110,17 @@ def _layout(folder: Path) -> dict[str, Any]:
         "kv_lora_rank",
         "q_lora_rank",
         "attention_bias",
-        "tie_word_embeddings",
         "hidden_act",
     )
-    return {
-        f"{section}.{k}": cfg.get(k)
-        for section, cfg in (
-            ("model", config),
-            ("text", config.get("text_config") or dict[str, Any]()),
-        )
-        for k in keys
+    config.update(obj(config.get("text_config")) or {})
+    layout = {key: config.get(key) for key in keys}
+    rope = obj(config.get("rope_scaling")) or obj(config.get("rope_parameters")) or {}
+    layout["rope"] = {
+        k: v
+        for k, v in rope.items()
+        if k not in ("rope_type", "type", "factor", "original_max_position_embeddings")
     }
+    return layout
 
 
 def _compatible(base: Path, folder: Path, tensors: Index) -> Index:
@@ -147,7 +130,11 @@ def _compatible(base: Path, folder: Path, tensors: Index) -> Index:
         not a.architecture
         or a.architecture != b.architecture
         or a.model_type != b.model_type
-        or _layout(base) != _layout(folder)
+        or a.shape != b.shape
+        or a.rope_scaling != b.rope_scaling
+        or a.moe != b.moe
+        or a.vision != b.vision
+        or _extra_layout(base) != _extra_layout(folder)
         or not a.tokenizer_sha256
         or a.tokenizer_sha256 != b.tokenizer_sha256
         or other.keys() != tensors.keys()
@@ -161,9 +148,10 @@ def _scale(base: Path, other: Path, out: Path, ratio: float) -> None:
     if inspect_model(other).kind != "adapter":
         raise ValueError("Choose a LoRA adapter for this base.")
     cfg = json.loads(confined_model_file(other, "adapter_config.json").read_text(encoding="utf8"))
-    confined_model_file(other, "adapter_model.safetensors")
+    weights = confined_model_file(other, "adapter_model.safetensors")
     if cfg.get("modules_to_save") or any(
-        not re.search(r"\.lora_(?:embedding_)?[AB](?:\.|$)", name) for name in index(other)
+        not re.search(r"\.lora_(?:embedding_)?[AB](?:\.|$)", name)
+        for name in index(other, single=weights)
     ):
         raise ValueError("Use a LoRA adapter without replacement weights (modules_to_save).")
     cfg["lora_alpha"] = float(cfg.get("lora_alpha", cfg["r"])) * ratio
@@ -172,7 +160,7 @@ def _scale(base: Path, other: Path, out: Path, ratio: float) -> None:
     temp.mkdir()
     try:
         (temp / "adapter_config.json").write_text(json.dumps(cfg, allow_nan=False), encoding="utf8")
-        shutil.copyfile(other / "adapter_model.safetensors", temp / "adapter_model.safetensors")
+        shutil.copyfile(weights, temp / "adapter_model.safetensors")
         merge(base, temp, out, "auto")
     finally:
         shutil.rmtree(temp)

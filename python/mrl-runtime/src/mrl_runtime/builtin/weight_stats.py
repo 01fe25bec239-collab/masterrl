@@ -20,9 +20,26 @@ FLOATS = {"F16": "<f2", "BF16": "<u2", "F32": "<f4", "F64": "<f8"}
 type Index = dict[str, SafetensorsFile]
 
 
-def index(folder: Path) -> Index:
+def index(folder: Path, *, single: Path | None = None) -> Index:
     """Resolve sharded and single-file models, rejecting ambiguous tensor names."""
-    files = indexed_safetensors(folder) or sorted(folder.glob("*.safetensors"))
+    indexed = indexed_safetensors(folder)
+    present = set(folder.rglob("*.safetensors"))
+    # Readers prefer different files when an index and a standalone checkpoint
+    # coexist. Every stored weight file must be part of the one selected layout.
+    if single is not None:
+        if any(folder.glob("*.safetensors.index.json")) or present != {single}:
+            raise ValueError(
+                "The adapter has ambiguous weights. Keep only adapter_model.safetensors."
+            )
+        files = [single]
+    elif indexed is not None:
+        if (folder / "model.safetensors").is_file() or set(indexed) != present:
+            raise ValueError("The model has ambiguous weights. Keep only the indexed shards.")
+        files = indexed
+    else:
+        files = sorted(folder.glob("*.safetensors"))
+        if len(files) > 1 or set(files) != present:
+            raise ValueError("The model has ambiguous weights. Keep one file or add a shard index.")
     result: Index = {}
     for path in files:
         shard = SafetensorsFile(confined_model_file(folder, path.relative_to(folder).as_posix()))
