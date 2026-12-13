@@ -2,17 +2,17 @@ import { ProblemError } from '@mrl/api-client';
 import { submitOnce } from '../models/submission';
 
 /**
- * The core signs in (401) and rate-limits (429) before it looks up the key, so those answers are
- * not stored and may hide a committed request. Every other 4xx comes after the lookup: the core
- * stores it and returns it on each retry with that key, so it is final.
+ * Keep the key while the request may have committed: a lost or unreadable reply, a 5xx, or an
+ * answer the core gives before it looks up the key (401 sign-in, 429 rate limit, 403/404 access
+ * checks in the action handlers). MRL-IDEM-001 means the original is still running; a 409 with
+ * no readable code may be that answer. Other 4xx come after the lookup and are final.
  */
 export function canRetryTrainingAction(error: unknown) {
   return (
     !(error instanceof ProblemError) ||
     error.status >= 500 ||
-    error.status === 401 ||
-    error.status === 429 ||
-    error.code === 'MRL-IDEM-001'
+    [401, 403, 404, 429].includes(error.status) ||
+    (error.status === 409 && (error.code === undefined || error.code === 'MRL-IDEM-001'))
   );
 }
 

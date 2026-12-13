@@ -1,42 +1,51 @@
 import { ProblemError } from '@mrl/api-client';
-import { beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mrl, resetSession } from '../../app/session';
 import { submitTrainingAction } from './actions';
 
 beforeEach(() => {
   localStorage.clear();
 });
+afterEach(resetSession);
 
 const problem = (status: number, code?: string) =>
   new ProblemError({ type: 'about:blank', title: 'Refused', status, code });
 
 it.each([
   { status: 401, code: 'MRL-AUTH-001' },
-  { status: 409, code: 'MRL-IDEM-001' },
-  { status: 429, code: 'RATE_LIMITED' },
-  { status: 503, code: 'MRL-INTERNAL' },
-])('keeps the key after a lost reply and a $status answer', async ({ status, code }) => {
-  const runs = new Map<string, number>();
-  const submit = (attempt: 'lost' | 'refused' | 'replay') =>
-    submitTrainingAction('training control:run_1:checkpoint', (headers) => {
-      if (attempt === 'refused') throw problem(status, code);
-      const key = headers['Idempotency-Key'] ?? '';
-      if (!runs.has(key)) runs.set(key, runs.size + 1);
-      if (attempt === 'lost') throw new TypeError('Lost reply');
-      return Promise.resolve(runs.get(key));
-    });
-  await expect(submit('lost')).rejects.toThrow('Lost reply');
-  await expect(submit('refused')).rejects.toThrow('Refused');
-  expect((await submit('replay')).value).toBe(1);
-  expect(runs.size).toBe(1);
-});
-
-it.each([
   { status: 403, code: 'MRL-PERM-001' },
   { status: 404, code: 'MRL-RES-001' },
+  { status: 409, code: 'MRL-IDEM-001' },
+  { status: 409, code: undefined },
+  { status: 429, code: 'RATE_LIMITED' },
+  { status: 503, code: 'MRL-INTERNAL' },
+])(
+  'replays a committed action after a lost reply and a $status $code answer',
+  async ({ status, code }) => {
+    // Lost reply → the answer (e.g. access denied for a while) → access back: same key, one run.
+    const runs = new Map<string, number>();
+    const submit = (attempt: 'lost' | 'refused' | 'replay') =>
+      submitTrainingAction('training control:run_1:branch', (headers) => {
+        if (attempt === 'refused') throw problem(status, code);
+        const key = headers['Idempotency-Key'] ?? '';
+        if (!runs.has(key)) runs.set(key, runs.size + 1);
+        if (attempt === 'lost') throw new TypeError('Lost reply');
+        return Promise.resolve(runs.get(key));
+      });
+    await expect(submit('lost')).rejects.toThrow('Lost reply');
+    await expect(submit('refused')).rejects.toThrow('Refused');
+    expect((await submit('replay')).value).toBe(1);
+    expect(runs.size).toBe(1);
+  },
+);
+
+it.each([
+  { status: 400, code: 'MRL-BAD-BODY' },
   { status: 409, code: 'MRL-STATE-310' },
+  { status: 409, code: 'MRL-CONFLICT-230' },
   { status: 422, code: 'MRL-IDEM-002' },
-])('uses a fresh key after a stored $status refusal', async ({ status, code }) => {
-  // The core keeps this answer under the key and replays it: the old key could never succeed.
+])('uses a fresh key after a final $status $code refusal', async ({ status, code }) => {
+  // The core stores this answer under the key and replays it: the old key could never succeed.
   let refused: string | undefined;
   const submit = () =>
     submitTrainingAction('training control:run_2:checkpoint', (headers) => {
@@ -47,4 +56,42 @@ it.each([
     });
   await expect(submit()).rejects.toMatchObject({ code });
   await expect(submit()).resolves.toMatchObject({ value: 'saved' });
+});
+
+it('keeps the key when a 409 body is cut off on the way', async () => {
+  // Through the real client: an MRL-IDEM-001 answer whose body never arrives whole.
+  const keys: (string | null)[] = [];
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+    keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+    if (keys.length > 1) return Promise.resolve(Response.json({ id: 'run_3', state: 'QUEUED' }));
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent) {
+          controller.error(new TypeError('Connection reset'));
+          return;
+        }
+        sent = true;
+        controller.enqueue(new TextEncoder().encode('{"type":"about:blank","sta'));
+      },
+    });
+    return Promise.resolve(
+      new Response(body, {
+        status: 409,
+        headers: { 'Content-Type': 'application/problem+json' },
+      }),
+    );
+  });
+  const submit = () =>
+    submitTrainingAction('training control:run_3:resume', (headers) =>
+      mrl().POST('/api/v1/runs/{run}:resume', { path: { run: 'run_3' }, headers, body: {} }),
+    );
+  try {
+    await expect(submit()).rejects.toMatchObject({ status: 409, code: undefined });
+    await expect(submit()).resolves.toMatchObject({ value: { id: 'run_3' } });
+  } finally {
+    fetch.mockRestore();
+  }
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
 });
