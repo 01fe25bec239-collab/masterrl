@@ -7,27 +7,6 @@ pub(crate) const INPUT: &str = "rl/audit/top_reward_rejection_rate";
 
 const MAX_RATE: f64 = 0.25;
 
-/// A completed streak before a later failure cannot affect the current alert.
-/// Keep its findings, but do not reopen or resolve it during ordered replay.
-pub(crate) fn replay_floor(audits: &BTreeMap<i64, f64>) -> i64 {
-    let mut readings = audits
-        .iter()
-        .rev()
-        .filter(|(_, v)| (0.0..=1.0).contains(*v));
-    readings.find(|(_, rate)| **rate > MAX_RATE);
-    let mut clear = None;
-    for (&step, &rate) in readings {
-        if rate > MAX_RATE {
-            clear = None;
-        } else if let Some(end) = clear {
-            return end;
-        } else {
-            clear = Some(step);
-        }
-    }
-    -1
-}
-
 /// The step, start of the current streak and action for valid audit readings.
 pub(crate) fn evaluate(audits: &BTreeMap<i64, f64>) -> Option<(i64, i64, Action)> {
     let mut recent = audits.iter().rev();

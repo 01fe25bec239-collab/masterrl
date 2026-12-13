@@ -617,7 +617,7 @@ impl Watch {
                 .or_default()
                 .insert(step, f64::NAN);
         }
-        let mut evaluation_steps: std::collections::BTreeSet<_> = history
+        let evaluation_steps: std::collections::BTreeSet<_> = history
             .series
             .values()
             .flat_map(|series| series.keys().copied())
@@ -655,54 +655,24 @@ impl Watch {
             .iter()
             .filter(|d| affected.is_empty() || d.inputs.iter().any(|name| affected.contains(*name)))
             .collect();
-        // Only a late audit needs to rewind a monitor. A fixed number of later
-        // readings cannot cover a failure streak followed by two clears.
-        let mut audit_only = std::collections::BTreeSet::new();
-        let mut replay_from = None;
-        if let (Some(first), Some(monitor), Some(audits)) = (
-            first_audit,
-            monitors.get_mut("D-RH-04"),
-            history.series.get_mut(crate::modules::rh04::INPUT),
-        ) {
-            if first <= monitor.step {
-                let rows = sqlx::query_as::<_, (i64, f64)>(
-                    "SELECT DISTINCT ON (p.step) p.step, p.value
-                     FROM metric_series s JOIN metric_points p ON p.series_id=s.id
-                     WHERE s.run_id=$1 AND p.attempt_id=$2 AND s.name=$3 AND s.rank IS NULL AND p.step <= $4
-                       AND s.split IN ('', 'train') AND COALESCE(p.declared,s.declared)
-                     ORDER BY p.step, (s.split='train') DESC, p.ts DESC, p.batch_id DESC",
-                )
-                .bind(batch.run_id)
-                .bind(batch.attempt_id)
-                .bind(crate::modules::rh04::INPUT)
-                .bind(monitor.step)
-                .fetch_all(&mut **tx)
-                .await?;
-                audits.extend(rows);
-                replay_from = Some(first);
-                *monitor = Monitor {
-                    step: crate::modules::rh04::replay_floor(audits),
-                    ..Monitor::default()
-                };
-                for (&step, _) in audits.range(first.min(monitor.step.saturating_add(1))..) {
-                    if evaluation_steps.insert(step) {
-                        audit_only.insert(step);
-                    }
-                }
+        // Only the current attempt can reconcile a run's live audit alert.
+        let replay = first_audit
+            .is_some_and(|first| monitors.get("D-RH-04").is_some_and(|m| first <= m.step))
+            && matches!(job.job_state()?, JobState::Running | JobState::Pausing);
+        if replay {
+            if let Some(detector) = detectors.iter().find(|d| d.id == "D-RH-04") {
+                job = self
+                    .replay_audits(tx, batch, job, detector, &mut monitors)
+                    .await?;
             }
         }
         for step in evaluation_steps {
             let window = history.at(step);
             for detector in &detectors {
-                if audit_only.contains(&step) && detector.id != "D-RH-04" {
+                if replay && detector.id == "D-RH-04" {
                     continue;
                 }
                 if let Some(finding) = (detector.test)(&window).filter(|f| f.step == step) {
-                    if detector.id == "D-RH-04" && replay_from.is_some_and(|first| step < first) {
-                        // Reconstruct the prefix without firing or resolving historical alerts.
-                        update_monitor(&mut monitors, detector.id, finding, false);
-                        continue;
-                    }
                     job = self
                         .apply(tx, batch, job, detector, finding, &mut monitors)
                         .await?;
@@ -743,9 +713,7 @@ impl Watch {
             .unwrap_or(&batch.action);
         let watch_only = action == SafetyAction::Alert.as_str();
         let hold = finding.level == Level::Hold;
-        let stop = !watch_only
-            && (finding.level == Level::Pause
-                || (finding.level == Level::Warn && action == SafetyAction::Pause.as_str()));
+        let stop = should_pause(action, finding.level);
         let classification = if hold || (stop && detector.id == "D-RH-02") {
             Self::flag_checkpoints(tx, batch, finding.onset).await?
         } else {
@@ -754,41 +722,10 @@ impl Watch {
         let classified = classification.is_some();
         let resume = classification.flatten();
         let raised = if live {
-            let fresh = finding.level != Level::Clear && sqlx::query(
-                "INSERT INTO safety_findings (attempt_id, detector, step, severity)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (attempt_id, detector, step) DO UPDATE
-                 SET severity = EXCLUDED.severity WHERE safety_findings.severity < EXCLUDED.severity",
-            )
-            .bind(batch.attempt_id)
-            .bind(detector.id)
-            .bind(finding.step)
-            .bind(finding.level as i16)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected() > 0;
+            let fresh = Self::record_finding(tx, batch.attempt_id, detector, finding).await?;
             let (raised, resolved) = update_monitor(monitors, detector.id, finding, fresh);
             if resolved {
-                if let Some(id) = AlertSink::resolve(
-                    tx,
-                    job.org_id,
-                    &format!("safety:{}:{}", batch.run_id, detector.code),
-                    "system:safety",
-                )
-                .await?
-                {
-                    guardian::alert_event(
-                        tx,
-                        &job,
-                        batch.run_id,
-                        id,
-                        "safety.alert.resolved",
-                        detector.code,
-                        detector.title,
-                        json!({"action": "resolved"}),
-                    )
-                    .await?;
-                    guardian::audit(self.1.as_ref(), tx, &job, "safety.alert_resolved").await?;
-                }
+                self.resolve_alert(tx, &job, batch, detector).await?;
             }
             raised
         } else {
@@ -837,9 +774,81 @@ impl Watch {
         } else {
             ("warning", None)
         };
-        guardian::notify(
+        self.notify(
             tx,
             &job,
+            batch,
+            detector,
+            finding,
+            (action, message, resume),
+        )
+        .await?;
+        Ok(job)
+    }
+
+    async fn record_finding(
+        tx: &mut Tx,
+        attempt: Uuid,
+        detector: &detectors::Detector,
+        finding: Finding,
+    ) -> Result<bool, JobsError> {
+        Ok(finding.level != Level::Clear && sqlx::query(
+                "INSERT INTO safety_findings (attempt_id, detector, step, severity)
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (attempt_id, detector, step) DO UPDATE
+                 SET severity = EXCLUDED.severity WHERE safety_findings.severity < EXCLUDED.severity",
+            )
+            .bind(attempt)
+            .bind(detector.id)
+            .bind(finding.step)
+            .bind(finding.level as i16)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected() > 0)
+    }
+
+    async fn resolve_alert(
+        &self,
+        tx: &mut Tx,
+        job: &JobRow,
+        batch: &Batch,
+        detector: &detectors::Detector,
+    ) -> Result<(), JobsError> {
+        if let Some(id) = AlertSink::resolve(
+            tx,
+            job.org_id,
+            &format!("safety:{}:{}", batch.run_id, detector.code),
+            "system:safety",
+        )
+        .await?
+        {
+            guardian::alert_event(
+                tx,
+                job,
+                batch.run_id,
+                id,
+                "safety.alert.resolved",
+                detector.code,
+                detector.title,
+                json!({"action": "resolved"}),
+            )
+            .await?;
+            guardian::audit(self.1.as_ref(), tx, job, "safety.alert_resolved").await?;
+        }
+        Ok(())
+    }
+
+    async fn notify(
+        &self,
+        tx: &mut Tx,
+        job: &JobRow,
+        batch: &Batch,
+        detector: &detectors::Detector,
+        finding: Finding,
+        (action, message, resume): (&str, Option<&str>, Option<Uuid>),
+    ) -> Result<(), JobsError> {
+        guardian::notify(
+            tx,
+            job,
             batch.run_id,
             Notice {
                 source: "safety",
@@ -860,7 +869,130 @@ impl Watch {
             },
         )
         .await?;
-        guardian::audit(self.1.as_ref(), tx, &job, "safety.detection").await?;
+        guardian::audit(self.1.as_ref(), tx, job, "safety.detection").await?;
+        Ok(())
+    }
+
+    /// Rebuild from the winning reading at every step. Findings are evidence,
+    /// not proof that a pause was requested or that the alert is still open.
+    async fn replay_audits(
+        &self,
+        tx: &mut Tx,
+        batch: &Batch,
+        mut job: JobRow,
+        detector: &detectors::Detector,
+        monitors: &mut HashMap<String, Monitor>,
+    ) -> Result<JobRow, JobsError> {
+        let rows = sqlx::query_as::<_, (i64, f64, Uuid)>(
+            "SELECT DISTINCT ON (p.step) p.step,p.value,p.attempt_id
+             FROM metric_series s JOIN metric_points p ON p.series_id=s.id
+             JOIN job_attempts a ON a.id=p.attempt_id AND a.attempt_no=p.attempt_no
+             WHERE s.run_id=$1 AND a.job_id=$2 AND a.attempt_no <= $3 AND s.name=$4
+               AND s.rank IS NULL AND s.split IN ('','train') AND COALESCE(p.declared,s.declared)
+             ORDER BY p.step,p.attempt_no DESC,(s.split='train') DESC,p.ts DESC,p.batch_id DESC",
+        )
+        .bind(batch.run_id)
+        .bind(job.id)
+        .bind(batch.attempt_no)
+        .bind(crate::modules::rh04::INPUT)
+        .fetch_all(&mut **tx)
+        .await?;
+        // P37 retains committed pause events even after outbox cleanup. A
+        // newly inserted reading can move the first failing pair in a streak.
+        let requested = sqlx::query_scalar::<_, i64>(
+            "SELECT (payload #>> '{details,step}')::bigint FROM safety_action_events
+             WHERE run_id=$1 AND payload->>'code'=$2 AND payload #>> '{details,action}'='pause'",
+        )
+        .bind(batch.run_id)
+        .bind(detector.code)
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+        let action = batch.options["detectors"][detector.id]
+            .as_str()
+            .unwrap_or(&batch.action);
+        let mut history = History::default();
+        let mut active = None;
+        let mut missing = None;
+        let mut pause = None;
+        let mut covered = false;
+        monitors.remove(detector.id);
+        for (step, value, attempt) in rows {
+            history
+                .series
+                .entry(crate::modules::rh04::INPUT.into())
+                .or_default()
+                .insert(step, value);
+            let Some(finding) = (detector.test)(&history.at(step)) else {
+                continue;
+            };
+            Self::record_finding(tx, attempt, detector, finding).await?;
+            let (raised, resolved) = update_monitor(monitors, detector.id, finding, true);
+            covered |= requested.contains(&step);
+            if raised {
+                active = Some(finding);
+                if should_pause(action, finding.level) {
+                    pause.get_or_insert(finding);
+                }
+            }
+            if resolved {
+                if !covered {
+                    missing = missing.or(pause);
+                }
+                active = None;
+                pause = None;
+                covered = false;
+            }
+        }
+        if !covered {
+            missing = missing.or(pause);
+        }
+        // The job lock and receipt make the transition and its action event atomic.
+        if let Some(finding) = missing.filter(|_| job.state == "RUNNING") {
+            job = guardian::stop(
+                tx,
+                &job,
+                (batch.attempt_id, batch.epoch),
+                "SAFETY",
+                detector.code,
+                detector.title,
+                true,
+            )
+            .await?;
+            self.notify(
+                tx,
+                &job,
+                batch,
+                detector,
+                finding,
+                ("pause", guardian::pause_message(&job), None),
+            )
+            .await?;
+        }
+        if let Some(finding) = active {
+            let severity = if finding.level == Level::Pause {
+                "critical"
+            } else {
+                "warning"
+            };
+            let matches: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM alerts WHERE org_id=$1 AND dedup_key=$2
+                 AND state<>'RESOLVED' AND severity=$3 AND details->>'step'=$4)",
+            )
+            .bind(job.org_id)
+            .bind(format!("safety:{}:{}", batch.run_id, detector.code))
+            .bind(severity)
+            .bind(finding.step.to_string())
+            .fetch_one(&mut **tx)
+            .await?;
+            if !matches {
+                self.notify(tx, &job, batch, detector, finding, ("warning", None, None))
+                    .await?;
+            }
+        } else {
+            self.resolve_alert(tx, &job, batch, detector).await?;
+        }
         Ok(job)
     }
 
@@ -907,6 +1039,12 @@ struct Monitor {
     clear_after: i32,
 }
 
+fn should_pause(action: &str, level: Level) -> bool {
+    action != SafetyAction::Alert.as_str()
+        && (level == Level::Pause
+            || (level == Level::Warn && action == SafetyAction::Pause.as_str()))
+}
+
 fn update_monitor(
     monitors: &mut HashMap<String, Monitor>,
     id: &str,
@@ -920,8 +1058,7 @@ fn update_monitor(
     });
     // Reopen only a newly discovered escalation, then replay later clears
     // in step order. Re-reading an old window cannot re-raise a resolved alert.
-    // D-RH-04 already rewound to the last settled streak before replay.
-    if finding.step <= m.step && (id == "D-RH-04" || !(fresh && level > m.level)) {
+    if finding.step <= m.step && !(fresh && level > m.level) {
         return (false, false);
     }
     m.step = finding.step;

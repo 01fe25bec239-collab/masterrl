@@ -1014,10 +1014,7 @@ async fn p46_model_pin_requires_license_and_one_reward_role() {
     .await
     .unwrap();
     assert_eq!(read().await.unwrap(), vec![1.0]);
-    use mrl_server::modules::telemetry::{
-        ingest::{Delivery, Owner},
-        Ingest, MetricObservers,
-    };
+    use mrl_server::modules::telemetry::{Ingest, MetricObservers};
     let observers = MetricObservers::new();
     let _watch = mrl_server::modules::safety::SafetyModule::with_observers(
         db.clone(),
@@ -1052,43 +1049,7 @@ async fn p46_model_pin_requires_license_and_one_reward_role() {
         // Replaying an older streak must preserve this later, open warning.
         (28, 7750, 0.4),
     ] {
-        let batch = ingest
-            .metrics(
-                Owner {
-                    org: o,
-                    run: seed.run,
-                    attempt: seed.attempt,
-                    attempt_no: 1,
-                },
-                Delivery {
-                    node: seed.node,
-                    stream: mrl_proto::agent::v1::Lane::Telemetry,
-                    seq,
-                },
-                None,
-                &crate::p22_telemetry::points(
-                    "rl/audit/top_reward_rejection_rate",
-                    step..step + 1,
-                    |_| rate,
-                ),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            while !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM safety_metric_receipts WHERE batch_id=$1)",
-            )
-            .bind(batch)
-            .fetch_one(db.pool())
-            .await
-            .unwrap()
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap();
+        send_audit(&core, &ingest, &seed, seq, step, rate).await;
         if seq >= 18 {
             let state:(i64,i16,i32,bool)=sqlx::query_as(
                 "SELECT step,severity,clear_count,EXISTS(
@@ -1545,4 +1506,240 @@ async fn training_launch_failure(core: &CoreServer, o: Uuid, j: Uuid, a: Uuid) -
         }
     }
     panic!("the judge changed");
+}
+
+async fn send_audit(
+    core: &CoreServer,
+    ingest: &mrl_server::modules::telemetry::Ingest,
+    seed: &crate::p22_telemetry::Seeded,
+    seq: u64,
+    step: u64,
+    rate: f64,
+) {
+    use mrl_server::modules::telemetry::ingest::{Delivery, Owner};
+    let batch = ingest
+        .metrics(
+            Owner {
+                org: seed.org,
+                run: seed.run,
+                attempt: seed.attempt,
+                attempt_no: seed.attempt_no,
+            },
+            Delivery {
+                node: seed.node,
+                stream: mrl_proto::agent::v1::Lane::Telemetry,
+                seq,
+            },
+            None,
+            &crate::p22_telemetry::points(
+                "rl/audit/top_reward_rejection_rate",
+                step..step + 1,
+                |_| rate,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM safety_metric_receipts WHERE batch_id=$1)",
+        )
+        .bind(batch)
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+struct AuditState {
+    severity: i16,
+    clear_count: i32,
+    alert: Option<String>,
+    state: String,
+    pauses: i64,
+}
+
+async fn audit_order(
+    core: &CoreServer,
+    owner: (Uuid, Uuid),
+    action: &str,
+    readings: &[(u64, f64)],
+    retry_after: Option<u64>,
+) -> AuditState {
+    use crate::p22_telemetry::{seed_run_in, Seeded};
+    use mrl_server::modules::{
+        audit::PgAuditSink,
+        safety::SafetyModule,
+        telemetry::{Ingest, MetricObservers},
+    };
+    let mut seed = seed_run_in(
+        &core.db,
+        Seeded {
+            org: owner.0,
+            project: owner.1,
+            run: Uuid::now_v7(),
+            job: Uuid::now_v7(),
+            attempt: Uuid::now_v7(),
+            attempt_no: 1,
+            node: Uuid::now_v7(),
+        },
+        json!({}),
+    )
+    .await;
+    let db = core.db.db();
+    core.db
+        .seed(&format!(
+            "UPDATE jobs SET current_attempt_id='{a}' WHERE id='{j}';
+        INSERT INTO safety_run_settings(run_id,action) VALUES('{r}','{action}');",
+            a = seed.attempt,
+            j = seed.job,
+            r = seed.run
+        ))
+        .await;
+    let observers = MetricObservers::new();
+    let _watch = SafetyModule::with_observers(
+        db.clone(),
+        &observers,
+        Arc::new(PgAuditSink::new(db.clone())),
+    );
+    let store = ArtifactsModule::new(db.clone(), &core.config).store();
+    let ingest = Ingest::new(db.clone(), store, observers, 1000);
+    for (seq, &(step, rate)) in (1..).zip(readings) {
+        if retry_after == Some(seq - 1) {
+            seed = crate::p22_telemetry::next_attempt(&core.db, &seed).await;
+            sqlx::query(
+                "UPDATE jobs SET state='RUNNING', current_attempt_id=$1, epoch=2 WHERE id=$2",
+            )
+            .bind(seed.attempt)
+            .bind(seed.job)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        send_audit(core, &ingest, &seed, seq, step, rate).await;
+    }
+    sqlx::query_as("SELECT m.severity,m.clear_count,j.state,
+        (SELECT severity FROM alerts WHERE scope_id=m.run_id AND code='MRL-RWD-460' AND state<>'RESOLVED') AS alert,
+        (SELECT count(*) FROM safety_action_events WHERE run_id=m.run_id AND payload->>'code'='MRL-RWD-460' AND payload #>> '{details,action}'='pause') AS pauses
+        FROM safety_monitors m JOIN jobs j ON j.run_id=m.run_id WHERE m.run_id=$1 AND detector='D-RH-04'")
+        .bind(seed.run).fetch_one(db.pool()).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn p46_replayed_audits_reconcile_alerts_and_pauses() {
+    let (core, _sb, _auth, org, project, _tmp) = setup().await;
+    let owner = (org.as_uuid(), project.as_uuid());
+    let restored = audit_order(
+        &core,
+        owner,
+        "default",
+        &[(500, 0.4), (1000, 0.), (2000, 0.), (1500, 0.4)],
+        None,
+    )
+    .await;
+    let downgraded = audit_order(
+        &core,
+        owner,
+        "alert",
+        &[(500, 0.4), (1500, 0.4), (1000, 0.)],
+        None,
+    )
+    .await;
+    let pause = audit_order(
+        &core,
+        owner,
+        "default",
+        &[
+            (1000, 0.4),
+            (1500, 0.),
+            (2000, 0.),
+            (2500, 0.4),
+            (500, 0.4),
+            (500, 0.4),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        [restored, downgraded, pause],
+        [
+            AuditState {
+                severity: 1,
+                clear_count: 1,
+                alert: Some("warning".into()),
+                state: "RUNNING".into(),
+                pauses: 0
+            },
+            AuditState {
+                severity: 1,
+                clear_count: 0,
+                alert: Some("warning".into()),
+                state: "RUNNING".into(),
+                pauses: 0
+            },
+            AuditState {
+                severity: 1,
+                clear_count: 0,
+                alert: Some("warning".into()),
+                state: "PAUSING".into(),
+                pauses: 1
+            },
+        ]
+    );
+    // A retry can accept a new pause. Moving the first failing pair back
+    // must not repeat the committed request, but a distinct streak may pause.
+    let mut readings = vec![
+        (500, 0.4),
+        (1000, 0.4),
+        (1500, 0.),
+        (2000, 0.),
+        (2500, 0.4),
+        (250, 0.4),
+    ];
+    let replay = audit_order(&core, owner, "default", &readings, Some(4)).await;
+    assert_eq!(replay.state, "RUNNING");
+    assert_eq!(replay.pauses, 1);
+    assert_eq!(replay.alert.as_deref(), Some("warning"));
+    readings.push((2250, 0.4));
+    let next = audit_order(&core, owner, "default", &readings, Some(4)).await;
+    assert_eq!(next.state, "PAUSING");
+    assert_eq!(next.pauses, 2);
+    assert_eq!(next.alert.as_deref(), Some("critical"));
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn p46_every_audit_delivery_order_matches_chronological_delivery() {
+    let (core, _sb, _auth, org, project, _tmp) = setup().await;
+    let owner = (org.as_uuid(), project.as_uuid());
+    let mut readings = [(500, 0.4), (1000, 0.4), (1500, 0.), (2000, 0.), (2500, 0.4)];
+    let expected = audit_order(&core, owner, "default", &readings, None).await;
+    assert_eq!(expected.pauses, 1);
+    assert_eq!(expected.alert.as_deref(), Some("warning"));
+    let mut count = 1;
+    // Enumerate every permutation by increasing the lexicographic step order.
+    while let Some(i) = (0..readings.len() - 1)
+        .rev()
+        .find(|&i| readings[i].0 < readings[i + 1].0)
+    {
+        let j = readings.iter().rposition(|v| v.0 > readings[i].0).unwrap();
+        readings.swap(i, j);
+        readings[i + 1..].reverse();
+        assert_eq!(
+            audit_order(&core, owner, "default", &readings, None).await,
+            expected,
+            "{readings:?}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 120);
+    core.stop().await;
 }
