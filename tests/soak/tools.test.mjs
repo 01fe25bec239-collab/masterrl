@@ -1,0 +1,88 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { solo } from '../../tools/backup/core.mjs';
+import { backup } from '../../tools/backup/backup.mjs';
+import { soak } from '../../tools/soak/run.mjs';
+import { verify } from '../../tools/upgrade/live.mjs';
+
+const tmp = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mrl-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, 'result');
+};
+test('never forward a launch secret off loopback', () => {
+  for (const url of [
+    'https://example.org',
+    'http://127.0.0.1:4@host',
+    'http://localhost:3000',
+    'http://127.0.0.1:5/',
+  ])
+    assert.throws(() => solo({ MRL_SERVER: url }));
+});
+test('unsafe restores stop before writing', async () => {
+  const name = 'masterrl-20261212T123456123Z-manual.dump';
+  const call = async (path, method) => {
+    assert.equal(method, undefined);
+    return path.endsWith('activity') ? { running: [{}] } : { items: [{ name }] };
+  };
+  for (const args of [
+    [name],
+    ['../' + name, '--replace'],
+    ['masterrl-20251212T123456123Z-daily.dump', '--replace'],
+    [name, '--replace'],
+  ])
+    await assert.rejects(backup(call, ['restore', ...args]), /Use list|Choose|Wait/);
+});
+test('a failed sample is recorded without leaking errors or stopping the next sample', async (t) => {
+  const file = tmp(t);
+  let dropped = false;
+  await assert.rejects(
+    soak(
+      async () => {
+        if (!dropped) {
+          dropped = true;
+          throw Error('secret');
+        }
+        return { running: [], bundled_database: true };
+      },
+      file,
+      2,
+      1,
+    ),
+    /failed samples/,
+  );
+  const lines = readFileSync(file, 'utf8');
+  assert.doesNotMatch(lines, /secret/);
+  const [first, second] = lines
+    .trim()
+    .split('\n')
+    .map((s) => JSON.parse(s));
+  assert.ok(first.failed);
+  assert.equal(second.running, 0);
+  await assert.rejects(
+    soak(() => {}, file, 1, 1),
+    /EEXIST/,
+  );
+});
+test('upgrade receipt requires checkpoint and backup and the same running jobs', async (t) => {
+  const file = tmp(t);
+  const job = { job_id: 'a', state: 'RUNNING' };
+  const result = {
+    version: '1',
+    running: [job],
+    backup: 'b',
+    ready: true,
+    items: [{ name: 'b' }],
+    checkpoints: [],
+  };
+  const call = async () => result;
+  await assert.rejects(verify(call, 'before', file), /Stop/);
+  result.checkpoints.push({ ...job, outcome: 'committed', checkpoint_id: 'c' });
+  await verify(call, 'before', file);
+  await verify(call, 'after', file);
+  job.job_id = 'other';
+  await assert.rejects(verify(call, 'after', file), /missing/);
+});
