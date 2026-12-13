@@ -44,23 +44,31 @@ type Session = {
   journal: Entry[];
 };
 
-async function send(prj: string, action: string, session?: string, id?: string, plan?: object) {
-  const receipt = await submitOnce(
-    'experiment:' + prj,
-    { session, action, id, plan },
-    (headers) => {
-      const key = headers['Idempotency-Key'] ?? crypto.randomUUID();
-      return mrl().POST('/api/v1/projects/{prj}/experimenter', {
-        path: { prj },
-        body: {
-          action,
-          session: session ?? key,
-          id: id ?? key,
-          plan: plan as Record<string, never> | undefined,
-        },
-      });
-    },
-  );
+async function send(
+  prj: string,
+  action: string,
+  session?: string,
+  id?: string,
+  plan?: object,
+  fresh = false,
+) {
+  const scope = 'experiment:' + prj;
+  const request = { session, action, id, plan };
+  // Replace the uncertain key only on explicit request. The normal submission
+  // below keeps that new key until its response has been acknowledged.
+  if (fresh) await submitOnce(scope, request, () => Promise.resolve(), 'new');
+  const receipt = await submitOnce(scope, request, (headers) => {
+    const key = headers['Idempotency-Key'] ?? crypto.randomUUID();
+    return mrl().POST('/api/v1/projects/{prj}/experimenter', {
+      path: { prj },
+      body: {
+        action,
+        session: session ?? key,
+        id: id ?? key,
+        plan: plan as Record<string, never> | undefined,
+      },
+    });
+  });
   await receipt.acknowledge?.();
   return receipt.value;
 }
@@ -289,7 +297,9 @@ function Journal({
   const { id, plan, journal, stopped } = session;
   const command = useMutation({
     mutationFn: ({ action, entry }: { action: string; entry?: string }) =>
-      send(prj, action, id, entry),
+      action === 'fresh'
+        ? send(prj, 'step', id, undefined, undefined, true)
+        : send(prj, action, id, entry),
     onSettled: refresh,
   });
   const evaluate = useMutation({
@@ -341,6 +351,12 @@ function Journal({
         </details>
         <div className="flex flex-wrap gap-2">
           {plan.providers.length > 0 && act('Try next setting', 'step')}
+          {command.isError && ['step', 'fresh'].includes(command.variables.action) && (
+            <div>
+              Check the journal first. A fresh suggestion may incur another provider charge.
+              {act('Start a fresh suggestion', 'fresh')}
+            </div>
+          )}
           {plan.template?.config && act('Run best trial at full size', 'advance')}
           {act('Compare results', 'report')}
           {act('Stop session', 'stop')}

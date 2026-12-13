@@ -43,6 +43,8 @@ const REMEMBER = 500;
 export class ActivityMonitor {
   private cursor: string | undefined;
   private seen = new Set<string>();
+  private approvals = new Set<string>();
+  private checkingApprovals = false;
   private primed = false;
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
@@ -53,8 +55,17 @@ export class ActivityMonitor {
 
   start(): void {
     if (this.timer) return;
-    void this.tick();
-    this.timer = setInterval(() => void this.tick(), this.o.everyMs ?? 5000);
+    const poll = () => {
+      void this.tick();
+      if (!this.checkingApprovals) {
+        this.checkingApprovals = true;
+        void this.pollApprovals().finally(() => {
+          this.checkingApprovals = false;
+        });
+      }
+    };
+    poll();
+    this.timer = setInterval(poll, this.o.everyMs ?? 5000);
   }
 
   /** Retain the last known training state while the core reconnects. */
@@ -70,6 +81,38 @@ export class ActivityMonitor {
     if (active === this.training) return;
     this.training = active;
     this.o.onTraining(active);
+  }
+
+  /** Poll open alerts independently, including when no renderer is mounted. */
+  async pollApprovals(): Promise<void> {
+    const generation = this.generation;
+    type Alert = { id: string; code: string; state: string; fired_at: string };
+    let path: `/api/${string}` | '' = '/api/v1/alerts?state=OPEN&scope_kind=system&limit=200';
+    const open = new Set<string>();
+    const load = (url: `/api/${string}`) =>
+      this.o.core.call<{ items: Alert[]; next_cursor?: string }>('GET', url);
+    while (path) {
+      const page: Awaited<ReturnType<typeof load>> = await load(path);
+      if (generation !== this.generation || !page.ok) return;
+      for (const alert of page.value.items) {
+        if (alert.code !== 'experiment.approval' || alert.state !== 'OPEN') continue;
+        open.add(alert.id);
+        if (this.approvals.has(alert.id)) continue;
+        this.approvals.add(alert.id);
+        this.o.onChange({
+          job_id: alert.id,
+          state_version: 1,
+          name: 'Weight Lab',
+          state: 'APPROVAL',
+          at: alert.fired_at,
+        });
+      }
+      const next: string | undefined = page.value.next_cursor;
+      path = next
+        ? `/api/v1/alerts?state=OPEN&scope_kind=system&limit=200&cursor=${encodeURIComponent(next)}`
+        : '';
+    }
+    this.approvals = open;
   }
 
   /** One poll. Public for tests. */
@@ -111,6 +154,8 @@ export class ActivityMonitor {
 /** Notification text for a change, in plain words. */
 export function describeChange(c: JobChange): { title: string; body: string } {
   switch (c.state) {
+    case 'APPROVAL':
+      return { title: 'Weight Lab', body: 'An experiment needs your approval.' };
     case 'COMPLETED':
       return { title: 'Training finished', body: `${c.name} finished.` };
     case 'FAILED':

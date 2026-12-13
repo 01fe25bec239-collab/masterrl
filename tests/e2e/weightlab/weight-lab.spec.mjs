@@ -25,6 +25,7 @@ test('inspect, compare the new version in Playground and approve a trial', async
     sessions = [],
     chats = [];
   let inspected = false;
+  const attempts = [];
   await page.route('http://127.0.0.1:7810/api/v1/**', async (route) => {
     const req = route.request(),
       url = new URL(req.url()),
@@ -122,6 +123,14 @@ test('inspect, compare the new version in Playground and approve a trial', async
           journal: [],
         });
       }
+      if (body.action === 'step') {
+        attempts.push(body.id);
+        if (attempts.length === 1)
+          return route.fulfill({
+            status: 422,
+            json: { code: 'MRL-VAL-003', detail: 'Provider did not answer.' },
+          });
+      }
       if (body.action === 'step')
         sessions[0].journal.push({
           id: 'request',
@@ -165,7 +174,9 @@ test('inspect, compare the new version in Playground and approve a trial', async
   await accessible(page);
   await button('Start session').click();
   await button('Try next setting').click();
+  await button('Start a fresh suggestion').click({ timeout: 4000 });
   await expect(button('Approve')).toBeVisible();
+  expect(new Set(attempts).size).toBe(2);
   await accessible(page);
   await button('Approve').click();
   await expect(page.getByText('apply weight control · done')).toBeVisible();
