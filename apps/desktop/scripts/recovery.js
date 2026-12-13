@@ -57,7 +57,13 @@ export function remember(dir, version, program, root) {
   const release = 'release-' + randomUUID();
   const folder = join(dir, release);
   try {
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    // The database now needs this version. Invalidate the old copy even if the disk is full.
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    rmSync(join(dir, 'last-good.json'), { force: true });
+    save(dir, { version });
+    if (/^release-[0-9a-f-]{36}$/.test(old?.release))
+      rmSync(join(dir, old.release), { recursive: true, force: true });
+    mkdirSync(folder, { mode: 0o700 });
     const copy = join(folder, basename(root));
     physicalFiles(() => {
       cpSync(root, copy, { recursive: true, verbatimSymlinks: true });
@@ -72,8 +78,6 @@ export function remember(dir, version, program, root) {
     return;
   }
   rmSync(join(dir, 'failed.json'), { force: true });
-  if (/^release-[0-9a-f-]{36}$/.test(old?.release))
-    rmSync(join(dir, old.release), { recursive: true, force: true });
 }
 
 // A recovered AppImage runs from the saved release. Updates still belong at the installed path.

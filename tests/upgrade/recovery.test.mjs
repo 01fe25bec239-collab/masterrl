@@ -74,3 +74,20 @@ test('an update from the recovery AppImage replaces the installed image and surv
   assert.equal(readFileSync(relaunched, 'utf8'), 'v3');
   assert.equal(readFileSync(recover(dir, '3', installed), 'utf8'), 'v3');
 });
+
+test('a failed healthy snapshot cannot roll a newer database back to a stale release', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'mrl-stale-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, 'core');
+  const app = join(home, 'app');
+  writeFileSync(app, 'v1');
+  remember(dir, '1', app, app);
+  rmSync(app);
+  remember(dir, '2', app, app);
+  assert.throws(() => recover(dir, '3', app, restored), /Reinstall/);
+  assert.throws(() => recover(dir, '3', app), /Reinstall/);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'last-good.json'))).version, '2');
+  writeFileSync(app, 'v2');
+  remember(dir, '2', app, app);
+  assert.equal(readFileSync(recover(dir, '3', app, restored), 'utf8'), 'v2');
+});
