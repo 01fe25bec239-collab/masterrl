@@ -15,6 +15,7 @@ from mrl_runtime.builtin.tasks import BuiltinTask, TaskContext, TaskEvent, TaskO
 from mrl_runtime.errors import TASK_INPUT_INVALID
 from mrl_runtime.model.inspection import confined_model_file, indexed_safetensors
 
+OPTIMIZER = "optimizer.safetensors"
 LIMIT = 262144
 FLOATS = {"F16": "<f2", "BF16": "<u2", "F32": "<f4", "F64": "<f8"}
 type Index = dict[str, SafetensorsFile]
@@ -23,7 +24,7 @@ type Index = dict[str, SafetensorsFile]
 def index(folder: Path, *, single: Path | None = None) -> Index:
     """Resolve sharded and single-file models, rejecting ambiguous tensor names."""
     indexed = indexed_safetensors(folder)
-    present = set(folder.rglob("*.safetensors"))
+    present = set(folder.rglob("*.safetensors")) - {folder / OPTIMIZER}
     # Readers prefer different files when an index and a standalone checkpoint
     # coexist. Every stored weight file must be part of the one selected layout.
     if single is not None:
@@ -37,7 +38,7 @@ def index(folder: Path, *, single: Path | None = None) -> Index:
             raise ValueError("The model has ambiguous weights. Keep only the indexed shards.")
         files = indexed
     else:
-        files = sorted(folder.glob("*.safetensors"))
+        files = sorted(p for p in present if p.parent == folder)
         if len(files) > 1 or set(files) != present:
             raise ValueError("The model has ambiguous weights. Keep one file or add a shard index.")
     result: Index = {}

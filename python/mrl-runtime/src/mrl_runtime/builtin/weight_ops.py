@@ -6,6 +6,7 @@ import re
 import shutil
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 import numpy as np
@@ -15,7 +16,7 @@ from mrl_runtime.adapter.types import Issue
 from mrl_runtime.builtin.import_model import MODEL_DIR, license_of, report, write_outputs
 from mrl_runtime.builtin.merge_adapter import bf16_to_f32, f32_to_bf16, merge
 from mrl_runtime.builtin.tasks import BuiltinTask, TaskContext, TaskEvent
-from mrl_runtime.builtin.weight_stats import FLOATS, Index, index
+from mrl_runtime.builtin.weight_stats import FLOATS, OPTIMIZER, Index, index
 from mrl_runtime.errors import TASK_INPUT_INVALID
 from mrl_runtime.model import inspect_model
 from mrl_runtime.model._json import obj
@@ -187,25 +188,55 @@ def _check_output(out: Path) -> None:
                 )
 
 
+def _model_only(folder: Path, clean: Path) -> Path:
+    # MLX stores resume state alongside the model. The inspector and PEFT
+    # merger scan folders independently, so give both the same weights-only view.
+    if not (folder / OPTIMIZER).is_file():
+        return folder
+    for source in folder.rglob("*"):
+        if source.is_symlink():
+            raise ValueError("Model files must stay inside the model folder.")
+        if not source.is_file() or (
+            source.parent == folder
+            and source.name in {OPTIMIZER, "trainer_state.json", "checkpoint-manifest.json"}
+        ):
+            continue
+        dest = clean / source.relative_to(folder)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            dest.hardlink_to(source)
+        except OSError:
+            # Staged inputs may be on a separate read-only mount.
+            shutil.copyfile(source, dest)
+    return clean
+
+
 def _run(ctx: TaskContext) -> Iterator[TaskEvent]:
     if issues := _validate(ctx.inputs, ctx.staged_paths):
         raise ValueError(issues[0].message)
     root = ctx.output_dir
     root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root) as scratch:
+        paths = {
+            k: _model_only(ctx.staged_paths[k], Path(scratch) / k)
+            for k in ("base", "other", "origin")
+            if k in ctx.staged_paths
+        }
+        yield from _apply(ctx, paths)
+
+
+def _apply(ctx: TaskContext, paths: Mapping[str, Path]) -> Iterator[TaskEvent]:
+    root = ctx.output_dir
     out = root / MODEL_DIR
-    base = ctx.staged_paths["base"]
+    base = paths["base"]
     tensors = _full(base)
     method = ctx.inputs["method"]
     ratio = float(ctx.inputs.get("ratio", 0.5))
     if method == "scale":
-        _scale(base, ctx.staged_paths["other"], out, ratio)
+        _scale(base, paths["other"], out, ratio)
     else:
-        other = _compatible(base, ctx.staged_paths["other"], tensors) if method != "unmerge" else {}
-        source = (
-            _compatible(base, ctx.staged_paths["origin"], tensors)
-            if method in ("ties", "dare")
-            else {}
-        )
+        other = _compatible(base, paths["other"], tensors) if method != "unmerge" else {}
+        source = _compatible(base, paths["origin"], tensors) if method in ("ties", "dare") else {}
         rng = np.random.default_rng(49)
         layers = set(ctx.inputs.get("layers", []))
         seen: set[int] = set()

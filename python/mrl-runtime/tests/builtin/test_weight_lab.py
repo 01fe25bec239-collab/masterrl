@@ -9,6 +9,7 @@ import pytest
 from safetensors.numpy import load_file, save_file
 
 from mrl_runtime.builtin.engine import discover_tasks
+from mrl_runtime.builtin.import_model import IMPORT_MODEL
 from mrl_runtime.builtin.merge_adapter import write_safetensors
 from mrl_runtime.builtin.tasks import TaskContext
 from mrl_runtime.builtin.weight_ops import WEIGHT_OPS
@@ -84,7 +85,7 @@ def test_merge(tmp_path: Path, method: str, expected: list[float]) -> None:
     np.testing.assert_array_equal(load_file(paths["base"] / "model.safetensors")[NAME], [[1, 0]])
 
 
-def test_scale_and_inspect_adapter(tmp_path: Path) -> None:
+def lora(tmp_path: Path) -> Path:
     adapter = tmp_path / "lora"
     adapter.mkdir()
     (adapter / "adapter_config.json").write_text(
@@ -97,6 +98,11 @@ def test_scale_and_inspect_adapter(tmp_path: Path) -> None:
         },
         adapter / "adapter_model.safetensors",
     )
+    return adapter
+
+
+def test_scale_and_inspect_adapter(tmp_path: Path) -> None:
+    adapter = lora(tmp_path)
     paths = {"base": model(tmp_path / "a", [1, 0]), "other": adapter}
     result = run(tmp_path / "out", paths, method="scale", ratio=1.5)
     np.testing.assert_array_equal(result[NAME], [[4, 3]])
@@ -248,4 +254,55 @@ def test_shards_with_equivalent_layout_aliases(tmp_path: Path) -> None:
     (other / "model.safetensors").unlink()
     np.testing.assert_array_equal(
         run(tmp_path / "out", {"base": base, "other": other}, method="linear")[NAME], [[2]]
+    )
+
+
+def staged_mlx(folder: Path) -> Path:
+    save_file({"optimizer.step": np.array([17], dtype=np.int32)}, folder / "optimizer.safetensors")
+    (folder / "trainer_state.json").write_text('{"step":17}')
+    dest = folder.with_name(folder.name + "-staged")
+    list(
+        IMPORT_MODEL.run(
+            TaskContext({"source": {"kind": "staged"}}, {"model": folder}, dest, lambda: False)
+        )
+    )
+    assert (dest / "model/optimizer.safetensors").exists()
+    return dest / "model"
+
+
+@pytest.mark.parametrize("layout", ["single", "sharded", "lora"])
+def test_mlx_inspection(tmp_path: Path, layout: str) -> None:
+    folder = lora(tmp_path) if layout == "lora" else model(tmp_path / "base", [1, 0])
+    if layout == "sharded":
+        add_index(folder, load_file(folder / "model.safetensors"))
+        (folder / "model.safetensors").unlink()
+    staged = staged_mlx(folder)
+    list(WEIGHT_STATS.run(TaskContext({}, {"model": staged}, tmp_path, lambda: False)))
+    stats = json.loads((tmp_path / "stats.json").read_text())
+    assert stats["parameters"] == (3 if layout == "lora" else 4)
+    assert len(stats["tensors"]) == 2
+
+
+@pytest.mark.parametrize("method", ["linear", "unmerge", "scale"])
+@pytest.mark.parametrize("sharded", [False, True])
+def test_mlx_weights_only(tmp_path: Path, method: str, sharded: bool) -> None:
+    base = model(tmp_path / "base", [1, 0])
+    if sharded:
+        add_index(base, load_file(base / "model.safetensors"))
+        (base / "model.safetensors").unlink()
+    paths = {
+        "base": staged_mlx(base),
+        "other": staged_mlx(
+            lora(tmp_path) if method == "scale" else model(tmp_path / "other", [3, 2])
+        ),
+    }
+    out = tmp_path / "result"
+    list(WEIGHT_OPS.run(TaskContext({"method": method, "ratio": 0.5}, paths, out, lambda: False)))
+    assert (paths["base"] / "optimizer.safetensors").exists()
+    assert not (out / "model/optimizer.safetensors").exists()
+    assert not (out / "model/trainer_state.json").exists()
+    assert json.loads((out / "inspection.json").read_text())["param_count"] == 4
+    name = "model-00001-of-00001.safetensors" if sharded else "model.safetensors"
+    np.testing.assert_array_equal(
+        load_file(out / "model" / name)[NAME], [[1, 0]] if method == "unmerge" else [[2, 1]]
     )
