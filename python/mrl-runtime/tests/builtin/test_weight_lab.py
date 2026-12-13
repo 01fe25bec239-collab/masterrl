@@ -353,3 +353,110 @@ def test_nonstructural_metadata(tmp_path: Path) -> None:
     np.testing.assert_array_equal(
         run(tmp_path / "out", {"base": base, "other": other}, method="linear")[NAME], [[2]]
     )
+
+
+@pytest.mark.parametrize("source", ["other", "origin"])
+@pytest.mark.parametrize(
+    ("section", "canonical", "aliases"),
+    [
+        ("text_config", "num_attention_heads", "n_head n_heads num_heads"),
+        ("vision_config", "num_attention_heads", "n_head n_heads num_heads"),
+        ("text_config", "num_key_value_heads", "n_kv_heads num_kv_heads n_head_kv"),
+        ("text_config", "hidden_size", "n_embd d_model dim"),
+        ("text_config", "head_dim", "kv_channels"),
+        ("text_config", "num_hidden_layers", "n_layer num_layers n_layers"),
+        ("text_config", "intermediate_size", "n_inner ffn_dim ffn_hidden_size"),
+        ("text_config", "vocab_size", "padded_vocab_size"),
+        (
+            "text_config",
+            "max_position_embeddings",
+            "n_positions max_sequence_length seq_length n_ctx",
+        ),
+        ("text_config", "num_local_experts", "num_experts n_routed_experts moe_num_experts"),
+        ("text_config", "n_shared_experts", "num_shared_experts"),
+        ("text_config", "num_experts_per_tok", "num_experts_per_token moe_topk top_k"),
+        ("text_config", "moe_intermediate_size", "expert_intermediate_size"),
+        ("vision_config", "hidden_size", "embed_dim width"),
+        ("vision_config", "num_hidden_layers", "depth num_layers"),
+        ("vision_config", "patch_size", "spatial_patch_size"),
+        ("rope_parameters", "rope_type", "type"),
+        ("text_config", "rope_scaling", "rope_parameters"),
+    ],
+)
+def test_layout_aliases(
+    tmp_path: Path, source: str, section: str, canonical: str, aliases: str
+) -> None:
+    same, different = {
+        "rope_type": ("linear", "dynamic"),
+        "rope_scaling": ({"factor": 2}, {"factor": 4}),
+    }.get(canonical, (2, 4))
+    config = {section: {canonical: same}}
+    paths = {k: model(tmp_path / k, [1, 2], **config) for k in ("base", "other", "origin")}
+    method = "linear" if source == "other" else "ties"
+    for alias in aliases.split():
+        for value in (same, different):
+            candidate = model(
+                tmp_path / f"{alias}-{value == same}", [1, 2], **{section: {alias: value}}
+            )
+            inputs = paths | {source: candidate}
+            if value == same:
+                run(tmp_path / alias, inputs, method=method)
+            else:
+                with pytest.raises(ValueError, match="architecture"):
+                    run(tmp_path / f"bad-{alias}", inputs, method=method)
+
+
+@pytest.mark.parametrize(
+    ("method", "source"),
+    [
+        ("linear", "other"),
+        ("ties", "other"),
+        ("dare", "other"),
+        ("ties", "origin"),
+        ("dare", "origin"),
+    ],
+)
+def test_layout_numbers(tmp_path: Path, method: str, source: str) -> None:
+    paths = {
+        k: model(
+            tmp_path / k, [1, 2], rope_parameters={"rope_theta": 10000.0 if k == source else 10000}
+        )
+        for k in ("base", "other", "origin")
+    }
+    run(tmp_path / "out", paths, method=method)
+
+
+@pytest.mark.parametrize("source", ["other", "origin"])
+def test_duplicate_layout_keys(tmp_path: Path, source: str) -> None:
+    config = {"rope_scaling": {"type": "linear", "factor": 1}}
+    paths = {k: model(tmp_path / k, [1], **config) for k in ("base", "other", "origin")}
+    method = "linear" if source == "other" else "dare"
+    for factor, equivalent in ((1.0, True), (4, False), (True, False)):
+        paths[source] = model(
+            tmp_path / str(factor),
+            [1],
+            **config,
+            rope_parameters={"rope_type": "linear", "factor": factor},
+        )
+        if equivalent:
+            run(tmp_path / "good", paths, method=method)
+        else:
+            with pytest.raises(ValueError, match="architecture"):
+                run(tmp_path / "bad", paths, method=method)
+
+
+@pytest.mark.parametrize("alias", ["n_heads", "num_heads"])
+def test_conflicting_layout_keys_even_when_inputs_identical(tmp_path: Path, alias: str) -> None:
+    config = {"text_config": {"layers": [{"num_attention_heads": 2, alias: 4}]}}
+    paths = {k: model(tmp_path / k, [1], **config) for k in ("base", "other")}
+    with pytest.raises(ValueError, match="architecture"):
+        run(tmp_path / "out", paths, method="linear")
+
+
+@pytest.mark.parametrize("source", ["other", "origin"])
+def test_layout_integer_dimensions(tmp_path: Path, source: str) -> None:
+    paths = {
+        k: model(tmp_path / k, [1], hidden_size=32.0 if k == source else 32)
+        for k in ("base", "other", "origin")
+    }
+    run(tmp_path / "out", paths, method="linear" if source == "other" else "ties")

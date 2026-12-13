@@ -99,26 +99,62 @@ def _full(folder: Path) -> Index:
 _METADATA = {"_name_or_path", "torch_dtype", "dtype", "transformers_version", "use_cache"}
 
 
-def _structural(value: object) -> object:
+# Match the supported spellings in model.inspection, including nested configs.
+_ALIASES = {
+    alias: names[0]
+    for names in (
+        ("rope_scaling", "rope_parameters"),
+        ("num_attention_heads", "n_head", "n_heads", "num_heads"),
+        ("num_key_value_heads", "n_kv_heads", "num_kv_heads", "n_head_kv"),
+        ("hidden_size", "n_embd", "d_model", "dim"),
+        ("head_dim", "kv_channels"),
+        ("num_hidden_layers", "n_layer", "num_layers", "n_layers"),
+        ("intermediate_size", "n_inner", "ffn_dim", "ffn_hidden_size"),
+        ("vocab_size", "padded_vocab_size"),
+        ("max_position_embeddings", "n_positions", "max_sequence_length", "seq_length", "n_ctx"),
+        ("num_local_experts", "num_experts", "n_routed_experts", "moe_num_experts"),
+        ("n_shared_experts", "num_shared_experts"),
+        ("num_experts_per_tok", "num_experts_per_token", "moe_topk", "top_k"),
+        ("moe_intermediate_size", "expert_intermediate_size"),
+    )
+    for alias in names[1:]
+}
+_SECTION_ALIASES = {
+    "rope_scaling": {"type": "rope_type"},
+    "vision_config": {
+        "embed_dim": "hidden_size",
+        "width": "hidden_size",
+        "depth": "num_hidden_layers",
+        "spatial_patch_size": "patch_size",
+    },
+}
+
+
+def _structural(value: object, section: str = "") -> object:
     if (items := arr(value)) is not None:
-        return [_structural(item) for item in items]
+        return [_structural(item, section) for item in items]
     if (config := obj(value)) is None:
-        return value
-    layout = {key: _structural(v) for key, v in config.items() if key not in _METADATA}
-    if (names := arr(layout.get("architectures"))) is not None:
-        layout["architectures"] = sorted(names, key=str)
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("Choose a model with finite architecture settings.")
+        # Compare numbers by value, but keep JSON booleans distinct from 0 and 1.
+        return (bool, value) if isinstance(value, bool) else value
+    layout: dict[str, object] = {}
+    aliases = _SECTION_ALIASES.get(section, {})
+    for name, raw in config.items():
+        if name in _METADATA:
+            continue
+        key = aliases.get(name, _ALIASES.get(name, name))
+        item = _structural(raw, key if key in _SECTION_ALIASES else section)
+        if key == "architectures" and (names := arr(item)) is not None:
+            item = sorted(names, key=str)
+        if key in layout and layout[key] != item:
+            raise ValueError(f"Choose a model without conflicting architecture settings for {key}.")
+        layout[key] = item
     return layout
 
 
-def _layout(folder: Path) -> str:
-    config = read_json(confined_model_file(folder, "config.json"))
-    # Match the inspector's head-count spelling without hiding conflicting keys.
-    if "num_attention_heads" not in config:
-        for alias in ("n_head", "n_heads", "num_heads"):
-            if alias in config:
-                config["num_attention_heads"] = config.pop(alias)
-                break
-    return json.dumps(_structural(config), sort_keys=True, allow_nan=False)
+def _layout(folder: Path) -> object:
+    return _structural(read_json(confined_model_file(folder, "config.json")))
 
 
 def _compatible(base: Path, folder: Path, tensors: Index) -> Index:
@@ -128,10 +164,6 @@ def _compatible(base: Path, folder: Path, tensors: Index) -> Index:
         not a.architecture
         or not b.architecture
         or a.model_type != b.model_type
-        or a.shape != b.shape
-        or a.rope_scaling != b.rope_scaling
-        or a.moe != b.moe
-        or a.vision != b.vision
         or _layout(base) != _layout(folder)
         or not a.tokenizer_sha256
         or a.tokenizer_sha256 != b.tokenizer_sha256
