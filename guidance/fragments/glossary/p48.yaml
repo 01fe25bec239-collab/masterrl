@@ -1,0 +1,9 @@
+terms:
+  - term: GGUF
+    plain: A file that packages weights and a tokenizer so a local model can answer prompts.
+  - term: vision-language model
+    plain: A model that reads images and text together and replies in words.
+    aliases: [VLM]
+  - term: continued pre-training
+    plain: Training an existing model on more plain text so it learns the vocabulary of a field.
+    aliases: [CPT]

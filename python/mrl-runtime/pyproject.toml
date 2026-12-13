@@ -93,6 +93,8 @@ consolidate = "mrl_runtime.checkpoint.sharded.consolidate:CONSOLIDATE"
 # <mrl:builtin-tasks P46> P46 tasks go right below this line.
 # <mrl:builtin-tasks P47> P47 tasks go right below this line.
 # <mrl:builtin-tasks P48> P48 tasks go right below this line.
+gguf = "mrl_runtime.builtin.gguf:CONVERT"
+quantize = "mrl_runtime.builtin.quantize:QUANTIZE"
 # <mrl:builtin-tasks P49> P49 tasks go right below this line.
 # <mrl:builtin-tasks P50> P50 tasks go right below this line.
 

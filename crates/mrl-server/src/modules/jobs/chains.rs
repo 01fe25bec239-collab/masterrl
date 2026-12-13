@@ -469,6 +469,7 @@ impl Chains {
                 // <mrl:completion-verifiers P46> P46 verifiers go right below this line.
                 // <mrl:completion-verifiers P47> P47 verifiers go right below this line.
                 // <mrl:completion-verifiers P48> P48 verifiers go right below this line.
+                std::sync::Arc::new(crate::modules::llama_cpp::GgufOutputs(db.clone())),
                 // <mrl:completion-verifiers P49> P49 verifiers go right below this line.
                 // <mrl:completion-verifiers P50> P50 verifiers go right below this line.
             ],

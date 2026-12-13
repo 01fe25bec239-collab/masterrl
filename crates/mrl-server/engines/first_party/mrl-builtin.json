@@ -48,6 +48,10 @@
         {
           "kind": "CONVERT",
           "sandbox": "data_prep"
+        },
+        {
+          "kind": "QUANTIZE",
+          "sandbox": "data_prep"
         }
       ],
       "runtime": {

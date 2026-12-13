@@ -930,6 +930,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "gguf_export_model": Operation(
+        "POST",
+        "/api/v1/gguf/{mv}/exports",
+        ("mv",),
+        (),
+        (),
+        True,
+    ),
     "healthz": Operation(
         "GET",
         "/healthz",

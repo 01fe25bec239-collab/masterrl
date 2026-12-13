@@ -2301,6 +2301,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/gguf/{mv}/exports:
+    post:
+      tags:
+      - models
+      operationId: gguf_export_model
+      parameters:
+      - name: mv
+        in: path
+        description: Full model version.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GgufExport'
+        required: true
+      responses:
+        '202':
+          description: Inference-only export job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '409':
+          description: The source cannot be converted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/guided/plan:
     post:
       tags:
@@ -11861,6 +11892,20 @@ components:
         path:
           type: string
           description: JSON Pointer to the field, like `/config/peft/r`.
+    GgufExport:
+      type: object
+      required:
+      - format
+      properties:
+        format:
+          $ref: '#/components/schemas/GgufFormat'
+      additionalProperties: false
+    GgufFormat:
+      type: string
+      enum:
+      - f16
+      - q8_0
+      - q4_0
     GpuView:
       type: object
       description: A GPU and its latest reading.

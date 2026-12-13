@@ -1189,6 +1189,13 @@ export const catalog = deepFreeze({
       "plain": "The text the model writes after a prompt."
     },
     {
+      "term": "continued pre-training",
+      "plain": "Training an existing model on more plain text so it learns the vocabulary of a field.",
+      "aliases": [
+        "CPT"
+      ]
+    },
+    {
       "term": "CPU",
       "aliases": [
         "processor"
@@ -1307,6 +1314,10 @@ export const catalog = deepFreeze({
         "gigabytes"
       ],
       "plain": "A gigabyte, a unit of memory or disk space equal to about one billion bytes."
+    },
+    {
+      "term": "GGUF",
+      "plain": "A file that packages weights and a tokenizer so a local model can answer prompts."
     },
     {
       "term": "gold item",
@@ -1729,6 +1740,13 @@ export const catalog = deepFreeze({
       "term": "verl",
       "plain": "A training engine built for large reinforcement learning runs.",
       "learn_more": "https://github.com/volcengine/verl"
+    },
+    {
+      "term": "vision-language model",
+      "plain": "A model that reads images and text together and replies in words.",
+      "aliases": [
+        "VLM"
+      ]
     },
     {
       "term": "vLLM",
