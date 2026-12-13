@@ -69,7 +69,7 @@ test('a failed sample is recorded without leaking errors or stopping the next sa
 });
 test('upgrade receipt requires checkpoint and backup and the same running jobs', async (t) => {
   const file = tmp(t);
-  const job = { job_id: 'a', state: 'RUNNING' };
+  const job = { job_id: 'a', run_id: 'run_a', state: 'RUNNING' };
   const result = {
     version: '0.1.0',
     data_dir: 'solo',
@@ -79,7 +79,17 @@ test('upgrade receipt requires checkpoint and backup and the same running jobs',
     items: [{ name: 'b' }],
     checkpoints: [],
   };
-  const call = async () => result;
+  const saved = { id: 'c', state: 'COMMITTED', step: 12, run_id: 'run_a' };
+  const later = { ...saved, id: 'd', step: 14 };
+  let latest = 'c';
+  const call = async (path) =>
+    path === 'checkpoints/c'
+      ? saved
+      : path === 'checkpoints/d'
+        ? later
+        : path === 'runs/run_a'
+          ? { latest_committed_checkpoint_id: latest }
+          : result;
   const metadata = tmp(t);
   const setVersion = (version, failed) =>
     writeFileSync(metadata, JSON.stringify({ version, failed }));
@@ -93,6 +103,14 @@ test('upgrade receipt requires checkpoint and backup and the same running jobs',
   setVersion('1.0.0-rc.2', '1.0.0');
   await assert.rejects(verify(call, 'after', file, metadata), /recovery/);
   setVersion('1.0.0');
+  await assert.rejects(verify(call, 'after', file, metadata), /progress/);
+  latest = 'd';
+  saved.state = 'CORRUPT';
+  await assert.rejects(verify(call, 'after', file, metadata), /checkpoint/);
+  saved.state = 'COMMITTED';
+  later.run_id = 'run_b';
+  await assert.rejects(verify(call, 'after', file, metadata), /progress/);
+  later.run_id = 'run_a';
   await verify(call, 'after', file, metadata);
   job.job_id = 'other';
   await assert.rejects(verify(call, 'after', file, metadata), /missing/);

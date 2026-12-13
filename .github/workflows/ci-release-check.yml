@@ -15,7 +15,7 @@ concurrency:
 jobs:
   upgrade:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -25,6 +25,9 @@ jobs:
         with:
           node-version: 24
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          version: 0.11.28
       - run: node --test tests/soak/*.test.mjs tests/upgrade/*.test.mjs
       - name: Previous team-capable core (P44, before playground migrations)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -37,10 +40,17 @@ jobs:
           export PATH="/usr/lib/postgresql/17/bin:$PATH"
           cargo build --locked --manifest-path target/previous-source/Cargo.toml --target-dir target -p mrl-server
           cp target/debug/mrl-server target/previous
-          cargo build --locked -p mrl-server
+          cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli --bins
           node tests/upgrade/cores.mjs target/previous target/debug/mrl-server
           cargo test --locked -p mrl-server --lib -- --ignored --exact pgbundle::tests::a_failed_migration_restores_the_backup
           tests/e2e/team/upgrade.sh
+      - name: Run live CPU training across the core upgrade
+        run: |
+          .github/scripts/install-ubuntu-packages.sh bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          docker compose -f deploy/local/compose.yaml up -d --wait postgres
+          uv run --locked python tools/fixtures/make_fixtures.py
+          uv run --locked python tests/upgrade/training.py target/previous
 
   site-and-examples:
     runs-on: ubuntu-24.04

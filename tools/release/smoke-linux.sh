@@ -22,9 +22,11 @@ chmod +x "$image"
 mkdir release/extracted
 (cd release/extracted && "$image" --appimage-extract >/dev/null)
 export APPIMAGE="$image"
-smoke release/extracted/squashfs-root/masterrl --update
+profile=$(mktemp -d)
+trap 'rm -rf "$profile"' EXIT
+smoke release/extracted/squashfs-root/masterrl --update "$profile"
 cmp "$image" "$candidate"/*.AppImage
 rm -rf release/extracted/squashfs-root
 (cd release/extracted && "$image" --appimage-extract >/dev/null)
-smoke release/extracted/squashfs-root/masterrl
-rm -rf release/extracted "$image"
+smoke release/extracted/squashfs-root/masterrl --resume "$profile"
+rm -rf release/extracted "$image" "$image.previous"

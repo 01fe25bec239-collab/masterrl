@@ -18,7 +18,8 @@ import { once } from 'node:events';
 
 const [exe, action] = process.argv.slice(2);
 const update = action === '--update';
-const home = mkdtempSync(join(tmpdir(), 'mrl-first-'));
+const resume = action === '--resume';
+const home = update || resume ? process.argv[4] : mkdtempSync(join(tmpdir(), 'mrl-first-'));
 const feed = createServer();
 let desktop;
 try {
@@ -32,15 +33,25 @@ try {
     XDG_CACHE_HOME: join(home, 'cache'),
   };
   delete env.ELECTRON_RUN_AS_NODE;
-  mkdirSync(env.MRL_USER_DATA);
-  writeFileSync(
-    env.MRL_CORE_CONFIG,
-    '[keychain]\nbackend="file"\n[pgbundle]\ndata_dir=' + JSON.stringify(join(home, 'pg')) + '\n',
-  );
-  writeFileSync(
-    join(env.MRL_USER_DATA, 'desktop-settings.json'),
-    JSON.stringify({ closeToTray: false, checkForUpdates: false }),
-  );
+  const previousBackup = () =>
+    readdirSync(join(home, 'pg/backups')).find((f) => f.endsWith('-before-update.dump'));
+  if (resume) {
+    assert.equal(
+      JSON.parse(readFileSync(join(home, 'app/core/last-good.json'))).version,
+      '1.0.0-rc.1',
+    );
+    assert.ok(previousBackup());
+  } else {
+    mkdirSync(env.MRL_USER_DATA);
+    writeFileSync(
+      env.MRL_CORE_CONFIG,
+      '[keychain]\nbackend="file"\n[pgbundle]\ndata_dir=' + JSON.stringify(join(home, 'pg')) + '\n',
+    );
+    writeFileSync(
+      join(env.MRL_USER_DATA, 'desktop-settings.json'),
+      JSON.stringify({ closeToTray: false, checkForUpdates: false }),
+    );
+  }
   if (update) {
     const dir = resolve('release/candidate');
     const manifest = JSON.parse(readFileSync(join(dir, 'latest-linux.yml'), 'utf8'));
@@ -69,6 +80,11 @@ try {
     update ? '1.0.0-rc.1' : '1.0.0-rc.2',
   );
   assert.ok(existsSync(join(home, 'pg/pgdata/PG_VERSION')));
+  assert.equal(
+    JSON.parse(readFileSync(join(home, 'app/core/last-good.json'))).version,
+    update ? '1.0.0-rc.1' : '1.0.0-rc.2',
+  );
+  if (resume) assert.ok(previousBackup());
   const resources = await desktop.evaluate(() => process.resourcesPath);
   for (const item of [
     'bin/guidance/catalog.json',
@@ -107,6 +123,6 @@ try {
     await desktop?.close();
   } finally {
     feed.close();
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+    if (!update && !resume) rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   }
 }

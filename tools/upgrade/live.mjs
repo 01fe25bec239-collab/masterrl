@@ -42,14 +42,29 @@ export async function verify(call, phase, file, metadata) {
       )
     )
       throw Error('Stop here. Check the backup and emergency checkpoints before upgrading.');
+    const checkpoints = [];
+    for (const job of jobs) {
+      const id = prepared.checkpoints.find(
+        (c) => c.job_id === job.job_id && c.outcome === 'committed',
+      ).checkpoint_id;
+      const saved = await call('checkpoints/' + encodeURIComponent(id));
+      if (
+        !job.run_id ||
+        saved.run_id !== job.run_id ||
+        saved.id !== id ||
+        saved.state !== 'COMMITTED' ||
+        !Number.isSafeInteger(saved.step)
+      )
+        throw Error('Check the committed checkpoint before upgrading.');
+      checkpoints.push({ job: job.job_id, run: job.run_id, id, step: saved.step });
+    }
     writeFileSync(
       file,
       JSON.stringify({
         backup: prepared.backup,
         version,
         dataDir: state.data_dir,
-        checkpoints: prepared.checkpoints.map((c) => c.checkpoint_id),
-        jobs: jobs.map((j) => j.job_id),
+        checkpoints,
       }),
       { flag: 'wx', mode: 0o600 },
     );
@@ -62,11 +77,35 @@ export async function verify(call, phase, file, metadata) {
     if (
       !state.data_dir ||
       state.data_dir !== old.dataDir ||
-      !old.jobs?.length ||
-      !old.jobs.every((id) => jobs.some((j) => j.job_id === id)) ||
+      !old.checkpoints?.length ||
+      !old.checkpoints.every((c) => jobs.some((j) => j.job_id === c.job && j.run_id === c.run)) ||
       !backups.items.some((b) => b.name === old.backup)
     )
       throw Error('The original jobs or safety backup are missing. Check the run history.');
+    for (const c of old.checkpoints) {
+      const saved = await call('checkpoints/' + encodeURIComponent(c.id));
+      if (
+        saved.id !== c.id ||
+        saved.run_id !== c.run ||
+        saved.state !== 'COMMITTED' ||
+        saved.step !== c.step
+      )
+        throw Error('The saved checkpoint changed. Check the run history.');
+      const run = await call('runs/' + encodeURIComponent(c.run));
+      const latest = run.latest_committed_checkpoint_id;
+      const next = latest && (await call('checkpoints/' + encodeURIComponent(latest)));
+      if (
+        !next ||
+        next.id !== latest ||
+        next.run_id !== c.run ||
+        next.state !== 'COMMITTED' ||
+        !Number.isSafeInteger(next.step) ||
+        next.step <= c.step
+      )
+        throw Error(
+          'No later training progress yet. Wait for the next committed checkpoint and try again.',
+        );
+    }
     console.log('Running jobs and backup preserved.', old.version, '→', version);
   }
 }
