@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from mrl_adapter_verl import manifest
+from mrl_adapter_verl.cluster import RayConnectionError
 from mrl_adapter_verl.config import SWITCH, parse, pins
 from mrl_adapter_verl.engine import VerlEngine
 
@@ -26,9 +27,18 @@ from mrl_runtime.adapter import (
 )
 from mrl_runtime.adapter.events import RolloutBatch
 from mrl_runtime.data.adapter import ShardWriter, write_manifest
+from mrl_runtime.harness.classify import classify
 from mrl_runtime.rl import expand_reward_metrics
 
 MODEL = Path(__file__).resolve().parents[4] / "tests/fixtures/models/.cache/tiny-llama"
+
+
+def test_driver_connection_error_reaches_exit_report():
+    exc = RayConnectionError("Cannot reach Ray GCS at 127.0.0.1:24500.")
+    failure = classify(exc, phase="run", hook=VerlEngine().classify_failure)
+    assert failure.sub_code == "CONNECTION"
+    assert failure.retryable_hint
+    assert failure.message == str(exc)
 
 
 @pytest.fixture

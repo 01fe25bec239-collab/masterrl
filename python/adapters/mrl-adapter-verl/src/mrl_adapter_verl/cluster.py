@@ -21,6 +21,10 @@ from mrl_runtime.adapter import Allocation, Progress
 NODE_START_SECONDS = 60
 
 
+class RayConnectionError(ConnectionError):
+    """The driver could not attach to its reserved Ray group."""
+
+
 def addresses(a: Allocation) -> tuple[str, str, int]:
     """Only the measured P44 addresses may participate in a multi-node attempt."""
     if a.world_size == 1 and a.node_rank == 0:
@@ -82,6 +86,29 @@ with (
         yield os.fsdecode(name)
 
 
+def _connect(address, local, tmp, attempt):
+    # ray.init otherwise replaces loopback with the runner IP, unreachable
+    # from the private trainer network. Keep the addresses Link Doctor tested.
+    previous = ray_constants.ENABLE_RAY_CLUSTER
+    if IPv4Address(address.split(":")[0]).is_loopback or IPv4Address(local).is_loopback:
+        ray_constants.ENABLE_RAY_CLUSTER = False
+    try:
+        ray.init(
+            address=address,
+            namespace=attempt,
+            _temp_dir=tmp,
+            _node_ip_address=local,
+            log_to_driver=False,
+        )
+    except ConnectionError as exc:
+        raise RayConnectionError(
+            f"The trainer could not reach Ray GCS at {address}. "
+            "Run Link Doctor again and check the private trainer network."
+        ) from exc
+    finally:
+        ray_constants.ENABLE_RAY_CLUSTER = previous
+
+
 @contextmanager
 def cluster(allocation: Allocation, scratch: Path, attempt: str):
     """Use the pinned Ray node API so the head can bind the reserved GCS port."""
@@ -96,7 +123,14 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
         "RAY_AUTH_MODE": "token",
         "RAY_AUTH_TOKEN": token,
     }
-    previous = {k: os.environ.get(k) for k in flags}
+    # The owner has already joined GCS when it signals ready. Give the driver
+    # one connection attempt, with bounded RPC, pubsub and cluster ID waits.
+    driver_flags = {
+        "RAY_gcs_server_port_wait_time_s": "1",
+        "RAY_gcs_rpc_server_connect_timeout_s": "2",
+        "RAY_py_gcs_connect_timeout_s": "5",
+    }
+    previous = {k: os.environ.get(k) for k in flags | driver_flags}
     os.environ.update(flags)
     # The driver caches this flag at import, before these per-job settings.
     previous_uv = ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV
@@ -104,8 +138,6 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
     try:
         if ray.is_initialized():
             raise RuntimeError("A Ray driver is already active in this worker.")
-        Config.initialize("")
-        AuthenticationTokenLoader.instance().reset_cache()
         # Ray forks with preexec_fn. Only the clean node owner can safely
         # do that while the driver has live control and reward channels.
         command = [
@@ -122,14 +154,11 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
             if owner.stdout is None or not (ready := owner.stdout.readline()):
                 raise RuntimeError("Ray could not start. Check the group address and peer logs.")
             tmp, address = ready.decode().split()
+            os.environ.update(driver_flags)
+            Config.initialize("")
+            AuthenticationTokenLoader.instance().reset_cache()
             try:
-                ray.init(
-                    address=address,
-                    namespace=attempt,
-                    _temp_dir=tmp,
-                    _node_ip_address=local,
-                    log_to_driver=False,
-                )
+                _connect(address, local, tmp, attempt)
                 deadline = time.monotonic() + 60
                 while True:
                     alive = [n for n in ray.nodes() if n["Alive"]]

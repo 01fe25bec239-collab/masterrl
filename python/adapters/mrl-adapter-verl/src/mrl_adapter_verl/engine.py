@@ -13,12 +13,14 @@ import torch
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from mrl_runtime._generated.mrl.common.v1 import common_pb2 as common
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
 from mrl_runtime.adapter import (
     BaseEngine,
     CheckpointReady,
     EngineEvent,
     ExportResult,
+    FailureInfo,
     Issue,
     JobContext,
     Metrics,
@@ -35,7 +37,7 @@ from mrl_runtime.errors import FIELD_INVALID, MrlError
 from mrl_runtime.rewards_client import RewardClient, Sample
 from mrl_runtime.rl import PolicySync, reward_policy_requirements
 
-from .cluster import Completion, addresses, cluster, release, wait_for_head
+from .cluster import Completion, RayConnectionError, addresses, cluster, release, wait_for_head
 from .config import SAMPLE_STRIDE, SAMPLE_TRIES, LagError, global_seed, parse, pins
 from .training import CriticError, Peer, Sampler, Trainer, distributions
 
@@ -76,6 +78,13 @@ def load_model(path):
 
 class VerlEngine(BaseEngine):
     """Run a small language model with a Ray sampler inside this job's reservation."""
+
+    def classify_failure(self, exc, exit_code, log_tail):
+        if isinstance(exc, RayConnectionError):
+            return FailureInfo(
+                common.FAILURE_CLASS_INFRA_TRANSIENT, "CONNECTION", str(exc), retryable=True
+            )
+        return None
 
     def probe(self, env):
         versions = {k: version(k) for k in ("torch", "ray", "transformers")}

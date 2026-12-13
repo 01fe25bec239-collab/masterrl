@@ -8,6 +8,8 @@ import socket
 import subprocess
 import sys
 import threading
+from contextlib import nullcontext
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -15,7 +17,14 @@ from unittest.mock import Mock, patch
 import pytest
 
 pytest.importorskip("mrl_adapter_verl")
-from mrl_adapter_verl.cluster import Completion, addresses, cluster, release, wait_for_head
+from mrl_adapter_verl.cluster import (
+    Completion,
+    RayConnectionError,
+    addresses,
+    cluster,
+    release,
+    wait_for_head,
+)
 
 from mrl_runtime.adapter import Allocation, JobContext
 
@@ -47,7 +56,6 @@ def test_driver_lifecycle(mode):
 def driver(port, mode):
     import ray  # noqa: PLC0415
 
-    host, assigned = "", "0"
     allocation = Allocation()
     if mode in ("pair", "peer", "missing"):
         allocation = Allocation(
@@ -69,8 +77,30 @@ def driver(port, mode):
         ):
             pytest.fail("The worker joined a missing head.")
         return
+    if mode == "lost":
+        ready = SimpleNamespace(stdout=BytesIO(f"/tmp 127.0.0.1:{port}\n".encode()))
+        with (
+            patch("mrl_adapter_verl.cluster._owner", return_value=nullcontext(ready)),
+            pytest.raises(RayConnectionError, match=rf"Ray GCS at 127.0.0.1:{port}.*Link Doctor"),
+            cluster(allocation, Path("/tmp"), "cpu-test"),
+        ):
+            pytest.fail("The driver joined an unreachable GCS.")
+        return
+    # Linux may resolve the runner hostname even when only loopback is routed.
+    ray._private.ray_constants.ENABLE_RAY_CLUSTER = True
+    with patch("ray._private.services.node_ip_address_from_perspective", return_value="10.1.0.199"):
+        exercise_cluster(allocation, mode)
+    assert ray._private.ray_constants.ENABLE_RAY_CLUSTER
+
+
+def exercise_cluster(allocation, mode):
+    import ray  # noqa: PLC0415
+
+    host, assigned = "", "0"
     try:
         with cluster(allocation, Path("/tmp"), "cpu-test") as ray:
+            assert ray.get_runtime_context().gcs_address.startswith("127.0.0.1:")
+            assert ray.util.get_node_ip_address() == "127.0.0.1"
             if mode == "peer":
                 progress = list(wait_for_head(ray, allocation, threading.Event()))
                 assert progress[-1].step == 51
@@ -95,14 +125,15 @@ if __name__ == "__main__":
     driver(*sys.argv[1:])
 
 
-def test_missing_head_does_not_leave_peer_in_gcs_retries():
+@pytest.mark.parametrize(("mode", "timeout"), [("missing", 15), ("lost", 20)])
+def test_unreachable_gcs_fails_promptly(mode, timeout):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         subprocess.run(
-            [sys.executable, __file__, str(sock.getsockname()[1]), "missing"],
+            [sys.executable, __file__, str(sock.getsockname()[1]), mode],
             env=dict(os.environ, MRL_RAY_TOKEN=secrets.token_hex(32)),
             check=True,
-            timeout=15,
+            timeout=timeout,
         )
 
 
