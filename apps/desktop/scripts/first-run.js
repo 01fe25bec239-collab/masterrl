@@ -77,6 +77,15 @@ try {
     'app-update.yml',
   ])
     assert.ok(existsSync(join(resources, item)), item);
+  const components = JSON.parse(readFileSync(join(resources, 'legal/sbom.cdx.json'))).components;
+  const notice = readFileSync(join(resources, 'legal/NOTICE'), 'utf8');
+  for (const name of ['core-foundation-sys', 'linux-raw-sys', 'windows-sys']) {
+    assert.ok(
+      components.some((c) => c.name === name),
+      name,
+    );
+    assert.ok(notice.includes(name + ' '), name);
+  }
   assert.equal(await page.evaluate(() => typeof globalThis.require), 'undefined');
   if (update) {
     const status = await page.evaluate(() => globalThis.mrl.update.check());

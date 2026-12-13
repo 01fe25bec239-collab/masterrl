@@ -75,16 +75,9 @@ function add(kind, name, version, license, folder) {
         notices.push(text(full));
     }
 }
-for (const pkg of JSON.parse(
-  run('cargo', [
-    'metadata',
-    '--locked',
-    '--format-version',
-    '1',
-    '--filter-platform',
-    run('rustc', ['-vV']).match(/host: (\S+)/)[1],
-  ]),
-).packages)
+// Remote agents and team archives also ship on other platforms. Use the whole locked graph.
+for (const pkg of JSON.parse(run('cargo', ['metadata', '--locked', '--format-version', '1']))
+  .packages)
   add('cargo', pkg.name, pkg.version, pkg.license, resolve(pkg.manifest_path, '..'));
 const licenses = JSON.parse(
   execSync('pnpm licenses list --prod --json', {
