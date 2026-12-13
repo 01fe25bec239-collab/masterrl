@@ -10,11 +10,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e" / "m1"))
 import stack  # pyright: ignore[reportMissingImports]
 from chaos.chaos import Chaos
-from e2e1 import Run  # pyright: ignore[reportMissingImports]
+from e2e1 import Run, submission  # pyright: ignore[reportMissingImports]
 from stack import Stack  # pyright: ignore[reportMissingImports]
 
 
 def upgrade(previous: Path) -> None:
+    from mrl_sdk import Client  # noqa: PLC0415 - build the SDK opener after clearing proxy settings
+
     current = stack.BIN
     with tempfile.TemporaryDirectory(prefix="mrl-upgrade-") as temp:
         root = Path(temp)
@@ -23,13 +25,25 @@ def upgrade(previous: Path) -> None:
         (old / "mrl-server").symlink_to(previous.resolve(strict=True))
         for name in ("mrl", "mrl-agent"):
             (old / name).symlink_to(current / name)
-        services = Stack(work=root, db_name=f"mrl_upgrade_{uuid.uuid4().hex}", own_storage=True)
+        services = Stack(
+            work=root,
+            db_name=f"mrl_upgrade_{uuid.uuid4().hex}",
+            own_storage=True,
+            extra_env={"MRL_SUBMISSION__PROBE_TIMEOUT_SECONDS": "240"},
+        )
         try:
             stack.BIN = old
             services.up({"trl"})
             exercise = Run(services)
-            chaos = Chaos(services, exercise, *exercise.seed())
-            run = chaos.submit("upgrade")
+            project, model, dataset = exercise.seed()
+            chaos = Chaos(services, exercise, project, model, dataset)
+            # Cold CPU probes can outlast the M1 harness's 60-second HTTP deadline.
+            client = Client(services.url, launch_secret=services.secret, timeout=300)
+            body = submission(model, dataset)
+            body["config"]["engine"]["max_steps"] = 150
+            checked = client.call("validate_run", path={"prj": project}, body=body)
+            assert checked["ok"], checked["issues"]
+            run = client.submit_run(project, body)["id"]
             saved = max(chaos.committed(run), key=lambda c: c["step"])
             assert services.run_state(run)["state"] == "RUNNING"
             services.stop_core(kill=True)
