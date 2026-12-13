@@ -148,6 +148,9 @@ mod p45_playground;
 // <mrl:testkit P47> P47 `pub mod` lines go right below this line.
 // <mrl:testkit P48> P48 `pub mod` lines go right below this line.
 // <mrl:testkit P49> P49 `pub mod` lines go right below this line.
+#[cfg(test)]
+#[path = "../../mrl-server/src/modules/weightlab/integration_tests.rs"]
+mod p49_weightlab;
 // <mrl:testkit P50> P50 `pub mod` lines go right below this line.
 
 #[cfg(test)]

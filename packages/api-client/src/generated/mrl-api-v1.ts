@@ -1991,6 +1991,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/projects/{prj}/experimenter': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['experiment_sessions'];
+    put?: never;
+    post: operations['experiment_change'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/projects/{prj}/experiments': {
     parameters: {
       query?: never;
@@ -2019,6 +2035,22 @@ export interface paths {
     get: operations['list_feedback_tasks'];
     put?: never;
     post: operations['create_feedback_task'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/mcp/{session}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['weight_lab_mcp'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2276,6 +2308,38 @@ export interface paths {
     put?: never;
     /** `POST /projects/{prj}/runs:validate`. */
     post: operations['validate_run'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/tools': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['experiment_tools'];
+    put?: never;
+    post: operations['experiment_invoke'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/projects/{prj}/weight-lab': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['weight_lab_view'];
+    put?: never;
+    post: operations['weight_lab_start'];
     delete?: never;
     options?: never;
     head?: never;
@@ -5377,6 +5441,18 @@ export interface components {
        * @description Bumped by every change; also the `ETag`.
        */
       version: number;
+    };
+    ExperimentCall: {
+      arguments: Record<string, never>;
+      id: string;
+      name: string;
+      session: string;
+    };
+    ExperimentCommand: {
+      action: string;
+      id?: string | null;
+      plan?: Record<string, never> | null;
+      session: string;
     };
     /** @description `PATCH /experiments/{exp}` body; absent fields stay as they are. */
     ExperimentPatch: {
@@ -10390,6 +10466,11 @@ export interface components {
      * @enum {string}
      */
     Verdict: 'fits' | 'tight' | 'does_not_fit' | 'unknown';
+    WeightRequest: {
+      control?: Record<string, never> | null;
+      id: string;
+      model_version_id: string;
+    };
     /** @description A workspace. */
     Workspace: {
       /**
@@ -15486,6 +15567,52 @@ export interface operations {
       };
     };
   };
+  experiment_sessions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Record<string, never>;
+        };
+      };
+    };
+  };
+  experiment_change: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ExperimentCommand'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Record<string, never>;
+        };
+      };
+    };
+  };
   list_experiments: {
     parameters: {
       query?: {
@@ -15636,6 +15763,39 @@ export interface operations {
         content: {
           'application/json': components['schemas']['Problem'];
         };
+      };
+    };
+  };
+  weight_lab_mcp: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+        session: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': Record<string, never>;
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Record<string, never>;
+        };
+      };
+      /** @description Notification received. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };
@@ -16399,6 +16559,100 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  experiment_tools: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Record<string, never>;
+        };
+      };
+    };
+  };
+  experiment_invoke: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ExperimentCall'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Record<string, never>;
+        };
+      };
+    };
+  };
+  weight_lab_view: {
+    parameters: {
+      query?: {
+        version?: string;
+      };
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Record<string, never>;
+        };
+      };
+    };
+  };
+  weight_lab_start: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        prj: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WeightRequest'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': Record<string, never>;
         };
       };
     };

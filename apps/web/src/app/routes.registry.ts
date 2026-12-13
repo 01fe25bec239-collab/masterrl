@@ -46,5 +46,6 @@ export const pageRoutes: readonly PageRoute[] = [
   // <mrl:entries P47> P47 entries go right below this line.
   // <mrl:entries P48> P48 entries go right below this line.
   // <mrl:entries P49> P49 entries go right below this line.
+  { path: '/weight-lab/$id', load: () => import('../features/weightlab/WeightLab') },
   // <mrl:entries P50> P50 entries go right below this line.
 ];

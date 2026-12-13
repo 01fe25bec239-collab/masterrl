@@ -2132,6 +2132,26 @@ class Experiment(TypedDict):
     """Bumped by every change; also the `ETag`."""
 
 
+class ExperimentCall(TypedDict):
+    arguments: dict[str, Any]
+
+    id: str
+
+    name: str
+
+    session: str
+
+
+class ExperimentCommand(TypedDict):
+    action: str
+
+    id: NotRequired[str | None]
+
+    plan: NotRequired[dict[str, Any] | None]
+
+    session: str
+
+
 class ExperimentPage(TypedDict):
     """One page of results."""
 
@@ -6842,6 +6862,14 @@ Verdict = Literal["fits", "tight", "does_not_fit", "unknown"]
 """The four preflight verdicts (Doc 24 §3)."""
 
 
+class WeightRequest(TypedDict):
+    control: NotRequired[dict[str, Any] | None]
+
+    id: str
+
+    model_version_id: str
+
+
 class Workspace(TypedDict):
     """A workspace."""
 
@@ -7034,6 +7062,8 @@ __all__ = [
     "EvaluationSamplePage",
     "EvaluationSubject",
     "Experiment",
+    "ExperimentCall",
+    "ExperimentCommand",
     "ExperimentPage",
     "ExperimentPatch",
     "ExportModel",
@@ -7312,6 +7342,7 @@ __all__ = [
     "ValidateIssue",
     "ValidateResponse",
     "Verdict",
+    "WeightRequest",
     "Workspace",
     "WorkspacePage",
     "WslNetworkingRequest",

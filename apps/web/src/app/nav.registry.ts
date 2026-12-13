@@ -184,5 +184,14 @@ export const navRegistry: readonly NavEntry[] = [
   // <mrl:entries P47> P47 entries go right below this line.
   // <mrl:entries P48> P48 entries go right below this line.
   // <mrl:entries P49> P49 entries go right below this line.
+  {
+    id: 'weight-lab',
+    label: 'Weight Lab',
+    path: '/weight-lab',
+    icon: 'beaker',
+    section: 'project',
+    keywords: ['inspect', 'merge', 'weights', 'experimenter'],
+    load: () => import('../features/weightlab/WeightLab'),
+  },
   // <mrl:entries P50> P50 entries go right below this line.
 ];

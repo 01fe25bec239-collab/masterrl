@@ -19,6 +19,7 @@ export const guidedTrySlots: readonly GuidedTrySlot[] = [
 
 export const guidedRecommendationSlots: readonly GuidedRecommendationSlot[] = [
   // <mrl:entries P49> Recommendation entries go right below this line.
+  { id: 'weight-lab', load: () => import('../weightlab/Recommendation') },
 ];
 
 /** Goals that need a published reward before choosing a plan. */

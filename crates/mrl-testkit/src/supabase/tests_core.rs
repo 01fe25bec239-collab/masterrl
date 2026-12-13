@@ -1203,6 +1203,8 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P47> P47 seed data for the role table goes right below this line.
     // <mrl:roles-seed P48> P48 seed data for the role table goes right below this line.
     // <mrl:roles-seed P49> P49 seed data for the role table goes right below this line.
+    let lab = format!("/api/v1/projects/{prj}");
+    let session49 = uuid::Uuid::now_v7().to_string();
     // <mrl:roles-seed P50> P50 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
         &core.db,
@@ -2497,6 +2499,13 @@ async fn every_route_answers_by_role_in_team_mode() {
         // <mrl:roles-routes P47> P47 role-table rows go right below this line.
         // <mrl:roles-routes P48> P48 role-table rows go right below this line.
         // <mrl:roles-routes P49> P49 role-table rows go right below this line.
+        row(Method::GET, format!("{lab}/weight-lab"), Action::ModelsRead,None),
+        row(Method::POST, format!("{lab}/weight-lab"), Action::RunsSubmit,Some(json!({"id":session49,"model_version_id":"missing"}))),
+        row(Method::GET, format!("{lab}/experimenter"), Action::RunsSubmit,None),
+        row(Method::POST, format!("{lab}/experimenter"), Action::RunsSubmit,Some(json!({"session":session49,"action":"stop"}))),
+        row(Method::GET, format!("{lab}/tools"), Action::RunsRead,None),
+        row(Method::POST, format!("{lab}/tools"), Action::RunsRead,Some(json!({"session":session49,"id":session49,"name":"list_runs","arguments":{"project_id":prj}}))),
+        row(Method::POST, format!("{lab}/mcp/{session49}"), Action::RunsRead,Some(json!({"jsonrpc":"2.0","method":"ping","id":1}))),
         // <mrl:roles-routes P50> P50 role-table rows go right below this line.
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
@@ -2695,6 +2704,21 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P47> P47 expected-status arms go right below this line.
             // <mrl:roles-expected P48> P48 expected-status arms go right below this line.
             // <mrl:roles-expected P49> P49 expected-status arms go right below this line.
+            ("GET", p)
+                if p.ends_with("/weight-lab")
+                    || p.ends_with("/experimenter")
+                    || p.ends_with("/tools") =>
+            {
+                &[200]
+            }
+            ("POST", p)
+                if p.ends_with("/weight-lab")
+                    || p.ends_with("/experimenter")
+                    || p.ends_with("/tools") =>
+            {
+                &[404]
+            }
+            ("POST", p) if p.contains("/mcp/") => &[401],
             // <mrl:roles-expected P50> P50 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],
             ("DELETE", "/api/v1/auth/session") => &[204],

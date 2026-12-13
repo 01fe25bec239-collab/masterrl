@@ -129,3 +129,31 @@ describe('sleep guard', () => {
     expect(blocker.stop).toHaveBeenCalledWith(7);
   });
 });
+
+it('notifies about open experiment approvals outside the tab once across reconnects', async () => {
+  const activity = { cursor: 'c', training_active: false, running: [], changes: [] };
+  const alerts = {
+    items: [
+      { id: 'a', code: 'experiment.approval', state: 'OPEN' },
+      { id: 'b', code: 'budget', state: 'OPEN' },
+    ],
+  };
+  const core = {
+    call: vi.fn((_m: string, path: string) =>
+      Promise.resolve({ ok: true, value: path.startsWith('/api/v1/alerts?') ? alerts : activity }),
+    ),
+  } as unknown as CoreClient;
+  const seen: JobChange[] = [];
+  const monitor = new ActivityMonitor({
+    core,
+    onRunning: vi.fn(),
+    onTraining: vi.fn(),
+    onChange: (c) => seen.push(c),
+  });
+  await monitor.pollApprovals();
+  monitor.stop({ reconnecting: true });
+  await monitor.pollApprovals();
+  expect(seen.map(describeChange)).toEqual([
+    { title: 'Weight Lab', body: 'An experiment needs your approval.' },
+  ]);
+});

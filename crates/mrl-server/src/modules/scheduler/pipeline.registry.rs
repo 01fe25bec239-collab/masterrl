@@ -111,6 +111,7 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             // <mrl:launch-contributors P47> P47 launch contributors go right below this line.
             // <mrl:launch-contributors P48> P48 launch contributors go right below this line.
             // <mrl:launch-contributors P49> P49 launch contributors go right below this line.
+            std::sync::Arc::new(crate::modules::experimenter::Guard(db.clone())),
             // <mrl:launch-contributors P50> P50 launch contributors go right below this line.
         ],
         vec![

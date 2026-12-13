@@ -89,5 +89,9 @@ pub mod serving;
 // <mrl:modules P47> P47 `pub mod` lines go right below this line.
 // <mrl:modules P48> P48 `pub mod` lines go right below this line.
 // <mrl:modules P49> P49 `pub mod` lines go right below this line.
+pub mod experimenter;
+pub mod mcp;
+pub mod tools_api;
+pub mod weightlab;
 // <mrl:modules P50> P50 `pub mod` lines go right below this line.
 // </mrl:modules>
