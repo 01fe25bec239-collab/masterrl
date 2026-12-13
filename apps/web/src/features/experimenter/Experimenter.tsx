@@ -44,7 +44,23 @@ type Session = {
   journal: Entry[];
 };
 
-async function send(
+// Ordinary retries recover the stored request. Only an explicit fresh attempt
+// replaces it. Keep the replacement until the server confirms the result.
+async function submitExperiment<T>(
+  scope: string,
+  request: object,
+  fresh: boolean,
+  submit: (key: string) => Promise<T>,
+) {
+  if (fresh) await submitOnce(scope, request, () => Promise.resolve(), 'new');
+  const receipt = await submitOnce(scope, request, (headers) =>
+    submit(headers['Idempotency-Key'] ?? crypto.randomUUID()),
+  );
+  await receipt.acknowledge?.();
+  return receipt.value;
+}
+
+function send(
   prj: string,
   action: string,
   session?: string,
@@ -52,13 +68,7 @@ async function send(
   plan?: object,
   fresh = false,
 ) {
-  const scope = 'experiment:' + prj;
-  const request = { session, action, id, plan };
-  // Replace the uncertain key only on explicit request. The normal submission
-  // below keeps that new key until its response has been acknowledged.
-  if (fresh) await submitOnce(scope, request, () => Promise.resolve(), 'new');
-  const receipt = await submitOnce(scope, request, (headers) => {
-    const key = headers['Idempotency-Key'] ?? crypto.randomUUID();
+  return submitExperiment('experiment:' + prj, { session, action, id, plan }, fresh, (key) => {
     return mrl().POST('/api/v1/projects/{prj}/experimenter', {
       path: { prj },
       body: {
@@ -69,8 +79,6 @@ async function send(
       },
     });
   });
-  await receipt.acknowledge?.();
-  return receipt.value;
 }
 
 function NewSession({ prj, versions, selected, opened }: Props & { opened: (id: string) => void }) {
@@ -296,36 +304,33 @@ function Journal({
 }) {
   const { id, plan, journal, stopped } = session;
   const command = useMutation({
-    mutationFn: ({ action, entry }: { action: string; entry?: string }) =>
-      action === 'fresh'
-        ? send(prj, 'step', id, undefined, undefined, true)
-        : send(prj, action, id, entry),
+    mutationFn: ({ action, entry, fresh }: { action: string; entry?: string; fresh?: boolean }) =>
+      send(prj, action, id, entry, undefined, fresh),
     onSettled: refresh,
   });
   const evaluate = useMutation({
-    mutationFn: async (model: string) => {
+    mutationFn: ({ model, fresh = false }: { model: string; fresh?: boolean }) => {
       const args = { model_version_id: model, benchmark: plan.benchmark };
-      const receipt = await submitOnce('session-eval:' + prj, { args, id }, (headers) =>
+      return submitExperiment('session-eval:' + prj, { args, id }, fresh, (key) =>
         mrl().POST('/api/v1/projects/{prj}/tools', {
           path: { prj },
           body: {
             name: 'start_eval',
             session: id,
-            id: headers['Idempotency-Key'] ?? crypto.randomUUID(),
+            id: key,
             arguments: args as unknown as Record<string, never>,
           },
         }),
       );
-      await receipt.acknowledge?.();
     },
     onSettled: refresh,
   });
   const pending = journal.filter((j) => j.state === 'pending');
-  const act = (title: string, action: string, entry?: string) => (
+  const act = (title: string, action: string, entry?: string, fresh = false) => (
     <Button
       disabled={command.isPending || stopped}
       onClick={() => {
-        command.mutate({ action, entry });
+        command.mutate({ action, entry, fresh });
       }}
     >
       {title}
@@ -351,13 +356,19 @@ function Journal({
         </details>
         <div className="flex flex-wrap gap-2">
           {plan.providers.length > 0 && act('Try next setting', 'step')}
-          {command.isError && ['step', 'fresh'].includes(command.variables.action) && (
+          {command.isError && command.variables.action === 'step' && (
             <div>
               Check the journal first. A fresh suggestion may incur another provider charge.
-              {act('Start a fresh suggestion', 'fresh')}
+              {act('Start a fresh suggestion', 'step', undefined, true)}
             </div>
           )}
           {plan.template?.config && act('Run best trial at full size', 'advance')}
+          {command.isError && command.variables.action === 'advance' && (
+            <div>
+              Check the journal first. A new run uses another run slot.
+              {act('Start a fresh full-size run', 'advance', undefined, true)}
+            </div>
+          )}
           {act('Compare results', 'report')}
           {act('Stop session', 'stop')}
           {typeof Notification !== 'undefined' && Notification.permission === 'default' && (
@@ -371,7 +382,7 @@ function Journal({
             className="flex flex-wrap items-end gap-3"
             onSubmit={(e) => {
               e.preventDefault();
-              evaluate.mutate(formValue(new FormData(e.currentTarget), 'version'));
+              evaluate.mutate({ model: formValue(new FormData(e.currentTarget), 'version') });
             }}
           >
             <label>
@@ -387,6 +398,21 @@ function Journal({
             <Button disabled={stopped || evaluate.isPending} type="submit">
               Start evaluation
             </Button>
+            {evaluate.isError && (
+              <div>
+                Check the journal first. A new evaluation of {evaluate.variables.model} uses another
+                run slot.
+                <Button
+                  type="button"
+                  disabled={stopped}
+                  onClick={() => {
+                    evaluate.mutate({ model: evaluate.variables.model, fresh: true });
+                  }}
+                >
+                  Start a fresh evaluation
+                </Button>
+              </div>
+            )}
           </form>
         )}
         <Failure error={command.error ?? evaluate.error} />

@@ -26,6 +26,7 @@ test('inspect, compare the new version in Playground and approve a trial', async
     chats = [];
   let inspected = false;
   const attempts = [];
+  const retries = { advance: [], start_eval: [] };
   await page.route('http://127.0.0.1:7810/api/v1/**', async (route) => {
     const req = route.request(),
       url = new URL(req.url()),
@@ -108,6 +109,19 @@ test('inspect, compare the new version in Playground and approve a trial', async
       return reply({ items: [{ id: 'node_cpu', hostname: 'Local', status: 'ONLINE' }] });
     if (path.endsWith('/providers'))
       return reply({ items: [{ id: 'prv_mock', name: 'Local planner' }] });
+    if (
+      (!get && path.endsWith('/tools') && body.name === 'start_eval') ||
+      (path.endsWith('/experimenter') && body.action === 'advance')
+    ) {
+      const ids = retries[body.name ?? body.action];
+      ids.push(body.id);
+      if (body.id === ids[0])
+        return route.fulfill({
+          status: 422,
+          json: { code: 'MRL-VAL-003', detail: 'Check this request.' },
+        });
+      return reply({ run_id: 'run_ok' });
+    }
     if (path.endsWith('/experimenter')) {
       if (get) return reply({ sessions });
       if (body.action === 'open') {
@@ -115,7 +129,7 @@ test('inspect, compare the new version in Playground and approve a trial', async
         expect(body.plan.machines).toEqual(['node_cpu']);
         sessions.push({
           id: body.session,
-          plan: body.plan,
+          plan: { ...body.plan, benchmark: 'suite', template: { config: {} } },
           deadline: new Date(Date.now() + 60000).toISOString(),
           spend: 0,
           runs: 0,
@@ -180,4 +194,20 @@ test('inspect, compare the new version in Playground and approve a trial', async
   await accessible(page);
   await button('Approve').click();
   await expect(page.getByText('apply weight control · done')).toBeVisible();
+  for (const [action, start, fresh] of [
+    ['advance', 'Run best trial at full size', 'Start a fresh full-size run'],
+    ['start_eval', 'Start evaluation', 'Start a fresh evaluation'],
+  ]) {
+    const ids = retries[action];
+    await button(start).click();
+    await expect.poll(() => ids.length).toBe(1);
+    await button(start).click();
+    await expect.poll(() => ids.length).toBe(2);
+    expect(ids[1]).toEqual(ids[0]);
+    await expect(button(fresh)).toBeVisible();
+    await button(fresh).click();
+    await expect.poll(() => ids.length).toBe(3);
+    expect(ids[2]).not.toEqual(ids[0]);
+    await expect(button(fresh)).toBeHidden();
+  }
 });
