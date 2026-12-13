@@ -1026,6 +1026,7 @@ async fn p46_model_pin_requires_license_and_one_reward_role() {
     );
     let ingest = Ingest::new(db.clone(), store, observers, 1000);
     sqlx::query("INSERT INTO safety_run_settings(run_id,action,options) VALUES($1,'alert','{}') ON CONFLICT(run_id) DO UPDATE SET action='alert'").bind(seed.run).execute(db.pool()).await.unwrap();
+    let mut states = Vec::new();
     for (seq, step, rate) in [
         (10, 500, 0.),
         (11, 1500, 0.4),
@@ -1036,7 +1037,20 @@ async fn p46_model_pin_requires_license_and_one_reward_role() {
         (16, 4000, 0.0),
         (17, 4500, 0.0),
         (18, 3500, 0.4),
-        (19, 5000, 0.4),
+        // A late first clear completes a pair with the already delivered second clear.
+        (19, 5500, 0.4),
+        (20, 6500, 0.0),
+        (21, 6000, 0.0),
+        // Start the next case with a clear monitor, even if the previous check fails.
+        (22, 7000, 0.0),
+        // A late failure upgrades the next warning, then two clean audits resolve it.
+        (23, 8000, 0.4),
+        (24, 8500, 0.0),
+        (25, 9000, 0.0),
+        (26, 7500, 0.4),
+        (27, 9500, 0.4),
+        // Replaying an older streak must preserve this later, open warning.
+        (28, 7750, 0.4),
     ] {
         let batch = ingest
             .metrics(
@@ -1076,18 +1090,32 @@ async fn p46_model_pin_requires_license_and_one_reward_role() {
         .await
         .unwrap();
         if seq >= 18 {
-            let level: i16 = sqlx::query_scalar(
-                "SELECT severity FROM safety_monitors WHERE run_id=$1 AND detector='D-RH-04'",
-            )
-            .bind(seed.run)
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
-            assert_eq!(level, if seq == 18 { 0 } else { 1 });
+            let state:(i64,i16,i32,bool)=sqlx::query_as(
+                "SELECT step,severity,clear_count,EXISTS(
+                     SELECT FROM alerts WHERE scope_id=$1 AND code='MRL-RWD-460' AND state<>'RESOLVED')
+                 FROM safety_monitors WHERE run_id=$1 AND detector='D-RH-04'")
+                .bind(seed.run).fetch_one(db.pool()).await.unwrap();
+            states.push(state);
         }
     }
+    assert_eq!(
+        states,
+        vec![
+            (4500, 0, 0, false),
+            (5500, 1, 0, true),
+            (6500, 1, 1, true),
+            (6500, 0, 0, false),
+            (7000, 0, 0, false),
+            (8000, 1, 0, true),
+            (8500, 1, 1, true),
+            (9000, 0, 0, false),
+            (9000, 0, 0, false),
+            (9500, 1, 0, true),
+            (9500, 1, 0, true),
+        ]
+    );
     let critical=sqlx::query_scalar::<_,i64>("SELECT step FROM safety_findings WHERE attempt_id=$1 AND detector='D-RH-04' AND severity=2 ORDER BY step").bind(seed.attempt).fetch_all(db.pool()).await.unwrap();
-    assert_eq!(critical, vec![1500, 2000]);
+    assert_eq!(critical, vec![1500, 2000, 7750, 8000]);
     core.stop().await;
 }
 

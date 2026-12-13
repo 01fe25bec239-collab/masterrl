@@ -359,7 +359,7 @@ struct Inputs {
 }
 
 enum Evidence {
-    Delivery(Vec<(String, i64)>),
+    Delivery(Vec<(String, i64)>, Option<i64>),
     LateBaseline(i64),
 }
 
@@ -444,16 +444,21 @@ impl Watch {
             names: policy.names(),
             policy,
         };
-        let mut steps: Vec<i64> = sqlx::query_scalar(
-            "SELECT DISTINCT p.step FROM metric_points p JOIN metric_series s ON s.id = p.series_id
+        let changed = sqlx::query_as::<_, (i64,bool)>(
+            "SELECT p.step, bool_or(s.name=$4) FROM metric_points p JOIN metric_series s ON s.id = p.series_id
              WHERE p.batch_id = $1 AND s.run_id = $2 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL
-               AND s.split IN ('', 'train') AND s.name = ANY($3) ORDER BY p.step",
+               AND s.split IN ('', 'train') AND s.name = ANY($3) GROUP BY p.step ORDER BY p.step",
         )
         .bind(id)
         .bind(batch.run_id)
         .bind(&inputs.names)
+        .bind(crate::modules::rh04::INPUT)
         .fetch_all(&mut *tx)
         .await?;
+        let first_audit = changed
+            .iter()
+            .find_map(|&(step, audit)| audit.then_some(step));
+        let mut steps: Vec<_> = changed.into_iter().map(|(step, _)| step).collect();
         let baseline_changed = steps.iter().any(baseline_step);
         let nonfinite: Vec<(String, i64)> =
             sqlx::query_as("SELECT metric, step FROM safety_nonfinite WHERE batch_id=$1")
@@ -476,7 +481,7 @@ impl Watch {
                 job,
                 &inputs,
                 &steps,
-                Evidence::Delivery(nonfinite),
+                Evidence::Delivery(nonfinite, first_audit),
             )
             .await?;
         // A finished retry can still have checkpoints to hold. Replay in order
@@ -532,15 +537,10 @@ impl Watch {
             "WITH audit_neighbors AS (
                SELECT neighbor.step FROM unnest($4::bigint[]) AS changed(step)
                CROSS JOIN LATERAL (
-                 (SELECT DISTINCT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
+                 SELECT DISTINCT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
                   WHERE s.run_id=$1 AND s.name=$7 AND s.rank IS NULL AND s.split IN ('', 'train')
                     AND p.attempt_id=$3 AND COALESCE(p.declared,s.declared) AND p.step < changed.step
-                  ORDER BY p.step DESC LIMIT 1)
-                 UNION ALL
-                 (SELECT DISTINCT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
-                  WHERE s.run_id=$1 AND s.name=$7 AND s.rank IS NULL AND s.split IN ('', 'train')
-                    AND p.attempt_id=$3 AND COALESCE(p.declared,s.declared) AND p.step > changed.step
-                  ORDER BY p.step LIMIT 2)
+                  ORDER BY p.step DESC LIMIT 1
                ) neighbor
              ), current_points AS (
                SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value,
@@ -605,10 +605,10 @@ impl Watch {
             series.entry(name).or_default().insert(step, value);
         }
         inputs.policy.populate(&mut history, &batches);
-        let nonfinite = match evidence {
-            Evidence::Delivery(points) => points,
+        let (nonfinite, first_audit) = match evidence {
+            Evidence::Delivery(points, first) => (points, first),
             Evidence::LateBaseline(_) if affected.is_empty() => return Ok(job),
-            Evidence::LateBaseline(_) => Vec::new(),
+            Evidence::LateBaseline(_) => (Vec::new(), None),
         };
         for (name, step) in nonfinite {
             history
@@ -626,18 +626,6 @@ impl Watch {
                 before > 0 && (baseline_changed || step - steps[before - 1] <= 300)
             })
             .collect();
-        // A late audit may open an alert. Replay both subsequent clears, even across gaps.
-        // Do not widen any other detector's window or evaluation steps.
-        let mut audit_only = std::collections::BTreeSet::new();
-        if let Some(audits) = history.series.get(crate::modules::rh04::INPUT) {
-            for step in steps.iter().filter(|s| audits.contains_key(s)) {
-                for (&next, _) in audits.range((step + 1)..).take(2) {
-                    if evaluation_steps.insert(next) {
-                        audit_only.insert(next);
-                    }
-                }
-            }
-        }
         let mut monitors = if was_current {
             sqlx::query_as::<_, (String, i64, i16, i32, i32)>(
                 "SELECT detector, step, severity, clear_count, clear_after FROM safety_monitors
@@ -667,6 +655,42 @@ impl Watch {
             .iter()
             .filter(|d| affected.is_empty() || d.inputs.iter().any(|name| affected.contains(*name)))
             .collect();
+        // Only a late audit needs to rewind a monitor. A fixed number of later
+        // readings cannot cover a failure streak followed by two clears.
+        let mut audit_only = std::collections::BTreeSet::new();
+        let mut replay_from = None;
+        if let (Some(first), Some(monitor), Some(audits)) = (
+            first_audit,
+            monitors.get_mut("D-RH-04"),
+            history.series.get_mut(crate::modules::rh04::INPUT),
+        ) {
+            if first <= monitor.step {
+                let rows = sqlx::query_as::<_, (i64, f64)>(
+                    "SELECT DISTINCT ON (p.step) p.step, p.value
+                     FROM metric_series s JOIN metric_points p ON p.series_id=s.id
+                     WHERE s.run_id=$1 AND p.attempt_id=$2 AND s.name=$3 AND s.rank IS NULL AND p.step <= $4
+                       AND s.split IN ('', 'train') AND COALESCE(p.declared,s.declared)
+                     ORDER BY p.step, (s.split='train') DESC, p.ts DESC, p.batch_id DESC",
+                )
+                .bind(batch.run_id)
+                .bind(batch.attempt_id)
+                .bind(crate::modules::rh04::INPUT)
+                .bind(monitor.step)
+                .fetch_all(&mut **tx)
+                .await?;
+                audits.extend(rows);
+                replay_from = Some(first);
+                *monitor = Monitor {
+                    step: crate::modules::rh04::replay_floor(audits),
+                    ..Monitor::default()
+                };
+                for (&step, _) in audits.range(first.min(monitor.step.saturating_add(1))..) {
+                    if evaluation_steps.insert(step) {
+                        audit_only.insert(step);
+                    }
+                }
+            }
+        }
         for step in evaluation_steps {
             let window = history.at(step);
             for detector in &detectors {
@@ -674,6 +698,11 @@ impl Watch {
                     continue;
                 }
                 if let Some(finding) = (detector.test)(&window).filter(|f| f.step == step) {
+                    if detector.id == "D-RH-04" && replay_from.is_some_and(|first| step < first) {
+                        // Reconstruct the prefix without firing or resolving historical alerts.
+                        update_monitor(&mut monitors, detector.id, finding, false);
+                        continue;
+                    }
                     job = self
                         .apply(tx, batch, job, detector, finding, &mut monitors)
                         .await?;
@@ -891,7 +920,8 @@ fn update_monitor(
     });
     // Reopen only a newly discovered escalation, then replay later clears
     // in step order. Re-reading an old window cannot re-raise a resolved alert.
-    if finding.step <= m.step && !(fresh && level > m.level) {
+    // D-RH-04 already rewound to the last settled streak before replay.
+    if finding.step <= m.step && (id == "D-RH-04" || !(fresh && level > m.level)) {
         return (false, false);
     }
     m.step = finding.step;
