@@ -170,7 +170,10 @@ async fn scenario(case: &str) {
         .org_store(&org_key)
         .await
         .unwrap();
-    let chains = Chains::registered(core.db.db(), &core.config);
+    // We hold the job lock to keep the live scheduler out of the fixture. Its
+    // waiters must not consume the connections used to prepare the verdict.
+    let verifier_db = core.db.replica_with(&core.config.database);
+    let chains = Chains::registered(&verifier_db, &core.config);
     let ckpt = CheckpointId::new();
     if case == "hold" {
         let run = RunId::new();
