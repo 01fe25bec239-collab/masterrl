@@ -1,4 +1,4 @@
-"""Owner session only, after upstream verification and the P44 Ray launch gate."""
+"""Owner session only, after upstream and GPU profile verification."""
 
 import argparse
 import json
@@ -17,7 +17,12 @@ def submit(client, args, method, nodes):
         "reward_version_id": args.reward,
         "seeds": {"global": 47},
         "config": {
-            "common": {"engine": "verl", "seed": 47, "update": {"strategy": "full"}},
+            "common": {
+                "engine": "verl",
+                "parallelism": "ddp",
+                "seed": 47,
+                "update": {"strategy": "full"},
+            },
             "engine": {"max_steps": 50, "num_generations": 4, "max_completion_length": 32},
             "rollout": {"mode": "hf"},
         },

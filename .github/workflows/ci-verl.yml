@@ -51,3 +51,34 @@ jobs:
           uv python install 3.12
           uv run --locked python tools/gen/engines.py --validate examples/adapter-hello/src/adapter_hello
           cargo test --locked -p mrl-testkit --lib -- --ignored p47_install every_route_answers_by_role_in_team_mode
+
+  gang:
+    name: M4 two-agent Ray, resume and peer loss (CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      UV_PYTHON: "3.12"
+      OMP_NUM_THREADS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          version: "0.11.28"
+      - name: Prepare the disposable Linux runner for P44
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          docker compose -f deploy/local/compose.yaml up -d --wait postgres
+          cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli -p mrl-invariants
+          uv run --locked python tools/fixtures/make_fixtures.py
+      - name: Use P44's loopback-only network with the Ray test entry point
+        run: |
+          script=tests/chaos/distributed/stack_linux.sh
+          grep -Fxq 'uv run --no-project python tests/chaos/distributed/stack_run.py' "$script"
+          sed 's|^uv run --no-project python tests/chaos/distributed/stack_run.py$|uv run --locked python tests/chaos/m4/stack_run.py|' "$script" | bash

@@ -45,7 +45,13 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
     token = secrets.token_hex(32) if not port else os.environ.get("MRL_RAY_TOKEN", "")
     if len(token) < 32:
         raise ValueError("The group has no private Ray credential for this attempt.")
-    flags = {"RAY_USAGE_STATS_ENABLED": "0", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN": token}
+    flags = {
+        # Agents already stage the pinned project. An ancestor's uv project is unrelated.
+        "RAY_ENABLE_UV_RUN_RUNTIME_ENV": "0",
+        "RAY_USAGE_STATS_ENABLED": "0",
+        "RAY_AUTH_MODE": "token",
+        "RAY_AUTH_TOKEN": token,
+    }
     previous = {k: os.environ.get(k) for k in flags}
     os.environ.update(flags)
     try:

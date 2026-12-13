@@ -39,6 +39,11 @@ pub enum Refusal {
         "Choose full TRL SFT with DDP or FSDP and one NVIDIA GPU per machine. CPU tests use DDP."
     )]
     Method,
+    /// The CPU Ray profile uses one trainer and one remote sampler.
+    #[error(
+        "For verl, choose two CPU machines, full updates, DDP and automatic or FP32 precision."
+    )]
+    Ray,
     /// CPU runs have no FP16 scaler.
     #[error("CPU DDP does not support FP16. Choose auto, FP32 or BF16.")]
     CpuPrecision,
@@ -98,6 +103,24 @@ fn check(spec: &JobSpec) -> Result<(), Refusal> {
         return Err(Refusal::Topology);
     }
     let common = &spec.resolved["common"];
+    if common["engine"].as_str().and_then(|e| e.split('@').next()) == Some("verl") {
+        if spec.kind != "TRAIN"
+            || !matches!(
+                spec.algorithm_id.as_str(),
+                "grpo" | "dr_grpo" | "dapo" | "gspo" | "rloo" | "reinforce_pp" | "ppo"
+            )
+            || role.replicas != 2
+            || role.gpu_count != 0
+            || role.gpu.shared
+            || role.gpu.vendor.is_some()
+            || common["update"]["strategy"] != "full"
+            || common["parallelism"] != "ddp"
+            || !matches!(common["precision"].as_str(), None | Some("auto" | "fp32"))
+        {
+            return Err(Refusal::Ray);
+        }
+        return Ok(());
+    }
     if spec.kind != "TRAIN"
         || spec.algorithm_id != "sft"
         || common["update"]["strategy"] != "full"

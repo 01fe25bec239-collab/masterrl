@@ -132,7 +132,7 @@ def test_resume_critic(context):
     resumed, _ = execute(replace(context, config=cfg, attempt_id="resume", resume_from=first.path))
     assert resumed.step == 2
     assert resumed.policy_version == 3
-    state = json.loads((resumed.path / "rl_state.json").read_text(encoding="utf-8"))
+    state = json.loads((resumed.path / "trainer_state.json").read_text(encoding="utf-8"))
     assert state["reward_client"]["batches"] == 2
 
 

@@ -426,7 +426,15 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
     let names: Vec<_> = rows.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(
         names,
-        ["fake", "golden", "lmeval", "mlx", "mrl-builtin", "trl"]
+        [
+            "fake",
+            "golden",
+            "lmeval",
+            "mlx",
+            "mrl-builtin",
+            "trl",
+            "verl"
+        ]
     );
     assert!(rows.iter().all(|r| r.2 == "PROBING"), "{rows:?}");
     let registered: i64 = sqlx::query_scalar(
@@ -436,7 +444,7 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
     .await
     .unwrap();
     assert_eq!(
-        registered, 6,
+        registered, 7,
         "one registration event per version, across restarts"
     );
     let algos: Vec<String> =
@@ -450,20 +458,27 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
             "cpo",
             "cpt",
             "dapo",
+            "dapo",
             "dpo",
             "dpo",
+            "dr_grpo",
             "dr_grpo",
             "eval",
             "grpo",
             "grpo",
+            "grpo",
+            "gspo",
             "gspo",
             "ipo",
             "kto",
             "kto",
             "online_dpo",
             "orpo",
+            "ppo",
+            "reinforce_pp",
             "reinforce_pp",
             "reward_model",
+            "rloo",
             "rloo",
             "sft",
             "sft",
@@ -491,7 +506,7 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
         .iter()
         .map(|e| e["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["lmeval", "mlx", "mrl-builtin", "trl"]);
+    assert_eq!(names, ["lmeval", "mlx", "mrl-builtin", "trl", "verl"]);
     assert_eq!(
         get(&s, "/api/v1/engines/fake/versions/0.1.0").await.status,
         404
@@ -796,9 +811,12 @@ async fn a_passed_probe_enables_cpu_then_runs_are_queued_or_rejected_by_l0() {
 
     // No engine offers the method: the chain's own MRL-CAP-001, once; a named engine without
     // it: MRL-CAP-001 at the engine choice.
-    let ppo = submit(&s, submission(&w, "ppo", json!({}), 0)).await;
-    let problems = ppo["state_reason"]["problems"].as_array().unwrap().clone();
-    assert_eq!(problems.len(), 1, "{ppo}");
+    let absent = submit(&s, submission(&w, "x-absent.method", json!({}), 0)).await;
+    let problems = absent["state_reason"]["problems"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(problems.len(), 1, "{absent}");
     assert_eq!(problems[0]["code"], "MRL-CAP-001");
     assert_eq!(problems[0]["path"], "/algorithm_id");
     let named = submit(
@@ -1018,7 +1036,12 @@ async fn algorithm_schema_and_version_routes_answer_and_refuse_bad_input() {
             .status,
         422
     );
-    assert_eq!(get(&s, "/api/v1/algorithms/ppo/schema").await.status, 404);
+    assert_eq!(
+        get(&s, "/api/v1/algorithms/x-absent.method/schema")
+            .await
+            .status,
+        404
+    );
     assert_eq!(
         get(&s, "/api/v1/engines/golden/versions/9.9.9")
             .await

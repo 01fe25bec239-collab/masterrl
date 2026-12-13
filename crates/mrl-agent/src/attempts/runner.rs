@@ -188,7 +188,7 @@ async fn prepare(
         if spec.roles.iter().any(|r| r.runtime_ref == rt.runtime_ref) {
             let m = sh
                 .envs
-                .materialize_for(rt, &id, &say, spec.engine == "trl-distributed")
+                .materialize_for(rt, &id, &say, spec.distributed_trainer())
                 .await?;
             envs.insert(rt.runtime_ref.clone(), m);
         }
@@ -542,7 +542,7 @@ impl Runner {
     }
 
     fn prepare_group(&mut self) -> Result<(), AttemptError> {
-        if self.rec.spec.engine == "trl-distributed" {
+        if self.rec.spec.distributed_trainer() {
             let gpu = self.rec.spec.primary().is_some_and(|r| !r.gpus.is_empty());
             self.rendezvous = Some(
                 crate::distributed::Rendezvous::local_route(&self.rec.spec.placement, gpu)
@@ -1118,7 +1118,19 @@ impl Runner {
         }
         if let Some(group) = &self.rendezvous {
             self.group_health()?;
-            env.extend(group.env.clone());
+            if self.rec.spec.ray_group() {
+                let token = env
+                    .remove("MRL_CREDENTIAL_RAY_TOKEN")
+                    .filter(|s| crate::attempts::spec::is_sha256(s))
+                    .ok_or_else(|| {
+                        AttemptError::Spec(
+                            "The Ray group needs a private attempt credential.".into(),
+                        )
+                    })?;
+                env.insert("MRL_RAY_TOKEN".into(), token);
+            } else {
+                env.extend(group.env.clone());
+            }
         }
         let cfg = &self.sh.ctx.config;
         if self.rec.spec.job_spec["task"] == "import_model"
@@ -1181,7 +1193,7 @@ impl Runner {
                 if self.rendezvous.is_some() {
                     if profile.name != "worker" {
                         return Err(AttemptError::Spec(
-                            "Distributed SFT needs the worker profile.".into(),
+                            "Distributed training needs the worker profile.".into(),
                         ));
                     }
                     // The outer launcher puts the sandbox on the private peer network.

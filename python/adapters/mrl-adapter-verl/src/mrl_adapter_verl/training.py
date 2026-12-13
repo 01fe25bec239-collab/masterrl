@@ -32,6 +32,12 @@ class Sampler:
         self.label = label
         return self.label, scores
 
+    def rng_state(self):
+        return torch.get_rng_state()
+
+    def restore_rng(self, state):
+        torch.set_rng_state(state)
+
     def sample(self, prompt, count, limit, seed):
         torch.manual_seed(seed)
         ids = torch.tensor([prompt] * count)
@@ -95,6 +101,7 @@ class Trainer:
     def __init__(self, model, method: str, cfg: Settings):
         self.model, self.method, self.cfg = model, method, cfg
         self.optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.learning_rate)
+        self.scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, lambda _: 1.0)
         self.critic = None
         if method == "ppo":
             self.critic = torch.nn.Linear(model.config.hidden_size, 1)
@@ -142,6 +149,7 @@ class Trainer:
             loss.backward()
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0, error_if_nonfinite=True)
             self.optimizer.step()
+            self.scheduler.step()
             stats.update(
                 {
                     "train/loss": loss.item(),

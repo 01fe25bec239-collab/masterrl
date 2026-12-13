@@ -1,12 +1,17 @@
-The package lock is the CPU runtime for Linux amd64 and Apple Silicon.
-Use Python 3.12 and uv 0.11.28. Run `uv sync --locked` from the package.
-The project needs the sibling mrl-runtime and mrl-rewards source trees at the
-relative paths in uv.lock. Agent projects go under runtimes/uv-sha256-<lock hash>.
+The agent embeds the locked CPU project and stages it with mrl-runtime and
+mrl-rewards. The lock covers Linux amd64 and Apple Silicon. For local adapter
+tests use Python 3.12 and uv 0.11.28 and run `uv sync --locked` in the package.
 
-Use one fresh worker process per attempt. Ray gets one CPU and 96 MiB of
-object storage per member. Reserve at least two CPUs on the trainer and allow
-for two model copies, gradients, Adam and Ray. The two-rank CPU test supplies
-the P44 measured endpoints and a shared random MRL_RAY_TOKEN in private
-worker environments. Never put this token in submitted configuration.
-Public multi-machine selection stays off until the scheduler, agent network
-and credential path support Ray. No GPU profile is verified.
+Choose one CPU trainer or two explicitly pinned CPU trainers in the same pool.
+For two machines select verl, full updates, FP32 or auto, and the P44 `ddp`
+group option. This profile uses Ray to sample on the second member. The first
+member updates the model and writes the verified two-shard HF checkpoint.
+Run Link Doctor with the first member listening. Use P44's private worker
+network on Linux. The Mac supports loopback Ray tests. The shared training
+reward launcher can reject macOS hosts with other network interfaces
+(MRL-RWD-149). Use the Linux workflow for the full two-agent test.
+
+Ray gets one CPU and 96 MiB of object storage per member. Reserve at least two
+CPUs per machine and allow for model copies, gradients, Adam and Ray. The
+scheduler sends a fresh credential to each member through UpdateCredentials.
+Never put the token in submitted configuration. No GPU profile is verified.

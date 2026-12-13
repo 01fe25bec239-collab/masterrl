@@ -542,10 +542,11 @@
             "on_policy_async"
           ]
         },
-        "multiNode": false,
+        "multiNode": true,
         "onDemandCheckpoint": true,
         "parallelism": [
-          "single"
+          "single",
+          "ddp"
         ],
         "pause": true,
         "precision": [
@@ -567,7 +568,7 @@
         ]
       },
       "checkpoint": {
-        "format": "verl-hf-v1",
+        "format": "hf-trainer-v1",
         "portableWeights": true,
         "resumable": true
       },

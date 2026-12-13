@@ -43,8 +43,8 @@ spec:
   capabilities:
     updateStrategies: [full]
     precision: [fp32]
-    parallelism: [single]
-    multiNode: false
+    parallelism: [single, ddp]
+    multiNode: true
     execution: { modes: [on_policy_sync, on_policy_async] }
     rollout: { providers: [hf-generate] }
     rl: { version_label: adapter, max_policy_lag_supported: 1 }
@@ -58,7 +58,7 @@ spec:
     primary: trainer
     network: job-internal
     launcher: ray
-  checkpoint: { format: verl-hf-v1, resumable: true, portableWeights: true }
+  checkpoint: { format: hf-trainer-v1, resumable: true, portableWeights: true }
   exports: [hf-safetensors]
   validate: { l1: true }
   hardware: { os: [linux, macos], accelerators: [cpu] }

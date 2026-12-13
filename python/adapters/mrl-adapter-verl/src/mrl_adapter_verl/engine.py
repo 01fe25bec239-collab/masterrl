@@ -26,6 +26,7 @@ from mrl_runtime.adapter import (
     ValidationReport,
 )
 from mrl_runtime.adapter.events import RolloutBatch
+from mrl_runtime.checkpoint import sharded
 from mrl_runtime.data.adapter import DatasetAdapter
 from mrl_runtime.errors import FIELD_INVALID, MrlError
 from mrl_runtime.rewards_client import RewardClient, Sample
@@ -131,9 +132,14 @@ class VerlEngine(BaseEngine):
             self.tokenizer = AutoTokenizer.from_pretrained(
                 base, local_files_only=True, trust_remote_code=False
             )
-            self.trainer = Trainer(
-                load_model(ctx.resume_from or base), cfg.algorithm, self.settings
-            )
+            resume = ctx.resume_from
+            if resume and ctx.allocation.world_size > 1:
+                restored = ctx.scratch_dir / "restored"
+                sharded.materialize(
+                    resume, restored, resume=(ctx.allocation.world_size, "ddp"), fp16=False
+                )
+                resume = restored
+            self.trainer = Trainer(load_model(resume or base), cfg.algorithm, self.settings)
             self.client = RewardClient(
                 ctx.reward_socket,
                 nonce=os.environ["MRL_WORKER_NONCE"],
@@ -142,15 +148,14 @@ class VerlEngine(BaseEngine):
                 expected_sha256=digest,
             )
             self.client.describe()
-            if ctx.resume_from:
-                self._restore(ctx)
+            if resume:
+                self._restore(ctx, resume)
         effective = {**self.settings.model_dump(), **pins(cfg.algorithm)}
         return PreparedJob({"algorithm": cfg.algorithm, "engine": effective}, self.total)
 
-    def _restore(self, ctx):
-        root = ctx.resume_from
-        state = json.loads((root / "rl_state.json").read_text(encoding="utf-8"))
-        self.start, self.parent = state["step"], state["policy_version"]
+    def _restore(self, ctx, root):
+        state = json.loads((root / "trainer_state.json").read_text(encoding="utf-8"))
+        self.start, self.parent = state["global_step"], state["policy_version"]
         if (
             state["signature"] != self.signature
             or type(self.start) is not int
@@ -166,15 +171,23 @@ class VerlEngine(BaseEngine):
             trainer.critic.load_state_dict(saved["critic"])
             trainer.critic_optimizer.load_state_dict(saved["critic_optimizer"])
         self.client.load_state_dict(state["reward_client"])
-        torch.set_rng_state(saved["rng"])
+        trainer.scheduler.load_state_dict(
+            torch.load(root / "scheduler.pt", map_location="cpu", weights_only=True)
+        )
+        rng_name = "rng_state_0.pth" if ctx.allocation.world_size > 1 else "rng_state.pth"
+        torch.set_rng_state(torch.load(root / rng_name, map_location="cpu", weights_only=True))
+        if ctx.allocation.world_size > 1:
+            self.peer_rng = torch.load(
+                root / "rng_state_1.pth", map_location="cpu", weights_only=True
+            )
 
-    def _save(self, ctx, step, policy, stats):
+    def _save(self, ctx, step, policy, stats, peer):
         root = ctx.work_dir / f"checkpoint-{step}"
         root.mkdir()
         trainer = self.trainer
         trainer.model.save_pretrained(root)
         self.tokenizer.save_pretrained(root)
-        saved = {"actor": trainer.optimizer.state_dict(), "rng": torch.get_rng_state()}
+        saved = {"actor": trainer.optimizer.state_dict()}
         if trainer.critic is not None:
             saved.update(
                 critic=trainer.critic.state_dict(),
@@ -183,11 +196,22 @@ class VerlEngine(BaseEngine):
         torch.save(saved, root / "optimizer.pt")
         state = {
             "signature": self.signature,
-            "step": step,
+            "global_step": step,
             "policy_version": policy,
             "reward_client": self.client.state_dict(),
         }
-        (root / "rl_state.json").write_text(json.dumps(state, allow_nan=False), encoding="utf-8")
+        (root / "trainer_state.json").write_text(
+            json.dumps(state, allow_nan=False), encoding="utf-8"
+        )
+        torch.save(trainer.scheduler.state_dict(), root / "scheduler.pt")
+        if ctx.allocation.world_size > 1:
+            torch.save(torch.get_rng_state(), root / "rng_state_0.pth")
+            torch.save(
+                peer.ray.get(peer.worker.rng_state.remote(), timeout=30), root / "rng_state_1.pth"
+            )
+            sharded.seal(root, ctx.allocation.world_size, step, "ddp")
+        else:
+            torch.save(torch.get_rng_state(), root / "rng_state.pth")
         return CheckpointReady(
             step, root, is_final=step == self.total, metrics=stats, policy_version=policy
         )
@@ -280,6 +304,8 @@ class VerlEngine(BaseEngine):
                 scheduling_strategy=NodeAffinitySchedulingStrategy(peer_id, False)
             )
         worker = actor.remote(model.config)
+        if ctx.resume_from and ctx.allocation.world_size > 1:
+            ray.get(worker.restore_rng.remote(self.peer_rng), timeout=30)
         peer = Peer(ray, worker, model, tokens)
 
         def publish(step):
@@ -321,7 +347,7 @@ class VerlEngine(BaseEngine):
                 or self.checkpoint_requested.is_set()
             ):
                 self.checkpoint_requested.clear()
-                yield self._save(ctx, step, policy, stats)
+                yield self._save(ctx, step, policy, stats, peer)
             if pause:
                 return
 
