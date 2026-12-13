@@ -306,3 +306,50 @@ def test_mlx_weights_only(tmp_path: Path, method: str, sharded: bool) -> None:
     np.testing.assert_array_equal(
         load_file(out / "model" / name)[NAME], [[1, 0]] if method == "unmerge" else [[2, 1]]
     )
+
+
+@pytest.mark.parametrize("source", ["other", "origin"])
+@pytest.mark.parametrize("setting", ["vision", "dynamic_rope", "nested"])
+def test_full_architecture(tmp_path: Path, source: str, setting: str) -> None:
+    paths = {}
+    for key in ("base", "other", "origin"):
+        different = key == source
+        config: dict[str, Any] = {
+            "model_type": "qwen2_vl",
+            "architectures": ["Qwen2VLForConditionalGeneration"],
+        }
+        if setting == "vision":
+            config["vision_config"] = {"embed_dim": 32, "num_heads": 4 if different else 2}
+        elif setting == "dynamic_rope":
+            config["rope_scaling"] = {"rope_type": "dynamic", "factor": 2}
+            config["max_position_embeddings"] = 4096 if different else 2048
+        else:
+            config["text_config"] = {"attention_layers": [{"window": 64 if different else 32}]}
+        paths[key] = model(tmp_path / key, [1, 2], **config)
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="architecture"):
+        run(out, paths, method="linear" if source == "other" else "ties")
+    assert not (out / "inspection.json").exists()
+
+
+def test_nonstructural_metadata(tmp_path: Path) -> None:
+    base = model(
+        tmp_path / "base",
+        [1],
+        architectures=["A", "B"],
+        _name_or_path="a",
+        use_cache=True,
+        text_config={"dtype": "float16"},
+    )
+    other = model(
+        tmp_path / "other",
+        [3],
+        architectures=["B", "A"],
+        _name_or_path="b",
+        transformers_version="4",
+        torch_dtype="float32",
+        text_config={"dtype": "float32"},
+    )
+    np.testing.assert_array_equal(
+        run(tmp_path / "out", {"base": base, "other": other}, method="linear")[NAME], [[2]]
+    )

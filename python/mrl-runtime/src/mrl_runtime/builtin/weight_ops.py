@@ -19,7 +19,7 @@ from mrl_runtime.builtin.tasks import BuiltinTask, TaskContext, TaskEvent
 from mrl_runtime.builtin.weight_stats import FLOATS, OPTIMIZER, Index, index
 from mrl_runtime.errors import TASK_INPUT_INVALID
 from mrl_runtime.model import inspect_model
-from mrl_runtime.model._json import obj
+from mrl_runtime.model._json import arr, obj
 from mrl_runtime.model.inspection import confined_model_file, read_json
 
 METHODS = ("linear", "slerp", "ties", "dare", "blend", "scale", "unmerge")
@@ -96,32 +96,29 @@ def _full(folder: Path) -> Index:
     return tensors
 
 
-def _extra_layout(folder: Path) -> dict[str, Any]:
-    # Only settings absent from the inspector's normalized shape, MoE and RoPE.
-    config = read_json(confined_model_file(folder, "config.json"))
-    keys = (
-        "num_key_value_groups",
-        "rope_theta",
-        "partial_rotary_factor",
-        "sliding_window",
-        "layer_types",
-        "qk_rope_head_dim",
-        "qk_nope_head_dim",
-        "v_head_dim",
-        "kv_lora_rank",
-        "q_lora_rank",
-        "attention_bias",
-        "hidden_act",
-    )
-    config.update(obj(config.get("text_config")) or {})
-    layout = {key: config.get(key) for key in keys}
-    rope = obj(config.get("rope_scaling")) or obj(config.get("rope_parameters")) or {}
-    layout["rope"] = {
-        k: v
-        for k, v in rope.items()
-        if k not in ("rope_type", "type", "factor", "original_max_position_embeddings")
-    }
+_METADATA = {"_name_or_path", "torch_dtype", "dtype", "transformers_version", "use_cache"}
+
+
+def _structural(value: object) -> object:
+    if (items := arr(value)) is not None:
+        return [_structural(item) for item in items]
+    if (config := obj(value)) is None:
+        return value
+    layout = {key: _structural(v) for key, v in config.items() if key not in _METADATA}
+    if (names := arr(layout.get("architectures"))) is not None:
+        layout["architectures"] = sorted(names, key=str)
     return layout
+
+
+def _layout(folder: Path) -> str:
+    config = read_json(confined_model_file(folder, "config.json"))
+    # Match the inspector's head-count spelling without hiding conflicting keys.
+    if "num_attention_heads" not in config:
+        for alias in ("n_head", "n_heads", "num_heads"):
+            if alias in config:
+                config["num_attention_heads"] = config.pop(alias)
+                break
+    return json.dumps(_structural(config), sort_keys=True, allow_nan=False)
 
 
 def _compatible(base: Path, folder: Path, tensors: Index) -> Index:
@@ -129,13 +126,13 @@ def _compatible(base: Path, folder: Path, tensors: Index) -> Index:
     a, b = inspect_model(base), inspect_model(folder)
     if (
         not a.architecture
-        or a.architecture != b.architecture
+        or not b.architecture
         or a.model_type != b.model_type
         or a.shape != b.shape
         or a.rope_scaling != b.rope_scaling
         or a.moe != b.moe
         or a.vision != b.vision
-        or _extra_layout(base) != _extra_layout(folder)
+        or _layout(base) != _layout(folder)
         or not a.tokenizer_sha256
         or a.tokenizer_sha256 != b.tokenizer_sha256
         or other.keys() != tensors.keys()
