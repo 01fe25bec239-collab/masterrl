@@ -10,4 +10,5 @@ export const modelVersionSlots: readonly ModelVersionSlot[] = [
   // <mrl:entries P32>
   { id: 'promotion', label: 'Promotion', load: () => import('../promotion/PromotionPage') },
   // <mrl:entries P49>
+  { id: 'weight-lab', label: 'Weight Lab', load: () => import('../weightlab/VersionLink') },
 ];

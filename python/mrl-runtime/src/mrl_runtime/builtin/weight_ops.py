@@ -152,7 +152,7 @@ def _run(ctx: TaskContext) -> Iterator[TaskEvent]:
         # Keep the original offsets, shard index and metadata. Replace only tensor bytes.
         if any(p.is_symlink() for p in base.rglob("*")):
             raise ValueError("Model files must stay inside the model folder.")
-        shutil.copytree(base, out)
+        shutil.copytree(base, out, copy_function=shutil.copyfile)
         for step, (name, st) in enumerate(tensors.items(), 1):
             if ctx.cancelled():
                 return

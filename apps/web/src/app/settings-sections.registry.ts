@@ -67,5 +67,11 @@ export const settingsSections: readonly SettingsSection[] = [
   },
   // <mrl:entries P45> P45 entries go right below this line.
   // <mrl:entries P49> P49 entries go right below this line.
+  {
+    id: 'experimenter',
+    title: 'Experiment approvals',
+    description: 'Choose the starting approval mode for new sessions on this computer.',
+    load: () => import('../features/experimenter/Settings'),
+  },
   // <mrl:entries P50> P50 entries go right below this line.
 ];

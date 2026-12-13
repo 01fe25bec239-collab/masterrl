@@ -1,0 +1,83 @@
+name: ci-weightlab
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-weightlab-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  UV_VERSION: "0.11.28"
+
+jobs:
+  weightlab:
+    name: weightlab (CPU, roles and MCP)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      DATABASE_URL: postgres://mrl:mrl-dev-only@127.0.0.1:55432/masterrl
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor; bubblewrap needs them.
+      - name: install bubblewrap and allow user namespaces
+        run: |
+          .github/scripts/install-ubuntu-packages.sh --no-install-recommends bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Start PostgreSQL
+        run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
+
+      - name: Test the CPU tasks, approval policy and external MCP client twice
+        run: |
+          cargo build --locked -p mrl-server -p mrl-agent -p mrl-cli --bins
+          uv sync --locked && uv run --locked python tools/fixtures/make_fixtures.py
+          uv venv "$RUNNER_TEMP/client"
+          uv pip install --python "$RUNNER_TEMP/client/bin/python" "mcp==1.26.0"
+          export MRL_MCP_PYTHON="$RUNNER_TEMP/client/bin/python"
+          for trial in 1 2; do
+            uv run --locked pytest python/mrl-runtime/tests/builtin/test_weight_lab.py
+            cargo test --locked -p mrl-server --lib -- experimenter tools_api
+            cargo test --locked -p mrl-testkit --lib -- --ignored p49_weightlab every_route_answers_by_role_in_team_mode
+            uv run --locked python tests/e2e/weightlab/cpu.py
+          done
+
+  weightlab-browser:
+    name: weightlab in browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter desktop exec playwright install --with-deps chromium
+      - run: pnpm --filter desktop exec playwright test -c ../../tests/e2e/weightlab/playwright.config.mjs --repeat-each=2

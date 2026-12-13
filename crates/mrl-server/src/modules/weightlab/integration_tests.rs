@@ -248,3 +248,101 @@ async fn local_mock_proposes_a_bounded_control() {
     mock.abort();
     core.stop().await;
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn compare_session_evaluations_and_escalate_promotion() {
+    use mrl_domain::ids::DatasetVersionId;
+    let sb = MockSupabase::start().await;
+    let core = CoreServer::start(Mode::Solo, &sb, TestDb::new().await, Default::default()).await;
+    let (org, project) = (OrgId::new(), ProjectId::new());
+    let (base, candidate) = setup(&core, org, project).await;
+    let root = format!("/api/v1/projects/{project}");
+    let data = DatasetVersionId::new();
+    core.db.seed(&format!("INSERT INTO datasets(id,org_id,project_id,name,eval_set,created_by) VALUES ('{d}','{o}','{p}','Test',true,'test');
+        INSERT INTO dataset_versions(id,org_id,dataset_id,seq,schema_id,state,source_kind,content_sha256,ready_at,row_count,created_by)
+        VALUES ('{dv}','{o}','{d}',1,'eval.v1','READY','upload',decode(repeat('11',32),'hex'),now(),5,'test');",
+        d=uid(),dv=data.as_uuid(),o=org.as_uuid(),p=project.as_uuid())).await;
+    let spec = json!({"tasks":[{"id":"test","provider":"custom","dataset_version_id":data,
+        "metrics":[{"name":"exact_match"},{"name":"loss"}],"primary_metric":"exact_match"}],"min_paired":3});
+    let suite = core
+        .call(
+            Method::POST,
+            &format!("{root}/eval-suites"),
+            &Auth::Launch,
+            Some(json!({"name":"holdout","spec":spec,"sealed":false})),
+        )
+        .await;
+    assert_eq!(suite.status, 201, "{}", suite.text());
+    let benchmark = suite.json()["versions"][0]["id"].clone();
+    let session = uid();
+    let mut plan = plan();
+    plan["benchmark"] = benchmark.clone();
+    plan["success"] = json!("exact_match");
+    plan["guards"] = json!(["loss"]);
+    plan["max_runs"] = json!(2);
+    plan["mode"] = json!("auto_review");
+    let path = format!("{root}/experimenter");
+    let r = core
+        .call(
+            Method::POST,
+            &path,
+            &Auth::Launch,
+            Some(json!({"action":"open","session":session,"plan":plan})),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    for model in [base, candidate] {
+        let req = json!({"session":session,"id":uid(),"name":"start_eval","arguments":{"benchmark":benchmark,"model_version_id":model}});
+        let r = core
+            .call(
+                Method::POST,
+                &format!("{root}/tools"),
+                &Auth::Launch,
+                Some(req),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        assert!(r.json()["run_id"].is_string(), "{}", r.text());
+    }
+    // Feed paired scores to the same store the P32 verifier populates.
+    core.db.seed(&format!("UPDATE evaluations SET state='READY',results_checkpoint_id='{}';
+        INSERT INTO evaluation_samples(evaluation_id,org_id,task,sample_id,position,input,prediction,scores)
+        SELECT e.id,e.org_id,'test',i::text,i,'test','answer',jsonb_build_object('exact_match',(e.model_version_id='{}')::int,'loss',1)
+        FROM evaluations e CROSS JOIN generate_series(1,5) i;",uid(),candidate.as_uuid())).await;
+    for action in ["report", "apply"] {
+        let r = core
+            .call(
+                Method::POST,
+                &path,
+                &Auth::Launch,
+                Some(json!({"action":action,"session":session,"id":uid()})),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        if action == "report" {
+            assert_eq!(r.json()["best"], json!(candidate), "{}", r.text());
+            assert_eq!(r.json()["evidence"][0]["comparison"][0]["n_paired"], 5);
+        } else {
+            assert_eq!(r.json()["state"], "pending", "{}", r.text());
+        }
+    }
+    core.db
+        .seed(&format!(
+            "UPDATE evaluation_samples SET scores=scores||'{{\"loss\":2}}'::jsonb
+      WHERE evaluation_id IN (SELECT id FROM evaluations WHERE model_version_id='{}');",
+            candidate.as_uuid()
+        ))
+        .await;
+    let r = core
+        .call(
+            Method::POST,
+            &path,
+            &Auth::Launch,
+            Some(json!({"action":"report","session":session,"id":uid()})),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert!(r.json()["best"].is_null(), "{}", r.text());
+    core.stop().await;
+}

@@ -81,6 +81,27 @@ impl Plan {
         runs < self.max_runs && seconds.saturating_add(extra) as f64 <= self.max_gpu_hours * 3600.
     }
 
+    // Build both sizes from the same approved template. The provider can only
+    // vary numeric engine settings. It never controls the trial length.
+    fn training(&self, choice: &Value, pilot: bool) -> Option<Value> {
+        if !agent::valid_choice(self, choice) || self.variables.contains_key("max_steps") {
+            return None;
+        }
+        let mut template = self.template.clone()?;
+        let engine = template
+            .get_mut("config")?
+            .get_mut("engine")?
+            .as_object_mut()?;
+        let steps = engine.get("max_steps")?.as_u64().filter(|n| *n >= 2)?;
+        if pilot {
+            engine.insert("max_steps".into(), json!((steps / 10).max(1)));
+        }
+        for key in self.variables.keys() {
+            engine.insert(key.clone(), choice[key].clone());
+        }
+        Some(template)
+    }
+
     // A second, deterministic review of the exact action. Auto-review escalates
     // changes outside the planned variables or the agreed benchmark.
     fn review(&self, tool: &str, args: &Value) -> bool {
@@ -101,21 +122,16 @@ impl Plan {
                     })
             }),
             "start_run" => {
-                let Some(mut template) = self.template.clone() else {
-                    return false;
-                };
-                for (name, [lo, hi]) in &self.variables {
-                    let v = &args["config"]["config"][name];
-                    if !v.as_f64().is_some_and(|x| (*lo..=*hi).contains(&x)) {
-                        return false;
-                    }
-                    if let Some(config) = template["config"].as_object_mut() {
-                        config.insert(name.clone(), v.clone());
-                    } else {
-                        return false;
-                    }
-                }
-                args["config"] == template
+                let engine = &args["config"]["config"]["engine"];
+                let choice: Value = self
+                    .variables
+                    .keys()
+                    .map(|name| (name.clone(), engine[name].clone()))
+                    .collect();
+                [true, false].into_iter().any(|pilot| {
+                    self.training(&choice, pilot)
+                        .is_some_and(|t| t == args["config"])
+                })
             }
             _ => false,
         }
@@ -225,7 +241,11 @@ pub(crate) async fn change(
         let entry = entry(&mut tx, session, id)
             .await?
             .ok_or_else(|| JobsError::not_found("approval"))?;
-        if action == "retry" && entry.state == "reserved" && entry.actor == c.actor() {
+        if action == "retry"
+            && entry.state == "reserved"
+            && entry.actor == c.actor()
+            && entry.tool != "suggest"
+        {
             tx.commit().await?;
             return Ok(Json(finish(&c, session, entry, &plan).await?));
         }
@@ -237,6 +257,19 @@ pub(crate) async fn change(
             return Err(invalid(
                 "Open a new session with higher limits before running this request.",
             ));
+        }
+        if !yes
+            && entry.reason != BUDGET
+            && tools_api::validate(&entry.tool, &entry.arguments)? == "compute"
+        {
+            let seconds = charge(&plan, &entry.tool, &entry.arguments)?;
+            sqlx::query(
+                "UPDATE experiment_sessions SET runs=runs-1,gpu_seconds=gpu_seconds-$2 WHERE id=$1",
+            )
+            .bind(session)
+            .bind(seconds)
+            .execute(&mut *tx)
+            .await?;
         }
         sqlx::query("UPDATE experiment_journal SET state=$3,actor=$4,approved_at=CASE WHEN $5 THEN now() END WHERE session_id=$1 AND id=$2")
             .bind(session).bind(id).bind(if yes{"reserved"}else{"declined"}).bind(c.actor()).bind(yes).execute(&mut *tx).await?;
@@ -259,7 +292,9 @@ pub(crate) async fn change(
     }
     tx.commit().await?;
     match action {
-        "step" => Ok(Json(agent::step(&c, session, id, &plan).await?)),
+        "step" | "advance" => Ok(Json(
+            agent::step(&c, session, id, &plan, action == "advance").await?,
+        )),
         "report" | "apply" => Ok(Json(
             agent::report(&c, session, id, &plan, action == "apply").await?,
         )),
@@ -478,6 +513,10 @@ async fn finish(c: &Call, session: Uuid, item: Entry, plan: &Plan) -> Result<Val
     let out = tools_api::execute(c, item.ticket, &item.tool, &item.arguments, &plan.machines).await;
     let (status, result) = match &out {
         Ok(v) => ("done", v.clone()),
+        Err(e @ (JobsError::Db(_) | JobsError::Seam(_))) => (
+            "failed",
+            json!({"error":e.code(),"message":"The request could not be confirmed. Check the run list before trying again."}),
+        ),
         Err(e) => ("failed", json!({"error":e.code(),"message":e.to_string()})),
     };
     let mut tx = c.db().begin().await?;
@@ -514,6 +553,23 @@ mod tests {
                 mode == Mode::AskEveryTime
             );
         }
+    }
+
+    #[test]
+    fn pilots_change_only_engine_settings_and_length() {
+        let raw = json!({"goal":"Improve accuracy","variables":{"learning_rate":[0.001,0.01]},"success":"accuracy","guards":[],"max_runs":3,
+            "wall_seconds":3600,"max_gpu_hours":0.5,"machines":[NodeId::new()],"providers":[],"max_spend":0,
+            "template":{"name":"Trial","config":{"engine":{"max_steps":100}}}});
+        let plan: Plan = decode(raw).unwrap();
+        let choice = json!({"learning_rate":0.003});
+        for (pilot, steps) in [(true, 10), (false, 100)] {
+            let mut args = json!({"config":plan.training(&choice,pilot).unwrap()});
+            assert_eq!(args["config"]["config"]["engine"]["max_steps"], steps);
+            assert!(plan.review("start_run", &args));
+            args["config"]["config"]["engine"]["max_steps"] = json!(101);
+            assert!(!plan.review("start_run", &args));
+        }
+        assert!(plan.training(&json!({"learning_rate":1}), true).is_none());
     }
 
     #[test]

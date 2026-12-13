@@ -75,6 +75,7 @@ def test_merge(tmp_path: Path, method: str, expected: list[float]) -> None:
         "other": model(tmp_path / "b", [0, 1]),
         "origin": model(tmp_path / "c", [0, 0]),
     }
+    (paths["base"] / "model.safetensors").chmod(0o444)
     result = run(tmp_path / "out", paths, method=method, ratio=0.5, layers=[0])
     np.testing.assert_allclose(result[NAME], [expected], atol=1e-6)
     if method == "blend":
