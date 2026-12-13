@@ -51,6 +51,7 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
             });
             return { message: 'Stop requested.' };
           },
+          kind === 'branch' || kind === 'resume' ? 'unstored' : 'stored',
         );
       } finally {
         void query.invalidateQueries({ queryKey: runKey(run.id) });

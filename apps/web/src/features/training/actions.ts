@@ -16,16 +16,22 @@ export function canRetryTrainingAction(error: unknown) {
   );
 }
 
-/** Preserve the key if the request may have committed without an answer. */
+/**
+ * Preserve the key if the request may have committed without an answer. `refusals: 'stored'` only
+ * where the core keeps a refusal under the key and replays it (run control: pause, checkpoint, and
+ * the cancel after a save). Branch, resume and promote do not store refusals: a concurrent request
+ * with the same key may still commit after this one was refused, so the key stays.
+ */
 export async function submitTrainingAction<T>(
   scope: string,
   send: (headers: Record<string, string>) => Promise<T>,
+  refusals: 'stored' | 'unstored' = 'unstored',
 ) {
   const receipt = await submitOnce(scope, {}, async (headers) => {
     try {
       return { ok: true, value: await send(headers) } as const;
     } catch (error) {
-      if (canRetryTrainingAction(error)) throw error;
+      if (refusals === 'unstored' || canRetryTrainingAction(error)) throw error;
       return { ok: false, error } as const;
     }
   });

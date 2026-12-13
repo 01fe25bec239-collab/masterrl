@@ -44,19 +44,66 @@ it.each([
   { status: 409, code: 'MRL-STATE-310' },
   { status: 409, code: 'MRL-CONFLICT-230' },
   { status: 422, code: 'MRL-IDEM-002' },
-])('uses a fresh key after a final $status $code refusal', async ({ status, code }) => {
-  // The core stores this answer under the key and replays it: the old key could never succeed.
-  let refused: string | undefined;
-  const submit = () =>
-    submitTrainingAction('training control:run_2:checkpoint', (headers) => {
-      const key = headers['Idempotency-Key'];
-      refused ??= key;
-      if (key === refused) throw problem(status, code);
-      return Promise.resolve('saved');
+])(
+  'uses a fresh key after a stored run-control $status $code refusal',
+  async ({ status, code }) => {
+    // Pause and checkpoint keep this answer under the key and replay it: the old key never succeeds.
+    let refused: string | undefined;
+    const submit = () =>
+      submitTrainingAction(
+        'training control:run_2:checkpoint',
+        (headers) => {
+          const key = headers['Idempotency-Key'];
+          refused ??= key;
+          if (key === refused) throw problem(status, code);
+          return Promise.resolve('saved');
+        },
+        'stored',
+      );
+    await expect(submit()).rejects.toMatchObject({ code });
+    await expect(submit()).resolves.toMatchObject({ value: 'saved' });
+  },
+);
+
+it.each([
+  { status: 409, code: 'MRL-STATE-310' },
+  { status: 422, code: 'MRL-IDEM-002' },
+])(
+  'keeps a branch/resume or promote key when a delayed $status $code refusal lands after another tab committed',
+  async ({ status, code }) => {
+    // Tab A's resume is refused (not stored) but its answer is late; tab B, same key, creates the
+    // child and loses the reply. A's late refusal must not free the key, or the retry makes a second.
+    const children = new Map<string, number>();
+    const scope = 'training control:run_4:resume';
+    let refuseA!: () => void;
+    const tabA = submitTrainingAction(
+      scope,
+      () =>
+        new Promise<number>((_, reject) => {
+          refuseA = () => {
+            reject(problem(status, code));
+          };
+        }),
+    );
+    await vi.waitFor(() => {
+      expect(refuseA).toBeDefined();
     });
-  await expect(submit()).rejects.toMatchObject({ code });
-  await expect(submit()).resolves.toMatchObject({ value: 'saved' });
-});
+    const tabB = submitTrainingAction(scope, (headers) => {
+      children.set(headers['Idempotency-Key'] ?? '', 1);
+      return Promise.reject(new TypeError('Lost reply'));
+    });
+    await expect(tabB).rejects.toThrow('Lost reply');
+    refuseA();
+    await expect(tabA).rejects.toMatchObject({ code });
+    const retry = await submitTrainingAction(scope, (headers) => {
+      const key = headers['Idempotency-Key'] ?? '';
+      if (!children.has(key)) children.set(key, children.size + 1);
+      return Promise.resolve(children.get(key));
+    });
+    expect(retry.value).toBe(1);
+    expect(children.size).toBe(1);
+  },
+);
 
 it('keeps the key when a 409 body is cut off on the way', async () => {
   // Through the real client: an MRL-IDEM-001 answer whose body never arrives whole.
