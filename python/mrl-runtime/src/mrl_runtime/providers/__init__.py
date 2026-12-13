@@ -54,6 +54,7 @@ __all__ = [
     "ProviderClient",
     "ProviderError",
     "ProviderSpec",
+    "ProviderTimeoutError",
 ]
 
 # Codes (guidance/fragments/errors/p39.yaml).
@@ -70,6 +71,10 @@ _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 class ProviderError(MrlError):
     """A provider call that failed, in plain words (never with the key or the provider's body)."""
+
+
+class ProviderTimeoutError(ProviderError, TimeoutError):
+    """The DNS or HTTP deadline expired."""
 
 
 @dataclass(frozen=True)
@@ -337,7 +342,7 @@ def _resolve_for_request(
     try:
         return _resolve(host, port, allow_private, deadline)
     except TimeoutError as exc:
-        raise ProviderError(
+        raise ProviderTimeoutError(
             UNREACHABLE, f"The provider didn't answer within {timeout:g} seconds."
         ) from exc
 
@@ -441,7 +446,7 @@ def post_json(
         raise ProviderError(INVALID, "A provider request header or URL is invalid.") from None
     except (OSError, http.client.HTTPException) as exc:
         if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
-            raise ProviderError(
+            raise ProviderTimeoutError(
                 UNREACHABLE, f"The provider didn't answer within {timeout:g} seconds."
             ) from exc
         raise ProviderError(

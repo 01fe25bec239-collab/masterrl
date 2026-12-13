@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Protocol, cast, override
 
+import grpc
+
+from mrl_rewards._generated.mrl.reward.v1 import reward_service_pb2 as pb
 from mrl_rewards.builtin.ai_judge import AIJudge, Judge
 from mrl_rewards.builtin.learned_rm import LearnedRM
 from mrl_rewards.exec.bundle import LoadedBundle, bundle_hash, read_policy
@@ -25,6 +30,39 @@ def managed_registry() -> Registry:
     return reg
 
 
+class _Terminal(Protocol):
+    def code(self) -> grpc.StatusCode: ...
+    def details(self) -> bytes: ...
+
+
+class ManagedService(CheckpointedService):
+    """Remember terminal batch failures under the same lock as successful RPCs."""
+
+    failures: OrderedDict[str, tuple[bytes, str]]
+
+    @override
+    def _score(
+        self, request: pb.ScoreRequest, start: float, context: grpc.ServicerContext
+    ) -> pb.ScoreResponse:
+        key = request.request_id
+        digest = hashlib.sha256(request.SerializeToString(deterministic=True)).digest()
+        if key and (previous := self.failures.get(key)):
+            if previous[0] != digest:
+                context.abort(
+                    grpc.StatusCode.ALREADY_EXISTS, "This request ID already names another batch."
+                )
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, previous[1])
+        try:
+            return super()._score(request, start, context)
+        except Exception:
+            terminal = cast(_Terminal, context)
+            if key and terminal.code() == grpc.StatusCode.FAILED_PRECONDITION:
+                self.failures[key] = (digest, terminal.details().decode("utf-8", "replace"))
+                while len(self.failures) > self.limits.response_cache_entries:
+                    self.failures.popitem(last=False)
+            raise
+
+
 def service(  # noqa: PLR0913 - preview disables the training cache
     root: Path,
     version: str,
@@ -42,7 +80,7 @@ def service(  # noqa: PLR0913 - preview disables the training cache
     registry = managed_registry()
     content = bundle_hash(root, doc, registry.digest())
     h = hashlib.sha256(content.encode())
-    for source in ("seqcls.py", "__init__.py"):
+    for source in ("preprocessing.py", "seqcls.py", "__init__.py"):
         h.update(Path(__file__).with_name(source).read_bytes())
     bundle = LoadedBundle(root, policy, registry, h.hexdigest(), False)
     runtime = PolicyRuntime.build(policy, registry)
@@ -57,7 +95,7 @@ def service(  # noqa: PLR0913 - preview disables the training cache
             if pid not in judges:
                 raise RewardError(BUNDLE_INVALID, "The judge has no provider grant.")
             provider.client = judges[pid]
-    return CheckpointedService(
+    managed = ManagedService(
         bundle,
         runtime,
         nonce=nonce,
@@ -67,3 +105,5 @@ def service(  # noqa: PLR0913 - preview disables the training cache
         ),
         audit=Audit(),
     )
+    managed.failures = OrderedDict()
+    return managed

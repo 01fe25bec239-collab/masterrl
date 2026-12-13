@@ -61,7 +61,10 @@ def main() -> None:
     worker = None
     models: dict[tuple[str, str], Batcher] = {}
     if args.model:
-        worker = Batcher(SequenceClassifier(args.model, args.manifest_sha256, device=args.device))
+        worker = Batcher(
+            SequenceClassifier(args.model, args.manifest_sha256, device=args.device),
+            on_stuck=lambda: os._exit(70),
+        )
         models[(args.model_version, args.manifest_sha256)] = worker
     try:
         svc = service(

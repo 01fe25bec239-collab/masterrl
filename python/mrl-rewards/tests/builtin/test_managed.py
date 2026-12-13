@@ -13,8 +13,9 @@ from mrl_rewards.builtin.ai_judge import AIJudge, weighted
 from mrl_rewards.builtin.learned_rm import LearnedRM
 from mrl_rewards.exec.server import serve
 from mrl_rewards.scorers import service
-from mrl_rewards.types import RewardError
-from mrl_runtime.rewards_client import RewardClient, Sample
+from mrl_rewards.types import RewardBatch, RewardError, RewardSample
+from mrl_runtime import providers
+from mrl_runtime.rewards_client import RewardClient, RewardInfraError, Sample
 
 PID = "prv_" + "0" * 26
 MID = "mv_" + "1" * 26
@@ -123,3 +124,69 @@ def test_real_service(tmp_path):
         finally:
             server.stop(0).wait()
             svc.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="RewardClient uses Unix sockets")
+def test_failed_batch_replays_without_paid_calls(tmp_path):
+
+    doc = policy()
+    doc["spec"]["components"] = doc["spec"]["components"][1:2]
+    doc["spec"]["failure"]["max_failure_rate"] = 0.1
+    (tmp_path / "policy.json").write_text(json.dumps(doc))
+    judge = Mock()
+    judge.complete.side_effect = lambda data, **_: Mock(
+        text="[1,1]" if json.loads(data)["answer"] == "ok" else "bad"
+    )
+    svc = service(tmp_path, "v", "nonce", models={}, judges={PID: judge})
+    with tempfile.TemporaryDirectory() as folder:
+        sock = str(Path(folder) / "j.sock")
+        server, _ = serve(svc, "unix:" + sock)
+        client = RewardClient(sock, nonce="nonce", reward_version_id="v", attempt_id="job")
+        try:
+            with pytest.raises(RewardInfraError):
+                client.score([Sample("p", "ok"), Sample("q", "error")])
+            assert judge.complete.call_count == 2
+        finally:
+            client.close()
+            server.stop(0).wait()
+            svc.close()
+
+
+@pytest.mark.parametrize(("error", "expected"), [(TimeoutError(), "TIMEOUT"), (OSError(), "ERROR")])
+def test_provider_timeout_status(error, expected, monkeypatch, tmp_path):
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(providers, "_resolve", fail)
+    judge = providers.ProviderClient(
+        providers.ProviderSpec.from_input(
+            {
+                "id": PID,
+                "kind": "openai_compatible",
+                "model": "tiny",
+                "base_url": "https://mock.invalid/v1",
+                "limits": {"cache": False},
+            }
+        ),
+        sleep=lambda _: None,
+    )
+    doc = policy()
+    doc["spec"]["components"] = doc["spec"]["components"][1:2]
+    doc["spec"]["failure"] = {
+        "on_timeout": {"action": "fallback", "fallback_value": -0.25},
+        "on_error": {"action": "mask"},
+        "max_failure_rate": 1,
+    }
+    (tmp_path / "policy.json").write_text(json.dumps(doc))
+    svc = service(tmp_path, "v", "nonce", models={}, judges={PID: judge})
+    try:
+        component = svc.runtime.providers["judge"]
+        assert isinstance(component, AIJudge)
+        sample = RewardSample("id", "g", "p", "answer", 1, "stop")
+        got = component.score_one(sample)
+        assert got.status.value == expected
+        (score,) = svc.runtime.resolve(RewardBatch([sample]), {(0, "judge"): got}, svc.state)
+        assert score.total == (-0.25 if expected == "TIMEOUT" else None)
+    finally:
+        svc.close()

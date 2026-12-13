@@ -362,6 +362,7 @@ class TrlEngine(TrlSftEngine):
         if context is None:
             raise ConfigError("MRL-VAL-003", "The model does not specify a context length.")
         for number, row in enumerate(data, 1):
+            row["mrl_messages"] = row["prompt"] if isinstance(row["prompt"], list) else None
             if isinstance(row["prompt"], list):
                 if tokenizer.chat_template is None:
                     raise ConfigError("MRL-CAP-016", "This model has no chat template.")

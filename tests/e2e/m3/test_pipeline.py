@@ -21,12 +21,20 @@ if not os.environ.get("MRL_M3_FEEDBACK"):
 import torch
 from datasets import Dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer, set_seed
-from trl import GRPOConfig, GRPOTrainer
+from trl import GRPOConfig, GRPOTrainer, RewardConfig, RewardTrainer
 
 from mrl_adapter_trl.common import Device
-from mrl_rewards.scorers.seqcls import digest
+from mrl_adapter_trl.preference.config import Settings
+from mrl_adapter_trl.preference.data import _check_tokens, columns, tokenizer_for
+from mrl_adapter_trl.rl.rewards import Rewards
+from mrl_rewards.scorers.seqcls import SequenceClassifier, digest
+from mrl_rewards.types import JSONValue, RewardSample
 from mrl_runtime.adapter import load_engine, resolve_engine
+from mrl_runtime.adapter.events import Samples
+from mrl_runtime.metrics import SampleEmitter
+from mrl_runtime.redact import Redactor
 from mrl_runtime.rewards_client import RewardClient, Sample
+from mrl_runtime.rl import PolicySync
 from mrl_runtime.testkit.agent import AgentScript
 from mrl_runtime.testkit.runner import job_spec, run_in_process
 
@@ -196,12 +204,53 @@ def write_evaluation(base, held, final):
         )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="RewardClient uses Unix sockets")
-def test_m3(tmp_path):
-    if not (BASE / "model.safetensors").is_file():
-        pytest.fail("Build tiny-llama with tools/fixtures/make_fixtures.py first.")
-    torch.set_num_threads(1)
-    set_seed(11)
+def check_preprocessing(root, rm):
+    """Compare the same pair through the offline RewardTrainer and online scorer."""
+    pin = digest(rm / "artifact-manifest.json")
+    scorer = SequenceClassifier(rm, pin)
+    tokenizer = tokenizer_for(rm)
+    template = (
+        "{{ bos_token }}{% for m in messages %}{{ m['role'] + ': ' + m['content'] }}"
+        "{% if m['role']=='assistant' %}{{ eos_token + '\n' }}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}assistant: {% endif %}"
+    )
+    tokenizer.chat_template = scorer.tokenizer.chat_template = template
+    chat: JSONValue = [{"role": "user", "content": "Say A"}]
+    row = columns({"prompt": chat, "chosen": "A", "rejected": "B"}, "reward_model", tokenizer)
+    _check_tokens(row, tokenizer, "reward_model", Settings(max_length=128), 1)
+    data = Dataset.from_list([row])
+    cfg = RewardConfig(
+        output_dir=str(root / "offline"),
+        use_cpu=True,
+        bf16=False,
+        report_to="none",
+        max_length=128,
+        per_device_eval_batch_size=1,
+    )
+    trainer = RewardTrainer(
+        model=scorer.model,
+        args=cfg,
+        processing_class=tokenizer,
+        train_dataset=data,
+        eval_dataset=data,
+    )
+    batch = next(iter(trainer.get_eval_dataloader()))
+    with torch.inference_mode():
+        expected = trainer.model(
+            input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]
+        ).logits[:, 0]
+    answers = [
+        RewardSample(
+            answer, "g", "rollout template:", answer, 1, "stop", episode={"mrl_messages": chat}
+        )
+        for answer in ["A", "B"]
+    ]
+    torch.testing.assert_close(torch.tensor(scorer(answers)), expected)
+    with pytest.raises(ValueError, match="context"):
+        scorer([RewardSample("x", "g", "A " * 3000, "B", 1, "stop")])
+
+
+def feedback_data(tmp_path):
     train = tmp_path / "preferences.jsonl"
     rows = [{"prompt": prompt(i), "chosen": "A", "rejected": "B"} for i in range(32)]
     if export := os.environ.get("MRL_M3_FEEDBACK"):
@@ -210,6 +259,16 @@ def test_m3(tmp_path):
         assert sorted(actual, key=lambda row: row["prompt"]) == rows
         rows = actual
     train.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return train, rows
+
+
+@pytest.mark.skipif(os.name == "nt", reason="RewardClient uses Unix sockets")
+def test_m3(tmp_path):
+    if not (BASE / "model.safetensors").is_file():
+        pytest.fail("Build tiny-llama with tools/fixtures/make_fixtures.py first.")
+    torch.set_num_threads(1)
+    set_seed(11)
+    train, rows = feedback_data(tmp_path)
     held = [prompt(i) for i in range(1000, 1016)]
     tok = AutoTokenizer.from_pretrained(BASE, local_files_only=True)
     ids = [tok.encode(x, add_special_tokens=False)[0] for x in ["A", "B"]]
@@ -222,6 +281,7 @@ def test_m3(tmp_path):
     del tuned
     gc.collect()
     rm = fit(tmp_path, train, "reward_model")
+    check_preprocessing(tmp_path, rm)
     with tempfile.TemporaryDirectory() as tmp:
         with scorer(Path(tmp), rm, crash=True) as client:
             first = reward_values(client, held, ["A"] * len(held))
@@ -232,8 +292,14 @@ def test_m3(tmp_path):
             accuracy = (a > b).float().mean().item()
             assert accuracy > 0.5
 
-            def reward(prompts, completions, **_):
-                return reward_values(client, prompts, completions).tolist()
+            events = []
+            sync = PolicySync("m3", 1, None, events.append)
+            sync.active = 1
+            rewards = Rewards(client, sync, 4, 1, events.append)
+            rewards.eos_token_ids = set(
+                tok.encode("A", add_special_tokens=False)
+                + tok.encode("B", add_special_tokens=False)
+            )
 
             # Binary action space. The model samples its own answers at every update.
             cfg = GRPOConfig(
@@ -256,8 +322,10 @@ def test_m3(tmp_path):
                 model=base,
                 args=cfg,
                 processing_class=tok,
-                reward_funcs=reward,
-                train_dataset=Dataset.from_dict({"prompt": [r["prompt"] for r in rows]}),
+                reward_funcs=rewards.score,
+                train_dataset=Dataset.from_dict(
+                    {"prompt": [r["prompt"] for r in rows], "reference": ["A"] * len(rows)}
+                ),
             )
             trainer.train()
             final = probabilities(base, tok, held, ids)
@@ -284,3 +352,22 @@ def test_m3(tmp_path):
             assert exact_after >= 0.75
 
             write_evaluation(base, held, final)
+            write_rounds(events)
+
+
+def write_rounds(events):
+    batches = [
+        e
+        for e in events
+        if isinstance(e, Samples)
+        and any(
+            len({s.completion for s in e.items if s.group_id == g.group_id}) > 1 for g in e.items
+        )
+    ]
+    assert len(batches) >= 2
+    assert batches[0].step < batches[1].step
+    if destination := os.environ.get("MRL_M3_RESULT"):
+        root = Path(destination)
+        emitter = SampleEmitter(root, Redactor([]), 1_000_000)
+        for i, batch in enumerate(batches[:2]):
+            (root / f"round-{i}.pb").write_bytes(emitter.batch(batch).SerializeToString())

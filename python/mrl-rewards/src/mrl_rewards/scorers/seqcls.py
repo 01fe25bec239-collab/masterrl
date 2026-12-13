@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from importlib import import_module
@@ -12,6 +14,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from typing import Any, cast
 
+from mrl_rewards.scorers.preprocessing import answer_text, normalize_tokenizer, prefix_text, render
 from mrl_rewards.types import RewardSample
 
 
@@ -38,8 +41,24 @@ def verify(root: Path, expected: str) -> None:
         _verify_export(root, manifest, expected)
     elif model_hash(root) != expected:
         raise ValueError("The model manifest does not match the reward policy.")
-    if (root / "adapter_config.json").exists() or not (root / "model.safetensors").is_file():
+    index = root / "model.safetensors.index.json"
+    single = (root / "model.safetensors").is_file()
+    if (root / "adapter_config.json").exists() or single == index.is_file():
         raise ValueError("Choose a merged safetensors export.")
+    if not single:
+        if index.stat().st_size > 16 << 20:
+            raise ValueError("The model index is too large.")
+        weights: dict[str, str] = json.loads(index.read_bytes())["weight_map"]
+        shards = set(weights.values())
+        if (
+            not shards
+            or shards != {p.name for p in root.glob("*.safetensors")}
+            or any(
+                not re.fullmatch(r"model-[0-9]{5}-of-[0-9]{5}\.safetensors", name)
+                for name in shards
+            )
+        ):
+            raise ValueError("The model index must name exactly the exported shards.")
     if json.loads((root / "preference.json").read_bytes()).get("role") != "reward_model":
         raise ValueError("Choose a reward model export.")
 
@@ -76,6 +95,11 @@ class SequenceClassifier:
         self.device = device
         local = {"local_files_only": True, "trust_remote_code": False}
         self.tokenizer: Any = hf.AutoTokenizer.from_pretrained(root, **local)
+        normalize_tokenizer(self.tokenizer)
+        if not self.tokenizer.eos_token:
+            raise ValueError("The tokenizer needs an end-of-sequence token.")
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
         model, info = hf.AutoModelForSequenceClassification.from_pretrained(
             root,
             **local,
@@ -92,19 +116,25 @@ class SequenceClassifier:
         if self.model.config.num_labels != 1 or self.tokenizer.pad_token_id is None:
             raise ValueError("Choose a one-score reward model with a padding token.")
         self.model.config.pad_token_id = self.tokenizer.pad_token_id
-        self.limit = min(2048, int(getattr(self.model.config, "max_position_embeddings", 2048)))
-        self.tokenizer.truncation_side = "left"
+        self.limit = int(
+            getattr(self.model.config, "max_position_embeddings", self.tokenizer.model_max_length)
+        )
+
+    def _text(self, sample: RewardSample) -> str:
+        prompt, answer = sample.prompt, sample.completion
+        if isinstance(sample.episode, dict) and sample.episode.get("mrl_messages"):
+            prompt, answer = render(self.tokenizer, sample.episode["mrl_messages"], answer)
+        return prefix_text(self.tokenizer, prompt) + answer_text(self.tokenizer, answer)
 
     def __call__(self, samples: list[RewardSample]) -> list[float]:
-        """The prompt has already been rendered by the rollout tokenizer."""
-        texts = [s.prompt + s.completion for s in samples]
-        eos = self.tokenizer.eos_token
-        if eos:
-            texts = [text if text.endswith(eos) else text + eos for text in texts]
+        """Score the complete training sequence. Never discard a prompt prefix."""
+        texts = [self._text(s) for s in samples]
         with self.torch.inference_mode():
-            inputs = self.tokenizer(
-                texts, padding=True, truncation=True, max_length=self.limit, return_tensors="pt"
-            ).to(self.device)
+            inputs = self.tokenizer(texts, padding=True, truncation=False, return_tensors="pt").to(
+                self.device
+            )
+            if inputs["input_ids"].shape[1] > self.limit:
+                raise ValueError("The answer exceeds the reward model context.")
             scores = self.model(**inputs).logits
             if tuple(scores.shape) != (len(samples), 1):
                 raise ValueError("The model did not return one score per sample.")
@@ -115,18 +145,35 @@ class Batcher:
     """Coalesce P14's parallel single-sample calls into bounded inference batches."""
 
     def __init__(
-        self, infer: Callable[[list[RewardSample]], list[float]], *, timeout: float = 30
+        self,
+        infer: Callable[[list[RewardSample]], list[float]],
+        *,
+        timeout: float = 30,
+        on_stuck: Callable[[], None] | None = None,
     ) -> None:
         self.infer = infer
         self.timeout = timeout
-        self.queue: Queue[tuple[RewardSample, Future[float]] | None] = Queue(maxsize=32)
+        self.on_stuck = on_stuck
+        self.stalled = threading.Event()
+        self.queue: Queue[tuple[RewardSample, Future[float], float] | None] = Queue(maxsize=32)
         self.thread = threading.Thread(target=self._work, daemon=True, name="reward-inference")
         self.thread.start()
 
     def __call__(self, sample: RewardSample) -> float:
         future: Future[float] = Future()
-        self.queue.put_nowait((sample, future))
-        return future.result(timeout=self.timeout)
+        if self.stalled.is_set():
+            raise TimeoutError
+        self.queue.put_nowait((sample, future, time.monotonic() + self.timeout))
+        try:
+            return future.result(timeout=self.timeout)
+        except TimeoutError:
+            future.cancel()
+            raise
+
+    def _stall(self) -> None:
+        self.stalled.set()
+        if self.on_stuck is not None:
+            self.on_stuck()
 
     def close(self) -> None:
         """Drain accepted requests and stop the worker."""
@@ -146,15 +193,31 @@ class Batcher:
                     stop = True
                     break
                 group.append(item)
-            try:
-                values = self.infer([s for s, _ in group])
-                if len(values) != len(group):
-                    raise ValueError("Unexpected score count.")
-            except Exception as exc:
-                for _, future in group:
-                    future.set_exception(exc)
-            else:
-                for (_, future), value in zip(group, values, strict=True):
-                    future.set_result(value)
+            ready = [
+                (s, f)
+                for s, f, end in group
+                if not self.stalled.is_set()
+                and time.monotonic() < end
+                and f.set_running_or_notify_cancel()
+            ]
+            if ready:
+                self._infer(ready)
             if stop:
                 return
+
+    def _infer(self, ready: list[tuple[RewardSample, Future[float]]]) -> None:
+        # A caller timing out must not disarm recovery of a stuck inference thread.
+        watchdog = threading.Timer(2 * self.timeout, self._stall)
+        watchdog.start()
+        try:
+            values = self.infer([s for s, _ in ready])
+            if len(values) != len(ready):
+                raise ValueError("Unexpected score count.")
+        except Exception as exc:
+            for _, future in ready:
+                future.set_exception(exc)
+        else:
+            for (_, future), value in zip(ready, values, strict=True):
+                future.set_result(value)
+        finally:
+            watchdog.cancel()
