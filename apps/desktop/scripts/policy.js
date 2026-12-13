@@ -1,3 +1,4 @@
+import { stableChannel } from './channel.js';
 import { linkMlx } from './mlx.js';
 import { agentConfigPath } from '../src/main/core/agent-config';
 import { app, dialog, shell } from 'electron';
@@ -18,6 +19,7 @@ export class Updates extends DesktopUpdates {
       ...options,
       updater: async () => {
         const updater = await options.updater();
+        if (!process.env.MRL_UPDATE_FEED_URL) stableChannel(updater);
         // The combined release feed describes complete installers only.
         updater.disableDifferentialDownload = true;
         return updater;

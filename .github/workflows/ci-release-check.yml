@@ -60,6 +60,7 @@ jobs:
           version: 0.11.28
       - run: uv run --locked python examples/guided/check.py
       - run: pnpm install --frozen-lockfile
+      - run: node --test apps/desktop/scripts/channel.test.js
       - run: pnpm --filter desktop exec playwright install --with-deps chromium
       - run: npm --prefix site ci --ignore-scripts
       - run: npm --prefix site audit --audit-level high
