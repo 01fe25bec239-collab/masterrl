@@ -13,7 +13,13 @@ let chrome;
 try {
   chrome = await launch({
     chromePath: chromium.executablePath(),
-    chromeFlags: ['--headless', '--disable-dev-shm-usage'],
+    logLevel: 'info', // Include chrome-err.log if the browser fails to start.
+    chromeFlags: [
+      '--headless',
+      '--disable-dev-shm-usage',
+      // Ubuntu CI restricts user namespaces for Playwright's Chromium.
+      ...(process.platform === 'linux' && process.env.CI === 'true' ? ['--no-sandbox'] : []),
+    ],
   });
   const base = 'http://127.0.0.1:' + server.port + '/masterrl/';
   const browser = await chromium.connectOverCDP('http://127.0.0.1:' + chrome.port);
