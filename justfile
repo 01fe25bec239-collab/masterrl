@@ -25,6 +25,11 @@ test: (_cargo "test" "--workspace") (_pnpm "-r" "--if-present" "run" "test") (_u
 test-integration: (_cargo "test" "--workspace" "--" "--ignored") (_pnpm "-r" "--if-present" "run" "test:integration")
     @if [ -f pyproject.toml ]; then uv run pytest -m integration || [ $? -eq 5 ]; else echo "skipped: uv not set up yet"; fi
 
+# Check the selected machines and record one owner-run hardware session
+[positional-arguments]
+gpu-session *args:
+    node tools/gpu-session/run.mjs "$@"
+
 # Regenerate code: the guidance catalog, then every executable in tools/gen/
 gen:
     #!/usr/bin/env bash

@@ -18,3 +18,41 @@ test('require working GPUs and a measured link before starting the suite', async
   items[0].status = 'OFFLINE';
   await assert.rejects(doctors(call, ['a']), /online GPU/);
 });
+
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test(
+  'show unplug and unterminated reconnect prompts, forward Enter and redact the log',
+  { timeout: 10000 },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mrl-prompts-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const log = join(dir, 'log');
+    const python = `print("Unplug B now.",flush=True)
+input("Reconnect B and pass Link Doctor again. Press Enter when both agents are online. ")
+print("continued hidden-value")`;
+    const runner = spawn(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `
+    import {runSuite} from './tools/gpu-session/run.mjs';
+    process.exitCode=await runSuite(['python3','-c',${JSON.stringify(python)}],process.env,${JSON.stringify(log)},['hidden-value']);
+  `,
+    ]);
+    t.after(() => runner.kill());
+    let output = '';
+    runner.stdout.on('data', (chunk) => {
+      output += chunk;
+      if (output.includes('Press Enter') && !runner.stdin.writableEnded) runner.stdin.end('\n');
+    });
+    assert.equal((await once(runner, 'close'))[0], 0);
+    for (const text of [output, readFileSync(log, 'utf8')]) {
+      assert.match(text, /Unplug B now\.[\s\S]*Reconnect B[\s\S]*continued/);
+      assert.doesNotMatch(text, /hidden-value/);
+    }
+  },
+);

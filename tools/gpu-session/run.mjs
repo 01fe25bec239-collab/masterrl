@@ -3,7 +3,6 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { setTimeout as wait } from 'node:timers/promises';
 import { solo, childEnv } from '../backup/core.mjs';
@@ -143,6 +142,36 @@ async function sample(call, machine) {
   throw Error('No live GPU memory sample.');
 }
 
+export async function runSuite([file, ...args], env, log, secrets) {
+  const child = spawn(file, args, { env, stdio: ['inherit', 'pipe', 'pipe'] });
+  const print = (line) => {
+    for (const secret of secrets) line = line.replaceAll(secret, '[redacted]');
+    if (/token|secret|password|authorization|invite=|postgres:\/\//i.test(line))
+      line = '[private line omitted]';
+    appendFileSync(log, line + '\n', { mode: 0o600 });
+    process.stdout.write(line + '\n');
+  };
+  for (const stream of [child.stdout, child.stderr]) {
+    let pending = '';
+    stream.setEncoding('utf8');
+    stream.on('data', (data) => {
+      pending += data;
+      const lines = pending.split(/\r?\n/);
+      pending = lines.pop();
+      for (const line of lines) print(line);
+      // Python input() flushes this prompt without a newline, then waits for stdin.
+      if (pending.endsWith('Press Enter when both agents are online. ')) {
+        print(pending);
+        pending = '';
+      }
+    });
+    stream.on('end', () => {
+      if (pending) print(pending);
+    });
+  }
+  return new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
+}
+
 async function run() {
   const { values } = parseArgs({
     options: { machines: { type: 'string' }, suite: { type: 'string' } },
@@ -205,18 +234,7 @@ async function run() {
     };
     await collect();
     timer = setInterval(() => void collect(), 15000);
-    const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    for (const stream of [child.stdout, child.stderr]) {
-      createInterface({ input: stream }).on('line', (line) => {
-        for (const secret of secrets) line = line.replaceAll(secret, '[redacted]');
-        if (/token|secret|password|authorization|invite=|postgres:\/\//i.test(line))
-          line = '[private line omitted]';
-        appendFileSync(log, line + '\n', { mode: 0o600 });
-      });
-    }
-    report.code = await new Promise((resolve, reject) =>
-      child.once('error', reject).once('close', resolve),
-    );
+    report.code = await runSuite([file, ...args], env, log, secrets);
     if (
       report.code !== 0 ||
       (suite === 'wave-10' && report.missed) ||
