@@ -141,7 +141,28 @@ async fn p46_notice_is_personal_and_submission_rechecks_it() {
     assert!(check_publish(&mut tx, &row, "other").await.is_err());
     tx.commit().await.unwrap();
     let dataset = mrl_domain::ids::DatasetVersionId::new();
-    let request = json!({"name":"notice","algorithm_id":"grpo","base_model_version_id":ModelVersionId::new().to_string(),"reward_version_id":RewardVersionId::from_uuid(version).to_string(),"dataset_version_ids":[dataset.to_string()]});
+    let model = ModelVersionId::new();
+    core.db.seed(&format!(r#"INSERT INTO models(id,org_id,project_id,name,created_by)
+        VALUES ('{m}','{o}','{p}','tiny','seed');
+        INSERT INTO model_versions(id,org_id,project_id,model_id,seq,kind,source_kind,
+            source_ref,state,family,chat_template_sha256,license_sha256,weights_sha256,created_by)
+        VALUES ('{mv}','{o}','{p}','{m}',1,'full_weights','upload','{{}}','READY','decoder',
+            decode(repeat('ab',32),'hex'),decode(repeat('ab',32),'hex'),decode(repeat('cd',32),'hex'),'seed');
+        INSERT INTO license_acknowledgements(org_id,project_id,model_id,user_id,license_text_sha256)
+        VALUES ('{o}','{p}','{m}','seed',decode(repeat('ab',32),'hex'));
+        INSERT INTO datasets(id,org_id,project_id,name,created_by)
+        VALUES ('{d}','{o}','{p}','prompts','seed');
+        INSERT INTO dataset_versions(id,org_id,dataset_id,seq,schema_id,state,source_kind,content_sha256,ready_at,row_count,created_by)
+        VALUES ('{dv}','{o}','{d}',1,'rl.prompt.v1','READY','upload',decode(repeat('11',32),'hex'),now(),32,'seed');
+        INSERT INTO compute_pools(id,org_id,name) VALUES ('{pool}','{o}','CPU');
+        INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory)
+        VALUES (gen_random_uuid(),'{pool}','cpu','STATIC','ONLINE','{{"platform":"PLATFORM_LINUX","arch":"x86_64"}}');
+        UPDATE engine_versions SET status='ENABLED',probe_results='{{"cpu":{{"status":"ENABLED"}}}}'
+        WHERE engine_id IN (SELECT id FROM training_engines WHERE name='trl');"#,
+        m=Uuid::now_v7(),mv=model.as_uuid(),d=Uuid::now_v7(),dv=dataset.as_uuid(),pool=Uuid::now_v7())).await;
+    let request = json!({"name":"notice","algorithm_id":"grpo","config":{"common":{"engine":"trl","update":{"strategy":"full"}}},
+        "base_model_version_id":model.to_string(),"reward_version_id":RewardVersionId::from_uuid(version).to_string(),
+        "dataset_version_ids":[dataset.to_string()],"resources":{"roles":[{"role":"trainer","replicas":1,"gpu_count":0,"cpu_millis":1000,"mem_bytes":4294967296_u64}]}});
     let reply = core
         .call_with(
             Method::POST,
@@ -176,6 +197,7 @@ async fn p46_notice_is_personal_and_submission_rechecks_it() {
         )
         .await;
     assert_eq!(submitted.status, 201, "{}", submitted.text());
+    assert_eq!(submitted.json()["state"], "QUEUED", "{}", submitted.text());
     let job = submitted.json()["job_id"]
         .as_str()
         .unwrap()
@@ -216,9 +238,12 @@ async fn p46_notice_is_personal_and_submission_rechecks_it() {
         INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state,ended_at)
         VALUES ('{a}','{o}','{job}',1,1,'EXITED_ERROR',now());
         INSERT INTO checkpoints(id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,kind,layout,state,committed_at)
-        VALUES ('{checkpoint}','{o}','{org}','{run}','{job}','{a}',1,10,'full_resume','fake-v1','COMMITTED',now());
+        VALUES ('{checkpoint}','{o}','{org}','{run}','{job}','{a}',1,10,'full_resume','hf-trainer-v1','COMMITTED',now());
+        UPDATE checkpoints SET hf_resume_files=ARRAY['model.safetensors'] WHERE id='{checkpoint}';
         INSERT INTO checkpoint_files(checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
-        VALUES ('{checkpoint}','{o}','state','weights','{path}',decode('{sha}','hex'),5);
+        SELECT '{checkpoint}','{o}',path,role,'{path}',decode('{sha}','hex'),5
+        FROM (VALUES ('model.safetensors','weights'),('optimizer.pt','optimizer'),
+            ('scheduler.pt','scheduler'),('rng_state.pth','rng'),('trainer_state.json','trainer_state')) f(path,role);
         UPDATE runs SET latest_committed_checkpoint_id='{checkpoint}',status_summary='PAUSED' WHERE id='{run}';
         DELETE FROM provider_notice_acks WHERE provider_id='{prv}';",
         checkpoint=c.as_uuid(),run=r.as_uuid(),sha=mrl_storage::sha256_hex(b"state"))).await;
@@ -232,37 +257,24 @@ async fn p46_notice_is_personal_and_submission_rechecks_it() {
         .await;
     assert_eq!(resume.json()["code"], "MRL-STATE-390", "{}", resume.text());
     assert_eq!(uses().fetch_all(core.db.pool()).await.unwrap(), first);
-    // In-place resume uses the same job, but must re-check the resuming actor.
-    use mrl_server::modules::{jobs::SubmitScope, reward_compare::record_use};
-    let scope = SubmitScope {
-        org_id: o,
-        project_id: p,
-        kind: "TRAIN".into(),
-        algorithm_id: "grpo".into(),
-        base_model_version_id: Uuid::now_v7(),
-        dataset_version_ids: vec![dataset.as_uuid()],
-        reward_version_id: Some(version),
-        parent_checkpoint_id: Some(c.as_uuid()),
-        resources: mrl_domain::resources::ResourceRequest { roles: vec![] },
-        estimate_id: None,
-        notes: Default::default(),
-    };
+    // In-place resume rechecks and records a fresh authorization on the same job.
     let mut tx = core.db.db().begin().await.unwrap();
-    assert_eq!(
-        record_use(&mut tx, &scope, job, "other")
-            .await
-            .unwrap_err()
-            .code(),
-        "MRL-STATE-390"
-    );
-    notices::acknowledge(&mut tx, (o, p), prv, "judge_rewards", &notice, "other")
+    notices::acknowledge(&mut tx, (o, p), prv, "judge_rewards", &notice, &actor)
         .await
         .unwrap();
-    record_use(&mut tx, &scope, job, "other").await.unwrap();
     tx.commit().await.unwrap();
+    let resumed = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/runs/{r}:resume"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(resumed.status, 200, "{}", resumed.text());
     assert_eq!(
         uses().fetch_all(core.db.pool()).await.unwrap(),
-        vec![actor, "other".to_owned()]
+        vec![actor.clone(), actor]
     );
     core.stop().await;
 }
