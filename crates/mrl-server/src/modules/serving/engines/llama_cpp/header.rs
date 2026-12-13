@@ -90,13 +90,28 @@ fn inventory(config: &Value, source: &Value) -> Option<Shapes> {
             )?;
         }
     }
-    (tensors.len() == shapes.len() + usize::from(tensors.contains_key("__metadata__")))
-        .then_some(shapes)
+    if tensors.len() != shapes.len() + usize::from(tensors.contains_key("__metadata__")) {
+        return None;
+    }
+    // b9000 generates this vector after reading the source weights.
+    let rope = config
+        .get("rope_parameters")
+        .unwrap_or(&config["rope_scaling"]);
+    let rope = rope.get("full_attention").unwrap_or(rope);
+    if rope
+        .get("rope_type")
+        .or_else(|| rope.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("llama3"))
+    {
+        shapes.insert("rope_freqs.weight".into(), vec![head.div_ceil(2)]);
+    }
+    Some(shapes)
 }
 
 fn tensor_bytes(name: &str, shape: &[usize], kind: u32, format: &str, tied: bool) -> Option<usize> {
     let n = shape.iter().try_fold(1usize, |n, d| n.checked_mul(*d))?;
-    // b9000 keeps vectors in F32 and uses Q8 for the Q4 output projection.
+    // Q4 output uses Q6_K (210 bytes per 256 weights), falling back to Q8 on narrow rows.
     match (shape.len(), format, kind) {
         (1, _, 0) => n.checked_mul(4),
         (2, "f16", 1) => n.checked_mul(2),
@@ -104,7 +119,8 @@ fn tensor_bytes(name: &str, shape: &[usize], kind: u32, format: &str, tied: bool
         (2, "q4_0", _) if shape[0].is_multiple_of(32) => {
             let output = name == "output.weight" || (tied && name == "token_embd.weight");
             match (output, kind) {
-                (true, 8) => (n / 32).checked_mul(34),
+                (true, 14) if shape[0].is_multiple_of(256) => (n / 256).checked_mul(210),
+                (true, 8) if !shape[0].is_multiple_of(256) => (n / 32).checked_mul(34),
                 (false, 2) => (n / 32).checked_mul(18),
                 _ => None,
             }
@@ -148,6 +164,7 @@ pub(super) fn facts(
     let mut seen = BTreeSet::new();
     let mut format = None;
     let mut template = None;
+    let mut bpe = false;
     for _ in 0..count(&mut data)? {
         let key = std::str::from_utf8(string(&mut data)?).ok()?;
         if key.len() > 256 || !seen.insert(key) || seen.len() > 65536 {
@@ -162,6 +179,27 @@ pub(super) fn facts(
             if kind != 8 || string(&mut data)? != b"llama" {
                 return None;
             }
+        } else if key == "llama.attention.layer_norm_rms_epsilon" {
+            let expected = config
+                .get("rms_norm_eps")
+                .or_else(|| config.get("norm_eps"))?
+                .as_f64()? as f32;
+            if kind != 6
+                || !expected.is_finite()
+                || expected <= 0.0
+                || number(&mut data)? != expected.to_bits()
+            {
+                return None;
+            }
+        } else if key == "tokenizer.ggml.model" {
+            if kind != 8 {
+                return None;
+            }
+            bpe = match string(&mut data)? {
+                b"llama" => false,
+                b"gpt2" => true,
+                _ => return None,
+            };
         } else if key == "general.alignment" {
             if kind != 4 || number(&mut data)? != 32 {
                 return None;
@@ -187,10 +225,17 @@ pub(super) fn facts(
             } else {
                 (kind, 1)
             };
-            if key == "tokenizer.ggml.tokens"
-                && (kind != 9 || element != 8 || n != dim(config, "vocab_size")?)
-            {
-                return None;
+            let expected = match key {
+                "tokenizer.ggml.tokens" => Some(8),
+                "tokenizer.ggml.scores" => Some(6),
+                "tokenizer.ggml.token_type" => Some(5),
+                "tokenizer.ggml.merges" if kind != 9 || element != 8 || n == 0 => return None,
+                _ => None,
+            };
+            if let Some(ty) = expected {
+                if kind != 9 || element != ty || n != dim(config, "vocab_size")? {
+                    return None;
+                }
             }
             if element == 8 {
                 for _ in 0..n {
@@ -210,6 +255,9 @@ pub(super) fn facts(
     }
     if !fields.is_empty()
         || !seen.contains("general.architecture")
+        || !seen.contains("llama.attention.layer_norm_rms_epsilon")
+        || !seen.contains("tokenizer.ggml.model")
+        || (bpe && !seen.contains("tokenizer.ggml.merges"))
         || !seen.contains("tokenizer.ggml.tokens")
     {
         return None;
@@ -254,4 +302,65 @@ fn pinned_q4_uses_q8_for_tied_output_only() {
     let bytes = include_bytes!("fixtures/q4_0.header");
     assert_eq!(facts(bytes, 28480, &config, &source), Some(("q4_0", None)));
     assert!(facts(bytes, 28479, &config, &source).is_none());
+}
+
+#[test]
+fn pinned_llama3_layouts() {
+    // b9000 headers from a one-layer Llama with 256 hidden units and 64 per head.
+    // Only the generated RoPE vector is absent from the source safetensors inventory.
+    let mut config: Value = serde_json::from_slice(include_bytes!("fixtures/llama3.json")).unwrap();
+    let source = serde_json::from_slice(include_bytes!("fixtures/tied.header")).unwrap();
+    for (fmt, size, bytes) in [
+        ("f16", 1323840, include_bytes!("fixtures/tied-f16.header")),
+        ("q8_0", 709440, include_bytes!("fixtures/tied-q8_0.header")),
+        ("q4_0", 407104, include_bytes!("fixtures/tied-q4_0.header")),
+    ] {
+        assert_eq!(
+            facts(bytes, size, &config, &source),
+            Some((fmt, None)),
+            "{fmt}"
+        );
+        assert!(facts(bytes, size - 1, &config, &source).is_none());
+    }
+    let bytes = include_bytes!("fixtures/untied-q4_0.header");
+    let source = serde_json::from_slice(include_bytes!("fixtures/untied.header")).unwrap();
+    config["tie_word_embeddings"] = Value::Bool(false);
+    config["rope_scaling"] = serde_json::json!({"type":"llama3"});
+    config.as_object_mut().unwrap().remove("rope_parameters");
+    assert_eq!(facts(bytes, 462464, &config, &source), Some(("q4_0", None)));
+    config["rope_scaling"] = Value::Null;
+    assert!(facts(bytes, 462464, &config, &source).is_none());
+}
+
+#[test]
+fn loader_requires_tokenizer_and_normalization_metadata() {
+    let config = serde_json::from_slice(include_bytes!("fixtures/config.json")).unwrap();
+    let source = serde_json::from_slice(&include_bytes!("fixtures/source.header")[8..]).unwrap();
+    for (bytes, size) in [
+        (include_bytes!("fixtures/f16.header").as_slice(), 53248),
+        (include_bytes!("fixtures/q8_0.header").as_slice(), 33088),
+        (include_bytes!("fixtures/q4_0.header").as_slice(), 28480),
+    ] {
+        let mut data = bytes.to_vec();
+        data.resize(9856, 0);
+        assert!(facts(&data, size, &config, &source).is_some());
+        for key in [
+            "tokenizer.ggml.model",
+            "llama.attention.layer_norm_rms_epsilon",
+        ] {
+            let start = data
+                .windows(key.len())
+                .position(|w| w == key.as_bytes())
+                .unwrap();
+            let value = start + key.len() + if key == "tokenizer.ggml.model" { 12 } else { 4 };
+            for pos in [start, start + key.len(), value] {
+                let mut damaged = data.clone();
+                damaged[pos] ^= 1;
+                assert!(
+                    facts(&damaged, size, &config, &source).is_none(),
+                    "{key} at {pos}"
+                );
+            }
+        }
+    }
 }

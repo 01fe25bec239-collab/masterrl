@@ -228,6 +228,8 @@ async fn scenario(case: &str) {
             "chat_template_sha256",
             "wrong_file_type",
             "empty_header",
+            "tokenizer.ggml.model",
+            "llama.attention.layer_norm_rms_epsilon",
             "bad_name",
             "bad_shape",
             "bad_dtype",
@@ -263,6 +265,13 @@ async fn scenario(case: &str) {
                     header.extend(4u32.to_le_bytes());
                     header.extend(if fmt == "f16" { 1u32 } else { 7u32 }.to_le_bytes());
                     header.resize(512, 0);
+                }
+                "tokenizer.ggml.model" | "llama.attention.layer_norm_rms_epsilon" => {
+                    let at = header
+                        .windows(field.len())
+                        .position(|s| s == field.as_bytes())
+                        .unwrap();
+                    header[at] = b'x';
                 }
                 "bad_name" => header[start] = b'x',
                 "bad_shape" => header[dims] = 64,
