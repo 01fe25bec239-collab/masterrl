@@ -44,7 +44,10 @@ pub(super) async fn route(
     ctx: RequestContext,
 ) -> Result<Json<TransferCheck>, JobsError> {
     let node = node_id(&node)?;
-    let org = authorize_node(&state, &machines.db, &ctx, "compute.manage", node).await?;
+    let org = crate::modules::nodes::store::node_org(&machines.db, node)
+        .await
+        .map_err(super::unavailable)?
+        .ok_or_else(|| JobsError::not_found("machine"))?;
     verify(&state, &machines, &ctx, node, org).await?;
     Ok(Json(TransferCheck { bytes: PROBE_BYTES }))
 }
@@ -56,6 +59,16 @@ pub(crate) async fn verify(
     node: Uuid,
     org: Option<Uuid>,
 ) -> Result<(), JobsError> {
+    let (authorized, member) =
+        crate::modules::team::access::Membership::authorize(&machines.db, ctx, org, async {
+            authorize_node(state, &machines.db, ctx, "compute.manage", node)
+                .await
+                .map_err(JobsError::from)
+        })
+        .await?;
+    if authorized != org {
+        return Err(JobsError::not_found("machine"));
+    }
     if !crate::modules::doctor::remote::connected(&machines.db, node)
         .await
         .map_err(super::unavailable)?
@@ -91,10 +104,10 @@ pub(crate) async fn verify(
     let verified = async {
         objects.put(&input, payload.into()).await.map_err(super::unavailable)?;
         let download = store
-            .agent_ticket(&state.seams, &ctx, &input, TicketMethod::Get, PROBE_BYTES)
+            .bound_agent_ticket(&state.seams, &ctx, &input, TicketMethod::Get, PROBE_BYTES, member)
             .await.map_err(super::unavailable)?;
         let upload = store
-            .agent_ticket(&state.seams, &ctx, &output, TicketMethod::Put, PROBE_BYTES)
+            .bound_agent_ticket(&state.seams, &ctx, &output, TicketMethod::Put, PROBE_BYTES, member)
             .await.map_err(super::unavailable)?;
         let pack = |ticket: &mrl_storage::TransferTicket| {
             serde_json::to_vec(ticket).map_err(|_| failure("A transfer ticket could not be prepared."))

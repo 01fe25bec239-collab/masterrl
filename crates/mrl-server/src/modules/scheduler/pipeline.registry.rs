@@ -22,6 +22,7 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             }),
             // <mrl:admission-policies> Admission policies go right below this line.
             // <mrl:admission-policies P43> P43 policies go right below this line.
+            std::sync::Arc::new(crate::modules::policy::MemberLimits::new(db.clone(), cfg)),
             // <mrl:admission-policies P44> P44 policies go right below this line.
         ],
         vec![
@@ -41,6 +42,7 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             // <mrl:placement-strategies P41> P41 entries go right below this line.
             // <mrl:placement-strategies P42> P42 entries go right below this line.
             // <mrl:placement-strategies P43> P43 entries go right below this line.
+            std::sync::Arc::new(crate::modules::policy::FairShare),
             // <mrl:placement-strategies P44> P44 entries go right below this line.
             // <mrl:placement-strategies P45> P45 entries go right below this line.
         ],

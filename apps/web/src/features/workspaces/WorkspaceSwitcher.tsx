@@ -1,7 +1,8 @@
-import { useQueries } from '@tanstack/react-query';
+import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button, Dialog, Icon } from '@mrl/ui';
-import { getSession } from '../../app/session';
+import { useNavigate } from '@tanstack/react-router';
+import { activeAddress, switchWorkspace } from '../team/active';
 import {
   workspaceSources,
   type WorkspaceEntry,
@@ -14,7 +15,26 @@ export function WorkspaceSwitcher({
 }: {
   sources?: readonly WorkspaceSource[];
 }) {
-  const bridge = getSession().desktop;
+  const cache = useQueryClient();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const active = activeAddress();
+  async function select(address?: string) {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await switchWorkspace(address);
+      await cache.cancelQueries();
+      await navigate({ to: '/', replace: true });
+      await cache.resetQueries();
+      setOpen(false);
+      setPicked(null);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<WorkspaceEntry | null>(null);
@@ -27,7 +47,8 @@ export function WorkspaceSwitcher({
     })),
   });
   const groups = sources.map((s, i) => ({ source: s, result: results[i] }));
-  const current = groups.flatMap((g) => g.result?.data ?? []).find((e) => e.current);
+  const isCurrent = (e: WorkspaceEntry) => (active ? e.address === active : e.current);
+  const current = groups.flatMap((g) => g.result?.data ?? []).find(isCurrent);
 
   return (
     <>
@@ -36,6 +57,7 @@ export function WorkspaceSwitcher({
         aria-haspopup="dialog"
         onClick={() => {
           setPicked(null);
+          setFailed(false);
           setOpen(true);
         }}
       >
@@ -52,30 +74,21 @@ export function WorkspaceSwitcher({
         {picked ? (
           <div className="mt-3 flex flex-col gap-3">
             <p>
-              <span className="font-semibold">{picked.name}</span> runs on its team’s core, not on
-              this computer. Open it in your browser at:
+              <span className="font-semibold">{picked.name}</span> will use the projects and
+              machines on this team server.
             </p>
             <code className="rounded bg-surface p-2 text-sm break-all select-all">
               {picked.address}
             </code>
-            {failed && <p role="alert">This team address could not be opened.</p>}
+            {failed && (
+              <p role="alert">
+                Team server unreachable — your running jobs are safe. Check your connection and
+                membership.
+              </p>
+            )}
             <div className="flex gap-2">
-              {bridge && picked.address && (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    if (!picked.address) return;
-                    void bridge.workspace.open(picked.address).then(
-                      (ok) => {
-                        if (ok) setOpen(false);
-                        else setFailed(true);
-                      },
-                      () => {
-                        setFailed(true);
-                      },
-                    );
-                  }}
-                >
+              {picked.address && (
+                <Button size="sm" disabled={busy} onClick={() => void select(picked.address)}>
                   Open team
                 </Button>
               )}
@@ -119,17 +132,19 @@ export function WorkspaceSwitcher({
                       <li key={e.id}>
                         <button
                           type="button"
-                          aria-current={e.current ? 'true' : undefined}
+                          disabled={busy}
+                          aria-current={isCurrent(e) ? 'true' : undefined}
                           className="flex w-full items-center gap-2 rounded-md p-2 text-left hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent"
                           onClick={() => {
-                            if (e.current) setOpen(false);
+                            if (isCurrent(e)) setOpen(false);
+                            else if (e.id === 'solo') void select();
                             else {
                               setFailed(false);
                               setPicked(e);
                             }
                           }}
                         >
-                          <Icon name={e.current ? 'check' : 'circle'} />
+                          <Icon name={isCurrent(e) ? 'check' : 'circle'} />
                           <span>
                             <span className="block">{e.name}</span>
                             <span className="block text-sm text-fg-muted">{e.detail}</span>

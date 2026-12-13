@@ -13,7 +13,17 @@ export function FirstRunRedirect() {
   const step = state.data?.onboarding.completed_at ? 'done' : state.data?.onboarding.step;
 
   useEffect(() => {
-    if (!step || step === 'done') return;
+    if (!step) return;
+    const key = 'team.pending-invite';
+    if (step === 'done') {
+      const pending = sessionStorage.getItem(key);
+      if (path === '/' && pending?.startsWith('/team/join/')) {
+        sessionStorage.removeItem(key);
+        void navigate({ to: pending, replace: true });
+      } else if (path.startsWith('/team/join/')) sessionStorage.removeItem(key);
+      return;
+    }
+    if (path.startsWith('/team/join/')) sessionStorage.setItem(key, path);
     if (ALWAYS_OPEN.some((p) => path.startsWith(p))) return;
     void navigate({ to: '/welcome' });
   }, [step, path, navigate]);

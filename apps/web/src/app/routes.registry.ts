@@ -38,6 +38,7 @@ export const pageRoutes: readonly PageRoute[] = [
   { path: '/rewards/$id', load: () => import('../routes/rewards/policy') },
   // <mrl:entries P42> P42 entries go right below this line.
   // <mrl:entries P43> P43 entries go right below this line.
+  { path: '/team/join/$payload/$signature', load: () => import('../features/team/TeamPage') },
   // <mrl:entries P44> P44 entries go right below this line.
   // <mrl:entries P45> P45 entries go right below this line.
 ];

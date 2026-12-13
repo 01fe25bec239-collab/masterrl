@@ -3061,6 +3061,150 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/team/{org}/history': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['team_history'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/{org}/import': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['team_import'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/{org}/manage': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['team_manage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/{org}/overview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['team_overview'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/desktop': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['team_desktop'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/install': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['team_install'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/join': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['team_join'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/workspace': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['team_workspace'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/team/workspace/uploads/{up}/parts/{n}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['team_upload_part'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/transfer/{ticket}': {
     parameters: {
       query?: never;
@@ -9711,6 +9855,107 @@ export interface components {
       /** @description This install's sign-in. */
       sign_in: components['schemas']['SignInState'];
     };
+    TeamChange:
+      | {
+          /** @enum {string} */
+          action: 'delete';
+          /** Format: int64 */
+          revision: number;
+        }
+      | {
+          /** @enum {string} */
+          action: 'invite';
+          /** Format: int32 */
+          hours: number;
+          role: string;
+        }
+      | {
+          /** @enum {string} */
+          action: 'member';
+          limits?: components['schemas']['TeamLimits'] | null;
+          /** Format: int64 */
+          revision: number;
+          role?: string | null;
+          user: string;
+        }
+      | {
+          /** @enum {string} */
+          action: 'settings';
+          personal: string[];
+          preemption: boolean;
+          /** Format: int64 */
+          revision: number;
+          transport: string;
+        };
+    TeamConnect: {
+      address: string;
+      change?: components['schemas']['TeamChange'] | null;
+      /** @description Empty for the first history page. Omit for normal team operations. */
+      history_after?: string | null;
+      invite?: string | null;
+      project?: string | null;
+    };
+    TeamExperiment: {
+      description?: string | null;
+      id: string;
+      name: string;
+      tags: string[];
+    };
+    TeamHistory: {
+      next?: string | null;
+      project?: components['schemas']['TeamProject'] | null;
+    };
+    TeamIdentity: {
+      address: string;
+      name: string;
+      org: string;
+      role: string;
+      user: string;
+    };
+    TeamInstall: {
+      address: string;
+      name: string;
+      node: string;
+      transport: string;
+    };
+    TeamJoin: {
+      address: string;
+      /** @description Omit to reopen an existing membership after a lost reply. */
+      invite?: string | null;
+    };
+    /** @description One member's limits across all projects in the team. */
+    TeamLimits: {
+      /** @description Place ahead of normal priority members. */
+      high: boolean;
+      /** @description Allowed machine IDs. Empty means all shared machines. */
+      machines: string[];
+      /**
+       * Format: int32
+       * @description Maximum number of occupied devices.
+       */
+      max_gpus: number;
+      /**
+       * Format: int32
+       * @description Maximum number of jobs waiting.
+       */
+      max_queued: number;
+      /**
+       * Format: int64
+       * @description Maximum runtime in seconds.
+       */
+      max_seconds: number;
+    };
+    TeamMachine: {
+      id: string;
+      name: string;
+      status: string;
+    };
+    TeamMember: {
+      limits?: components['schemas']['TeamLimits'] | null;
+      name: string;
+      role: string;
+      user: string;
+    };
     /** @description A team this person belongs to. */
     TeamMembership: {
       /** @description Address of the team core. */
@@ -9719,6 +9964,65 @@ export interface components {
       name: string;
       /** @description The person's role there. */
       role?: string | null;
+    };
+    TeamOverview: {
+      machines: components['schemas']['TeamMachine'][];
+      members: components['schemas']['TeamMember'][];
+      personal: string[];
+      preemption: boolean;
+      queue: components['schemas']['TeamWaiting'][];
+      /** Format: int64 */
+      revision: number;
+      transport: string;
+      usage: components['schemas']['TeamUsage'][];
+    };
+    TeamProject: {
+      experiments: components['schemas']['TeamExperiment'][];
+      name: string;
+      runs: components['schemas']['TeamRun'][];
+      source: string;
+    };
+    TeamReply: {
+      history?: components['schemas']['TeamHistory'] | null;
+      identity?: components['schemas']['TeamIdentity'] | null;
+      invite?: string | null;
+      overview?: components['schemas']['TeamOverview'] | null;
+    };
+    /** @description A generated API request for a saved workspace. Only the Solo core sees the account token. */
+    TeamRequest: {
+      address: string;
+      binary?: boolean | null;
+      body?: string | null;
+      idempotency_key?: string | null;
+      if_match?: string | null;
+      last_event_id?: string | null;
+      method: string;
+      path: string;
+      range?: string | null;
+    };
+    TeamRun: {
+      algorithm: string;
+      experiment: string;
+      id: string;
+      name: string;
+      parent?: string | null;
+      status: string;
+    };
+    TeamUsage: {
+      /** Format: double */
+      gpu_hours: number;
+      member: string;
+      project: string;
+      project_id: string;
+    };
+    TeamWaiting: {
+      /** Format: int64 */
+      eta_seconds?: number | null;
+      high: boolean;
+      job: string;
+      member: string;
+      name: string;
+      reason: string;
     };
     /** @description One timeline entry: an outbox event of the run's job or one of its attempts. */
     TimelineEntry: {
@@ -18067,6 +18371,259 @@ export interface operations {
         content: {
           'application/json': components['schemas']['SyncStatus'];
         };
+      };
+    };
+  };
+  team_history: {
+    parameters: {
+      query?: {
+        after?: string;
+      };
+      header?: never;
+      path: {
+        /** @description Team organization */
+        org: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description One imported project and its run history */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TeamHistory'];
+        };
+      };
+    };
+  };
+  team_import: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Team organization */
+        org: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TeamProject'];
+      };
+    };
+    responses: {
+      /** @description Copied project and history */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TeamReply'];
+        };
+      };
+    };
+  };
+  team_manage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Team organization */
+        org: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TeamChange'];
+      };
+    };
+    responses: {
+      /** @description Updated team or single-use invite */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TeamReply'];
+        };
+      };
+    };
+  };
+  team_overview: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Team organization */
+        org: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Members, machines, queue and GPU hours */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TeamOverview'];
+        };
+      };
+    };
+  };
+  team_desktop: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TeamConnect'];
+      };
+    };
+    responses: {
+      /** @description Remote workspace */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TeamReply'];
+        };
+      };
+      /** @description Server unreachable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  team_install: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TeamInstall'];
+      };
+    };
+    responses: {
+      /** @description Headless team service installed */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TeamReply'];
+        };
+      };
+    };
+  };
+  team_join: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TeamJoin'];
+      };
+    };
+    responses: {
+      /** @description Your membership */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TeamIdentity'];
+        };
+      };
+      /** @description Request a fresh invite */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  team_workspace: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TeamRequest'];
+      };
+    };
+    responses: {
+      /** @description Response from the selected team */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Server unreachable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  team_upload_part: {
+    parameters: {
+      query: {
+        address: string;
+      };
+      header?: never;
+      path: {
+        /** @description Part number */
+        n: number;
+        /** @description Upload ID */
+        up: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/octet-stream': number[];
+      };
+    };
+    responses: {
+      /** @description Part receipt */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Server unreachable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

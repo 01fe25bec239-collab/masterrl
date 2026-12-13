@@ -480,7 +480,23 @@ impl ArtifactStore {
         method: TicketMethod,
         max_size: u64,
     ) -> Result<TransferTicket, Error> {
-        let mut ticket = self.ticket(seams, ctx, key, method, max_size).await?;
+        self.bound_agent_ticket(seams, ctx, key, method, max_size, None)
+            .await
+    }
+
+    /// Agent transfer under the membership that authorized a human-initiated probe.
+    pub(crate) async fn bound_agent_ticket(
+        &self,
+        seams: &Seams,
+        ctx: &RequestContext,
+        key: &str,
+        method: TicketMethod,
+        max_size: u64,
+        member: Option<crate::modules::team::access::Membership>,
+    ) -> Result<TransferTicket, Error> {
+        let mut ticket = self
+            .bound_ticket(seams, ctx, key, method, max_size, member)
+            .await?;
         if let Some(origin) = &self.agent_transfer_origin {
             if ticket.url.starts_with(crate::http::UNLIMITED_PUT_PREFIX) {
                 ticket.url = format!("{origin}{}", ticket.url);
@@ -500,10 +516,36 @@ impl ArtifactStore {
         method: TicketMethod,
         max_size: u64,
     ) -> Result<TransferTicket, Error> {
+        self.bound_ticket(seams, ctx, key, method, max_size, None)
+            .await
+    }
+
+    pub(crate) async fn bound_ticket(
+        &self,
+        seams: &Seams,
+        ctx: &RequestContext,
+        key: &str,
+        method: TicketMethod,
+        max_size: u64,
+        member: Option<crate::modules::team::access::Membership>,
+    ) -> Result<TransferTicket, Error> {
         let org = org_of(ctx)?;
         let store = self.signing(seams.secrets.as_ref()).await?.0.org(&org)?;
         if method == TicketMethod::Put && is_immutable(&store, key) {
             return Err(immutable());
+        }
+        if let Some(ticket) = crate::modules::team::access::grant(
+            self.db(),
+            seams,
+            (ctx, member),
+            key,
+            method,
+            max_size,
+            None,
+        )
+        .await?
+        {
+            return Ok(ticket);
         }
         let ticket = store
             .transfer_ticket(key, method, max_size, TICKET_TTL)
@@ -540,6 +582,7 @@ impl ArtifactStore {
         key: String,
         max_size: u64,
         deadline: OffsetDateTime,
+        member: Option<crate::modules::team::access::Membership>,
     ) -> Result<TransferTicket, Error> {
         let (backend, signer) = self.signing(seams.secrets.as_ref()).await?;
         backend.org(&org_of(ctx)?)?.keys().check(&key)?;
@@ -554,6 +597,19 @@ impl ArtifactStore {
         };
         if claims.expires_at <= claims.issued_at {
             return Err(StorageError::TicketExpired.into());
+        }
+        if let Some(ticket) = crate::modules::team::access::grant(
+            self.db(),
+            seams,
+            (ctx, member),
+            &key,
+            claims.method,
+            max_size,
+            Some(expires_at),
+        )
+        .await?
+        {
+            return Ok(ticket);
         }
         let token = sign_ticket(signer, &claims)?;
         let expires_at = OffsetDateTime::from_unix_timestamp(claims.expires_at)
@@ -1820,14 +1876,20 @@ async fn action(
         .await?
         .filter(|a| a.state == "COMMITTED")
         .ok_or_else(|| not_found("artifact"))?;
-    s.authorize(&ctx, READ, &found.resource(&org)).await?;
+    use crate::modules::team::access::Membership;
+    let (_, member) = Membership::authorize(store.db(), &ctx, Membership::org(&org), async {
+        s.authorize(&ctx, READ, &found.resource(&org))
+            .await
+            .map_err(Error::from)
+    })
+    .await?;
     for guard in store.download_guards() {
         guard.check(&s, &ctx, &org, &found).await?;
     }
     let (key, file) = store.download_source(&org, &found, &body.path).await?;
     Ok(Json(
         store
-            .ticket(&s.seams, &ctx, &key, TicketMethod::Get, file.size)
+            .bound_ticket(&s.seams, &ctx, &key, TicketMethod::Get, file.size, member)
             .await?,
     ))
 }
