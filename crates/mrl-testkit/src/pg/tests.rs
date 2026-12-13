@@ -283,6 +283,47 @@ async fn a_running_key_moves_only_when_its_server_is_gone() {
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
+async fn a_failed_release_is_retried_until_the_key_is_free() {
+    let t = TestDb::new().await;
+    let store = PgIdempotencyStore::new(t.replica());
+    let other = PgIdempotencyStore::new(t.replica());
+    let fp = [5u8; 32];
+    assert_eq!(
+        store.begin("usr_1", "k", fp).await.unwrap(),
+        IdempotencyBegin::Started
+    );
+    // The release's DELETE fails (as on a dropped connection) while the server lives on.
+    t.seed(
+        "CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql
+           AS $$ BEGIN RAISE EXCEPTION 'delete refused'; END $$;
+         CREATE TRIGGER refuse_delete BEFORE DELETE ON idempotency_keys
+           FOR EACH ROW EXECUTE FUNCTION refuse_delete();",
+    )
+    .await;
+    assert!(store.release("usr_1", "k").await.is_err());
+    assert_eq!(
+        other.begin("usr_1", "k", fp).await.unwrap(),
+        IdempotencyBegin::InProgress
+    );
+    // Once the database works again, the background retry frees the key.
+    t.seed("DROP TRIGGER refuse_delete ON idempotency_keys")
+        .await;
+    let started = Instant::now();
+    loop {
+        match other.begin("usr_1", "k", fp).await.unwrap() {
+            IdempotencyBegin::Started => break,
+            IdempotencyBegin::InProgress
+                if started.elapsed() < std::time::Duration::from_secs(10) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            b => panic!("the key was never freed: {b:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
 async fn a_late_request_never_touches_a_newer_claim() {
     let t = TestDb::new().await;
     let store = PgIdempotencyStore::new(t.replica());

@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use sqlx::{Connection, PgConnection};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -226,10 +227,41 @@ impl IdempotencyStore for PgIdempotencyStore {
         Ok(())
     }
 
+    /// The claim is forgotten only once its row is gone. If the DELETE fails (database
+    /// connection lost), the claim is kept and the DELETE retried in the background until it
+    /// lands; otherwise the row would stay IN_PROGRESS under this live owner and every retry
+    /// of the key would get 409 until the server restarts.
     async fn release(&self, scope: &str, key: &str) -> Result<(), SeamError> {
-        let Some(token) = self.claims()?.remove(&(scope.to_owned(), key.to_owned())) else {
+        let Some(token) = self.claim_of(scope, key)? else {
             return Ok(());
         };
+        match self.delete_claim(scope, key, token).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let (store, scope, key) = (self.clone(), scope.to_owned(), key.to_owned());
+                tokio::spawn(async move {
+                    let mut wait = Duration::from_secs(1);
+                    loop {
+                        tokio::time::sleep(wait).await;
+                        match store.delete_claim(&scope, &key, token).await {
+                            Ok(()) => return,
+                            Err(e) => {
+                                tracing::warn!(error = %e, "retrying idempotency key release")
+                            }
+                        }
+                        wait = (wait * 2).min(Duration::from_secs(30));
+                    }
+                });
+                Err(e.into())
+            }
+        }
+    }
+}
+
+impl PgIdempotencyStore {
+    /// Deletes the running row of this claim (if it still carries the token), then forgets
+    /// the claim. A newer claim's token is never forgotten.
+    async fn delete_claim(&self, scope: &str, key: &str, token: Uuid) -> Result<(), DbError> {
         sqlx::query(
             "DELETE FROM idempotency_keys
              WHERE scope = $1 AND key = $2 AND state = 'IN_PROGRESS' AND claim = $3",
@@ -238,8 +270,13 @@ impl IdempotencyStore for PgIdempotencyStore {
         .bind(key)
         .bind(token)
         .execute(self.db.pool())
-        .await
-        .map_err(DbError::from)?;
+        .await?;
+        if let Ok(mut claims) = self.claims() {
+            let k = (scope.to_owned(), key.to_owned());
+            if claims.get(&k) == Some(&token) {
+                claims.remove(&k);
+            }
+        }
         Ok(())
     }
 }
