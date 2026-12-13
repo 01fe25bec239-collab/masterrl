@@ -22,6 +22,22 @@ fn string<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+// b9000 llama-vocab.cpp accepts these BPE names and treats an empty name as default.
+#[rustfmt::skip]
+const BPE_PRE_TOKENIZERS: &[&str] = &[
+    "", "a.x-4.0", "afmoe", "bailingmoe", "bailingmoe2", "bloom", "chameleon", "chatglm-bpe",
+    "codeshell", "command-r", "dbrx", "deepseek-coder", "deepseek-llm", "deepseek-r1-qwen",
+    "deepseek-v3", "default", "exaone", "exaone-moe", "exaone4", "f2llmv2", "falcon", "falcon-h1",
+    "falcon3", "gemma4", "gigachat", "glm4", "gpt-2", "gpt-4o", "gpt3-finnish", "granite-docling",
+    "grok-2", "hunyuan", "hunyuan-dense", "jais", "jais-2", "jina-de", "jina-es", "jina-v1-en",
+    "jina-v2-code", "jina-v2-de", "jina-v2-es", "jina-v5-nano", "joyai-llm", "kanana2", "kimi-k2",
+    "kormo", "lfm2", "llada-moe", "llama-bpe", "llama-v3", "llama3", "llama4", "megrez", "mellum",
+    "midm-2.0", "minerva-7b", "minimax-m2", "modern-bert", "mpt", "olmo", "phi-2", "pixtral",
+    "poro-chat", "qwen2", "qwen35", "refact", "roberta-bpe", "seed-coder", "smaug-bpe", "smollm",
+    "solar-open", "stablelm2", "starcoder", "superbpe", "tekken", "tiny_aya", "trillion",
+    "viking", "youtu",
+];
+
 type Shapes = BTreeMap<String, Vec<usize>>;
 
 fn dim(config: &Value, name: &str) -> Option<usize> {
@@ -165,6 +181,7 @@ pub(super) fn facts(
     let mut format = None;
     let mut template = None;
     let mut bpe = false;
+    let mut pre = "";
     for _ in 0..count(&mut data)? {
         let key = std::str::from_utf8(string(&mut data)?).ok()?;
         if key.len() > 256 || !seen.insert(key) || seen.len() > 65536 {
@@ -200,6 +217,11 @@ pub(super) fn facts(
                 b"gpt2" => true,
                 _ => return None,
             };
+        } else if key == "tokenizer.ggml.pre" {
+            if kind != 8 {
+                return None;
+            }
+            pre = std::str::from_utf8(string(&mut data)?).ok()?;
         } else if key == "general.alignment" {
             if kind != 4 || number(&mut data)? != 32 {
                 return None;
@@ -238,8 +260,12 @@ pub(super) fn facts(
                 }
             }
             if element == 8 {
+                let mut tokens = BTreeSet::new();
                 for _ in 0..n {
-                    string(&mut data)?;
+                    let value = string(&mut data)?;
+                    if key == "tokenizer.ggml.tokens" && !tokens.insert(value) {
+                        return None;
+                    }
                 }
             } else {
                 let width = match element {
@@ -257,7 +283,7 @@ pub(super) fn facts(
         || !seen.contains("general.architecture")
         || !seen.contains("llama.attention.layer_norm_rms_epsilon")
         || !seen.contains("tokenizer.ggml.model")
-        || (bpe && !seen.contains("tokenizer.ggml.merges"))
+        || (bpe && (!seen.contains("tokenizer.ggml.merges") || !BPE_PRE_TOKENIZERS.contains(&pre)))
         || !seen.contains("tokenizer.ggml.tokens")
     {
         return None;
@@ -362,5 +388,48 @@ fn loader_requires_tokenizer_and_normalization_metadata() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn duplicate_token_rejected() {
+    let config = serde_json::from_slice(include_bytes!("fixtures/llama3.json")).unwrap();
+    let source = serde_json::from_slice(include_bytes!("fixtures/tied.header")).unwrap();
+    let mut data = include_bytes!("fixtures/tied-q4_0.header").to_vec();
+    assert_eq!(&data[864..870], b"<0x01>");
+    data[868] = b'0'; // Duplicate the preceding <0x00>.
+    assert!(facts(&data, 407104, &config, &source).is_none());
+}
+
+#[test]
+fn unknown_bpe_pre_tokenizer_rejected() {
+    fn put_string(buf: &mut Vec<u8>, value: &str) {
+        buf.extend((value.len() as u64).to_le_bytes());
+        buf.extend(value.as_bytes());
+    }
+    let config = serde_json::from_slice(include_bytes!("fixtures/llama3.json")).unwrap();
+    let source = serde_json::from_slice(include_bytes!("fixtures/tied.header")).unwrap();
+    let fixture = include_bytes!("fixtures/tied-q4_0.header");
+    // Replace the model and pre-tokenizer fields, putting the model last.
+    for (pre, valid) in [("default", true), ("llama-bpe", true), ("unknown", false)] {
+        let mut data = fixture[..671].to_vec();
+        data[16] += 1; // One additional metadata field for merges.
+        put_string(&mut data, "tokenizer.ggml.pre");
+        data.extend(8u32.to_le_bytes());
+        put_string(&mut data, pre);
+        put_string(&mut data, "tokenizer.ggml.merges");
+        data.extend(9u32.to_le_bytes());
+        data.extend(8u32.to_le_bytes());
+        data.extend(1u64.to_le_bytes());
+        put_string(&mut data, "a b");
+        put_string(&mut data, "tokenizer.ggml.model");
+        data.extend(8u32.to_le_bytes());
+        put_string(&mut data, "gpt2");
+        data.extend(&fixture[761..]);
+        assert_eq!(
+            facts(&data, 407104 + 96, &config, &source).is_some(),
+            valid,
+            "{pre}"
+        );
     }
 }
