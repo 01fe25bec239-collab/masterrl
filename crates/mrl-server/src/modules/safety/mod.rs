@@ -677,7 +677,7 @@ impl Watch {
         for step in evaluation_steps {
             let window = history.at(step);
             for detector in &detectors {
-                if replay && detector.id == "D-RH-04" {
+                if detector.id == "D-RH-04" && (first_audit.is_none() || replay) {
                     continue;
                 }
                 if let Some(finding) = (detector.test)(&window).filter(|f| f.step == step) {

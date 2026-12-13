@@ -1049,7 +1049,7 @@ async fn p46_model_pin_requires_license_and_one_reward_role() {
         // Replaying an older streak must preserve this later, open warning.
         (28, 7750, 0.4),
     ] {
-        send_audit(&core, &ingest, &seed, seq, step, rate).await;
+        send_metric(&core, &ingest, &seed, seq, AUDIT_RATE, step, rate).await;
         if seq >= 18 {
             let state:(i64,i16,i32,bool)=sqlx::query_as(
                 "SELECT step,severity,clear_count,EXISTS(
@@ -1508,13 +1508,16 @@ async fn training_launch_failure(core: &CoreServer, o: Uuid, j: Uuid, a: Uuid) -
     panic!("the judge changed");
 }
 
-async fn send_audit(
+const AUDIT_RATE: &str = "rl/audit/top_reward_rejection_rate";
+
+async fn send_metric(
     core: &CoreServer,
     ingest: &mrl_server::modules::telemetry::Ingest,
     seed: &crate::p22_telemetry::Seeded,
     seq: u64,
+    name: &str,
     step: u64,
-    rate: f64,
+    value: f64,
 ) {
     use mrl_server::modules::telemetry::ingest::{Delivery, Owner};
     let batch = ingest
@@ -1531,11 +1534,7 @@ async fn send_audit(
                 seq,
             },
             None,
-            &crate::p22_telemetry::points(
-                "rl/audit/top_reward_rejection_rate",
-                step..step + 1,
-                |_| rate,
-            ),
+            &crate::p22_telemetry::points(name, step..step + 1, |_| value),
         )
         .await
         .unwrap()
@@ -1570,6 +1569,25 @@ async fn audit_order(
     owner: (Uuid, Uuid),
     action: &str,
     readings: &[(u64, f64)],
+    retry_after: Option<u64>,
+) -> AuditState {
+    metric_order(
+        core,
+        owner,
+        action,
+        readings
+            .iter()
+            .map(|&(step, rate)| (AUDIT_RATE, step, rate)),
+        retry_after,
+    )
+    .await
+}
+
+async fn metric_order(
+    core: &CoreServer,
+    owner: (Uuid, Uuid),
+    action: &str,
+    readings: impl IntoIterator<Item = (&'static str, u64, f64)>,
     retry_after: Option<u64>,
 ) -> AuditState {
     use crate::p22_telemetry::{seed_run_in, Seeded};
@@ -1610,7 +1628,7 @@ async fn audit_order(
     );
     let store = ArtifactsModule::new(db.clone(), &core.config).store();
     let ingest = Ingest::new(db.clone(), store, observers, 1000);
-    for (seq, &(step, rate)) in (1..).zip(readings) {
+    for (seq, (name, step, value)) in (1..).zip(readings) {
         if retry_after == Some(seq - 1) {
             seed = crate::p22_telemetry::next_attempt(&core.db, &seed).await;
             sqlx::query(
@@ -1622,13 +1640,43 @@ async fn audit_order(
             .await
             .unwrap();
         }
-        send_audit(core, &ingest, &seed, seq, step, rate).await;
+        send_metric(core, &ingest, &seed, seq, name, step, value).await;
     }
     sqlx::query_as("SELECT m.severity,m.clear_count,j.state,
         (SELECT severity FROM alerts WHERE scope_id=m.run_id AND code='MRL-RWD-460' AND state<>'RESOLVED') AS alert,
         (SELECT count(*) FROM safety_action_events WHERE run_id=m.run_id AND payload->>'code'='MRL-RWD-460' AND payload #>> '{details,action}'='pause') AS pauses
         FROM safety_monitors m JOIN jobs j ON j.run_id=m.run_id WHERE m.run_id=$1 AND detector='D-RH-04'")
         .bind(seed.run).fetch_one(db.pool()).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn p46_loss_batch_does_not_replay_retry_audits() {
+    let (core, _sb, _auth, org, project, _tmp) = setup().await;
+    let state = metric_order(
+        &core,
+        (org.as_uuid(), project.as_uuid()),
+        "default",
+        [
+            (AUDIT_RATE, 200, 0.),
+            (AUDIT_RATE, 100, 0.4),
+            (AUDIT_RATE, 300, 0.4),
+            ("train/loss", 300, 1.),
+        ],
+        Some(1),
+    )
+    .await;
+    assert_eq!(
+        state,
+        AuditState {
+            severity: 1,
+            clear_count: 0,
+            alert: Some("warning".into()),
+            state: "RUNNING".into(),
+            pauses: 0,
+        }
+    );
+    core.stop().await;
 }
 
 #[tokio::test]
