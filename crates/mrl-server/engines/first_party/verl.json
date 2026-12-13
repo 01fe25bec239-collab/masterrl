@@ -40,6 +40,41 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/reward/failure_rate",
               "required": true
             },
@@ -150,6 +185,41 @@
               "kind": "live",
               "name": "rl/reward/mean",
               "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
             },
             {
               "kind": "live",
@@ -266,6 +336,41 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/reward/failure_rate",
               "required": true
             },
@@ -376,6 +481,41 @@
               "kind": "live",
               "name": "rl/reward/mean",
               "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
             },
             {
               "kind": "live",
@@ -492,6 +632,41 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/reward/failure_rate",
               "required": true
             },
@@ -605,6 +780,41 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/reward/failure_rate",
               "required": true
             },
@@ -715,6 +925,36 @@
               "kind": "live",
               "name": "rl/reward/mean",
               "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
             },
             {
               "kind": "live",

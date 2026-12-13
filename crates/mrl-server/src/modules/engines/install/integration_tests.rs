@@ -666,3 +666,64 @@ async fn verify_budget(db: &TestDb, config: Value, steps: i64) {
         Verification::Verified
     );
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn reward_detector_inputs_reach_both_monitors() {
+    use crate::p22_telemetry::{points, send_metrics, World};
+    use mrl_server::modules::{audit::PgAuditSink, safety::SafetyModule};
+    let w = World::solo().await;
+    let s = crate::p37_guardian::running(&w.db).await;
+    let policy = json!({"spec":{
+        "components":[{"id":"correct","weight":9,"primary":true},{"id":"format","weight":1}],
+        "aggregation":{"method":"weighted_sum","where":"platform"}}});
+    sqlx::query("WITH d AS (
+        INSERT INTO reward_definitions(id,org_id,project_id,name,created_by)
+        VALUES(gen_random_uuid(),$1,$2,'weighted','test') RETURNING id
+    ), v AS (
+        INSERT INTO reward_versions(id,org_id,project_id,reward_id,version_no,state,policy,content_sha256,hash_inputs,sandbox_tier,created_by)
+        SELECT gen_random_uuid(),$1,$2,d.id,1,'PUBLISHED',$3,repeat('a',64),'{}','standard','test' FROM d RETURNING id
+    ) UPDATE runs SET algorithm_id='grpo',reward_version_id=v.id FROM v WHERE runs.id=$4")
+        .bind(s.org).bind(s.project).bind(policy).bind(s.run).execute(w.db.pool()).await.unwrap();
+    SafetyModule::with_observers(
+        w.db.db().clone(),
+        &w.observers,
+        Arc::new(PgAuditSink::new(w.db.db().clone())),
+    );
+    // D-RH-03 accepts component shares, means and raw/normalized totals only
+    // when they are in the same declared train batch for the pinned policy.
+    for (seq, step, gain) in [(1, 51, 0.0), (2, 251, 1.0)] {
+        let mut batch = Vec::new();
+        for (name, value) in [
+            ("mean", gain),
+            ("normalized_mean", gain / 10.0),
+            ("component/correct/mean", 0.0),
+            ("component/correct/weight_share", 0.9),
+            ("component/correct/primary", 1.0),
+            ("component/format/mean", gain),
+            ("component/format/weight_share", 0.1),
+            ("component/format/primary", 0.0),
+        ] {
+            batch.extend(points(&format!("rl/reward/{name}"), step..step + 1, |_| {
+                value
+            }));
+        }
+        send_metrics(&w, &s, seq, batch).await;
+        wait_for_safety(&w.db, seq as i64).await;
+    }
+    send_metrics(
+        &w,
+        &s,
+        3,
+        points("rl/reward/frac_zero_std_groups", 252..272, |_| 1.0),
+    )
+    .await;
+    wait_for_safety(&w.db, 3).await;
+    let detectors: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT detector FROM safety_findings ORDER BY detector")
+            .fetch_all(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(detectors, ["D-RC-01", "D-RH-03"]);
+    w.srv.shutdown().await.unwrap();
+}

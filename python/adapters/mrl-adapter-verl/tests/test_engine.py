@@ -26,12 +26,13 @@ from mrl_runtime.adapter import (
 )
 from mrl_runtime.adapter.events import RolloutBatch
 from mrl_runtime.data.adapter import ShardWriter, write_manifest
+from mrl_runtime.rl import expand_reward_metrics
 
 MODEL = Path(__file__).resolve().parents[4] / "tests/fixtures/models/.cache/tiny-llama"
 
 
 @pytest.fixture
-def context(tmp_path, monkeypatch):
+def context(tmp_path, monkeypatch, request):
     policy = {
         "apiVersion": "mrl.dev/reward/v1",
         "kind": "RewardPolicy",
@@ -47,6 +48,22 @@ def context(tmp_path, monkeypatch):
             "tests": "tests.yaml",
         },
     }
+    if getattr(request, "param", None) == "weighted":
+        policy["spec"]["components"] = [
+            {
+                "id": "correct",
+                "use": "builtin/text.regex@1",
+                "params": {"pattern": "^never-matches$"},
+                "primary": True,
+                "weight": 9.0,
+            },
+            {
+                "id": "format",
+                "use": "builtin/text.regex@1",
+                "params": {"pattern": "^"},
+                "weight": 1.0,
+            },
+        ]
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     (bundle / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
@@ -70,7 +87,13 @@ def context(tmp_path, monkeypatch):
                 {"seed": 17},
                 {"max_steps": 1, "num_generations": 2, "max_completion_length": 3},
                 {},
-                {"reward": {"version_id": version, "exec_sha256": server.bundle.content_sha256}},
+                {
+                    "reward": {
+                        "version_id": version,
+                        "exec_sha256": server.bundle.content_sha256,
+                        "policy": policy,
+                    }
+                },
             )
             yield JobContext(
                 "test",
@@ -312,3 +335,35 @@ def test_largest_seed(context):
     seed = 2**63 - 1 - 16_000_007
     cfg = replace(context.config, raw={**context.config.raw, "seeds": {"global": seed}})
     assert VerlEngine().validate(ValidationRequest(cfg, context.staged_paths, HardwareProfile())).ok
+
+
+@pytest.mark.parametrize("method", ["grpo", "ppo"])
+@pytest.mark.parametrize("context", ["weighted"], indirect=True)
+def test_reward_detector_evidence(context, method):
+    ctx = replace(context, config=replace(context.config, algorithm=method))
+    engine = VerlEngine()
+    try:
+        engine.prepare(ctx)
+        batches = [e.values for e in engine.run(ctx) if isinstance(e, Metrics)]
+        evidence = next(b for b in batches if "rl/reward/failure_rate" in b)
+        assert evidence["rl/reward/mean"] == 1
+        assert evidence["rl/reward/std"] == 0
+        if method == "grpo":
+            assert evidence["rl/reward/frac_zero_std_groups"] == 1
+        else:
+            assert "rl/reward/frac_zero_std_groups" not in evidence
+        assert evidence["rl/reward/component/correct/primary"] == 1
+        assert evidence["rl/reward/component/format/mean"] == 1
+        assert evidence["rl/reward/component/format/std"] == 0
+        assert evidence["rl/reward/component/format/weight_share"] == 0.1
+        assert evidence["rl/reward/normalized_mean"] == 0.1
+        assert sum("rl/reward/mean" in b for b in batches) == 1
+    finally:
+        engine.cleanup(context)
+
+
+def test_raw_metrics_expand_without_attributing_a_single_component(context):
+    policy = json.loads((context.work_dir / "bundle/policy.json").read_text())
+    metrics = expand_reward_metrics(manifest().algorithms["grpo"], {"policy": policy})
+    names = {m.name for m in metrics if m.name.startswith("rl/reward/component/")}
+    assert names == {"rl/reward/component/correct/mean", "rl/reward/component/correct/std"}

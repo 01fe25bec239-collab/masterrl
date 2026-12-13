@@ -162,7 +162,6 @@ class Trainer:
                     "rl/policy_loss": loss.item(),
                     "rl/entropy": entropy[mask].mean().item(),
                     "rl/clip_fraction": (ratio != clipped)[mask].float().mean().item(),
-                    "rl/reward/mean": rewards.mean().item(),
                 }
             )
         return stats

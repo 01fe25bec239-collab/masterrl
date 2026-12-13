@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import statistics
 import threading
 from collections.abc import Iterator
 from importlib.metadata import version
@@ -32,7 +33,7 @@ from mrl_runtime.checkpoint import sharded
 from mrl_runtime.data.adapter import DatasetAdapter
 from mrl_runtime.errors import FIELD_INVALID, MrlError
 from mrl_runtime.rewards_client import RewardClient, Sample
-from mrl_runtime.rl import PolicySync
+from mrl_runtime.rl import PolicySync, reward_policy_requirements
 
 from .cluster import Completion, addresses, cluster, release, wait_for_head
 from .config import SAMPLE_STRIDE, SAMPLE_TRIES, LagError, global_seed, parse, pins
@@ -149,6 +150,8 @@ class VerlEngine(BaseEngine):
                 resume = restored
             self.trainer = Trainer(load_model(resume or base), cfg.algorithm, self.settings)
             self.reward_metrics = {}
+            policy = cfg.raw["reward"].get("policy")
+            self.components = reward_policy_requirements(policy)[1].components if policy else ()
             self.client = RewardClient(
                 ctx.reward_socket,
                 nonce=os.environ["MRL_WORKER_NONCE"],
@@ -287,7 +290,23 @@ class VerlEngine(BaseEngine):
         if len(outcomes) != len(samples):
             raise ValueError("The reward service did not score the full group.")
         keep = [i for i, outcome in enumerate(outcomes) if not outcome.masked]
-        rewards = torch.tensor([outcomes[i].value for i in keep])
+        values = [v for i in keep if (v := outcomes[i].value) is not None]
+        if len(values) != len(keep):
+            raise ValueError("The reward service omitted an unmasked score.")
+        if values:
+            evidence = self.reward_metrics
+            evidence["rl/reward/std"] = statistics.pstdev(values)
+            if self.signature["algorithm"] != "ppo" and len(values) >= 2:
+                evidence["rl/reward/frac_zero_std_groups"] = float(min(values) == max(values))
+            if self.components and all(o.resolution == "SCORED" and not o.failed for o in outcomes):
+                for component in self.components:
+                    prefix = f"rl/reward/component/{component.id}"
+                    evidence[f"{prefix}/weight_share"] = component.weight_share
+                    evidence[f"{prefix}/primary"] = float(component.primary)
+                evidence["rl/reward/normalized_mean"] = evidence["rl/reward/mean"] / sum(
+                    c.weight for c in self.components
+                )
+        rewards = torch.tensor(values)
         rewards -= truncated[keep].float() * s.overlong_penalty
         summary = pb.RolloutBatchSummary(
             batch_no=self.client.state_dict()["batches"],
@@ -312,16 +331,12 @@ class VerlEngine(BaseEngine):
             yield rollout
             pending = None
             # Reward evidence describes the entire sampled group, including fallbacks.
-            evidence = {
-                k: v
-                for k, v in self.reward_metrics.items()
-                if not k.startswith("rl/reward/component/") and k != "rl/reward/mean"
-            }
+            evidence = self.reward_metrics.copy()
             self.reward_metrics.clear()
             yield Metrics(step, evidence)
             minimum = 1 if self.signature["algorithm"] == "ppo" else 2
             if len(rewards) >= minimum and (not s.dynamic_sampling or rewards.std() > 0):
-                return batch, rewards, lag
+                return batch, rewards, lag, evidence
         raise ValueError("Eight groups had too few usable rewards. Check the reward rule.")
 
     def _peer(self, ctx, ray, model):
@@ -378,7 +393,7 @@ class VerlEngine(BaseEngine):
         for step in range(self.start + 1, self.total + 1):
             if self.cancel_requested.is_set():
                 return
-            batch, rewards, lag = yield from self._batch(ray, worker, sync, step, pending)
+            batch, rewards, lag, evidence = yield from self._batch(ray, worker, sync, step, pending)
             pending = None
             if s.mode != "on_policy_sync" and step < self.total:
                 pending = self._sample(worker, step + 1)
@@ -401,7 +416,7 @@ class VerlEngine(BaseEngine):
                 or self.checkpoint_requested.is_set()
             ):
                 self.checkpoint_requested.clear()
-                yield self._save(ctx, step, policy, stats, peer)
+                yield self._save(ctx, step, policy, {**stats, **evidence}, peer)
             if pause:
                 return
 

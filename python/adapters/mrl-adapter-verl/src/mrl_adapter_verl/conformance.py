@@ -106,6 +106,10 @@ class ConformanceEngine(VerlEngine):
 def manifest():
     doc = json.loads(json.dumps(production().raw))
     doc["spec"]["adapter"]["entrypoint"] = "mrl_adapter_verl.conformance:ConformanceEngine"
+    # TC6 checks concrete names. This fixture always pins the letters component.
+    for method in doc["spec"]["algorithms"]:
+        for metric in method["metrics"]:
+            metric["name"] = metric["name"].replace("<id>", "letters")
     return from_document(doc)
 
 
