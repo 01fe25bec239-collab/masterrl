@@ -104,7 +104,7 @@ OPERATIONS: dict[str, Operation] = {
         ("run",),
         (),
         (),
-        False,
+        True,
     ),
     "checkpoint_run": Operation(
         "POST",
@@ -577,6 +577,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "get_effective_checkpoint_retention": Operation(
+        "GET",
+        "/api/v1/runs/{run}/checkpoint-retention",
+        ("run",),
+        (),
+        (),
+        False,
+    ),
     "get_engine_version": Operation(
         "GET",
         "/api/v1/engines/{eng}/versions/{ver}",
@@ -1001,6 +1009,17 @@ OPERATIONS: dict[str, Operation] = {
         "GET",
         "/api/v1/pools",
         (),
+        (
+            "limit",
+            "cursor",
+        ),
+        (),
+        False,
+    ),
+    "list_project_checkpoints": Operation(
+        "GET",
+        "/api/v1/projects/{prj}/checkpoints",
+        ("prj",),
         (
             "limit",
             "cursor",

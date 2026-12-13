@@ -7,6 +7,7 @@ import { CheckpointList } from './CheckpointList';
 function Checkpoints({ project }: { project: string }) {
   const runs = useRuns(project);
   const [selected, select] = useState('');
+  const runNames = new Map(runs.data?.pages.flatMap((p) => p.items.map((run) => [run.id, run.name])));
   return (
     <>
       <PageHeader
@@ -23,19 +24,21 @@ function Checkpoints({ project }: { project: string }) {
               select(e.target.value);
             }}
           >
-            <option value="">Choose a run</option>
-            {runs.data?.pages
-              .flatMap((p) => p.items)
-              .map((run) => (
-                <option key={run.id} value={run.id}>
-                  {run.name}
-                </option>
-              ))}
+            <option value="">All runs</option>
+            {Array.from(runNames, ([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
           </select>
         </label>
         {runs.hasNextPage && <Button onClick={() => void runs.fetchNextPage()}>More runs</Button>}
       </div>
-      {selected && <CheckpointList key={selected} runId={selected} retention />}
+      {selected ? (
+        <CheckpointList key={selected} runId={selected} retention />
+      ) : (
+        <CheckpointList key={project} project={project} runNames={runNames} />
+      )}
     </>
   );
 }

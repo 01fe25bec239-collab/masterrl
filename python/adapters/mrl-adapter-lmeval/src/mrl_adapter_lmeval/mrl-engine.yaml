@@ -6,7 +6,7 @@ apiVersion: mrl.dev/engine/v1
 kind: EngineManifest
 metadata:
   name: lmeval
-  version: 0.1.0
+  version: 0.1.1
   displayName: Evaluation (lm-evaluation-harness)
   description: Scores a model or checkpoint on an evaluation suite, with lm-evaluation-harness tasks and built-in metrics over your own data.
   license: Apache-2.0
@@ -26,7 +26,7 @@ spec:
       - id: cuda13-uv
         kind: uv
         lockfile: uv.lock
-        lockSha256: "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d"
+        lockSha256: "2cfa833f676adc0a200228817a0976b0d85b72db144a36241a1bb36dd14e40c3"
         python: "3.12"
         platform: linux/amd64
         accelerator: { vendor: nvidia, runtime: cuda13, minComputeCapability: "7.5" }
@@ -34,7 +34,7 @@ spec:
       - id: cpu-uv
         kind: uv
         lockfile: uv.lock
-        lockSha256: "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d"
+        lockSha256: "2cfa833f676adc0a200228817a0976b0d85b72db144a36241a1bb36dd14e40c3"
         python: "3.12"
         platform: linux/amd64
         accelerator: { vendor: cpu }
@@ -42,7 +42,7 @@ spec:
       - id: mps-uv
         kind: uv
         lockfile: uv.lock
-        lockSha256: "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d"
+        lockSha256: "2cfa833f676adc0a200228817a0976b0d85b72db144a36241a1bb36dd14e40c3"
         python: "3.12"
         platform: darwin/arm64
         accelerator: { vendor: apple, runtime: mps }
@@ -50,7 +50,7 @@ spec:
       - id: cpu-mac-uv
         kind: uv
         lockfile: uv.lock
-        lockSha256: "e27d48798ee8e28cc46d5867fb79ffbc6ffe74e9234ba0b36c4234752aa5303d"
+        lockSha256: "2cfa833f676adc0a200228817a0976b0d85b72db144a36241a1bb36dd14e40c3"
         python: "3.12"
         platform: darwin/arm64
         accelerator: { vendor: cpu }

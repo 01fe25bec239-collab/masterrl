@@ -139,16 +139,22 @@ async fn linked(tx: &mut Tx, id: Uuid) -> Result<bool, JobsError> {
     .await?)
 }
 
-/// The policy for a run: its config's `checkpoint.retention` over the server's settings.
-struct Policy {
-    last: usize,
-    best: usize,
-    metric: String,
-    max: bool,
-    every: i64,
+/// Server retention defaults with this run's checkpoint overrides applied.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct EffectiveRetention {
+    /// Keep this many of the latest verified checkpoints.
+    pub keep_last_n: usize,
+    /// Keep this many of the best measured checkpoints.
+    pub keep_best_n: usize,
+    /// Metric for ranking the best checkpoints.
+    pub best_metric: String,
+    /// Which direction is better, "min" or "max".
+    pub best_mode: &'static str,
+    /// Also keep checkpoint steps that are a multiple of this number. Zero disables it.
+    pub keep_every_k: i64,
 }
 
-fn policy(service: &CheckpointService, resolved: &Value) -> Policy {
+pub(crate) fn policy(service: &CheckpointService, resolved: &Value) -> EffectiveRetention {
     let c = service.config();
     let r = run_setting(resolved, "retention");
     let n = |k: &str, d: u64| {
@@ -156,43 +162,45 @@ fn policy(service: &CheckpointService, resolved: &Value) -> Policy {
             .and_then(Value::as_u64)
             .unwrap_or(d)
     };
-    Policy {
-        last: usize::try_from(n("keep_last_n", u64::from(c.keep_last_n)).max(1))
+    let max = r
+        .and_then(|r| r.get("best_mode"))
+        .and_then(Value::as_str)
+        .unwrap_or(&c.best_mode)
+        == "max";
+    EffectiveRetention {
+        keep_last_n: usize::try_from(n("keep_last_n", u64::from(c.keep_last_n)).max(1))
             .unwrap_or(usize::MAX),
-        best: usize::try_from(n("keep_best_n", u64::from(c.keep_best_n))).unwrap_or(usize::MAX),
-        metric: r
+        keep_best_n: usize::try_from(n("keep_best_n", u64::from(c.keep_best_n)))
+            .unwrap_or(usize::MAX),
+        best_metric: r
             .and_then(|r| r.get("best_metric"))
             .and_then(Value::as_str)
             .unwrap_or(&c.best_metric)
             .to_owned(),
-        max: r
-            .and_then(|r| r.get("best_mode"))
-            .and_then(Value::as_str)
-            .unwrap_or(&c.best_mode)
-            == "max",
-        every: i64::try_from(n("keep_every_k", c.keep_every_k)).unwrap_or(0),
+        best_mode: if max { "max" } else { "min" },
+        keep_every_k: i64::try_from(n("keep_every_k", c.keep_every_k)).unwrap_or(0),
     }
 }
 
 /// The checkpoints `policy` keeps out of `rows` (COMMITTED, newest step first).
-fn keep(rows: &[CheckpointRow], p: &Policy) -> HashSet<Uuid> {
-    let mut kept: HashSet<Uuid> = rows.iter().take(p.last).map(|r| r.id).collect();
-    if p.best > 0 {
+fn keep(rows: &[CheckpointRow], p: &EffectiveRetention) -> HashSet<Uuid> {
+    let mut kept: HashSet<Uuid> = rows.iter().take(p.keep_last_n).map(|r| r.id).collect();
+    if p.keep_best_n > 0 {
         let mut scored: Vec<(f64, Uuid)> = rows
             .iter()
-            .filter_map(|r| Some((*metrics(r).get(&p.metric)?, r.id)))
+            .filter_map(|r| Some((*metrics(r).get(&p.best_metric)?, r.id)))
             .filter(|(v, _)| v.is_finite())
             .collect();
         scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if p.max {
+        if p.best_mode == "max" {
             scored.reverse();
         }
-        kept.extend(scored.into_iter().take(p.best).map(|(_, id)| id));
+        kept.extend(scored.into_iter().take(p.keep_best_n).map(|(_, id)| id));
     }
-    if p.every > 0 {
+    if p.keep_every_k > 0 {
         kept.extend(
             rows.iter()
-                .filter(|r| r.global_step % p.every == 0)
+                .filter(|r| r.global_step % p.keep_every_k == 0)
                 .map(|r| r.id),
         );
     }
@@ -513,12 +521,12 @@ mod tests {
             .rev()
             .map(|s| row(s * 10, if s == 2 { 0.1 } else { 1.0 }, s == 1))
             .collect();
-        let p = Policy {
-            last: 2,
-            best: 1,
-            metric: "eval/loss".into(),
-            max: false,
-            every: 50,
+        let p = EffectiveRetention {
+            keep_last_n: 2,
+            keep_best_n: 1,
+            best_metric: "eval/loss".into(),
+            best_mode: "min",
+            keep_every_k: 50,
         };
         let mut steps: Vec<i64> = keep(&rows, &p)
             .iter()

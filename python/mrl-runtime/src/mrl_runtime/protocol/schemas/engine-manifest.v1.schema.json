@@ -201,7 +201,7 @@
       "properties": {
         "updateStrategies": { "type": "array", "items": { "enum": ["full", "lora", "qlora", "dora", "freeze"] } },
         "precision": { "type": "array", "minItems": 1, "items": { "enum": ["bf16", "fp16", "fp32"] } },
-        "quantizedTraining": { "type": "array", "items": { "enum": ["bnb-4bit", "bnb-8bit"] } },
+        "quantizedTraining": { "type": "array", "items": { "enum": ["bnb-4bit", "bnb-8bit", "mlx-4bit"] } },
         "parallelism": {
           "type": "array",
           "minItems": 1,

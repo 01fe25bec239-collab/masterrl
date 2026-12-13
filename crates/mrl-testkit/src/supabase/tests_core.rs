@@ -2132,6 +2132,18 @@ async fn every_route_answers_by_role_in_team_mode() {
             Action::RunsCancelAny,
             None,
         ),
+        row(
+            Method::GET,
+            format!("/api/v1/runs/{run}/checkpoint-retention"),
+            Action::CheckpointsRead,
+            None,
+        ),
+        row(
+            Method::GET,
+            format!("/api/v1/projects/{prj}/checkpoints"),
+            Action::CheckpointsRead,
+            None,
+        ),
         // <mrl:roles-routes P37> P37 role-table rows go right below this line.
         // <mrl:roles-routes P38> P38 role-table rows go right below this line.
         // <mrl:roles-routes P39> P39 role-table rows go right below this line.

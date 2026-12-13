@@ -37,7 +37,7 @@ function Runs({ project }: { project: string }) {
           .flatMap((page) => page.items)
           .map((run) => (
             <li key={run.id}>
-              <a className={linkClass} href={recordHref('runs', run.id) + '/dashboard'}>
+              <a className={linkClass} href={recordHref('runs', run.id)}>
                 {run.name}
               </a>{' '}
               · {statusWords(run.state)}

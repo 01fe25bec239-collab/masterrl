@@ -98,9 +98,13 @@ async fn seed_org(
 }
 
 async fn env() -> Env {
+    env_with_db(TestDb::new().await).await
+}
+
+async fn env_with_db(db: TestDb) -> Env {
     let sb = MockSupabase::start().await;
     let config = crate::supabase::core::config(Mode::Team, &sb);
-    let core = CoreServer::try_start(config, TestDb::new().await, Arc::default())
+    let core = CoreServer::try_start(config, db, Arc::default())
         .await
         .unwrap();
     let (org, prj) = (OrgId::new(), ProjectId::new());
@@ -464,6 +468,89 @@ async fn p32_suites_are_versioned_immutable_and_checked() {
         )
         .await;
     assert_eq!((s, list["items"].as_array().unwrap().len()), (200, 0));
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn p32_evaluations_use_the_embedded_lmeval_after_an_upgrade() {
+    use mrl_server::modules::engines;
+
+    // The previous core registered 0.1.0 first. Startup must keep it for pinned runs.
+    let db = TestDb::new().await;
+    let current = engines::embedded_bundles()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.name == "lmeval")
+        .unwrap();
+    let mut old = current.clone();
+    old.version = "0.1.0".into();
+    old.raw["metadata"]["version"] = json!(old.version);
+    engines::store::register(db.db(), &[&old], false)
+        .await
+        .unwrap();
+    let env = env_with_db(db).await;
+    env.core.db.seed(r#"
+        UPDATE engine_versions SET status = 'ENABLED', probe_results = '{"cpu":{"status":"ENABLED"}}'
+          WHERE engine_id = (SELECT id FROM training_engines WHERE name = 'lmeval');
+        UPDATE model_versions SET family = 'decoder';
+        INSERT INTO license_acknowledgements (org_id, project_id, model_id, user_id, license_text_sha256)
+          SELECT org_id, project_id, model_id, 'seed', license_sha256 FROM model_versions;
+        INSERT INTO compute_pools (id, name) VALUES (gen_random_uuid(), 'eval');
+        INSERT INTO compute_nodes (id, pool_id, hostname, lifecycle, status, inventory)
+          SELECT gen_random_uuid(), id, 'cpu', 'STATIC', 'ONLINE', '{"platform":"PLATFORM_LINUX","arch":"x86_64"}'
+          FROM compute_pools WHERE name = 'eval';
+    "#).await;
+
+    let suite = env.suite("upgrade", false).await;
+    let version = suite["versions"][0]["id"].as_str().unwrap();
+    let (status, evaluation) = env.start(version, "upgrade").await;
+    assert_eq!(status, 201, "{evaluation}");
+    let check = async |run: &Value, expected: &str| {
+        let id: RunId = run.as_str().unwrap().parse().unwrap();
+        let (engine, selected, reason): (String, Option<String>, Option<Value>) = sqlx::query_as(
+            "SELECT c.resolved #>> '{common,engine}', ev.version, j.state_reason FROM runs r
+               JOIN jobs j ON j.run_id = r.id
+               JOIN run_configs c ON c.run_id = r.id
+               LEFT JOIN engine_versions ev ON ev.id = r.engine_version_id
+              WHERE r.id = $1",
+        )
+        .bind(id.as_uuid())
+        .fetch_one(env.core.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(selected.as_deref(), Some(expected), "{engine}: {reason:?}");
+        assert_eq!(engine, format!("lmeval@{expected}"));
+    };
+    check(&evaluation["run_id"], &current.version).await;
+
+    for (key, common, expected) in [
+        ("lmeval", json!({"engine": "lmeval"}), &current.version),
+        (
+            "lmeval@0.1.0",
+            json!({"engine": "lmeval@0.1.0"}),
+            &old.version,
+        ),
+        ("null-common", Value::Null, &current.version),
+    ] {
+        let run = env
+            .core
+            .call_with(
+                Method::POST,
+                &format!("/api/v1/projects/{}/runs", env.prj),
+                &env.owner,
+                Some(json!({
+                    "name": "eval", "kind": "EVAL", "algorithm_id": "eval",
+                    "base_model_version_id": env.model,
+                    "config": {"eval": {"suite_version_id": version}, "common": common},
+                    "resources": {"roles": [{"role": "trainer", "replicas": 1, "gpu_count": 0,
+                        "cpu_millis": 2000, "mem_bytes": 8u64 << 30}]},
+                })),
+                &[("idempotency-key", key)],
+            )
+            .await;
+        assert_eq!(run.status, 201, "{}", run.text());
+        check(&run.json()["id"], expected).await;
+    }
 }
 
 #[tokio::test]

@@ -67,9 +67,6 @@ export function GuidedData({ goal }: { goal: Goal }) {
   const source = text(guided.source) || 'existing';
   const template = templates[goal.dataset_schema];
   const [files, setFiles] = useState<Record<string, string> | null>(null);
-  const [version, setVersion] = useState('');
-  const [dataset, setDataset] = useState('');
-  const [accepted, setAccepted] = useState(false);
   const edited = text(guided.template);
   const current = text(
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
@@ -130,11 +127,13 @@ export function GuidedData({ goal }: { goal: Goal }) {
       );
       return { dataset: record.value.id, version: created.value.id };
     },
-    onSuccess: (result) => {
-      setDataset(result.dataset);
-      setVersion(result.version);
-    },
   });
+  const version = prepare.data?.version ?? '';
+  function invalidate(next = guided) {
+    // Detach the mutation observer so an earlier upload cannot restore a version.
+    prepare.reset();
+    onChange({ ...draft, guided: next, dataset: '', dataset_version_ids: [] });
+  }
   const status = useQuery({
     queryKey: ['guided dataset status', version],
     enabled: !!version,
@@ -150,15 +149,8 @@ export function GuidedData({ goal }: { goal: Goal }) {
           value={source}
           disabled={prepare.isPending}
           onChange={(e) => {
-            setVersion('');
-            setAccepted(false);
             setFiles(null);
-            onChange({
-              ...draft,
-              guided: { ...guided, source: e.target.value },
-              dataset_version_ids: [],
-              dataset: '',
-            });
+            invalidate({ ...guided, source: e.target.value });
           }}
         >
           <option value="existing">Use a dataset from this project</option>
@@ -178,7 +170,15 @@ export function GuidedData({ goal }: { goal: Goal }) {
       ) : (
         <>
           {source === 'sample' && <p>Practice with 40 questions and answers about a library.</p>}
-          {source === 'upload' && <UploadPanel project={project} onFiles={setFiles} />}
+          {source === 'upload' && (
+            <UploadPanel
+              project={project}
+              onFiles={(selection) => {
+                setFiles(selection);
+                invalidate();
+              }}
+            />
+          )}
           {source === 'template' && (
             <label className="grid gap-2">
               Replace this example with your own. Put one example on each line.
@@ -187,7 +187,7 @@ export function GuidedData({ goal }: { goal: Goal }) {
                 className="rounded border border-border bg-bg p-2 text-fg"
                 value={edited || JSON.stringify(template.example)}
                 onChange={(e) => {
-                  onChange({ ...draft, guided: { ...guided, template: e.target.value } });
+                  invalidate({ ...guided, template: e.target.value });
                 }}
               />
             </label>
@@ -196,9 +196,7 @@ export function GuidedData({ goal }: { goal: Goal }) {
             <Button
               disabled={prepare.isPending || (source === 'upload' && !files)}
               onClick={() => {
-                setAccepted(false);
-                setVersion('');
-                save('', '');
+                invalidate();
                 prepare.mutate();
               }}
             >
@@ -217,12 +215,11 @@ export function GuidedData({ goal }: { goal: Goal }) {
               them again.
             </p>
           )}
-          {status.data?.state === 'READY' && !accepted && (
+          {prepare.data && status.data?.state === 'READY' && !current && (
             <div>
               <Button
                 onClick={() => {
-                  save(dataset, version);
-                  setAccepted(true);
+                  save(prepare.data.dataset, version);
                 }}
               >
                 Use these examples

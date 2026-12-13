@@ -228,6 +228,17 @@ pub async fn cancel(
     ctx: &RequestContext,
     id: &str,
 ) -> Result<JobRow, JobsError> {
+    cancel_with_checkpoint(state, db, ctx, id, None).await
+}
+
+/// Cancel after checking that the requested checkpoint still belongs to the current attempt.
+pub(crate) async fn cancel_with_checkpoint(
+    state: &AppState,
+    db: &crate::Db,
+    ctx: &RequestContext,
+    id: &str,
+    checkpoint: Option<mrl_domain::ids::CheckpointId>,
+) -> Result<JobRow, JobsError> {
     // Authorize on the job's fixed identity (org, project, creator) before the write
     // transaction, so the authorizer never waits for a pool connection a lock holds.
     let seen = read_job(state, db, ctx, id).await?;
@@ -238,6 +249,14 @@ pub async fn cancel(
     let row = JobTransitions::lock(&mut tx, seen.org_id, seen.id)
         .await?
         .ok_or_else(|| JobsError::not_found("job"))?;
+    if let Some(checkpoint) = checkpoint {
+        crate::modules::checkpoints::service::require_stop_checkpoint(
+            &mut tx,
+            &row,
+            checkpoint.as_uuid(),
+        )
+        .await?;
+    }
     let row = JobTransitions::request_cancel(&mut tx, &row, &ctx.principal.id).await?;
     let at = (row.org_id, row.project_id);
     scope::audit(&mut tx, state, ctx, at, "runs.cancel", job).await?;

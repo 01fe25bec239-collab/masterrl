@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 import { Button, LiveMetricsStore, TimeSeriesChart } from '@mrl/ui';
@@ -52,10 +52,7 @@ export function Overview({ runId }: RunTabProps) {
             <>
               <dt>Started from</dt>
               <dd>
-                <a
-                  className={linkClass}
-                  href={recordHref('runs', run.data.parent_run_id) + '/dashboard'}
-                >
+                <a className={linkClass} href={recordHref('runs', run.data.parent_run_id)}>
                   View parent run
                 </a>
               </dd>
@@ -69,13 +66,26 @@ export function Overview({ runId }: RunTabProps) {
 
 const seriesLabel = (name: string) => (name === 'train/loss' ? 'Training loss' : name);
 
+const metricEvent = z.object({
+  runs: z.array(
+    z.object({
+      run_id: z.string(),
+      series: z.array(
+        z.object({
+          series_id: z.number(),
+          points: z.array(z.tuple([z.number(), z.number(), z.number()])),
+        }),
+      ),
+    }),
+  ),
+});
+
 export function Metrics({ runId }: RunTabProps) {
   const path = { run: runId };
   const [chosen, choose] = useState('');
   const catalog = useQuery({
     queryKey: [...runKey(runId), 'metrics', 'catalog'],
     queryFn: () => mrl().GET('/api/v1/runs/{run}/metrics', { path }),
-    refetchInterval: 8000,
   });
   const series = catalog.data?.series.filter((s) => !s.name.startsWith('resource/')) ?? [];
   const option =
@@ -88,10 +98,29 @@ export function Metrics({ runId }: RunTabProps) {
     enabled: !!selection,
     queryFn: () =>
       mrl().GET('/api/v1/runs/{run}/metrics/query', { path, query: { series: selection } }),
-    refetchInterval: 8000,
   });
-  const freshness = useRunFeed(runId, 'metrics', catalog.isSuccess);
+  const freshness = useRunFeed(runId, 'metrics', catalog.data !== undefined, undefined, (event) => {
+    const payload = metricEvent.safeParse(event.json);
+    const current = payload.success
+      ? payload.data.runs.find((run) => run.run_id === runId)
+      : undefined;
+    return current?.series.reduce(
+      (latest, series) => series.points.reduce((max, [, , at]) => Math.max(max, at), latest),
+      0,
+    );
+  });
   const metric = points.data?.series[0];
+  const bucket = metric?.points.at(-1);
+  const tail = useQuery({
+    queryKey: [...runKey(runId), 'metrics', selection, 'tail', bucket?.x],
+    enabled: !!bucket && bucket.n > 1,
+    queryFn: () =>
+      mrl().GET('/api/v1/runs/{run}/metrics/query', {
+        path,
+        query: { series: selection, from_step: String(bucket?.x), max_points: '10000' },
+      }),
+  });
+  const last = tail.data?.series[0]?.points.at(-1) ?? bucket;
   const store = useMemo(() => {
     const next = new LiveMetricsStore();
     if (metric)
@@ -101,9 +130,8 @@ export function Metrics({ runId }: RunTabProps) {
       );
     return next;
   }, [metric, selection]);
-  const last = metric?.points.at(-1);
   return (
-    <View title="Metrics" error={catalog.error ?? points.error}>
+    <View title="Metrics" error={catalog.error ?? points.error ?? tail.error}>
       <p>{freshness}</p>
       {series.length ? (
         <>
@@ -124,7 +152,10 @@ export function Metrics({ runId }: RunTabProps) {
           </label>
           {last && (
             <p>
-              Latest value: {last.value.toPrecision(4)} at step {last.x}
+              <span data-testid="metric-latest">
+                {last.n === 1 ? 'Latest value' : 'Latest interval average'}:{' '}
+                {last.value.toPrecision(4)} at step {last.x}
+              </span>
             </p>
           )}
           {option && metric && (
@@ -174,13 +205,6 @@ export function Samples({ runId }: RunTabProps) {
   );
 }
 
-const logChunk = z.object({
-  run_id: z.string(),
-  id: z.number(),
-  stream: z.string(),
-  text: z.string(),
-});
-
 export function Logs({ runId }: RunTabProps) {
   const [filter, setFilter] = useState('');
   const logs = usePages([...runKey(runId), 'logs', filter], (cursor) =>
@@ -189,29 +213,16 @@ export function Logs({ runId }: RunTabProps) {
       query: { cursor, q: filter || undefined },
     }),
   );
-  const [recent, setRecent] = useState<z.infer<typeof logChunk>[]>([]);
-  const freshness = useRunFeed(runId, 'logs', logs.isSuccess, (event) => {
-    if (event.type === 'resync') {
-      setRecent([]);
-      return;
-    }
-    const chunk = logChunk.safeParse(event.json);
-    if (chunk.success && chunk.data.run_id === runId) {
-      const line = chunk.data;
-      setRecent((previous) =>
-        previous.some((old) => old.id === line.id) ? previous : [...previous.slice(-99), line],
-      );
-    }
-  });
-  const history = logs.data?.pages.flatMap((page) => page.items) ?? [];
-  const seen = new Set(history.map((line) => line.id));
-  const rows = [
-    ...history,
-    ...recent.filter(
-      (line) =>
-        !seen.has(line.id) && (!filter || line.text.toLowerCase().includes(filter.toLowerCase())),
-    ),
-  ].sort((a, b) => a.id - b.id);
+  const { data, fetchNextPage, hasNextPage, isFetching, isSuccess } = logs;
+  const rows = data?.pages.flatMap((page) => page.items) ?? [];
+  const following = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isSuccess || isFetching) return;
+    // Once the reader reaches the tail, keep fetching until caught up after a burst or reconnect.
+    if (!hasNextPage) following.current = filter;
+    else if (following.current === filter) void fetchNextPage();
+  }, [data, fetchNextPage, filter, hasNextPage, isFetching, isSuccess]);
+  const freshness = useRunFeed(runId, 'logs', data !== undefined, rows.at(-1)?.received_at);
   const download = useMutation({
     mutationFn: async () => {
       const response = await mrl().stream(
@@ -247,7 +258,9 @@ export function Logs({ runId }: RunTabProps) {
         onSubmit={(e) => {
           e.preventDefault();
           const value = new FormData(e.currentTarget).get('search');
-          setFilter(typeof value === 'string' ? value.trim() : '');
+          const next = typeof value === 'string' ? value.trim() : '';
+          if (next !== filter) following.current = null;
+          setFilter(next);
         }}
       >
         <label>
@@ -277,7 +290,10 @@ export function Logs({ runId }: RunTabProps) {
       )}
       {logs.hasNextPage && (
         <div>
-          <Button onClick={() => void logs.fetchNextPage()}>More log entries</Button>
+          <p>More entries are available before the live end of the log.</p>
+          <Button disabled={logs.isFetching} onClick={() => void logs.fetchNextPage()}>
+            More log entries
+          </Button>
         </div>
       )}
     </View>

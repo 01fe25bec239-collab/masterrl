@@ -2,7 +2,8 @@
 //!
 //! The `lmeval` engine commits its results as the run's final checkpoint: `samples.jsonl`
 //! (one line per scored item: `{task, sample_id, position, input, reference, prediction,
-//! scores: {metric: value}}`) and `results.json` (a summary for people). [`EvalResults`]
+//! scores: {metric: value}}` with optional `meta` and `predictions` for sandboxed scoring)
+//! and `results.json` (a summary for people). [`EvalResults`]
 //! (completion chain) reads `samples.jsonl` from storage, checks it against the suite
 //! version (every task and metric, finite values, unique items, sizes) and computes each
 //! mean's 95% bootstrap interval itself; the results and per-sample rows are written in the
@@ -62,6 +63,12 @@ pub struct Sample {
     pub prediction: String,
     /// `{metric: value}`.
     pub scores: BTreeMap<String, f64>,
+    // The scoring job reads these from the same checkpoint. The server only stores the
+    // primary prediction and the verified scores.
+    #[serde(default, rename = "meta")]
+    _meta: BTreeMap<String, Value>,
+    #[serde(default, rename = "predictions")]
+    _predictions: Vec<String>,
 }
 
 /// An aggregate, ready to store.
@@ -972,6 +979,26 @@ mod tests {
     }
 
     #[test]
+    fn accepts_lmeval_checkpoint_sample() {
+        // A row emitted by lmeval 0.1.1 for the repeat fixture.
+        let line = br#"{"input": "Repeat: kettle marble tiger", "meta": {"id": "repeat-000", "task": "repeat"}, "position": 0, "prediction": "kettle marble tiger", "predictions": [""], "reference": "kettle marble tiger", "sample_id": "repeat-000", "scores": {"loss": 5.913720607757568}, "task": "repeat"}"#;
+        let spec = serde_json::from_value(json!({"tasks": [
+            {"id": "repeat", "provider": "custom", "dataset_version_id": mrl_domain::ids::DatasetVersionId::new(),
+             "metrics": [{"name": "loss"}], "max_samples": 1}]}))
+        .unwrap();
+        let (samples, aggregates) =
+            read_samples(line, &spec, Uuid::now_v7(), &EvalsConfig::default()).unwrap();
+
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].sample_id, "repeat-000");
+        assert_eq!(samples[0].prediction, "kettle marble tiger");
+        assert_eq!(aggregates.len(), 1);
+        let loss = &aggregates[0];
+        assert_eq!((loss.metric.as_str(), loss.n), ("loss", 1));
+        assert_eq!(loss.value, 5.913720607757568);
+    }
+
+    #[test]
     fn bad_files_are_refused_with_a_reason() {
         let cfg = EvalsConfig::default();
         let id = Uuid::now_v7();
@@ -993,6 +1020,14 @@ mod tests {
             ("{not json".into(), "can't be read"),
             (
                 line("s0", 0, 1.0, 1.0).replace("\"input\"", "\"extra\":1,\"input\""),
+                "can't be read",
+            ),
+            (
+                line("s0", 0, 1.0, 1.0).replace("\"input\"", "\"meta\":[],\"input\""),
+                "can't be read",
+            ),
+            (
+                line("s0", 0, 1.0, 1.0).replace("\"input\"", "\"predictions\":[1],\"input\""),
                 "can't be read",
             ),
         ];

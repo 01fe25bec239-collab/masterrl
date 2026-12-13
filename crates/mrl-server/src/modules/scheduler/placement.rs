@@ -9,6 +9,7 @@
 
 use super::pipeline::{Demand, Fit, Placement, PlacementHints, PlacementStrategy, RoleDemand};
 use crate::modules::compute::{GpuSlot, NodeCapacity};
+use mrl_domain::ids::NodeId;
 use uuid::Uuid;
 
 /// See the module docs.
@@ -226,6 +227,12 @@ fn allowed(demand: &Demand, node: &NodeCapacity) -> Result<(), String> {
         if !r.node_ids.is_empty() && !r.node_ids.contains(&node.node_id) {
             return Err("one of the machines it is pinned to".into());
         }
+        if r.engine_fit
+            .as_ref()
+            .is_some_and(|fit| !fit.nodes.contains(&NodeId::from_uuid(node.node_id)))
+        {
+            return Err("a machine compatible with the selected engine".into());
+        }
         if let Some(p) = r.platform {
             if node.platform != Some(p) {
                 return Err(format!("a machine running {p:?}"));
@@ -384,6 +391,29 @@ mod tests {
         let p = placed(SingleNodePacking.place(&demand, &[machine], &PlacementHints::default()));
         assert_eq!(p.roles[0].1[0].index, 1);
         assert_eq!(p.roles[1].1[0].index, 0);
+    }
+
+    #[test]
+    fn busy_compatible_gpu_never_falls_back_to_an_incompatible_one() {
+        use mrl_domain::capability::matcher::RoleFit;
+        use mrl_domain::ids::GpuId;
+        let mut nodes = [fragmented(1, 2, 2), fragmented(2, 1, 1)];
+        let mut demand = want(1);
+        let gpu = nodes[0].gpus[1].id;
+        demand.roles[0].engine_fit = Some(RoleFit {
+            nodes: [NodeId::from_uuid(nodes[0].node_id)].into(),
+            devices: [GpuId::from_uuid(gpu)].into(),
+        });
+        let hints = PlacementHints::default();
+        assert_eq!(
+            placed(SingleNodePacking.place(&demand, &nodes, &hints)).gpu_ids(),
+            [gpu]
+        );
+        nodes[0].gpus[1].free = false;
+        assert!(matches!(
+            SingleNodePacking.place(&demand, &nodes, &hints),
+            Fit::Busy(_)
+        ));
     }
 
     #[test]

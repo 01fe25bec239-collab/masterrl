@@ -89,7 +89,7 @@ function Compare({ project }: { project: string }) {
           <ul>
             {data.runs.map((run) => (
               <li key={run.run_id}>
-                <a className={linkClass} href={recordHref('runs', run.run_id) + '/dashboard'}>
+                <a className={linkClass} href={recordHref('runs', run.run_id)}>
                   {run.name}
                 </a>
               </li>

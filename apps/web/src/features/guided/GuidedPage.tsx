@@ -1,10 +1,10 @@
 import { lazy, Suspense, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button, type JsonObject, PageHeader } from '@mrl/ui';
+import { Button, Dialog, PageHeader } from '@mrl/ui';
 import { catalog, getGoal, getTerm } from '../../../../../guidance/build/index.js';
 import { mrl, type Schemas } from '../../app/session';
 import { Failure, Project, panel } from '../models/registry-ui';
-import { object, text } from '../training/draft';
+import { applyGuidedPlan, object, text } from '../training/draft';
 import { RunCheck, StartRun, TrainingDraft, useTrainingDraft } from '../training/TrainingDraft';
 import { ModelStep } from '../training/steps';
 import { GuidedData } from './GuidedData';
@@ -31,6 +31,7 @@ function Guide() {
   const [step, setStep] = useState(1);
   const [machinePlans, setMachinePlans] = useState<Schemas['GuidedPlan'][]>([]);
   const [changing, change] = useState(false);
+  const [pendingPlan, setPendingPlan] = useState<Schemas['GuidedPlan']>();
   const heading = useRef<HTMLHeadingElement>(null);
   function go(next: number) {
     setStep(next);
@@ -42,11 +43,14 @@ function Guide() {
     Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
   );
   const model = text(draft.base_model_version_id);
+  const parentModel = text(draft.model);
+  const waitingForVersion = !!parentModel && !model;
   const query = useQuery({
-    queryKey: ['guided plans', project, goal?.id, dataset, model],
-    enabled: step === 3 && !!goal && !!dataset,
-    queryFn: () =>
+    queryKey: ['guided plans', project, goal?.id, dataset, parentModel, model],
+    enabled: step === 3 && !!goal && !!dataset && !waitingForVersion,
+    queryFn: ({ signal }) =>
       mrl().POST('/api/v1/guided/plan', {
+        signal,
         body: {
           project_id: project,
           goal_id: goal?.id ?? '',
@@ -55,23 +59,11 @@ function Guide() {
         },
       }),
   });
-  const options = query.data?.plans ?? [];
-  function choose(plan: Schemas['GuidedPlan']) {
-    if (!plan.submission) return;
-    const next = plan.submission as unknown as JsonObject;
-    const config = object(draft.config);
-    const fromPlan = object(next.config);
-    onChange({
-      ...draft,
-      ...next,
-      name: text(draft.name) || text(next.name),
-      config: {
-        ...config,
-        ...fromPlan,
-        common: { ...object(config.common), ...object(fromPlan.common) },
-        engine: { ...object(fromPlan.engine), ...object(config.engine) },
-      },
-    });
+  const options = waitingForVersion ? [] : (query.data?.plans ?? []);
+  function choose(plan: Schemas['GuidedPlan'], keepSettings: boolean) {
+    if (waitingForVersion || !plan.submission) return;
+    onChange(applyGuidedPlan(draft, plan.submission, keepSettings));
+    setPendingPlan(undefined);
     setMachinePlans(options.filter((item) => item.recipe_id === plan.recipe_id));
     go(4);
   }
@@ -140,18 +132,25 @@ function Guide() {
         {step === 3 && (
           <>
             {query.isFetching && <p role="status">Finding plans for your machines…</p>}
-            <Failure error={query.error} />
-            {query.isError && (
+            <Failure error={waitingForVersion ? undefined : query.error} />
+            {!waitingForVersion && query.isError && (
               <div>
                 <Button onClick={() => void query.refetch()}>Check again</Button>
               </div>
             )}
-            {((options[0] && !options[0].submission) || changing) && (
-              <details>
-                <summary>Choose a starting model</summary>
-                <ModelStep draft={draft} onChange={onChange} level="beginner" />
-              </details>
-            )}
+            <details>
+              <summary>Choose a starting model</summary>
+              <ModelStep
+                fullWeightsOnly
+                draft={draft}
+                onChange={(next) => {
+                  setPendingPlan(undefined);
+                  onChange(next);
+                }}
+                level="beginner"
+              />
+            </details>
+            {waitingForVersion && <p>Choose a ready model version to see plans.</p>}
             {(changing ? options : options.slice(0, 1)).map((plan, index) => (
               <article className="grid gap-2 rounded border border-border p-4" key={index}>
                 <h3 className="font-semibold">{plan.title}</h3>
@@ -190,7 +189,8 @@ function Guide() {
                   <div>
                     <Button
                       onClick={() => {
-                        choose(plan);
+                        if (draft.algorithm_id || draft.resources) setPendingPlan(plan);
+                        else choose(plan, false);
                       }}
                     >
                       Use this plan
@@ -211,6 +211,39 @@ function Guide() {
                 </Button>
               </div>
             )}
+            <Dialog
+              open={!!pendingPlan}
+              onClose={() => {
+                setPendingPlan(undefined);
+              }}
+              title="Keep your settings or apply this plan?"
+            >
+              {pendingPlan && (
+                <div className="grid gap-3">
+                  <p>
+                    {pendingPlan.title} on {pendingPlan.machine} ({processor(pendingPlan)}).
+                    Applying this plan can change your method, engine, and machine settings.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      onClick={() => {
+                        choose(pendingPlan, true);
+                      }}
+                    >
+                      Keep my settings
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        choose(pendingPlan, false);
+                      }}
+                    >
+                      Apply this plan
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Dialog>
             {slots.map(({ id, Page }) => (
               <Suspense key={id}>
                 <Page projectId={project} goalId={goal?.id ?? ''} />
@@ -220,6 +253,10 @@ function Guide() {
         )}
         {step === 4 && (
           <>
+            <p>
+              These recommendations use the suggested settings. Check your current settings below
+              before starting.
+            </p>
             <ul className="grid gap-2">
               {machinePlans.map((plan, index) => (
                 <li key={index}>
@@ -248,6 +285,7 @@ function Guide() {
             <Button
               variant="secondary"
               onClick={() => {
+                setPendingPlan(undefined);
                 go(step - 1);
               }}
             >

@@ -17,7 +17,7 @@ from typing import ClassVar
 M1 = Path(__file__).resolve().parents[2] / "m1"
 sys.path.insert(0, str(M1))
 from e2e1 import Run  # pyright: ignore[reportMissingImports]  # noqa: E402
-from stack import ROOT, Stack, fresh_work  # pyright: ignore[reportMissingImports]  # noqa: E402
+from stack import ROOT, Stack, db_id, fresh_work  # pyright: ignore[reportMissingImports]  # noqa: E402
 
 
 class Bridge(BaseHTTPRequestHandler):
@@ -47,6 +47,17 @@ class Bridge(BaseHTTPRequestHandler):
             time.sleep(3)
             self.stack.start_core()
             self.send_response(204)
+            self.cors()
+            self.end_headers()
+            return
+        if self.command == "POST" and self.path == "/check-test-resume":
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            pinned = self.stack.sql(
+                "SELECT a.resume_from_checkpoint_id FROM job_attempts a "
+                "JOIN jobs j ON j.id = a.job_id WHERE j.run_id = :'run' AND a.attempt_no = 2",
+                run=db_id(body["run"]),
+            )
+            self.send_response(204 if pinned == str(db_id(body["checkpoint"])) else 409)
             self.cors()
             self.end_headers()
             return
@@ -162,13 +173,6 @@ def main() -> None:
                 finally:
                     bridge.shutdown()
                     thread.join()
-            pinned = stack.sql(
-                "SELECT count(*) FROM job_attempts a JOIN jobs j ON j.id = a.job_id "
-                "JOIN runs r ON r.id = j.run_id WHERE r.name = 'Advanced CPU test' "
-                "AND a.attempt_no = 2 AND a.resume_from_checkpoint_id IS NOT NULL"
-            )
-            if int(pinned) != 1:
-                raise RuntimeError("The resumed Advanced run did not pin its checkpoint.")
             print(
                 f"CPU browser run {attempt + 1} passed in {time.monotonic() - start:.1f}s",
                 flush=True,

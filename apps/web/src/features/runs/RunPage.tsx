@@ -1,6 +1,7 @@
-import { useParams } from '@tanstack/react-router';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { useParams, useSearch } from '@tanstack/react-router';
+import { lazy, Suspense } from 'react';
 import { LoadingState, PageHeader } from '@mrl/ui';
+import { z } from 'zod';
 import { usePrefs } from '../../app/prefs';
 import { guidedTrySlots } from '../guided/guided-slots.registry';
 import { Failure, linkClass, recordHref } from '../models/registry-ui';
@@ -9,33 +10,33 @@ import { progressLine, useProgress, useRun, useRunFeed } from './live';
 import { RunActions } from './RunActions';
 import { runTabs } from './run-tabs.registry';
 
+const stateEvent = z.object({ aggregate_id: z.string(), at: z.string() });
+
 const tabs = ordered(runTabs).map((tab) => ({ ...tab, Page: lazy(tab.load) }));
 const trySlots = guidedTrySlots.map((slot) => ({ id: slot.id, Page: lazy(slot.load) }));
 
-const search = () => new URLSearchParams(window.location.hash.split('?')[1]);
-
 function Run({ runId }: { runId: string }) {
-  const [active, activate] = useState(() => search().get('tab') ?? 'overview');
-  const [guided, setGuided] = useState(() => search().get('guided') === '1');
-  useEffect(() => {
-    const update = () => {
-      activate(search().get('tab') ?? 'overview');
-      setGuided(search().get('guided') === '1');
-    };
-    window.addEventListener('hashchange', update);
-    return () => {
-      window.removeEventListener('hashchange', update);
-    };
-  }, []);
+  const { tab: active = 'overview', guided } = useSearch({ strict: false });
   const run = useRun(runId);
   const progress = useProgress(runId);
-  const freshness = useRunFeed(runId, 'state', run.isSuccess);
+  const freshness = useRunFeed(
+    runId,
+    'state',
+    run.isSuccess,
+    progress.data?.progress?.updated_at ?? run.data?.created_at,
+    (event) => {
+      const state = stateEvent.safeParse(event.json);
+      return state.success && state.data.aggregate_id === run.data?.job_id
+        ? Date.parse(state.data.at)
+        : undefined;
+    },
+  );
   useRunFeed(runId, 'progress', run.isSuccess);
   const { mode } = usePrefs();
   const visible = tabs.filter((tab) => tab.level !== 'advanced' || mode === 'advanced');
   const tab = visible.find((tab) => tab.id === active) ?? visible[0];
   const href = (id: string) =>
-    recordHref('runs', runId) + '/dashboard?tab=' + id + (guided ? '&guided=1' : '');
+    recordHref('runs', runId) + '?tab=' + id + (guided ? '&guided=1' : '');
   return (
     <>
       <PageHeader
@@ -79,7 +80,7 @@ function Run({ runId }: { runId: string }) {
               )}
             </section>
           )}
-          <nav aria-label="Run views" className="flex flex-wrap gap-3">
+          <nav aria-label="Run sections" className="flex flex-wrap gap-3">
             {visible.map((item) => (
               <a
                 key={item.id}

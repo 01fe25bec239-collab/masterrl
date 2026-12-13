@@ -29,15 +29,22 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter desktop exec playwright install --with-deps chromium
+      - run: |
+          # Playwright runs apt-get through sudo, so scope its sources for this step.
+          config=$(sudo mktemp /etc/apt/apt.conf.d/99mrlXXXXXX)
+          trap 'sudo rm -f "$config"' EXIT
+          sudo tee "$config" >/dev/null <<'EOF'
+          Dir::Etc::sourcelist "sources.list.d/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          EOF
+          pnpm --filter desktop exec playwright install --with-deps chromium
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: 0.11.28
       - name: Install the CPU worker sandbox and database programs
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap postgresql-16
+          .github/scripts/install-ubuntu-packages.sh --no-install-recommends bubblewrap postgresql-16
           echo "MRL_PGBUNDLE__BIN_DIR=/usr/lib/postgresql/16/bin" >> "$GITHUB_ENV"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo build --locked -p mrl-server -p mrl-agent
