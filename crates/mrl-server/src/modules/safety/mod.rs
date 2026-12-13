@@ -529,14 +529,28 @@ impl Watch {
         // A late input can change later evaluations that already used its window.
         let baseline_changed = steps.iter().any(baseline_step);
         let rows = sqlx::query_as::<_, Reading>(
-            "WITH current_points AS (
+            "WITH audit_neighbors AS (
+               SELECT neighbor.step FROM unnest($4::bigint[]) AS changed(step)
+               CROSS JOIN LATERAL (
+                 (SELECT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
+                  WHERE s.run_id=$1 AND s.name=$7 AND s.rank IS NULL AND s.split IN ('', 'train')
+                    AND p.attempt_id=$3 AND COALESCE(p.declared,s.declared) AND p.step < changed.step
+                  ORDER BY p.step DESC LIMIT 1)
+                 UNION ALL
+                 (SELECT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
+                  WHERE s.run_id=$1 AND s.name=$7 AND s.rank IS NULL AND s.split IN ('', 'train')
+                    AND p.attempt_id=$3 AND COALESCE(p.declared,s.declared) AND p.step > changed.step
+                  ORDER BY p.step LIMIT 1)
+               ) neighbor
+             ), current_points AS (
                SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value,
                       CASE WHEN $6 AND p.declared AND s.split = 'train' AND
                            count(*) OVER (PARTITION BY s.id, p.step, p.batch_id) = 1
                            THEN p.batch_id END AS snapshot
                FROM metric_series s JOIN metric_points p ON p.series_id = s.id
                WHERE s.run_id = $1 AND COALESCE(p.declared, s.declared) AND s.rank IS NULL AND s.split IN ('', 'train')
-                 AND s.name = ANY($2) AND p.attempt_id = $3 AND ($5 OR EXISTS (
+                 AND s.name = ANY($2) AND p.attempt_id = $3 AND ($5 OR
+                   (s.name=$7 AND p.step IN (SELECT step FROM audit_neighbors)) OR EXISTS (
                    SELECT 1 FROM unnest($4::bigint[]) AS changed(step)
                    WHERE p.step BETWEEN changed.step - 300 AND changed.step + 300))
                ORDER BY s.name, p.step, (s.split = 'train') DESC, p.ts DESC, p.batch_id DESC
@@ -556,7 +570,7 @@ impl Watch {
              )
              SELECT name, step, value, NULL AS baseline, snapshot FROM current_points
              UNION ALL SELECT name, step, value, batch_id, NULL FROM baseline_points",
-        ).bind(batch.run_id).bind(&inputs.names).bind(batch.attempt_id).bind(steps).bind(baseline_changed).bind(inputs.policy.enabled())
+        ).bind(batch.run_id).bind(&inputs.names).bind(batch.attempt_id).bind(steps).bind(baseline_changed).bind(inputs.policy.enabled()).bind(crate::modules::rh04::INPUT)
             .fetch_all(&mut **tx).await?;
         let mut history = History {
             max_grad_norm: batch
@@ -603,7 +617,7 @@ impl Watch {
                 .or_default()
                 .insert(step, f64::NAN);
         }
-        let evaluation_steps: std::collections::BTreeSet<_> = history
+        let mut evaluation_steps: std::collections::BTreeSet<_> = history
             .series
             .values()
             .flat_map(|series| series.keys().copied())
@@ -612,6 +626,18 @@ impl Watch {
                 before > 0 && (baseline_changed || step - steps[before - 1] <= 300)
             })
             .collect();
+        // A late audit can change the next audit even when the two are far apart.
+        // Do not widen any other detector's window or evaluation steps.
+        let mut audit_only = std::collections::BTreeSet::new();
+        if let Some(audits) = history.series.get(crate::modules::rh04::INPUT) {
+            for step in steps.iter().filter(|s| audits.contains_key(s)) {
+                if let Some((&next, _)) = audits.range((step + 1)..).next() {
+                    if evaluation_steps.insert(next) {
+                        audit_only.insert(next);
+                    }
+                }
+            }
+        }
         let mut monitors = if was_current {
             sqlx::query_as::<_, (String, i64, i16, i32, i32)>(
                 "SELECT detector, step, severity, clear_count, clear_after FROM safety_monitors
@@ -644,6 +670,9 @@ impl Watch {
         for step in evaluation_steps {
             let window = history.at(step);
             for detector in &detectors {
+                if audit_only.contains(&step) && detector.id != "D-RH-04" {
+                    continue;
+                }
                 if let Some(finding) = (detector.test)(&window).filter(|f| f.step == step) {
                     job = self
                         .apply(tx, batch, job, detector, finding, &mut monitors)

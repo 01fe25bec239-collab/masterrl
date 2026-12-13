@@ -75,6 +75,17 @@ impl History {
                 .series
                 .iter()
                 .map(|(name, points)| {
+                    if name == crate::modules::rh04::INPUT {
+                        return (
+                            name.clone(),
+                            points
+                                .range(..=step)
+                                .rev()
+                                .take(2)
+                                .map(|(&s, &v)| (s, v))
+                                .collect(),
+                        );
+                    }
                     (
                         name.clone(),
                         points
