@@ -35,7 +35,7 @@ from mrl_runtime.rewards_client import RewardClient, Sample
 from mrl_runtime.rl import PolicySync
 
 from .cluster import Completion, addresses, cluster, release, wait_for_head
-from .config import LagError, parse, pins
+from .config import SAMPLE_STRIDE, SAMPLE_TRIES, LagError, global_seed, parse, pins
 from .training import CriticError, Peer, Sampler, Trainer, distributions
 
 
@@ -83,6 +83,7 @@ class VerlEngine(BaseEngine):
     def validate(self, req):
         try:
             parse(req.config)
+            global_seed(req.config)
             reward_pin(req.config)
             if req.hardware.gpu_indices:
                 raise ValueError("This engine profile runs on CPU only.")
@@ -117,7 +118,7 @@ class VerlEngine(BaseEngine):
         cfg = ctx.config
         self.settings = parse(cfg)
         self.total = min(ctx.smoke_steps or self.settings.max_steps, self.settings.max_steps)
-        self.seed = int(cfg.raw.get("seeds", {}).get("global", cfg.common.get("seed", 0)))
+        self.seed = global_seed(cfg)
         self.start = 0
         self.parent = None
         self.rows = []
@@ -178,6 +179,7 @@ class VerlEngine(BaseEngine):
             or ctx.config.raw.get("parent_policy_version") != self.parent
         ):
             raise ValueError("Resume from the same policy, model, reward and training settings.")
+        self.restored_metrics = state.get("metrics", {})
         saved = torch.load(root / "optimizer.pt", map_location="cpu", weights_only=True)
         trainer = self.trainer
         trainer.optimizer.load_state_dict(saved["actor"])
@@ -217,6 +219,7 @@ class VerlEngine(BaseEngine):
             "signature": self.signature,
             "global_step": step,
             "policy_version": policy,
+            "metrics": stats,
             "reward_client": self.client.state_dict(),
         }
         (root / "trainer_state.json").write_text(
@@ -248,7 +251,10 @@ class VerlEngine(BaseEngine):
         prompt, reference, tokens = self._prompt(step + retry)
         s = self.settings
         future = worker.sample.remote(
-            tokens, s.num_generations, s.max_completion_length, self.seed + step * 16 + retry
+            tokens,
+            s.num_generations,
+            s.max_completion_length,
+            self.seed + step * SAMPLE_STRIDE + retry,
         )
         return future, prompt, reference, len(tokens)
 
@@ -299,7 +305,7 @@ class VerlEngine(BaseEngine):
 
     def _batch(self, ray, worker, sync, step, pending):
         s = self.settings
-        for retry in range(8):
+        for retry in range(SAMPLE_TRIES):
             batch, rewards, rollout, lag = self._score(
                 ray, pending or self._sample(worker, step, retry), sync, step
             )
@@ -338,10 +344,6 @@ class VerlEngine(BaseEngine):
         return Peer(ray, worker, model, tokens), worker, tokens
 
     def _train(self, ctx, ray):
-        if self.start == self.total:
-            # The harness reports the staged parent's committed id on a no-op retry.
-            yield Progress(self.start, self.total)
-            return
         cfg, s = ctx.config, self.settings
         model = self.trainer.model
         events = []
@@ -363,9 +365,15 @@ class VerlEngine(BaseEngine):
                 expected = distributions(model, torch.tensor([tokens]), 1)[0][0].tolist()
             return sync.synchronize(peer, step, fingerprint(model), tokens, expected)
 
-        publish(self.start)
+        policy = publish(self.start)
         yield from events
         events.clear()
+        if self.start == self.total:
+            # The agent requires a final commit owned by this attempt, even
+            # when the previous attempt already performed the last update.
+            yield Progress(self.start, self.total)
+            yield self._save(ctx, self.start, policy, self.restored_metrics, peer)
+            return
         pending = None
         for step in range(self.start + 1, self.total + 1):
             if self.cancel_requested.is_set():
@@ -400,13 +408,16 @@ class VerlEngine(BaseEngine):
     def run(self, ctx: JobContext) -> Iterator[EngineEvent]:
         with cluster(ctx.allocation, ctx.scratch_dir, ctx.attempt_id) as ray:
             if not ctx.primary:
-                wait_for_head(ray, ctx.allocation, self.cancel_requested)
+                yield from wait_for_head(ray, ctx.allocation, self.cancel_requested)
                 return
             if ctx.allocation.world_size == 1:
                 yield from self._train(ctx, ray)
                 return
             control = Completion.on_head(ray)
-            yield from self._train(ctx, ray)
+            for event in self._train(ctx, ray):
+                if isinstance(event, Progress):
+                    ray.get(control.advance.remote(event.step, event.total_steps), timeout=10)
+                yield event
             release(ray, control, ctx.allocation.world_size - 1)
 
     def cleanup(self, ctx):

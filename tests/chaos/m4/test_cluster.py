@@ -9,13 +9,15 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
 pytest.importorskip("mrl_adapter_verl")
 from mrl_adapter_verl.cluster import Completion, addresses, cluster, release, wait_for_head
 
-from mrl_runtime.adapter import Allocation
+from mrl_runtime.adapter import Allocation, JobContext
 
 
 def test_peer_must_be_in_measured_group():
@@ -62,7 +64,9 @@ def driver(port, mode):
     try:
         with cluster(allocation, Path("/tmp"), "cpu-test") as ray:
             if mode == "peer":
-                wait_for_head(ray, allocation, threading.Event())
+                progress = list(wait_for_head(ray, allocation, threading.Event()))
+                assert progress[-1].step == 51
+                assert progress[-1].total_steps == 51
                 return
             host, assigned = ray.get_runtime_context().gcs_address.rsplit(":", 1)
             assert ray.get(ray.remote(lambda: 42).remote(), timeout=30) == 42
@@ -70,6 +74,7 @@ def driver(port, mode):
                 raise ArithmeticError
             if mode == "pair":
                 control = Completion.on_head(ray)
+                ray.get(control.advance.remote(51, 51))
                 release(ray, control, 1)
     except ArithmeticError:
         assert mode == "failure"
@@ -128,3 +133,44 @@ def run_killed_worker(script, marker, scratch):
                 return
         time.sleep(0.1)
     pytest.fail("The killed worker left its Ray head or temporary directory behind.")
+
+
+def test_healthy_peer_crosses_watchdog_window(tmp_path):
+    from mrl_adapter_verl import manifest  # noqa: PLC0415
+    from mrl_adapter_verl.engine import VerlEngine  # noqa: PLC0415
+
+    from mrl_runtime.harness.worker import Harness, HarnessOptions  # noqa: PLC0415
+
+    # Advance the harness clock by ten minutes per training step. A stuck
+    # writer must not keep its peer healthy with repeated polling alone.
+    control = Completion()
+    clock = 0
+    harness = Harness(
+        VerlEngine(),
+        manifest(),
+        "",
+        HarnessOptions("pair", "nonce", primary=False, spool_dir=tmp_path),
+    )
+    ctx = Mock(spec=JobContext)
+    actor = SimpleNamespace(poll=SimpleNamespace(remote=control.poll))
+    ray = SimpleNamespace(
+        get_actor=lambda _: actor,
+        get=lambda result, timeout: result,
+        nodes=lambda: [{"Alive": True}, {"Alive": True}],
+    )
+    cancel = SimpleNamespace(wait=lambda _: False)
+    stream = wait_for_head(ray, Allocation(world_size=2, node_rank=1), cancel)
+    with patch("mrl_runtime.harness.worker.time.monotonic", lambda: clock):
+        for step in range(1, 6):
+            clock += 600
+            control.advance(step, 5)
+            event = next(stream)
+            harness._step(event.step)
+            harness._supervise(ctx)
+            assert harness._harness_failure is None
+        control.finish()
+        assert list(stream) == []
+        clock += 1801
+        harness._supervise(ctx)
+        assert harness._harness_failure is not None
+        assert harness._harness_failure.sub_code == "NO_PROGRESS"

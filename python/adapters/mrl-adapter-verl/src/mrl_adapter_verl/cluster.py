@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from ipaddress import IPv4Address
 from pathlib import Path
 
-from mrl_runtime.adapter import Allocation
+from mrl_runtime.adapter import Allocation, Progress
 
 
 def addresses(a: Allocation) -> tuple[str, str, int]:
@@ -154,8 +154,12 @@ class Completion:
         )
 
     def __init__(self):
+        self.progress = (0, None)
         self.done = False
         self.stopped = set()
+
+    def advance(self, step, total):
+        self.progress = (step, total)
 
     def finish(self):
         self.done = True
@@ -164,7 +168,7 @@ class Completion:
     def poll(self, rank):
         if self.done:
             self.stopped.add(rank)
-        return self.done
+        return self.done, self.progress
 
 
 def wait_for_head(ray, allocation, cancel):
@@ -177,8 +181,13 @@ def wait_for_head(ray, allocation, cancel):
             if time.monotonic() >= until:
                 raise
             time.sleep(0.1)
+    last = 0
     while not cancel.wait(0.2):
-        if ray.get(control.poll.remote(allocation.node_rank), timeout=10):
+        done, (step, total) = ray.get(control.poll.remote(allocation.node_rank), timeout=10)
+        if step > last:
+            last = step
+            yield Progress(step, total)
+        if done:
             return
         if sum(n["Alive"] for n in ray.nodes()) != allocation.world_size:
             raise RuntimeError("A training machine left the Ray group.")

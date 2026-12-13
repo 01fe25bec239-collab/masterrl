@@ -221,7 +221,11 @@ def test_final_commit_and_rollback(context):
                 "seeds": {"global": 42},
             },
         )
-        ctx = replace(context, config=cfg, attempt_id="retry", resume_from=first.path)
+        work = context.work_dir / f"retry-{total}"
+        work.mkdir()
+        ctx = replace(
+            context, config=cfg, attempt_id="retry", resume_from=first.path, work_dir=work
+        )
         engine = VerlEngine()
         try:
             engine.prepare(ctx)
@@ -230,9 +234,14 @@ def test_final_commit_and_rollback(context):
             assert engine.trainer.critic_optimizer.param_groups[0]["lr"] == 5e-5
             events = list(engine.run(ctx))
             if total == 1:
-                assert not any(
-                    isinstance(e, (Metrics, CheckpointReady, RolloutBatch)) for e in events
-                )
+                assert not any(isinstance(e, RolloutBatch) for e in events)
+                (final,) = [e for e in events if isinstance(e, CheckpointReady)]
+                assert final.is_final
+                assert final.step == 1
+                assert final.policy_version == 2
+                assert final.metrics == first.metrics
+                assert engine.trainer.scheduler.last_epoch == 1
+                assert engine.client.state_dict()["batches"] == 1
             else:
                 assert engine.trainer.scheduler.get_last_lr() == [5e-6]
                 assert [e.step for e in events if isinstance(e, CheckpointReady)] == [2]
@@ -287,3 +296,19 @@ def test_masked_sample_does_not_train_or_drop_the_other_samples(context):
         } <= metrics.keys()
     finally:
         engine.cleanup(context)
+
+
+@pytest.mark.parametrize("seed", [None, "oops", True, 2.5, -1, 2**63 - 16_000_007])
+def test_invalid_seed(context, seed):
+    cfg = replace(context.config, raw={**context.config.raw, "seeds": {"global": seed}})
+    assert (
+        not VerlEngine()
+        .validate(ValidationRequest(cfg, context.staged_paths, HardwareProfile()))
+        .ok
+    )
+
+
+def test_largest_seed(context):
+    seed = 2**63 - 1 - 16_000_007
+    cfg = replace(context.config, raw={**context.config.raw, "seeds": {"global": seed}})
+    assert VerlEngine().validate(ValidationRequest(cfg, context.staged_paths, HardwareProfile())).ok

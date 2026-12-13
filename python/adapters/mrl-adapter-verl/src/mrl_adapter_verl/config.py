@@ -7,6 +7,22 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mrl_runtime.adapter import ResolvedConfig
 
+MAX_STEPS = 1_000_000
+SAMPLE_STRIDE = 16
+SAMPLE_TRIES = 8
+MAX_SEED = 2**63 - 1 - (MAX_STEPS * SAMPLE_STRIDE + SAMPLE_TRIES - 1)
+
+
+def global_seed(cfg: ResolvedConfig) -> int:
+    seeds = cfg.raw.get("seeds", {})
+    if not isinstance(seeds, dict):
+        raise ValueError("Use a seeds object with an integer global seed.")
+    seed = seeds.get("global", cfg.common.get("seed", 0))
+    if type(seed) is not int or not 0 <= seed <= MAX_SEED:
+        raise ValueError(f"Choose an integer seed between 0 and {MAX_SEED}.")
+    return seed
+
+
 SWITCH = {
     "grpo": ("grpo", "vanilla"),
     "dr_grpo": ("grpo", "dr_grpo"),
@@ -20,7 +36,7 @@ SWITCH = {
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
-    max_steps: int = Field(10, ge=1, le=1000000)
+    max_steps: int = Field(10, ge=1, le=MAX_STEPS)
     num_generations: int = Field(4, ge=2, le=32)
     max_completion_length: int = Field(8, ge=1, le=256)
     learning_rate: float = Field(1e-5, gt=0, le=1)

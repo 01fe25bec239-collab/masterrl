@@ -1986,6 +1986,11 @@ impl Runner {
             }
             Some(WorkerBody::Exit(r)) if primary => {
                 // Saved before the ack, so an agent restart still knows how the worker ended.
+                // Non-writers send progress only on heartbeats. A quick Ray
+                // shutdown may deliver the final step before the next beat.
+                if self.rec.spec.ray_group() && !self.rec.spec.writer() {
+                    self.rec.last_step = r.final_step;
+                }
                 self.rec.exit_report = Some(r.encode_to_vec());
                 self.rec.requests.retain(|raw| {
                     !mrl_proto::worker::v1::AgentMessage::decode(raw.as_slice())

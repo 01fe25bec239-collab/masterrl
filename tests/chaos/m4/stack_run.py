@@ -1,8 +1,10 @@
 """Two real CPU agents, P44 placement and a pinned HF rollout over Ray."""
 
 import json
+import os
 import runpy
 import shutil
+import signal
 import socket
 import subprocess
 import uuid
@@ -83,14 +85,99 @@ def released(stack, peer, attempt):
     stack.wait(stopped, 60, "the attempt and its Ray processes to stop")
 
 
-def verify(stack, peer, run, step):
+def first_exit(stack, peer, run, rank):
+    """Delay one agent's CONTROL lane until the other exit is durable."""
+    stack.wait_run(run, {"RUNNING"}, 240)
+    (attempt,) = stack.api("GET", f"/runs/{run}/attempts")["items"]
+    agent = (peer, stack)[rank].agent
+    os.kill(agent.pid, signal.SIGSTOP)
+    try:
+        stack.wait(
+            lambda: (
+                stack.sql(
+                    """SELECT p.node_rank FROM scheduler_attempt_reports s
+                JOIN attempt_placements p USING(attempt_id,node_id)
+                WHERE s.attempt_id=:'attempt' AND trainer_completed""",
+                    attempt=db_id(attempt["id"]),
+                )
+                == str(rank)
+            ),
+            50,
+            f"rank {rank} to finish first",
+            every=0.2,
+        )
+    finally:
+        os.kill(agent.pid, signal.SIGCONT)
+    log(f"{run} rank {rank} finished first")
+
+
+def kill_after_commit(stack, peer, run):
+    """Freeze the writer after staging so the agent can finish the upload."""
+    stack.wait_run(run, {"RUNNING"}, 240)
+    (attempt,) = stack.api("GET", f"/runs/{run}/attempts")["items"]
+    attempt_id = attempt["id"]
+
+    def staged():
+        head, _ = records(stack, peer, attempt_id)
+        if any(c["is_final"] and c["commit_requested"] for c in head["checkpoints"].values()):
+            return head
+        return None
+
+    head = stack.wait(staged, 120, "final checkpoint request", every=0.02)
+    (worker,) = [w for w in head["workers"] if w["primary"]]
+    pid = worker["identity"]["pid"]
+    assert attempt_id in subprocess.check_output(
+        ["ps", "-p", str(pid), "-o", "command="], text=True
+    )
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        saved = stack.wait(
+            lambda: stack.sql(
+                """SELECT id FROM checkpoints WHERE attempt_id=:'attempt'
+                AND is_final AND state='COMMITTED'""",
+                attempt=db_id(attempt_id),
+            ),
+            45,
+            "the writer's final commit",
+            every=0.2,
+        )
+    except BaseException:
+        os.kill(pid, signal.SIGCONT)
+        raise
+    os.kill(pid, signal.SIGKILL)
+    log(f"{run} killed writer after commit {saved}")
+    return saved
+
+
+def verify(stack, peer, run, step, recovered=None):
     row = stack.wait_run(run, {"COMPLETED"}, 360)
     checkpoint = stack.api("GET", f"/checkpoints/{row['final_checkpoint_id']}")
     assert checkpoint["state"] == "COMMITTED"
     assert checkpoint["step"] == step
     assert checkpoint["is_final"]
-    (attempt,) = stack.api("GET", f"/runs/{run}/attempts")["items"]
-    assert attempt["state"] == "EXITED_OK", attempt
+    attempts = stack.api("GET", f"/runs/{run}/attempts")["items"]
+    (attempt,) = [a for a in attempts if a["state"] == "EXITED_OK"]
+    assert attempt["last_step"] == step
+    if recovered:
+        assert len(attempts) == 2
+        assert str(db_id(checkpoint["id"])) != recovered
+        assert (
+            stack.sql(
+                """SELECT a.resume_from_checkpoint_id=:'parent'
+            AND a.id=c.attempt_id AND a.last_step=c.global_step
+            FROM job_attempts a JOIN checkpoints c ON c.id=:'child'
+            WHERE a.id=:'attempt'""",
+                parent=recovered,
+                child=db_id(checkpoint["id"]),
+                attempt=db_id(attempt["id"]),
+            )
+            == "t"
+        )
+        assert [step for step, _ in Run(stack).losses(run)] == [1]
+        previous = next(a for a in attempts if a["state"] != "EXITED_OK")
+        released(stack, peer, previous["id"])
+    else:
+        assert len(attempts) == 1
     assert (
         stack.sql(
             """SELECT g.released_at IS NOT NULL AND g.ray_token IS NULL
@@ -105,6 +192,7 @@ def verify(stack, peer, run, step):
         == "t"
     )
     head, worker = records(stack, peer, attempt["id"])
+    assert head["last_step"] == worker["last_step"] == step
     assert head["checkpoints"]
     assert not worker["checkpoints"]
     released(stack, peer, attempt["id"])
@@ -146,9 +234,15 @@ def main():
                 assert not validation["ok"], validation
                 assert "Link Doctor" in str(validation["issues"]), validation
                 sft["link"](stack, peer)
+            if method == "grpo":
+                body["config"]["common"].update(max_steps=1, learning_rate=0.002)
+                del body["config"]["engine"]["max_steps"]
+            else:
+                body["retry"]["budgets"]["HARNESS_ERROR"] = 1
             run = stack.api("POST", path, body, key=str(uuid.uuid4()))["id"]
             log(f"{method} first run {run}")
-            first = verify(stack, peer, run, 1)
+            recovered = kill_after_commit(stack, peer, run) if method == "ppo" else None
+            first = verify(stack, peer, run, 1, recovered)
             child = stack.api(
                 "POST",
                 f"/runs/{run}:branch",
@@ -156,8 +250,10 @@ def main():
                 key=str(uuid.uuid4()),
             )
             assert child["parent_checkpoint_id"] == first
+            first_exit(stack, peer, child["id"], int(method == "ppo"))
             verify(stack, peer, child["id"], 2)
             assert [step for step, _ in Run(stack).losses(child["id"])] == [2]
+        body["retry"]["budgets"]["HARNESS_ERROR"] = 0
         body["config"]["engine"].update(max_steps=10000, checkpoint_every=10000)
         failed = stack.api("POST", path, body, key=str(uuid.uuid4()))["id"]
         stack.wait_run(failed, {"RUNNING"}, 180)
