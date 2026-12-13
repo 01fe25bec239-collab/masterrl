@@ -13,7 +13,7 @@ from pathlib import Path
 # Ray probes accelerators on import (system_profiler on macOS). Load it
 # with the engine, before the harness opens its gRPC control channel.
 import ray
-from ray._private import ray_constants
+from ray._private import ray_constants, services
 from ray._raylet import AuthenticationTokenLoader, Config
 
 from mrl_runtime.adapter import Allocation, Progress
@@ -86,13 +86,17 @@ with (
         yield os.fsdecode(name)
 
 
-def _connect(address, local, tmp, attempt):
+def _connect(address, local, tmp, attempt, node_id):
     # ray.init otherwise replaces loopback with the runner IP, unreachable
     # from the private trainer network. Keep the addresses Link Doctor tested.
+    # Ray 2.61 scans every process for local raylets. The owner already knows
+    # its node ID, even where the OS denies access to other command lines.
+    discover = services.find_node_ids
     previous = ray_constants.ENABLE_RAY_CLUSTER
     if IPv4Address(address.split(":")[0]).is_loopback or IPv4Address(local).is_loopback:
         ray_constants.ENABLE_RAY_CLUSTER = False
     try:
+        services.find_node_ids = lambda: {node_id}
         ray.init(
             address=address,
             namespace=attempt,
@@ -106,6 +110,7 @@ def _connect(address, local, tmp, attempt):
             "Run Link Doctor again and check the private trainer network."
         ) from exc
     finally:
+        services.find_node_ids = discover
         ray_constants.ENABLE_RAY_CLUSTER = previous
 
 
@@ -153,12 +158,12 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
         with _owner(command) as owner:
             if owner.stdout is None or not (ready := owner.stdout.readline()):
                 raise RuntimeError("Ray could not start. Check the group address and peer logs.")
-            tmp, address = ready.decode().split()
+            tmp, address, node_id = ready.decode().split()
             os.environ.update(driver_flags)
             Config.initialize("")
             AuthenticationTokenLoader.instance().reset_cache()
             try:
-                _connect(address, local, tmp, attempt)
+                _connect(address, local, tmp, attempt, node_id)
                 deadline = time.monotonic() + 60
                 while True:
                     alive = [n for n in ray.nodes() if n["Alive"]]

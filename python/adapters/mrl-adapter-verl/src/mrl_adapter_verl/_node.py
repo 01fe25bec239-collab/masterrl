@@ -35,7 +35,7 @@ def main():
         node = Node(params, head=primary, shutdown_at_exit=False, spawn_reaper=True)
         try:
             signal.alarm(0)
-            print(tmp, node.address, flush=True)
+            print(tmp, node.address, node.node_id, flush=True)
             sys.stdin.buffer.read()
         finally:
             signal.alarm(15)

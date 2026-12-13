@@ -78,7 +78,7 @@ def driver(port, mode):
             pytest.fail("The worker joined a missing head.")
         return
     if mode == "lost":
-        ready = SimpleNamespace(stdout=BytesIO(f"/tmp 127.0.0.1:{port}\n".encode()))
+        ready = SimpleNamespace(stdout=BytesIO(f"/tmp 127.0.0.1:{port} unreachable\n".encode()))
         with (
             patch("mrl_adapter_verl.cluster._owner", return_value=nullcontext(ready)),
             pytest.raises(RayConnectionError, match=rf"Ray GCS at 127.0.0.1:{port}.*Link Doctor"),
@@ -88,9 +88,16 @@ def driver(port, mode):
         return
     # Linux may resolve the runner hostname even when only loopback is routed.
     ray._private.ray_constants.ENABLE_RAY_CLUSTER = True
-    with patch("ray._private.services.node_ip_address_from_perspective", return_value="10.1.0.199"):
+    discover = ray._private.services.find_node_ids
+    with (
+        patch("ray._private.services.node_ip_address_from_perspective", return_value="10.1.0.199"),
+        patch(
+            "ray._private.services._find_address_from_flag", side_effect=SystemError("proc_cmdline")
+        ),
+    ):
         exercise_cluster(allocation, mode)
     assert ray._private.ray_constants.ENABLE_RAY_CLUSTER
+    assert ray._private.services.find_node_ids is discover
 
 
 def exercise_cluster(allocation, mode):
