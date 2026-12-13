@@ -543,7 +543,14 @@ mod tests {
         let epoch = n["session_epoch"].as_i64().unwrap();
 
         link.stop().await;
-        gw.wait_status(&node, "DEGRADED").await;
+        // A slow runner can poll past the short DEGRADED window; the outbox check below
+        // still proves the node went DEGRADED before OFFLINE.
+        gw.wait(
+            &node,
+            |n| n["status"] == "DEGRADED" || n["status"] == "OFFLINE",
+            "status DEGRADED or OFFLINE",
+        )
+        .await;
         gw.wait_status(&node, "OFFLINE").await;
         let link = a.run();
         let n = gw.wait_status(&node, "ONLINE").await;
