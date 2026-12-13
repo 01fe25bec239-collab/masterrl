@@ -12,10 +12,7 @@ const post =
       options: { path: { run: string }; headers?: Record<string, string>; body?: unknown },
     ) => Promise<unknown>
   >();
-vi.mock('../../app/session', () => ({ getSession: () => ({ desktop: null }) }));
-vi.mock('@mrl/api-client/generated/mrl-api-v1', () => ({
-  createMrlClient: () => ({ POST: post }),
-}));
+vi.mock('../../app/session', () => ({ mrl: () => ({ POST: post }) }));
 
 const run = { id: 'run_training', state: 'RUNNING' } as Schemas['Run'];
 

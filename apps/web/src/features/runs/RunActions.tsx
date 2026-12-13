@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button, Dialog } from '@mrl/ui';
-import type { Schemas } from '../../app/session';
+import { mrl, type Schemas } from '../../app/session';
 import { Failure, recordHref } from '../models/registry-ui';
 import { useRegistrySubmission } from '../models/submission';
 import { canRetryTrainingAction, submitTrainingAction } from '../training/actions';
@@ -19,12 +19,12 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
       try {
         return await submitTrainingAction(
           'training control:' + run.id + ':' + kind,
-          async (headers, client): Promise<{ message: string; destination?: string }> => {
+          async (headers): Promise<{ message: string; destination?: string }> => {
             if (kind === 'branch' || kind === 'resume') {
               const next =
                 kind === 'branch'
-                  ? await client.POST('/api/v1/runs/{run}:branch', { path, headers, body: {} })
-                  : await client.POST('/api/v1/runs/{run}:resume', { path, headers, body: {} });
+                  ? await mrl().POST('/api/v1/runs/{run}:branch', { path, headers, body: {} })
+                  : await mrl().POST('/api/v1/runs/{run}:resume', { path, headers, body: {} });
               return {
                 message:
                   next.state === 'REJECTED'
@@ -34,18 +34,18 @@ export function RunActions({ run }: { run: Schemas['Run'] }) {
               };
             }
             if (kind === 'pause') {
-              await client.POST('/api/v1/runs/{run}:pause', { path, headers });
+              await mrl().POST('/api/v1/runs/{run}:pause', { path, headers });
               return { message: 'Pause requested.' };
             }
             if (kind === 'stop') {
-              const latest = await client.GET('/api/v1/runs/{run}', { path });
+              const latest = await mrl().GET('/api/v1/runs/{run}', { path });
               if (!['CANCELLING', 'CANCELLED'].includes(latest.state))
-                await client.POST('/api/v1/runs/{run}:cancel', { path });
+                await mrl().POST('/api/v1/runs/{run}:cancel', { path });
               return { message: 'Stop requested.' };
             }
-            const saved = await client.POST('/api/v1/runs/{run}:checkpoint', { path, headers });
+            const saved = await mrl().POST('/api/v1/runs/{run}:checkpoint', { path, headers });
             if (kind === 'checkpoint') return { message: 'Checkpoint saved.' };
-            await client.POST('/api/v1/runs/{run}:cancel', {
+            await mrl().POST('/api/v1/runs/{run}:cancel', {
               path,
               body: { checkpoint_id: saved.checkpoint_id },
             });
