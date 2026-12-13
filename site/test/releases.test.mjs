@@ -19,3 +19,13 @@ test('only verified stable installers from this repository appear', () => {
     assert.deepEqual(downloads({ ...release, ...change }), []);
   assert.deepEqual(downloads(null), []);
 });
+
+import { readFileSync } from 'node:fs';
+test('team install instructions put trust and TLS setup first', () => {
+  const text = readFileSync('src/pages/guides.astro', 'utf8')
+    .split('Share a team')[1]
+    .split('</section>')[0];
+  const before = text.split('Install a team core')[0];
+  assert.match(before, /trusted cores/i);
+  assert.match(before, /certificate and private key/i);
+});
