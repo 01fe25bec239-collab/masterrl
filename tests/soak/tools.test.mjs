@@ -81,7 +81,13 @@ test('upgrade receipt requires checkpoint and backup and the same running jobs',
   };
   const saved = { id: 'c', state: 'COMMITTED', step: 12, run_id: 'run_a' };
   const readyAt = Date.parse('2026-12-13T01:02:03Z');
-  const later = { ...saved, id: 'd', step: 14, committed_at: '2026-12-13T01:02:02Z' };
+  const later = {
+    ...saved,
+    id: 'd',
+    step: 14,
+    created_at: '2026-12-13T01:02:04Z',
+    committed_at: '2026-12-13T01:02:08Z',
+  };
   let latest = 'c';
   const call = async (path) =>
     path === 'checkpoints/c'
@@ -112,12 +118,15 @@ test('upgrade receipt requires checkpoint and backup and the same running jobs',
   later.run_id = 'run_b';
   await assert.rejects(verify(call, 'after', file, metadata), /progress/);
   later.run_id = 'run_a';
-  // A step committed by the old core after the receipt proves nothing about recovery.
-  for (const at of [later.committed_at, null, 'bad', '2026-12-13T01:02:03Z']) {
-    later.committed_at = at;
-    await assert.rejects(verify(call, 'after', file, metadata), /progress/);
+  // The new core can finish a pending commit staged by the old core without training.
+  for (const field of ['created_at', 'committed_at']) {
+    const valid = later[field];
+    for (const at of ['2026-12-13T01:01:57Z', null, 'bad', '2026-12-13T01:02:03Z']) {
+      later[field] = at;
+      await assert.rejects(verify(call, 'after', file, metadata), /progress/);
+    }
+    later[field] = valid;
   }
-  later.committed_at = '2026-12-13T01:02:04Z';
   await verify(call, 'after', file, metadata);
   job.job_id = 'other';
   await assert.rejects(verify(call, 'after', file, metadata), /missing/);

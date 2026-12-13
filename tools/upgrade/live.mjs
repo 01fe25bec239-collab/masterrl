@@ -102,10 +102,11 @@ export async function verify(call, phase, file, metadata) {
         !Number.isSafeInteger(next.step) ||
         next.step <= c.step ||
         !Number.isSafeInteger(readyAt) ||
+        !(Date.parse(next.created_at) > readyAt) ||
         !(Date.parse(next.committed_at) > readyAt)
       )
         throw Error(
-          'No later training progress yet. Wait for a checkpoint committed after startup and try again.',
+          'No later training progress yet. Wait for a checkpoint created and committed after startup and try again.',
         );
     }
     console.log('Running jobs and backup preserved.', old.version, '→', version);
