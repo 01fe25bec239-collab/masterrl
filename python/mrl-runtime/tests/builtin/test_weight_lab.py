@@ -1,0 +1,128 @@
+"""Tiny CPU fixtures for inspection and immutable controls."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from safetensors.numpy import load_file, save_file
+
+from mrl_runtime.builtin.engine import discover_tasks
+from mrl_runtime.builtin.tasks import TaskContext
+from mrl_runtime.builtin.weight_ops import WEIGHT_OPS
+from mrl_runtime.builtin.weight_stats import LIMIT, WEIGHT_STATS
+
+NAME = "model.layers.0.q_proj.weight"
+
+
+def model(path: Path, data: list[float], **config: Any) -> Path:
+    path.mkdir()
+    cfg = {"architectures": ["LlamaForCausalLM"], "model_type": "llama"} | config
+    (path / "config.json").write_text(json.dumps(cfg))
+    (path / "tokenizer.json").write_text("{}")
+    val = np.array([data], dtype=np.float32)
+    save_file({NAME: val, "head.weight": val}, path / "model.safetensors")
+    return path
+
+
+def run(folder: Path, paths: dict[str, Path], **inputs: Any) -> dict[str, np.ndarray]:
+    list(WEIGHT_OPS.run(TaskContext(inputs, paths, folder, lambda: False)))
+    assert json.loads((folder / "inspection.json").read_text())["kind"] == "full_weights"
+    return load_file(folder / "model/model.safetensors")
+
+
+def test_stats(tmp_path: Path) -> None:
+    tasks, errors = discover_tasks()
+    assert not errors
+    assert {"weight_ops", "weight_stats"} <= tasks.keys()
+    paths = {"model": model(tmp_path / "a", [0, 3, 4]), "base": model(tmp_path / "b", [0, 0, 0])}
+    list(WEIGHT_STATS.run(TaskContext({}, paths, tmp_path, lambda: False)))
+    data = json.loads((tmp_path / "stats.json").read_text())
+    assert data["parameters"] == 6
+    assert not data["sampled"]
+    item = data["tensors"][0]
+    assert item["norm"] == item["change"] == 5
+    assert item["sparsity"] == 1 / 3
+    assert item["mean"] == 7 / 3
+    assert item["std"] == pytest.approx(np.std([0, 3, 4]))
+    assert sum(item["bins"]) == 3
+
+
+def test_sample(tmp_path: Path) -> None:
+    paths = {"model": model(tmp_path / "a", [1.0] * (LIMIT + 1))}
+    list(WEIGHT_STATS.run(TaskContext({}, paths, tmp_path, lambda: False)))
+    data = json.loads((tmp_path / "stats.json").read_text())
+    assert data["sampled"]
+    assert data["tensors"][0]["samples"] <= LIMIT
+    assert data["tensors"][0]["norm"] == pytest.approx(np.sqrt(LIMIT + 1))
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("linear", [0.5, 0.5]),
+        ("blend", [0.5, 0.5]),
+        ("slerp", [2**-0.5, 2**-0.5]),
+        ("unmerge", [1, 0]),
+        ("ties", [1, 1]),
+        ("dare", [1, 1]),
+    ],
+)
+def test_merge(tmp_path: Path, method: str, expected: list[float]) -> None:
+    paths = {
+        "base": model(tmp_path / "a", [1, 0]),
+        "other": model(tmp_path / "b", [0, 1]),
+        "origin": model(tmp_path / "c", [0, 0]),
+    }
+    result = run(tmp_path / "out", paths, method=method, ratio=0.5, layers=[0])
+    np.testing.assert_allclose(result[NAME], [expected], atol=1e-6)
+    if method == "blend":
+        np.testing.assert_array_equal(result["head.weight"], [[1, 0]])
+    np.testing.assert_array_equal(load_file(paths["base"] / "model.safetensors")[NAME], [[1, 0]])
+
+
+def test_scale_and_inspect_adapter(tmp_path: Path) -> None:
+    adapter = tmp_path / "lora"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"r": 1, "lora_alpha": 2, "peft_type": "LORA"})
+    )
+    save_file(
+        {
+            f"base_model.model.{NAME[:-7]}.lora_{side}.weight": np.ones(shape, dtype=np.float32)
+            for side, shape in [("A", (1, 2)), ("B", (1, 1))]
+        },
+        adapter / "adapter_model.safetensors",
+    )
+    paths = {"base": model(tmp_path / "a", [1, 0]), "other": adapter}
+    result = run(tmp_path / "out", paths, method="scale", ratio=1.5)
+    np.testing.assert_array_equal(result[NAME], [[4, 3]])
+    list(WEIGHT_STATS.run(TaskContext({}, {"model": adapter}, tmp_path, lambda: False)))
+    rows = json.loads((tmp_path / "stats.json").read_text())["tensors"]
+    assert rows[0]["adapter_rank"] == 1
+    assert rows[0]["norm"] == pytest.approx(np.sqrt(2))
+
+
+@pytest.mark.parametrize(
+    "reason", ["quantization", "tokenizer", "architecture", "shape", "strength"]
+)
+def test_incompatible(tmp_path: Path, reason: str) -> None:
+    cfg: dict[str, Any] = (
+        {"quantization_config": {"quant_method": "gptq"}} if reason == "quantization" else {}
+    )
+    base = model(tmp_path / "a", [1, 2], **cfg)
+    b = model(
+        tmp_path / "b",
+        [1] if reason == "shape" else [3, 4],
+        architectures=["Other"] if reason == "architecture" else ["LlamaForCausalLM"],
+    )
+    if reason == "tokenizer":
+        (b / "tokenizer.json").write_text('{"other":true}')
+    with pytest.raises(ValueError, match=r"Choose|Use|Check"):
+        run(
+            tmp_path / "out",
+            {"base": base, "other": b},
+            method="linear",
+            ratio=3 if reason == "strength" else 0.5,
+        )
