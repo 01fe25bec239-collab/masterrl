@@ -235,7 +235,7 @@ test('Advanced GRPO checks the schema, accepts published rewards and shows valid
   await start(page, core);
 });
 
-test('a judge policy needs a current notice and shows the server refusal', async ({
+test('a judge policy requires provider consent before saving and passing tests before publishing', async ({
   page,
   core,
 }) => {
@@ -246,25 +246,38 @@ test('a judge policy needs a current notice and shows the server refusal', async
   await button(page, 'Add criterion').click();
   await page.getByLabel('Criterion 2', { exact: true }).fill('Complete');
   await page.getByLabel('Criterion 2 weight').fill('2');
-  await select(page, 'Judge provider').selectOption('prv_judge');
-  const publish = button(page, 'Publish judge policy');
-  await expect(publish).toBeDisabled();
+  const save = button(page, 'Save version');
+  const provider = select(page, 'Judge provider');
+  await expect(provider).toHaveValue('');
+  await expect(save).toBeDisabled();
+  await provider.selectOption('prv_judge');
   await expect(page.getByText('Training use')).toBeVisible();
+  await expect(save).toBeDisabled();
   await accessible(page);
   await button(page, 'I accept these terms').click();
   await expect(page.getByText('Accepted · version 3')).toBeVisible();
-  await publish.click();
-  await expect(page.getByText(/MRL-RWD-290 · This reward uses judge/)).toBeVisible();
+  await expect(save).toBeEnabled();
+  await save.click();
+  const publish = button(page, 'Publish version');
+  await expect(publish).toBeDisabled();
   expect(core.requests.find((r) => r.path.endsWith('notice:acknowledge')).body).toEqual({
     notice: 'distillation',
     version: 3,
     use: 'judge_rewards',
   });
-  expect(
-    core.requests.find((r) => r.path === '/rewards/rwd_math/versions').body.policy.spec
-      .components[0].params.criteria[1],
-  ).toMatchObject({ description: 'Complete', weight: 2 });
-  expect(core.versions).toHaveLength(0);
+  expect(core.versions).toHaveLength(1);
+  expect(core.versions[0].policy.spec.components[0]).toMatchObject({
+    use: 'judge/ai_judge@1',
+    params: {
+      provider_id: 'prv_judge',
+      criteria: [{ description: 'Clear' }, { description: 'Complete', weight: 2 }],
+    },
+  });
+  await button(page, 'Run tests').click();
+  await expect(page.getByText('1 of 1 tests passed.')).toBeVisible();
+  await publish.click();
+  await expect(page.getByText(/Published · Use this version/)).toBeVisible();
+  expect(core.versions[0].state).toBe('PUBLISHED');
   await accessible(page);
 });
 
