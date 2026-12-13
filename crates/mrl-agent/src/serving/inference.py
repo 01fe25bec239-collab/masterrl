@@ -183,7 +183,7 @@ def serve():
             import runpy
 
             service = runpy.run_path(str(Path(sys.prefix) / "share/mrl-llama-b9000/service.py"))
-            service["respond"](MODEL / "model.gguf", requests, output)
+            service["respond"](MODEL / "model.gguf", requests, output, Path(address).parent)
             return
         check_files(MODEL)
         check_files(ADAPTER)

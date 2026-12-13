@@ -19,5 +19,5 @@ with subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL) as process:
                 process.kill()
                 process.wait()
 
-# The worker normally cleans this directory. On a hard kill only we remain.
-Path("llama.sock").unlink(missing_ok=True)
+# The agent also cleans this directory. On a hard kill only we remain.
+Path("l.sock").unlink(missing_ok=True)

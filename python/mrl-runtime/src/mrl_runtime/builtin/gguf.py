@@ -15,6 +15,7 @@ from mrl_runtime.checkpoint.files import sha256_file
 from mrl_runtime.errors import TASK_INPUT_INVALID, MrlError
 from mrl_runtime.model import MrlError as ModelError
 from mrl_runtime.model import inspect_model
+from mrl_runtime.model.headers import read_gguf_header
 from mrl_runtime.model.inspection import read_json
 
 TOOLS = Path(sys.prefix) / "share" / "mrl-llama-b9000"
@@ -28,6 +29,7 @@ FILES = {
     "added_tokens.json",
     "special_tokens_map.json",
     "chat_template.jinja",
+    "chat_template.json",
 }
 CONVERTER = (
     "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
@@ -173,12 +175,40 @@ def convert(ctx: TaskContext, *, quantized: bool = False) -> Iterator[TaskEvent]
             yield Progress(step=2, total_steps=total, phase="quantize")
         if ctx.cancelled():
             return
+        # A valid GGUF header alone does not mean llama.cpp can load every layer.
+        if not _call(
+            [
+                str(TOOLS / "llama-completion"),
+                "-m",
+                str(dest),
+                "--offline",
+                "--no-conversation",
+                "--check-tensors",
+                "--no-warmup",
+                "--device",
+                "none",
+                "-ngl",
+                "0",
+                "-t",
+                "1",
+                "-c",
+                "128",
+                "-p",
+                "Hello",
+                "-n",
+                "1",
+            ],
+            ctx,
+        ):
+            return
         info = inspect_model(dest)
         source = inspect_model(folder)
         if (
             info.kind != "inference_only"
             or info.format != "gguf"
             or info.chat_template_sha256 != source.chat_template_sha256
+            or read_gguf_header(dest).metadata.get("general.file_type")
+            != {"f16": 1, "q4_0": 2, "q8_0": 7}[fmt]
             or not any(t.dtype == fmt.upper() for t in info.tensors)
         ):
             raise MrlError(

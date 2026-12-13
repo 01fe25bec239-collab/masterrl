@@ -66,6 +66,17 @@ def quantize(s, version):
     print(f"Q8_0 job completed in {time.monotonic() - begin:.2f}s", flush=True)
 
 
+def server_sockets(s):
+    commands = subprocess.check_output(["ps", "-axo", "command="], text=True)
+    for line in commands.splitlines():
+        if (
+            str(s.work / "agent-state/envs") in line
+            and "/mrl-llama-b9000/llama-server " in line
+            and " --host " in line
+        ):
+            yield line.split(" --host ", 1)[1].split(" --offline", 1)[0]
+
+
 def exercise(s):
     source = s.work / "tiny"
     build(ROOT / "tests/fixtures/models/.cache/tiny-llama", source)
@@ -83,6 +94,8 @@ def exercise(s):
             "engine": "llama_cpp",
         }
 
+    sockets = set()
+
     def start():
         body = request()
         sid = body["id"]
@@ -96,15 +109,11 @@ def exercise(s):
             return state == "READY"
 
         s.wait(ready, 180, "GGUF readiness", every=0.25)
+        address = next(server_sockets(s))
+        assert Path(address).is_socket()
+        sockets.add(Path(address).parent)
         print(f"Ready in {time.monotonic() - begin:.2f}s", flush=True)
         return sid
-
-    def server_running():
-        commands = subprocess.check_output(["ps", "-axo", "command="], text=True)
-        return any(
-            str(s.work / "agent-state/envs") in cmd and "/mrl-llama-b9000/llama-server " in cmd
-            for cmd in commands.splitlines()
-        )
 
     def released():
         s.wait(
@@ -120,7 +129,9 @@ def exercise(s):
         )
         assert s.sql("SELECT count(*) FROM reservation_devices WHERE active") == "0"
         assert not p45.workers(s.agent)
-        s.wait(lambda: not server_running(), 10, "llama-server shutdown", every=0.1)
+        s.wait(lambda: not any(server_sockets(s)), 10, "llama-server shutdown", every=0.1)
+
+        s.wait(lambda: not any(d.exists() for d in sockets), 10, "socket cleanup", every=0.1)
 
     # A safetensors version without an export is refused before reservation.
     assert s.call("POST", path + "/sessions", request())[0] == 422
@@ -129,7 +140,6 @@ def exercise(s):
     check_scope(s, prj, path, version, request)
     released()
     session = start()
-    assert server_running()
     chat(s, path, session)
     s.api("DELETE", f"{path}/sessions/{session}")
     released()

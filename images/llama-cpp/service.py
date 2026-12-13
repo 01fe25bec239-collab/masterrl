@@ -7,7 +7,6 @@ import os
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -49,62 +48,62 @@ def _request(path: Path, route: str, body: dict[str, Any] | None = None) -> dict
 
 
 @contextlib.contextmanager
-def running(model: Path) -> Iterator[tuple[Path, str | None]]:
+def running(model: Path, work: Path) -> Iterator[tuple[Path, str | None]]:
     """Wait for health and reap the server on startup failure, disconnect or stop."""
     if model.is_symlink() or not model.is_file() or model.suffix != ".gguf":
         raise ValueError("Choose a single GGUF file.")
     info = inspect_model(model)
     if info.format != "gguf" or info.kind != "inference_only" or not info.tensors:
         raise ValueError("Choose a GGUF model with weights.")
-    with tempfile.TemporaryDirectory(dir="/tmp") as work:
-        path = Path(work) / "llama.sock"
-        args = [
-            sys.executable,
-            "-I",
-            str(BINARY.with_name("supervise.py")),
-            str(BINARY),
-            "-m",
-            str(model.resolve()),
-            "--host",
-            str(path),
-            "--offline",
-            "--no-webui",
-            "--no-context-shift",
-            "--parallel",
-            "1",
-            "--threads",
-            "1",
-            "--ctx-size",
-            str(min(info.context_length or 2048, 8192)),
-            "--n-gpu-layers",
-            "0",
-            "--device",
-            "none",
-        ]
-        with subprocess.Popen(
-            args,
-            cwd=work,
-            env={"HOME": work, "LD_LIBRARY_PATH": str(BINARY.parent)},
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ) as process:
-            try:
-                until = time.monotonic() + 60
-                while True:
-                    if process.poll() is not None or time.monotonic() >= until:
-                        raise RuntimeError("llama.cpp did not become ready.")
-                    try:
-                        if _request(path, "/health").get("status") == "ok":
-                            break
-                    except (OSError, ValueError, http.client.HTTPException):
-                        pass
-                    time.sleep(0.05)
-                yield path, info.chat_template_sha256
-            finally:
-                if process.stdin:
-                    process.stdin.close()
-                process.wait()
+    # Beside w.sock, so agent stop and startup recovery also clean up after SIGKILL.
+    path = work / "l.sock"
+    args = [
+        sys.executable,
+        "-I",
+        str(BINARY.with_name("supervise.py")),
+        str(BINARY),
+        "-m",
+        str(model.resolve()),
+        "--host",
+        str(path),
+        "--offline",
+        "--no-webui",
+        "--no-context-shift",
+        "--parallel",
+        "1",
+        "--threads",
+        "1",
+        "--ctx-size",
+        str(min(info.context_length or 2048, 8192)),
+        "--n-gpu-layers",
+        "0",
+        "--device",
+        "none",
+    ]
+    with subprocess.Popen(
+        args,
+        cwd=work,
+        env={"HOME": work, "LD_LIBRARY_PATH": str(BINARY.parent)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        try:
+            until = time.monotonic() + 60
+            while True:
+                if process.poll() is not None or time.monotonic() >= until:
+                    raise RuntimeError("llama.cpp did not become ready.")
+                try:
+                    if _request(path, "/health").get("status") == "ok":
+                        break
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass
+                time.sleep(0.05)
+            yield path, info.chat_template_sha256
+        finally:
+            if process.stdin:
+                process.stdin.close()
+            process.wait()
 
 
 def generate(path: Path, request: dict[str, Any]) -> tuple[str, int, int]:
@@ -149,13 +148,13 @@ def generate(path: Path, request: dict[str, Any]) -> tuple[str, int, int]:
     return text, usage["prompt_tokens"], usage["completion_tokens"]
 
 
-def respond(model: Path, requests: TextIO, output: TextIO) -> None:
+def respond(model: Path, requests: TextIO, output: TextIO, work: Path) -> None:
     """Serve a single authenticated P45 session until the control socket closes."""
 
     def send(**data: Any) -> None:
         print(json.dumps(data, ensure_ascii=False), file=output, flush=True)
 
-    with running(model) as (path, digest):
+    with running(model, work) as (path, digest):
         send(ready=True, template=digest, nonce=os.environ.pop("MRL_SERVICE_NONCE", ""))
         for line in requests:
             try:
@@ -178,7 +177,7 @@ def serve() -> None:
             channel.makefile("r", encoding="utf-8") as requests,
             channel.makefile("w", encoding="utf-8") as output,
         ):
-            respond(Path.cwd() / "model" / "model.gguf", requests, output)
+            respond(Path.cwd() / "model" / "model.gguf", requests, output, Path(sys.argv[3]).parent)
 
 
 if __name__ == "__main__":

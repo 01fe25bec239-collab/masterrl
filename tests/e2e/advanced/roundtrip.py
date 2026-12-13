@@ -1,3 +1,4 @@
+# ruff: noqa: PLC0415
 """Run installed built-in jobs, inspect the artifact and chat on a private socket."""
 
 import asyncio
@@ -53,6 +54,7 @@ def agent_session(model: Path, digest: str) -> None:
                             "ready": True,
                             "template": digest,
                         }
+                        assert (home / "l.sock").is_socket()
                         channel.sendall(b'{"max_tokens":0}\n')
                         assert "error" in json.loads(frames.readline())
                         channel.sendall(
@@ -77,6 +79,12 @@ async def main() -> None:
         work = Path(tmp)
         model = work / "hf"
         build(ROOT / "tests/fixtures/models/.cache/tiny-llama", model)
+        config = model / "tokenizer_config.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        (model / "chat_template.json").write_text(
+            json.dumps({"chat_template": data.pop("chat_template")}), encoding="utf-8"
+        )
+        config.write_text(json.dumps(data), encoding="utf-8")
         for fmt in ("f16", "q8_0", "q4_0"):
             folder = work / fmt
             folder.mkdir()
@@ -100,6 +108,7 @@ async def main() -> None:
             assert doc["sha256"] == sha256_file(weights)
             assert doc["kind"] == inspect_model(weights).kind == "inference_only"
             assert doc["quantization"] == fmt
+            assert doc["chat_template_sha256"] == inspect_model(model).chat_template_sha256
             assert doc["source_files"]["model.safetensors"] == sha256_file(
                 model / "model.safetensors"
             )
@@ -116,7 +125,10 @@ async def main() -> None:
             if fmt != "q8_0":
                 continue
             start = time.monotonic()
-            with service["running"](weights) as (socket_path, digest):
+            with (
+                tempfile.TemporaryDirectory(dir="/tmp") as private,
+                service["running"](weights, Path(private)) as (socket_path, digest),
+            ):
                 ready = time.monotonic()
                 assert digest
                 assert digest == doc["chat_template_sha256"]
@@ -146,6 +158,32 @@ async def main() -> None:
                 assert prompt > 0
             assert not socket_path.exists()
             agent_session(weights, digest)
+
+        await reject_incomplete(model, work)
+
+
+async def reject_incomplete(model: Path, work: Path) -> None:
+    from safetensors.torch import load_file, save_file
+
+    file = model / "model.safetensors"
+    state = load_file(file)
+    del state[next(key for key in state if key.endswith("q_proj.weight"))]
+    file.unlink()
+    save_file(state, file)
+    for task, kind, fmt in [("gguf", "CONVERT", "f16"), ("quantize", "QUANTIZE", "q8_0")]:
+        folder = work / task
+        folder.mkdir()
+        result = await run_subprocess(
+            "builtin",
+            AgentScript(
+                {"job_kind": kind, "task": task, "inputs": {"format": fmt}},
+                folder,
+                {"model": str(model)},
+            ),
+        )
+        assert result.exit_report
+        assert result.exit_report.kind != pb.EXIT_KIND_COMPLETED
+        assert not (folder / "outputs/model.gguf").exists()
 
 
 if __name__ == "__main__":

@@ -120,12 +120,16 @@ impl Core {
             )
             .await?;
         let choose = || invalid("Choose a single GGUF model or export this version to GGUF first.");
+        let files = store::files(&self.db, v.id).await?;
+        let manifest = store::files_hash(files.iter());
+        if v.manifest_sha256.as_ref() != Some(&manifest)
+            || v.weights_sha256 != store::weights_hash(&files)
+        {
+            return Err(choose());
+        }
         let (key, sha256, size) = match v.kind.as_deref() {
             Some("inference_only") => {
-                let mut files = store::files(&self.db, v.id)
-                    .await?
-                    .into_iter()
-                    .filter(|f| f.format == "gguf");
+                let mut files = files.into_iter().filter(|f| f.format == "gguf");
                 let file = files.next().ok_or_else(choose)?;
                 if files.next().is_some() || !safe_name(&file.path) || !file.path.ends_with(".gguf")
                 {
@@ -144,7 +148,7 @@ impl Core {
                        AND e.relation='exported_as' AND e.to_kind='art' AND e.to_id=b.artifact_id
                      WHERE j.org_id=$3 AND j.project_id=$4 AND j.state='COMPLETED'
                        AND j.subject_ref->>'kind'='gguf' AND j.subject_ref->>'model_version_id'=$5
-                       AND b.task IN ('gguf','quantize')
+                       AND j.subject_ref->>'source_sha256'=$6 AND b.task IN ('gguf','quantize')
                      ORDER BY j.finished_at DESC, j.id DESC LIMIT 1",
                 )
                 .bind(&storage_org)
@@ -152,6 +156,7 @@ impl Core {
                 .bind(org)
                 .bind(project)
                 .bind(subject)
+                .bind(store::hex(&manifest))
                 .fetch_optional(self.db.pool())
                 .await?
                 .ok_or_else(choose)?;
