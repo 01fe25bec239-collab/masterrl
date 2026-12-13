@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { remember, recover } from '../../apps/desktop/scripts/recovery.js';
 import { backup } from '../../tools/backup/backup.mjs';
 import { solo } from '../../tools/backup/core.mjs';
 import { soak } from '../../tools/soak/run.mjs';
@@ -32,7 +33,7 @@ async function run(binary, mode, check) {
     ['--mode', mode, '--stop-on-stdin-close', ...(mode === 'team' ? ['--config', team] : [])],
     {
       cwd: root,
-      stdio: ['pipe', 'pipe', 'inherit'],
+      stdio: ['pipe', 'pipe', check ? 'inherit' : 'pipe'],
       env: {
         PATH: process.env.PATH,
         HOME: root,
@@ -49,7 +50,9 @@ async function run(binary, mode, check) {
       },
     },
   );
-  const exited = once(proc, 'exit');
+  let failure = '';
+  proc.stderr?.on('data', (chunk) => (failure += chunk));
+  const exited = once(proc, 'close');
   const timeout = setTimeout(() => proc.kill('SIGKILL'), 180000);
   try {
     const lines = createInterface({ input: proc.stdout });
@@ -84,12 +87,16 @@ async function run(binary, mode, check) {
       await check(client);
       return;
     }
+    if (!check) {
+      await exited;
+      return failure;
+    }
     throw Error('Core stopped before readiness');
   } finally {
     proc.stdin.end();
     const [code] = await exited;
     clearTimeout(timeout);
-    assert.equal(code, 0, 'Core failed');
+    assert.equal(code, check ? 0 : 1, 'Core failed');
   }
 }
 
@@ -105,6 +112,24 @@ try {
     const result = await call('desktop/update/prepare', 'POST', undefined, 90000);
     assert.ok(result.ready && result.backup);
   });
+  // Exercise P11 against a real name collision in the candidate's first new migration.
+  const ddl = (input) =>
+    execFileSync('postgres', ['--single', '-D', root + '/solo/pgdata', 'masterrl'], {
+      input: input + ';\n',
+    });
+  ddl('CREATE TABLE playground_sessions (id int)');
+  const failure = await run(current, 'solo', null);
+  assert.match(failure, /MRL-INTERNAL-111/);
+  const dir = root + '/recovery';
+  remember(dir, 'previous', old, old);
+  const fallback = recover(dir, 'candidate', current, failure);
+  assert.notEqual(fallback, current, failure.slice(-900));
+  assert.equal(recover(dir, 'candidate', current), fallback);
+  await run(fallback, 'solo', async (call) =>
+    assert.equal((await call('desktop/state')).onboarding.step, 'done'),
+  );
+  ddl('DROP TABLE playground_sessions');
+  console.log('Restored the database and restarted the previous release after migration failure');
   await run(current, 'solo', async (call) => {
     assert.equal((await call('desktop/state')).onboarding.step, 'done');
     assert.ok((await backup(call, ['list'])).items.some((b) => b.reason === 'before-update'));

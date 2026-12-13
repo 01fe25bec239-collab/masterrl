@@ -5,7 +5,7 @@ import { agentConfigPath } from '../src/main/core/agent-config';
 import { app, dialog, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { Updates as DesktopUpdates } from '../src/main/updates';
 import { CoreSupervisor as DesktopSupervisor } from '../src/main/core/supervisor';
 import { remember, recover } from './recovery.js';
@@ -71,10 +71,25 @@ export class CoreSupervisor extends DesktopSupervisor {
     const version = app.getVersion();
     const bin = join(process.resourcesPath, 'bin');
     const original = join(bin, process.platform === 'win32' ? 'mrl-server.exe' : 'mrl-server');
-    let program = original;
+    const image = process.platform === 'linux' && process.env.APPIMAGE;
+    const desktop = image || process.execPath;
+    const root =
+      image ||
+      (process.platform === 'darwin' ? join(process.resourcesPath, '../..') : dirname(desktop));
+    const rollback = (tail) => {
+      try {
+        const previous = recover(dir, version, desktop, tail);
+        if (previous === desktop) return;
+        app.relaunch({ execPath: previous, args: [] });
+      } catch (error) {
+        dialog.showErrorBox('The database update failed', error.message);
+      }
+      app.exit(1);
+    };
     super({
       ...options,
       launch: async () => {
+        rollback();
         const launch = await options.launch();
         if (process.platform === 'darwin' && process.arch === 'arm64') {
           try {
@@ -85,10 +100,9 @@ export class CoreSupervisor extends DesktopSupervisor {
             );
           }
         }
-        program = recover(dir, version, original);
         return {
           ...launch,
-          program,
+          program: original,
           env: {
             ...launch.env,
             MRL_PGBUNDLE__BIN_DIR: join(bin, 'postgres', 'bin'),
@@ -106,18 +120,14 @@ export class CoreSupervisor extends DesktopSupervisor {
             tail = (tail + data).slice(-16384);
           });
           child.once('close', (code) => {
-            if (code === 1 && recover(dir, version, original, tail) !== original)
-              dialog.showErrorBox(
-                'The database update failed',
-                'Your backup was restored. MasterRL will use the previous core. Reinstall the previous app version before continuing work.',
-              );
+            if (code === 1) rollback(tail);
           });
         }
         return child;
       },
       onReady: (ep) => {
         options.onReady?.(ep);
-        if (program === original) remember(dir, version, original);
+        remember(dir, version, desktop, root);
       },
     });
   }
