@@ -69,6 +69,7 @@ it('keeps the prior checkpoint on retry and uses a fresh key after the core reje
       new ProblemError({
         type: 'about:blank',
         status: 409,
+        code: 'MRL-STATE-170',
         title: 'Cannot stop the run',
         detail: 'Checkpoint belongs to an earlier attempt',
       }),
