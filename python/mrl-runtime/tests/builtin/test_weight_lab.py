@@ -460,3 +460,50 @@ def test_layout_integer_dimensions(tmp_path: Path, source: str) -> None:
         for k in ("base", "other", "origin")
     }
     run(tmp_path / "out", paths, method="linear" if source == "other" else "ties")
+
+
+@pytest.mark.parametrize("method", ["linear", "ties", "dare"])
+def test_qwen2_vl_vision_dimensions(tmp_path: Path, method: str) -> None:
+    # https://huggingface.co/Qwen/Qwen2-VL-7B-Instruct/blob/main/config.json
+    vision = {
+        "depth": 32,
+        "embed_dim": 1280,
+        "mlp_ratio": 4,
+        "num_heads": 16,
+        "in_chans": 3,
+        "hidden_size": 3584,
+        "patch_size": 14,
+        "spatial_merge_size": 2,
+        "spatial_patch_size": 14,
+        "temporal_patch_size": 2,
+    }
+
+    def checkpoint(name: str, settings: dict[str, int]) -> Path:
+        return model(
+            tmp_path / name,
+            [1, 2],
+            architectures=["Qwen2VLForConditionalGeneration"],
+            model_type="qwen2_vl",
+            vision_config=settings,
+        )
+
+    paths = {k: checkpoint(k, vision) for k in ("base", "other", "origin")}
+    run(tmp_path / "ok", paths, method=method)
+    for key in ("embed_dim", "hidden_size", "patch_size", "spatial_patch_size"):
+        changed = checkpoint(key, vision | {key: vision[key] + 16})
+        for source in ["other"] if method == "linear" else ["other", "origin"]:
+            with pytest.raises(ValueError, match="architecture"):
+                run(tmp_path / "out", paths | {source: changed}, method=method)
+
+
+def test_keep_multiple_layout_keys_without_canonical_spelling(tmp_path: Path) -> None:
+    paths = {
+        k: model(tmp_path / k, [1], vision_config={"embed_dim": 1280, "width": 3584})
+        for k in ("base", "other")
+    }
+    run(tmp_path / "ok", paths, method="linear")
+    changed = model(
+        tmp_path / "changed", [1], vision_config={"embed_dim": 1280, "hidden_size": 3584}
+    )
+    with pytest.raises(ValueError, match="architecture"):
+        run(tmp_path / "bad", paths | {"other": changed}, method="linear")

@@ -4,6 +4,7 @@ import json
 import math
 import re
 import shutil
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -139,17 +140,26 @@ def _structural(value: object, section: str = "") -> object:
         # Compare numbers by value, but keep JSON booleans distinct from 0 and 1.
         return (bool, value) if isinstance(value, bool) else value
     layout: dict[str, object] = {}
-    aliases = _SECTION_ALIASES.get(section, {})
+    aliases = _ALIASES | _SECTION_ALIASES.get(section, {})
+    counts = Counter(aliases.get(name, name) for name in config)
     for name, raw in config.items():
         if name in _METADATA:
             continue
-        key = aliases.get(name, _ALIASES.get(name, name))
-        item = _structural(raw, key if key in _SECTION_ALIASES else section)
+        group = aliases.get(name, name)
+        # Coexisting fields can describe different dimensions, as in Qwen2-VL.
+        key = group if counts[group] == 1 else name
+        item = _structural(raw, group if group in _SECTION_ALIASES else section)
         if key == "architectures" and (names := arr(item)) is not None:
             item = sorted(names, key=str)
-        if key in layout and layout[key] != item:
-            raise ValueError(f"Choose a model without conflicting architecture settings for {key}.")
         layout[key] = item
+    # Each attention block has one head count. A redundant copy of the same
+    # RoPE settings is equivalent to specifying them once.
+    if counts["num_attention_heads"] > 1:
+        heads = [v for k, v in layout.items() if aliases.get(k, k) == "num_attention_heads"]
+        if any(v != heads[0] for v in heads[1:]):
+            raise ValueError("Choose a model without conflicting architecture head counts.")
+    if "rope_parameters" in layout and layout["rope_parameters"] == layout["rope_scaling"]:
+        del layout["rope_parameters"]
     return layout
 
 
