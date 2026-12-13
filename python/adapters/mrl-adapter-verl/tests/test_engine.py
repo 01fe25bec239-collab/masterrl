@@ -214,12 +214,18 @@ def test_final_commit_and_rollback(context):
                 "learning_rate": 5e-6,
                 "critic_lr": 5e-5,
             },
-            raw={**context.config.raw, "parent_policy_version": 1, "policy_version_base": 2},
+            raw={
+                **context.config.raw,
+                "parent_policy_version": 1,
+                "policy_version_base": 2,
+                "seeds": {"global": 42},
+            },
         )
         ctx = replace(context, config=cfg, attempt_id="retry", resume_from=first.path)
         engine = VerlEngine()
         try:
             engine.prepare(ctx)
+            assert engine.seed == 42
             assert engine.trainer.optimizer.param_groups[0]["lr"] == 5e-6
             assert engine.trainer.critic_optimizer.param_groups[0]["lr"] == 5e-5
             events = list(engine.run(ctx))

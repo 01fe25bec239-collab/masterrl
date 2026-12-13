@@ -4,12 +4,12 @@
 import hashlib
 import json
 import os
+import threading
 from collections.abc import Iterator
 from importlib.metadata import version
-from multiprocessing import resource_tracker
-from typing import Any
 
 import torch
+from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
@@ -76,15 +76,7 @@ def load_model(path):
 class VerlEngine(BaseEngine):
     """Run a small language model with a Ray sampler inside this job's reservation."""
 
-    _tracker: Any = None
-
     def probe(self, env):
-        # Python 3.12 can start a tracker that inherits both harness log pipes.
-        # Start before capture and wait for it on cleanup only when we own it.
-        tracker: Any = resource_tracker._resource_tracker
-        if tracker._fd is None:
-            resource_tracker.ensure_running()
-            self._tracker = tracker
         versions = {k: version(k) for k in ("torch", "ray", "transformers")}
         return ProbeReport(versions["ray"] == "2.61.0", versions, {"hf-generate": True})
 
@@ -116,6 +108,9 @@ class VerlEngine(BaseEngine):
         )
 
     def prepare(self, ctx: JobContext):
+        # As in TRL, keep tqdm from spawning a multiprocessing tracker that
+        # inherits the worker log pipes and outlives cancellation on macOS.
+        tqdm.set_lock(threading.RLock())
         addresses(ctx.allocation)
         if ctx.allocation.gpu_indices or ctx.primary != (ctx.allocation.node_rank == 0):
             raise ValueError("The CPU trainer must be the first member of its group.")
@@ -170,7 +165,9 @@ class VerlEngine(BaseEngine):
     def _restore(self, ctx, root):
         state = json.loads((root / "trainer_state.json").read_text(encoding="utf-8"))
         self.start, self.parent = state["global_step"], state["policy_version"]
-        # Branches may change rates. Still require the same policy, reward and sampling setup.
+        # A branch gets a new global seed and may mitigate either optimizer rate.
+        # Restore the committed RNG state, then seed new samples from this branch.
+        state["signature"]["seed"] = self.seed
         for name in ("learning_rate", "critic_lr"):
             state["signature"]["settings"][name] = self.signature["settings"][name]
         if (
@@ -415,9 +412,6 @@ class VerlEngine(BaseEngine):
     def cleanup(self, ctx):
         if hasattr(self, "client"):
             self.client.close()
-        if self._tracker is not None:
-            self._tracker._stop()
-            self._tracker = None
 
     def export(self, ctx):
         if ctx.format != "hf-safetensors":
