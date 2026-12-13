@@ -440,10 +440,12 @@ impl LaunchContributor for ProbeLaunch {
             "SELECT e.probe_spec, te.name, ev.version, ev.manifest FROM resource_estimates e
                JOIN engine_versions ev ON ev.id = e.engine_version_id
                JOIN training_engines te ON te.id = ev.engine_id
-              WHERE e.id = $1 AND e.job_id = $2",
+              WHERE e.id = $1 AND e.job_id = $2 AND e.org_id=$3 AND e.project_id=$4",
         )
         .bind(estimate)
         .bind(job.id)
+        .bind(job.org_id)
+        .bind(job.project_id)
         .fetch_optional(self.db.pool())
         .await
         .map_err(transient)?
@@ -470,7 +472,7 @@ impl LaunchContributor for ProbeLaunch {
             Ok(Value::Object(m)) => m,
             _ => serde_json::Map::new(),
         };
-        apply_probe_settings(&mut job_spec, spec.resolved);
+        apply_probe_settings(&mut job_spec, spec.resolved, &name);
         for (k, v) in [
             ("job_id", json!(JobId::from_uuid(job.id).to_string())),
             ("job_kind", json!("TRAIN")),
@@ -514,8 +516,17 @@ impl LaunchContributor for ProbeLaunch {
     }
 }
 
-fn apply_probe_settings(job_spec: &mut serde_json::Map<String, Value>, resolved: Value) {
+fn apply_probe_settings(
+    job_spec: &mut serde_json::Map<String, Value>,
+    resolved: Value,
+    engine: &str,
+) {
     if let Value::Object(mut submitted) = resolved {
+        if engine == "verl" {
+            if let Some(value) = submitted.remove("execution") {
+                job_spec.insert("execution".into(), value);
+            }
+        }
         for key in ["common", "engine", "inputs", "rollout", "switch"] {
             if let Some(value) = submitted.remove(key) {
                 job_spec.insert(key.to_owned(), value);
@@ -838,13 +849,15 @@ mod tests {
             &mut launch,
             json!({"sandbox": "none", "target_device": {"kind": "cpu"},
                 "base_model_sha256": "forged", "reward": {"version_id": "forged"},
-                "harness": {"limits": false}, "common": {"seed": 9}, "engine": {"max_steps": 1}}),
+                "harness": {"limits": false}, "common": {"seed": 9}, "engine": {"max_steps": 1}, "execution":{"mode":"async"}}),
+            "verl",
         );
         assert_eq!(launch["sandbox"], "worker");
         assert_eq!(launch["target_device"]["kind"], "cuda");
         assert_eq!(launch["base_model_sha256"], "verified");
         assert_eq!(launch["reward"]["version_id"], "published");
         assert_eq!(launch["common"]["seed"], 9);
+        assert_eq!(launch["execution"]["mode"], "async");
         assert_eq!(launch["engine"]["max_steps"], 1);
         assert!(!launch.contains_key("harness"));
     }

@@ -4081,6 +4081,28 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-470")),
+            ("title", Value::Str("The critic is losing accuracy.")),
+            ("why", Value::Str("The critic's prediction error grew sharply or stopped being a finite number.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the reward scale and lower the critic learning rate."),
+                    Value::Str("Resume from a healthy checkpoint."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-471")),
+            ("title", Value::Str("Choose a supported rollout mode.")),
+            ("why", Value::Str("Grouped methods require the current policy. Asynchronous PPO needs a monitored one-step lag.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Choose on_policy_sync to train with the current policy."),
+                    Value::Str("For experimental asynchronous PPO, set rollout.sync.max_policy_lag and max_policy_lag to 1."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-NODE-121")),
             ("title", Value::Str("The agent could not save or read its local files.")),
             ("why", Value::Str("The disk may be full, or the agent may not have permission to use its state folder.")),

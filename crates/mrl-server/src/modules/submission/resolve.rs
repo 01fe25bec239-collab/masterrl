@@ -363,6 +363,7 @@ pub async fn resolve(
     let effective = |method: &Method| {
         let patch = preset.as_deref().and_then(|p| method.preset(p));
         let mut config = layer(&submitted, patch, method.schema.as_ref());
+        crate::modules::engine_install::normalize_verl(&method.engine, &mut config);
         if let Some(obj) = config.as_object_mut() {
             let common = obj.entry("common").or_insert_with(|| json!({}));
             if let Some(fields) = common.as_object_mut() {

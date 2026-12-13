@@ -137,6 +137,8 @@ pub struct Config {
     pub playground_port: u16,
     // <mrl:config P46> P46 settings fields go right below this line.
     // <mrl:config P47> P47 settings fields go right below this line.
+    /// Public key and authority for signed third-party CPU engines.
+    pub engine_install: crate::modules::engine_install::Settings,
     // <mrl:config P48> P48 settings fields go right below this line.
     // <mrl:config P49> P49 settings fields go right below this line.
     // <mrl:config P50> P50 settings fields go right below this line.

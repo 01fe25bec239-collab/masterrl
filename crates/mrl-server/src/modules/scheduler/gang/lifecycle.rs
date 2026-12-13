@@ -100,8 +100,12 @@ impl Plan {
             return Ok(None);
         };
         sqlx::query(
-            "INSERT INTO trainer_gangs(attempt_id,members,master_port,wifi,deadline,effective_precision)
-            VALUES ($1,$2,$3,$4,now()+make_interval(secs=>$5),$6)",
+            "INSERT INTO trainer_gangs(attempt_id,members,master_port,wifi,deadline,effective_precision,ray_token)
+            VALUES ($1,$2,$3,$4,now()+make_interval(secs=>$5),$6,
+                CASE WHEN EXISTS (SELECT FROM runs r JOIN engine_versions v ON v.id=r.engine_version_id
+                  JOIN training_engines e ON e.id=v.engine_id
+                  WHERE r.id=$7 AND r.org_id=$8 AND e.name='verl' AND e.origin='first_party')
+                THEN replace(gen_random_uuid()::text || gen_random_uuid()::text,'-','') END)",
         )
         .bind(attempt.id)
         .bind(Json(&self.members))
@@ -109,6 +113,8 @@ impl Plan {
         .bind(self.wifi)
         .bind(seconds as f64)
         .bind(precision)
+        .bind(job.run_id)
+        .bind(job.org_id)
         .execute(&mut *tx)
         .await?;
         Ok(Some(tx))
@@ -263,20 +269,60 @@ impl LaunchContributor for Launch {
         let missing = || {
             LaunchError::Fail(
                 FailureClass::UserConfig,
-                "The training group has no matching distributed TRL placement.".into(),
+                "The training group has no matching distributed placement.".into(),
             )
         };
-        let (Json(members),port,wifi,deadline,precision):(Json<Vec<Member>>,i32,bool,i64,String)=sqlx::query_as(
-            "SELECT g.members,g.master_port,g.wifi,(extract(epoch from g.deadline)*1000)::bigint,g.effective_precision FROM trainer_gangs g JOIN job_attempts a ON a.id=g.attempt_id
+        #[derive(sqlx::FromRow)]
+        struct Group {
+            members: Json<Vec<Member>>,
+            master_port: i32,
+            wifi: bool,
+            deadline: i64,
+            effective_precision: String,
+            ray_token: Option<String>,
+        }
+        let Group {
+            members: Json(members),
+            master_port: port,
+            wifi,
+            deadline,
+            effective_precision: precision,
+            ray_token,
+        } = sqlx::query_as(
+            "SELECT g.members,g.master_port,g.wifi,(extract(epoch from g.deadline)*1000)::bigint AS deadline,
+             g.effective_precision,g.ray_token FROM trainer_gangs g JOIN job_attempts a ON a.id=g.attempt_id
              JOIN jobs j ON j.current_attempt_id=a.id AND a.job_id=j.id AND a.epoch=j.epoch
-             WHERE a.id=$1 AND a.org_id=$2 AND a.epoch=$3 AND j.id=$4 AND j.org_id=$2")
-            .bind(a.id).bind(job.org_id).bind(a.epoch).bind(job.id).fetch_optional(self.0.pool()).await
-            .map_err(|e|LaunchError::Transient(e.to_string()))?.ok_or_else(missing)?;
+             WHERE a.id=$1 AND a.org_id=$2 AND a.epoch=$3 AND j.id=$4 AND j.org_id=$2",
+        )
+        .bind(a.id)
+        .bind(job.org_id)
+        .bind(a.epoch)
+        .bind(job.id)
+        .fetch_optional(self.0.pool())
+        .await
+        .map_err(|e| LaunchError::Transient(e.to_string()))?
+        .ok_or_else(missing)?;
         let rank = members
             .iter()
             .position(|m| m.node.as_uuid() == p.node_id)
             .ok_or_else(missing)?;
-        if plan.launch.engine_name != "trl" {
+        let ray = plan.launch.engine_name == "verl";
+        if ray {
+            if members.len() != 2
+                || precision != "fp32"
+                || members.iter().any(|m| !m.address.is_ipv4())
+            {
+                return Err(missing());
+            }
+            // The reservation transaction pins one token for both ranks and any replay.
+            // It never enters the job config, endpoints, worker arguments or audit.
+            let token = ray_token.ok_or_else(missing)?;
+            plan.credentials.push(mrl_proto::agent::v1::Credential {
+                name: "ray_token".into(),
+                value: token.into_bytes(),
+                expires_at: None,
+            });
+        } else if plan.launch.engine_name != "trl" {
             return Err(missing());
         }
         // The same precision drives the scaler on every rank and its server proof.
@@ -310,7 +356,9 @@ impl LaunchContributor for Launch {
             ),
         ]);
         plan.launch.barrier = true;
-        plan.launch.engine_name = "trl-distributed".into();
+        if !ray {
+            plan.launch.engine_name = "trl-distributed".into();
+        }
         Ok(())
     }
 }
@@ -434,7 +482,7 @@ pub async fn barrier(
             )
             .await?;
     }
-    sqlx::query("UPDATE trainer_gangs SET released_at=now() WHERE attempt_id=$1")
+    sqlx::query("UPDATE trainer_gangs SET released_at=now(),ray_token=NULL WHERE attempt_id=$1")
         .bind(a.id)
         .execute(&mut **tx)
         .await?;

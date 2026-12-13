@@ -1,0 +1,134 @@
+{
+  "apiVersion": "mrl.dev/engine/v1",
+  "kind": "EngineManifest",
+  "metadata": {
+    "name": "ext-hello",
+    "version": "0.1.0",
+    "displayName": "Hello",
+    "description": "Learn word probabilities from short prompts on CPU.",
+    "license": "Apache-2.0"
+  },
+  "spec": {
+    "adapter": {
+      "entrypoint": "adapter_hello:Hello",
+      "adapterApi": ">=1.0,<2",
+      "workerProtocol": ">=1.0,<2"
+    },
+    "upstream": [
+      {
+        "name": "mrl-runtime",
+        "version": "0.1.0",
+        "license": "Apache-2.0",
+        "source": "https://masterrl.dev"
+      }
+    ],
+    "runtime": {
+      "environments": [
+        {
+          "id": "cpu",
+          "kind": "uv",
+          "lockfile": "uv.lock",
+          "lockSha256": "fc70d1ff4e861ab0b39ce391475332a9afc0069a1f200778795d404ed2aba69b",
+          "python": "3.12",
+          "platform": "linux/amd64",
+          "accelerator": {
+            "vendor": "cpu"
+          },
+          "mrlRuntime": "0.1.0"
+        }
+      ]
+    },
+    "runtimes": [
+      {
+        "role": "trainer",
+        "runtime_ref": "cpu"
+      }
+    ],
+    "capabilities": {
+      "updateStrategies": [
+        "full"
+      ],
+      "precision": [
+        "fp32"
+      ],
+      "parallelism": [
+        "single"
+      ],
+      "multiNode": false,
+      "execution": {
+        "modes": [
+          "offline"
+        ]
+      },
+      "resume": false,
+      "pause": false,
+      "onDemandCheckpoint": false,
+      "trustRemoteCode": "never"
+    },
+    "topology": {
+      "roles": [
+        {
+          "id": "trainer",
+          "kind": "trainer",
+          "environment": "cpu",
+          "count": 1,
+          "reportsVia": "worker_protocol"
+        }
+      ],
+      "primary": "trainer",
+      "network": "none",
+      "launcher": "inprocess"
+    },
+    "algorithms": [
+      {
+        "id": "x-ext-hello.unigram",
+        "displayName": "Word probabilities",
+        "summary": "Learn how common each word is.",
+        "parent": "adapter_hello.Hello",
+        "upstreamStatus": "experimental",
+        "maturity": "experimental",
+        "fidelity": "full",
+        "requires": {
+          "datasetSchemas": {
+            "train": [
+              "rl.prompt.v1"
+            ]
+          },
+          "signals": {
+            "reward": "none",
+            "reference": "none",
+            "critic": "none",
+            "rolloutEngine": "none",
+            "teacher": "none"
+          }
+        },
+        "metrics": [
+          {
+            "name": "train/loss",
+            "kind": "live",
+            "required": true
+          }
+        ],
+        "resume": false,
+        "pause": false
+      }
+    ],
+    "checkpoint": {
+      "format": "unigram-v1",
+      "resumable": false,
+      "portableWeights": false
+    },
+    "validate": {
+      "l1": true
+    },
+    "hardware": {
+      "os": [
+        "linux",
+        "macos"
+      ],
+      "accelerators": [
+        "cpu"
+      ]
+    }
+  }
+}

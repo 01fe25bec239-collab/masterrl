@@ -1,0 +1,108 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "max_steps": {
+      "maximum": 1000000,
+      "minimum": 1,
+      "title": "Max Steps",
+      "type": "integer"
+    },
+    "num_generations": {
+      "default": 4,
+      "maximum": 32,
+      "minimum": 2,
+      "title": "Num Generations",
+      "type": "integer"
+    },
+    "max_completion_length": {
+      "default": 8,
+      "maximum": 256,
+      "minimum": 1,
+      "title": "Max Completion Length",
+      "type": "integer"
+    },
+    "learning_rate": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Learning Rate",
+      "type": "number"
+    },
+    "critic_lr": {
+      "default": 0.0001,
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Critic Lr",
+      "type": "number"
+    },
+    "gamma": {
+      "default": 1.0,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Gamma",
+      "type": "number"
+    },
+    "lam": {
+      "default": 0.95,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Lam",
+      "type": "number"
+    },
+    "clip": {
+      "default": 0.2,
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Clip",
+      "type": "number"
+    },
+    "clip_high": {
+      "default": 0.28,
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Clip High",
+      "type": "number"
+    },
+    "epochs": {
+      "default": 1,
+      "maximum": 8,
+      "minimum": 1,
+      "title": "Epochs",
+      "type": "integer"
+    },
+    "checkpoint_every": {
+      "default": 10,
+      "minimum": 1,
+      "title": "Checkpoint Every",
+      "type": "integer"
+    },
+    "mode": {
+      "enum": [
+        "on_policy_sync",
+        "one_step_off",
+        "async"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "max_policy_lag": {
+      "maximum": 4,
+      "minimum": 0,
+      "title": "Max Policy Lag",
+      "type": "integer"
+    },
+    "dynamic_sampling": {
+      "default": false,
+      "title": "Dynamic Sampling",
+      "type": "boolean"
+    },
+    "overlong_penalty": {
+      "default": 0.0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Overlong Penalty",
+      "type": "number"
+    }
+  },
+  "title": "Settings",
+  "type": "object"
+}

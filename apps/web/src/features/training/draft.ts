@@ -1,4 +1,5 @@
 import { resolveRef, type JsonSchema, type JsonObject, type JsonValue } from '@mrl/ui';
+import { wizardSteps } from './wizard-steps.registry';
 import type { Schemas } from '../../app/session';
 
 export const object = (value: JsonValue | undefined): JsonObject =>
@@ -65,7 +66,7 @@ export function submission(
     };
   }
   delete request.guided;
-  if (!['grpo', 'dapo', 'dr_grpo', 'gspo', 'rloo', 'reinforce_pp'].includes(method))
+  if (!wizardSteps.find((step) => step.id === 'signals')?.appliesTo?.(draft))
     delete request.reward_version_id;
   delete request.model;
   delete request.dataset;

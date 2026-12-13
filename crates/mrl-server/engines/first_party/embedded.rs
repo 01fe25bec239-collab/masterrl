@@ -6,4 +6,5 @@ pub const BUNDLES: &[&str] = &[
     include_str!("mlx.json"),
     include_str!("mrl-builtin.json"),
     include_str!("trl.json"),
+    include_str!("verl.json"),
 ];

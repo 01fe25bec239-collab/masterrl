@@ -188,9 +188,18 @@ async fn prepare(
         if spec.roles.iter().any(|r| r.runtime_ref == rt.runtime_ref) {
             let m = sh
                 .envs
-                .materialize_for(rt, &id, &say, spec.engine == "trl-distributed")
+                .materialize_for(rt, &id, &say, spec.distributed_trainer())
                 .await?;
             envs.insert(rt.runtime_ref.clone(), m);
+        }
+    }
+    if spec.engine.starts_with("ext-") {
+        let task = spec.job_spec["adapter_task"].as_str().unwrap_or_default();
+        if !crate::probe::verify(&sh.ctx.config, task, Some(&spec)).await {
+            return Err(AttemptError::EnvInstall {
+                runtime_ref: spec.engine.clone(),
+                reason: "Check the installed adapter files, version and methods against the approved bundle.".into(),
+            });
         }
     }
     // <mrl:runner-prepare P38> P38 prepares any host-only reward runtime here.
@@ -542,7 +551,7 @@ impl Runner {
     }
 
     fn prepare_group(&mut self) -> Result<(), AttemptError> {
-        if self.rec.spec.engine == "trl-distributed" {
+        if self.rec.spec.distributed_trainer() {
             let gpu = self.rec.spec.primary().is_some_and(|r| !r.gpus.is_empty());
             self.rendezvous = Some(
                 crate::distributed::Rendezvous::local_route(&self.rec.spec.placement, gpu)
@@ -1118,7 +1127,19 @@ impl Runner {
         }
         if let Some(group) = &self.rendezvous {
             self.group_health()?;
-            env.extend(group.env.clone());
+            if self.rec.spec.ray_group() {
+                let token = env
+                    .remove("MRL_CREDENTIAL_RAY_TOKEN")
+                    .filter(|s| crate::attempts::spec::is_sha256(s))
+                    .ok_or_else(|| {
+                        AttemptError::Spec(
+                            "The Ray group needs a private attempt credential.".into(),
+                        )
+                    })?;
+                env.insert("MRL_RAY_TOKEN".into(), token);
+            } else {
+                env.extend(group.env.clone());
+            }
         }
         let cfg = &self.sh.ctx.config;
         if self.rec.spec.job_spec["task"] == "import_model"
@@ -1181,7 +1202,7 @@ impl Runner {
                 if self.rendezvous.is_some() {
                     if profile.name != "worker" {
                         return Err(AttemptError::Spec(
-                            "Distributed SFT needs the worker profile.".into(),
+                            "Distributed training needs the worker profile.".into(),
                         ));
                     }
                     // The outer launcher puts the sandbox on the private peer network.
@@ -1965,6 +1986,11 @@ impl Runner {
             }
             Some(WorkerBody::Exit(r)) if primary => {
                 // Saved before the ack, so an agent restart still knows how the worker ended.
+                // Non-writers send progress only on heartbeats. A quick Ray
+                // shutdown may deliver the final step before the next beat.
+                if self.rec.spec.ray_group() && !self.rec.spec.writer() {
+                    self.rec.last_step = r.final_step;
+                }
                 self.rec.exit_report = Some(r.encode_to_vec());
                 self.rec.requests.retain(|raw| {
                     !mrl_proto::worker::v1::AgentMessage::decode(raw.as_slice())

@@ -1,0 +1,229 @@
+apiVersion: mrl.dev/engine/v1
+kind: EngineManifest
+metadata:
+  name: verl
+  version: 0.1.0
+  displayName: verl (experimental CPU profile)
+  description: >-
+    Ray and Hugging Face conformance runs. Upstream verl and 4–6 GB GPUs are
+    unverified on owner hardware until the laptop memory and runtime checks.
+  license: Apache-2.0
+spec:
+  adapter:
+    entrypoint: mrl_adapter_verl.engine:VerlEngine
+    adapterApi: ">=1.0,<2"
+    workerProtocol: ">=1.0,<2"
+  upstream:
+    - { name: ray, version: 2.61.0, license: Apache-2.0, source: "https://github.com/ray-project/ray" }
+    - { name: transformers, version: 5.22.2, license: Apache-2.0, source: "https://github.com/huggingface/transformers" }
+    - { name: torch, version: 2.14.1, license: BSD-3-Clause, source: "https://github.com/pytorch/pytorch" }
+  runtime:
+    environments:
+      - id: cpu
+        kind: uv
+        lockfile: uv.lock
+        lockSha256: 7e61653307ef73da29fa776933486bc4a3fff5ecd10b965b63708d791096624d
+        python: "3.12"
+        platform: linux/amd64
+        accelerator: { vendor: cpu }
+        mrlRuntime: 0.1.0
+      - id: mac
+        kind: uv
+        lockfile: uv.lock
+        lockSha256: 7e61653307ef73da29fa776933486bc4a3fff5ecd10b965b63708d791096624d
+        python: "3.12"
+        platform: darwin/arm64
+        accelerator: { vendor: cpu }
+        mrlRuntime: 0.1.0
+  runtimes:
+    - { role: trainer, runtime_ref: cpu }
+    - { role: trainer, runtime_ref: mac }
+    - { role: ray_head, runtime_ref: cpu }
+    - { role: ray_worker, runtime_ref: cpu }
+  capabilities:
+    updateStrategies: [full]
+    precision: [fp32]
+    parallelism: [single, ddp]
+    multiNode: true
+    execution: { modes: [on_policy_sync, on_policy_async] }
+    rollout: { providers: [hf-generate] }
+    rl: { version_label: adapter, max_policy_lag_supported: 1 }
+    resume: true
+    pause: true
+    onDemandCheckpoint: true
+    trustRemoteCode: never
+  topology:
+    roles:
+      - { id: trainer, kind: trainer, environment: cpu, count: 1, reportsVia: worker_protocol }
+    primary: trainer
+    network: job-internal
+    launcher: ray
+  checkpoint: { format: hf-trainer-v1, resumable: true, portableWeights: true }
+  exports: [hf-safetensors]
+  validate: { l1: true }
+  hardware: { os: [linux, macos], accelerators: [cpu] }
+  algorithms:
+    - id: grpo
+      displayName: GRPO
+      summary: GRPO with a CPU rollout worker.
+      parent: mrl_adapter_verl.engine.VerlEngine
+      switch: { adv_estimator: grpo, loss_mode: vanilla }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: partial
+      fidelityNote: CPU reference loss with HF generation. Upstream verl parity is unverified.
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: none, critic: none, rolloutEngine: optional, teacher: none }
+        modelFamilies: [decoder]
+      config: { schema: settings.json }
+      resume: true
+      pause: true
+      metrics: &metrics
+        - { name: train/loss, kind: live, required: true }
+        - { name: rl/reward/mean, kind: live, required: true }
+        - { name: rl/reward/frac_zero_std_groups, kind: live, required: true }
+        - { name: rl/reward/std, kind: live, required: true }
+        - { name: rl/reward/component/<id>/mean, kind: live, required: false }
+        - { name: rl/reward/component/<id>/std, kind: live, required: false }
+        - { name: rl/reward/component/<id>/primary, kind: live, required: false }
+        - { name: rl/reward/component/<id>/weight_share, kind: live, required: false }
+        - { name: rl/reward/normalized_mean, kind: live, required: false }
+        - { name: rl/reward/failure_rate, kind: live, required: true }
+        - { name: rl/reward/fallback_rate, kind: live, required: true }
+        - { name: rl/reward/masked_rate, kind: live, required: true }
+        - { name: rl/reward/timeout_rate, kind: live, required: true }
+        - { name: rl/reward/groups_dropped, kind: live, required: true }
+        - { name: rl/reward/latency_ms_p95, kind: live, required: true }
+        - { name: rl/sampling/probe_logp_diff_mean, kind: live, required: true }
+        - { name: rl/sampling/probe_logp_diff_mean_v0, kind: live, required: false }
+        - { name: rl/policy_loss, kind: live, required: true }
+        - { name: rl/entropy, kind: live, required: true }
+        - { name: rl/clip_fraction, kind: live, required: true }
+        - { name: rl/policy_lag/max, kind: live, required: true }
+        - { name: rl/policy_lag/p99, kind: live, required: true }
+    - id: dr_grpo
+      displayName: Dr. GRPO
+      summary: Dr. GRPO with a CPU rollout worker.
+      parent: mrl_adapter_verl.engine.VerlEngine
+      switch: { adv_estimator: grpo, loss_mode: dr_grpo }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: partial
+      fidelityNote: CPU reference loss with HF generation. Upstream verl parity is unverified.
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: none, critic: none, rolloutEngine: optional, teacher: none }
+        modelFamilies: [decoder]
+      config: { schema: settings.json }
+      resume: true
+      pause: true
+      metrics: *metrics
+    - id: dapo
+      displayName: DAPO
+      summary: DAPO with a CPU rollout worker.
+      parent: mrl_adapter_verl.engine.VerlEngine
+      switch: { adv_estimator: grpo, loss_mode: dapo }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: partial
+      fidelityNote: CPU reference loss with HF generation. Upstream verl parity is unverified.
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: none, critic: none, rolloutEngine: optional, teacher: none }
+        modelFamilies: [decoder]
+      config: { schema: settings.json }
+      resume: true
+      pause: true
+      metrics: *metrics
+    - id: gspo
+      displayName: GSPO
+      summary: GSPO with a CPU rollout worker.
+      parent: mrl_adapter_verl.engine.VerlEngine
+      switch: { adv_estimator: grpo, loss_mode: gspo }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: partial
+      fidelityNote: CPU reference loss with HF generation. Upstream verl parity is unverified.
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: none, critic: none, rolloutEngine: optional, teacher: none }
+        modelFamilies: [decoder]
+      config: { schema: settings.json }
+      resume: true
+      pause: true
+      metrics: *metrics
+    - id: rloo
+      displayName: RLOO
+      summary: RLOO with a CPU rollout worker.
+      parent: mrl_adapter_verl.engine.VerlEngine
+      switch: { adv_estimator: rloo, loss_mode: vanilla }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: partial
+      fidelityNote: CPU reference loss with HF generation. Upstream verl parity is unverified.
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: none, critic: none, rolloutEngine: optional, teacher: none }
+        modelFamilies: [decoder]
+      config: { schema: settings.json }
+      resume: true
+      pause: true
+      metrics: *metrics
+    - id: reinforce_pp
+      displayName: REINFORCE++
+      summary: REINFORCE++ with a CPU rollout worker.
+      parent: mrl_adapter_verl.engine.VerlEngine
+      switch: { adv_estimator: reinforce_plus_plus, loss_mode: vanilla }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: partial
+      fidelityNote: CPU reference loss with HF generation. Upstream verl parity is unverified.
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: none, critic: none, rolloutEngine: optional, teacher: none }
+        modelFamilies: [decoder]
+      config: { schema: settings.json }
+      resume: true
+      pause: true
+      metrics: *metrics
+    - id: ppo
+      displayName: PPO
+      summary: PPO with a CPU rollout worker.
+      parent: mrl_adapter_verl.engine.VerlEngine
+      switch: { adv_estimator: gae, loss_mode: vanilla }
+      upstreamStatus: experimental
+      maturity: experimental
+      fidelity: partial
+      fidelityNote: CPU reference loss with HF generation. Upstream verl parity is unverified.
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: required, reference: none, critic: required, rolloutEngine: optional, teacher: none }
+        modelFamilies: [decoder]
+      config: { schema: settings.json }
+      resume: true
+      pause: true
+      metrics:
+        - { name: train/loss, kind: live, required: true }
+        - { name: rl/reward/mean, kind: live, required: true }
+        - { name: rl/reward/std, kind: live, required: true }
+        - { name: rl/reward/component/<id>/mean, kind: live, required: false }
+        - { name: rl/reward/component/<id>/std, kind: live, required: false }
+        - { name: rl/reward/component/<id>/primary, kind: live, required: false }
+        - { name: rl/reward/component/<id>/weight_share, kind: live, required: false }
+        - { name: rl/reward/normalized_mean, kind: live, required: false }
+        - { name: rl/reward/failure_rate, kind: live, required: true }
+        - { name: rl/reward/fallback_rate, kind: live, required: true }
+        - { name: rl/reward/masked_rate, kind: live, required: true }
+        - { name: rl/reward/timeout_rate, kind: live, required: true }
+        - { name: rl/reward/groups_dropped, kind: live, required: true }
+        - { name: rl/reward/latency_ms_p95, kind: live, required: true }
+        - { name: rl/sampling/probe_logp_diff_mean, kind: live, required: true }
+        - { name: rl/sampling/probe_logp_diff_mean_v0, kind: live, required: false }
+        - { name: rl/policy_loss, kind: live, required: true }
+        - { name: rl/entropy, kind: live, required: true }
+        - { name: rl/clip_fraction, kind: live, required: true }
+        - { name: rl/policy_lag/max, kind: live, required: true }
+        - { name: rl/policy_lag/p99, kind: live, required: true }
+        - { name: rl/value_loss, kind: live, required: true }
+        - { name: rl/critic_nonfinite, kind: live, required: false }

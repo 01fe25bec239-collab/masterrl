@@ -336,6 +336,9 @@ impl AttemptSpec {
                     use crate::envs::builtin;
                     let embedded = match launch.engine_name.as_str() {
                         "builtin" => builtin::project(state_dir, &lock_sha256)?,
+                        "verl" if launch.engine_version == builtin::EMBEDDED_VERL_VERSION => {
+                            builtin::verl_project(state_dir, &lock_sha256)?
+                        }
                         "trl" | "trl-distributed"
                             if launch.engine_version == builtin::EMBEDDED_TRL_VERSION =>
                         {
@@ -430,7 +433,14 @@ impl AttemptSpec {
         if self.engine.is_empty() {
             return bad("engine is empty".into());
         }
-        if self.engine == "trl-distributed"
+        if self.ray_group()
+            && (self.placement.world_size != 2
+                || self.placement.node_rank >= 2
+                || self.roles.iter().any(|r| !r.gpus.is_empty()))
+        {
+            return bad("Use two CPU trainers for the Ray group.".into());
+        }
+        if self.distributed_trainer()
             && (!self.barrier
                 || self
                     .placement
@@ -451,7 +461,8 @@ impl AttemptSpec {
                     .is_none())
         {
             return bad(
-                "Distributed SFT needs one leased trainer per machine and a start barrier.".into(),
+                "Distributed training needs one leased trainer per machine and a start barrier."
+                    .into(),
             );
         }
         if self.roles.is_empty() {
@@ -553,9 +564,18 @@ impl AttemptSpec {
             .find(|r| r.runtime_ref == role.runtime_ref)
     }
 
+    pub(crate) fn ray_group(&self) -> bool {
+        self.engine == "verl"
+            && (self.placement.world_size > 1 || self.barrier || self.placement.node_rank != 0)
+    }
+
+    pub(crate) fn distributed_trainer(&self) -> bool {
+        self.engine == "trl-distributed" || self.ray_group()
+    }
+
     /// Only the leader of a distributed trainer publishes metrics and checkpoints.
     pub fn writer(&self) -> bool {
-        self.engine != "trl-distributed" || self.placement.node_rank == 0
+        !self.distributed_trainer() || self.placement.node_rank == 0
     }
 
     /// Whether this agent must commit the training job's final checkpoint.
@@ -745,6 +765,36 @@ mod tests {
             Some("\"e1\"")
         );
         assert_eq!(spec.workers()[0].0, "trainer");
+    }
+
+    #[test]
+    fn ray_groups_have_one_writer_and_require_two_fenced_cpu_ranks() {
+        let mut spec = AttemptSpec::from_launch(&launch(), &[], Path::new("/s")).unwrap();
+        spec.engine = "verl".into();
+        spec.roles[0].gpus.clear();
+        assert!(!spec.ray_group());
+        assert!(spec.trains());
+        spec.placement.world_size = 2;
+        spec.placement.role_endpoints = [
+            ("fencing_epoch".into(), "3".into()),
+            ("deadline_ms".into(), "123".into()),
+        ]
+        .into();
+        assert!(spec.validate().is_err());
+        spec.barrier = true;
+        spec.validate().unwrap();
+        assert!(spec.ray_group() && spec.trains());
+        spec.placement.node_rank = 1;
+        spec.validate().unwrap();
+        assert!(!spec.writer() && !spec.trains());
+        spec.placement.node_rank = 2;
+        assert!(spec.validate().is_err());
+        spec.placement.node_rank = 1;
+        spec.roles[0].gpus.push(0);
+        assert!(spec.validate().is_err());
+        spec.roles[0].gpus.clear();
+        spec.attempt.fencing_epoch += 1;
+        assert!(spec.validate().is_err());
     }
 
     #[test]

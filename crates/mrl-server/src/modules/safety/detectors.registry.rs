@@ -101,4 +101,23 @@ pub(super) const DETECTORS: &[Detector] = &[
     },
     // <mrl:detectors P46>
     // <mrl:detectors P47>
+    Detector {
+            id: "D-VL-01",
+            code: "MRL-MODEL-470",
+            title: "The critic is losing accuracy.",
+            inputs: &["rl/value_loss", "rl/critic_nonfinite"],
+            condition: "Non-finite critic loss or 3 steps above 10× the previous 20-step median.",
+            test: |h| {
+                if let Some((&step, &1.0)) = h.series.get("rl/critic_nonfinite").and_then(|s| s.last_key_value()) {
+                    return Some(Finding { step, onset: step, level: Level::Hold, clear_after: 6 });
+                }
+                let (step, health) = crate::modules::vl01::critic(h.series.get("rl/value_loss")?)?;
+                let (onset, level) = match health {
+                    crate::modules::vl01::Health::Clear => (step, Level::Clear),
+                    crate::modules::vl01::Health::Spike => (step - 2, Level::Pause),
+                    crate::modules::vl01::Health::NonFinite => (step, Level::Hold),
+                };
+                Some(Finding { step, onset, level, clear_after: 6 })
+            },
+    },
 ];

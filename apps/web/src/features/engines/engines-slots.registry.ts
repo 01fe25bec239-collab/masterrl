@@ -19,4 +19,12 @@ export interface EnginesSlot {
  */
 export const enginesSlots: readonly EnginesSlot[] = [
   // <mrl:entries P47> P47 entries go right below this line.
+  {
+    id: 'install',
+    title: 'Add an engine',
+    order: 20,
+    level: 'advanced',
+    load: () => import('./install/Install'),
+  },
+  { id: 'matrix', title: 'Hardware support', order: 10, load: () => import('./install/Matrix') },
 ];

@@ -2185,6 +2185,18 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
              'title': 'This checkpoint needs a safety review.',
              'why': 'Training became unstable before this checkpoint was saved.',
              'what_to_do': {'steps': ['Choose an earlier committed checkpoint.']}},
+            {'code': 'MRL-MODEL-470',
+             'title': 'The critic is losing accuracy.',
+             'why': "The critic's prediction error grew sharply or stopped being a finite number.",
+             'what_to_do': {'steps': ['Check the reward scale and lower the critic learning rate.',
+                                      'Resume from a healthy checkpoint.']}},
+            {'code': 'MRL-MODEL-471',
+             'title': 'Choose a supported rollout mode.',
+             'why': 'Grouped methods require the current policy. Asynchronous PPO needs a '
+                    'monitored one-step lag.',
+             'what_to_do': {'steps': ['Choose on_policy_sync to train with the current policy.',
+                                      'For experimental asynchronous PPO, set '
+                                      'rollout.sync.max_policy_lag and max_policy_lag to 1.']}},
             {'code': 'MRL-NODE-121',
              'title': 'The agent could not save or read its local files.',
              'why': 'The disk may be full, or the agent may not have permission to use its state '

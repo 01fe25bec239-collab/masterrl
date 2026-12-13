@@ -66,16 +66,21 @@ def expand_reward_metrics(
     prefix = "rl/reward/component/<id>/"
     if not any(m.name.startswith(prefix) for m in metrics):
         return metrics
-    components: tuple[RewardComponent, ...] = ()
+    raw_ids: tuple[str, ...] = ()
+    attributed: tuple[str, ...] = ()
     if isinstance(reward, Mapping) and "policy" in reward:
-        _, inputs = reward_policy_requirements(cast("Mapping[str, object]", reward)["policy"])
-        components = inputs.components
+        policy = cast("Mapping[str, object]", reward)["policy"]
+        _, inputs = reward_policy_requirements(policy)
+        # The validated policy pins every raw score. Only fixed sums with a
+        # primary also support attribution of a change in the total reward.
+        document = cast("dict[str, dict[str, list[dict[str, str]]]]", policy)
+        raw_ids = tuple(c["id"] for c in document["spec"]["components"])
+        attributed = tuple(c.id for c in inputs.components)
     expanded: list[DeclaredMetric] = []
     for metric in metrics:
         if metric.name.startswith(prefix):
-            expanded.extend(
-                replace(metric, name=metric.name.replace("<id>", c.id)) for c in components
-            )
+            ids = raw_ids if metric.name in (prefix + "mean", prefix + "std") else attributed
+            expanded.extend(replace(metric, name=metric.name.replace("<id>", i)) for i in ids)
         else:
             expanded.append(metric)
     return tuple(expanded)

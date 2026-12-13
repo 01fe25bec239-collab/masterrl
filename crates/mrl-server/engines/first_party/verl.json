@@ -1,0 +1,1308 @@
+{
+  "dev_only": false,
+  "kind": "engine",
+  "manifest": {
+    "apiVersion": "mrl.dev/engine/v1",
+    "kind": "EngineManifest",
+    "metadata": {
+      "description": "Ray and Hugging Face conformance runs. Upstream verl and 4\u20136 GB GPUs are unverified on owner hardware until the laptop memory and runtime checks.",
+      "displayName": "verl (experimental CPU profile)",
+      "license": "Apache-2.0",
+      "name": "verl",
+      "version": "0.1.0"
+    },
+    "spec": {
+      "adapter": {
+        "adapterApi": ">=1.0,<2",
+        "entrypoint": "mrl_adapter_verl.engine:VerlEngine",
+        "workerProtocol": ">=1.0,<2"
+      },
+      "algorithms": [
+        {
+          "config": {
+            "schema": "settings.json"
+          },
+          "displayName": "GRPO",
+          "fidelity": "partial",
+          "fidelityNote": "CPU reference loss with HF generation. Upstream verl parity is unverified.",
+          "id": "grpo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/max",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/p99",
+              "required": true
+            }
+          ],
+          "parent": "mrl_adapter_verl.engine.VerlEngine",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "GRPO with a CPU rollout worker.",
+          "switch": {
+            "adv_estimator": "grpo",
+            "loss_mode": "vanilla"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "schema": "settings.json"
+          },
+          "displayName": "Dr. GRPO",
+          "fidelity": "partial",
+          "fidelityNote": "CPU reference loss with HF generation. Upstream verl parity is unverified.",
+          "id": "dr_grpo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/max",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/p99",
+              "required": true
+            }
+          ],
+          "parent": "mrl_adapter_verl.engine.VerlEngine",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "Dr. GRPO with a CPU rollout worker.",
+          "switch": {
+            "adv_estimator": "grpo",
+            "loss_mode": "dr_grpo"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "schema": "settings.json"
+          },
+          "displayName": "DAPO",
+          "fidelity": "partial",
+          "fidelityNote": "CPU reference loss with HF generation. Upstream verl parity is unverified.",
+          "id": "dapo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/max",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/p99",
+              "required": true
+            }
+          ],
+          "parent": "mrl_adapter_verl.engine.VerlEngine",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "DAPO with a CPU rollout worker.",
+          "switch": {
+            "adv_estimator": "grpo",
+            "loss_mode": "dapo"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "schema": "settings.json"
+          },
+          "displayName": "GSPO",
+          "fidelity": "partial",
+          "fidelityNote": "CPU reference loss with HF generation. Upstream verl parity is unverified.",
+          "id": "gspo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/max",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/p99",
+              "required": true
+            }
+          ],
+          "parent": "mrl_adapter_verl.engine.VerlEngine",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "GSPO with a CPU rollout worker.",
+          "switch": {
+            "adv_estimator": "grpo",
+            "loss_mode": "gspo"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "schema": "settings.json"
+          },
+          "displayName": "RLOO",
+          "fidelity": "partial",
+          "fidelityNote": "CPU reference loss with HF generation. Upstream verl parity is unverified.",
+          "id": "rloo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/max",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/p99",
+              "required": true
+            }
+          ],
+          "parent": "mrl_adapter_verl.engine.VerlEngine",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "RLOO with a CPU rollout worker.",
+          "switch": {
+            "adv_estimator": "rloo",
+            "loss_mode": "vanilla"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "schema": "settings.json"
+          },
+          "displayName": "REINFORCE++",
+          "fidelity": "partial",
+          "fidelityNote": "CPU reference loss with HF generation. Upstream verl parity is unverified.",
+          "id": "reinforce_pp",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/frac_zero_std_groups",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/max",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/p99",
+              "required": true
+            }
+          ],
+          "parent": "mrl_adapter_verl.engine.VerlEngine",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder"
+            ],
+            "signals": {
+              "critic": "none",
+              "reference": "none",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "REINFORCE++ with a CPU rollout worker.",
+          "switch": {
+            "adv_estimator": "reinforce_plus_plus",
+            "loss_mode": "vanilla"
+          },
+          "upstreamStatus": "experimental"
+        },
+        {
+          "config": {
+            "schema": "settings.json"
+          },
+          "displayName": "PPO",
+          "fidelity": "partial",
+          "fidelityNote": "CPU reference loss with HF generation. Upstream verl parity is unverified.",
+          "id": "ppo",
+          "maturity": "experimental",
+          "metrics": [
+            {
+              "kind": "live",
+              "name": "train/loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/std",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/std",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/primary",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/component/<id>/weight_share",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/normalized_mean",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/entropy",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/clip_fraction",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/max",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/policy_lag/p99",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/value_loss",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/critic_nonfinite",
+              "required": false
+            }
+          ],
+          "parent": "mrl_adapter_verl.engine.VerlEngine",
+          "pause": true,
+          "requires": {
+            "datasetSchemas": {
+              "train": [
+                "rl.prompt.v1"
+              ]
+            },
+            "modelFamilies": [
+              "decoder"
+            ],
+            "signals": {
+              "critic": "required",
+              "reference": "none",
+              "reward": "required",
+              "rolloutEngine": "optional",
+              "teacher": "none"
+            }
+          },
+          "resume": true,
+          "summary": "PPO with a CPU rollout worker.",
+          "switch": {
+            "adv_estimator": "gae",
+            "loss_mode": "vanilla"
+          },
+          "upstreamStatus": "experimental"
+        }
+      ],
+      "capabilities": {
+        "execution": {
+          "modes": [
+            "on_policy_sync",
+            "on_policy_async"
+          ]
+        },
+        "multiNode": true,
+        "onDemandCheckpoint": true,
+        "parallelism": [
+          "single",
+          "ddp"
+        ],
+        "pause": true,
+        "precision": [
+          "fp32"
+        ],
+        "resume": true,
+        "rl": {
+          "max_policy_lag_supported": 1,
+          "version_label": "adapter"
+        },
+        "rollout": {
+          "providers": [
+            "hf-generate"
+          ]
+        },
+        "trustRemoteCode": "never",
+        "updateStrategies": [
+          "full"
+        ]
+      },
+      "checkpoint": {
+        "format": "hf-trainer-v1",
+        "portableWeights": true,
+        "resumable": true
+      },
+      "exports": [
+        "hf-safetensors"
+      ],
+      "hardware": {
+        "accelerators": [
+          "cpu"
+        ],
+        "os": [
+          "linux",
+          "macos"
+        ]
+      },
+      "runtime": {
+        "environments": [
+          {
+            "accelerator": {
+              "vendor": "cpu"
+            },
+            "id": "cpu",
+            "kind": "uv",
+            "lockSha256": "7e61653307ef73da29fa776933486bc4a3fff5ecd10b965b63708d791096624d",
+            "lockfile": "uv.lock",
+            "mrlRuntime": "0.1.0",
+            "platform": "linux/amd64",
+            "python": "3.12"
+          },
+          {
+            "accelerator": {
+              "vendor": "cpu"
+            },
+            "id": "mac",
+            "kind": "uv",
+            "lockSha256": "7e61653307ef73da29fa776933486bc4a3fff5ecd10b965b63708d791096624d",
+            "lockfile": "uv.lock",
+            "mrlRuntime": "0.1.0",
+            "platform": "darwin/arm64",
+            "python": "3.12"
+          }
+        ]
+      },
+      "runtimes": [
+        {
+          "role": "trainer",
+          "runtime_ref": "cpu"
+        },
+        {
+          "role": "trainer",
+          "runtime_ref": "mac"
+        },
+        {
+          "role": "ray_head",
+          "runtime_ref": "cpu"
+        },
+        {
+          "role": "ray_worker",
+          "runtime_ref": "cpu"
+        }
+      ],
+      "topology": {
+        "launcher": "ray",
+        "network": "job-internal",
+        "primary": "trainer",
+        "roles": [
+          {
+            "count": 1,
+            "environment": "cpu",
+            "id": "trainer",
+            "kind": "trainer",
+            "reportsVia": "worker_protocol"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "license": "Apache-2.0",
+          "name": "ray",
+          "source": "https://github.com/ray-project/ray",
+          "version": "2.61.0"
+        },
+        {
+          "license": "Apache-2.0",
+          "name": "transformers",
+          "source": "https://github.com/huggingface/transformers",
+          "version": "5.22.2"
+        },
+        {
+          "license": "BSD-3-Clause",
+          "name": "torch",
+          "source": "https://github.com/pytorch/pytorch",
+          "version": "2.14.1"
+        }
+      ],
+      "validate": {
+        "l1": true
+      }
+    }
+  },
+  "schemas": {
+    "settings.json": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint_every": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Checkpoint Every",
+          "type": "integer"
+        },
+        "clip": {
+          "default": 0.2,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Clip",
+          "type": "number"
+        },
+        "clip_high": {
+          "default": 0.28,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Clip High",
+          "type": "number"
+        },
+        "critic_lr": {
+          "default": 0.0001,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Critic Lr",
+          "type": "number"
+        },
+        "dynamic_sampling": {
+          "default": false,
+          "title": "Dynamic Sampling",
+          "type": "boolean"
+        },
+        "epochs": {
+          "default": 1,
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Epochs",
+          "type": "integer"
+        },
+        "gamma": {
+          "default": 1.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Gamma",
+          "type": "number"
+        },
+        "lam": {
+          "default": 0.95,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Lam",
+          "type": "number"
+        },
+        "learning_rate": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "max_completion_length": {
+          "default": 8,
+          "maximum": 256,
+          "minimum": 1,
+          "title": "Max Completion Length",
+          "type": "integer"
+        },
+        "max_policy_lag": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Max Policy Lag",
+          "type": "integer"
+        },
+        "max_steps": {
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "on_policy_sync",
+            "one_step_off",
+            "async"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "num_generations": {
+          "default": 4,
+          "maximum": 32,
+          "minimum": 2,
+          "title": "Num Generations",
+          "type": "integer"
+        },
+        "overlong_penalty": {
+          "default": 0.0,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Overlong Penalty",
+          "type": "number"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    }
+  },
+  "source": "python/adapters/mrl-adapter-verl/src/mrl_adapter_verl"
+}
