@@ -94,7 +94,9 @@ export const wizardSteps: readonly WizardStepEntry[] = [
     order: 55,
     appliesTo: (draft) =>
       typeof draft.algorithm_id === 'string' &&
-      ['grpo', 'dapo', 'dr_grpo', 'gspo', 'rloo', 'reinforce_pp'].includes(draft.algorithm_id),
+      ['grpo', 'dapo', 'dr_grpo', 'gspo', 'rloo', 'reinforce_pp', 'ppo'].includes(
+        draft.algorithm_id,
+      ),
     validate: (draft) => {
       const data = draft.dataset_version_ids;
       const guided = draft.guided;
