@@ -1,0 +1,9 @@
+hardware:
+  - platform: Apple Silicon
+    training: Local MLX fine-tuning on macOS 14 or newer. Check free unified memory first.
+  - platform: NVIDIA on Linux
+    training: Use a compatible driver and check CUDA in Environment Doctor before downloading a model.
+  - platform: NVIDIA on Windows
+    training: Install the agent inside WSL2. Use mirrored networking for two-machine jobs.
+  - platform: Intel Mac or CPU only
+    training: Manage runs, prepare data or connect a remote training machine. Start with the tiny CPU example.

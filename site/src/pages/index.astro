@@ -1,0 +1,36 @@
+---
+import Layout from '../Layout.astro';
+import {hardware,fixture} from '../catalog.mjs';
+const base=import.meta.env.BASE_URL;
+const steps=[
+ ['Choose a goal','Start in Guided training. Pick a task, bring examples and review the suggested model and memory estimate.'],
+ ['Connect your machines','Use this computer or add a machine over SSH. Check the environment and test the link before sharing work across GPUs.'],
+ ['Train and compare','Watch the loss change, save a checkpoint and compare answers in Playground. Share a queue and set limits in Team.']
+];
+---
+<Layout title="Train models on your own machines" description="Fine-tune language models on your computer or a shared GPU. Start with Guided training, compare results and keep checkpoints on your machines.">
+<div class="hero">
+<div><p class="tag">Open source · Desktop</p>
+<h1>Train a model on your terms.</h1>
+<p>Turn your examples into a fine-tuned language model. MasterRL guides you from your first dataset to a run on your own hardware.</p>
+<div class="actions"><a class="button" href={base+'download/'}>Get MasterRL <span aria-hidden="true">↓</span></a><a href={base+'guides/'}>Start with a guide</a></div></div>
+<figure aria-label="Illustration of training loss decreasing over successive steps">
+<figcaption>Training loss <small>Example run</small></figcaption>
+<svg viewBox="0 0 420 260" aria-hidden="true">
+<defs><pattern id="grid" width="42" height="42" patternUnits="userSpaceOnUse"><path d="M42 0H0V42" stroke="#58766c" fill="none"/></pattern></defs>
+<rect width="420" height="252" fill="url(#grid)"/>
+<path d="M0 29L16 79 30 71 48 103 58 90 79 142 88 132 100 151 120 142 143 172 160 161 185 184 220 178 242 200 276 192 300 207 316 196 346 215 367 211 400 220" fill="none" stroke="#d0fc85" stroke-linejoin="round" stroke-width="4"/>
+<circle cx="400" cy="220" r="12" fill="#19392f" stroke="#d0fc85" stroke-width="3"/>
+<path d="M400 206V80" stroke="#fff" stroke-dasharray="4 6"/>
+<text x="398" y="62" font-size="17" text-anchor="end" fill="white">Checkpoint saved</text></svg>
+<small>Training steps →</small></figure></div>
+<section id="workflow"><h2>From examples to answers</h2><div class="steps">
+{steps.map(([name,body],i)=><article><small>0{i+1}</small><h3>{name}</h3><p>{body}</p></article>)}
+</div></section>
+<section><h2>Choose what to improve</h2>
+<p>Teach a writing style with supervised fine-tuning. Use pairs of answers to teach a preference. For reinforcement learning, test a reward against known answers before training. Use Weight Lab to inspect saved weights and compare a checkpoint with the original model.</p>
+<a href={base+'guides/#examples'}>Try the example datasets</a></section>
+<section id="hardware"><h2>Where you can train</h2>
+{fixture && <p>Preliminary guide. Run Environment Doctor to check your exact setup.</p>}
+<dl>{hardware.map(row=><div><dt>{row.platform}</dt><dd>{row.training}</dd></div>)}</dl></section>
+</Layout>

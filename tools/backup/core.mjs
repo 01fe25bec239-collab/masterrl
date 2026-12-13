@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 export function solo({ MRL_SERVER: origin, MRL_LAUNCH_SECRET, MRL_SECRET_FILE } = process.env) {
   if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin) || !new URL(origin).port)
     throw Error('Set MRL_SERVER to http://127.0.0.1 and the Solo API port.');
-  return async (path, method = 'GET', body, timeout = 15000) => {
+  return async (path, method = 'GET', body, timeout = 15000, stream = false) => {
     const secret = MRL_SECRET_FILE
       ? readFileSync(MRL_SECRET_FILE, 'utf8').trim()
       : MRL_LAUNCH_SECRET;
@@ -25,6 +25,6 @@ export function solo({ MRL_SERVER: origin, MRL_LAUNCH_SECRET, MRL_SECRET_FILE } 
       throw Error(
         'Solo request failed (HTTP ' + response.status + '). Check the core before retrying.',
       );
-    return response.json();
+    return stream ? response.body : response.json();
   };
 }

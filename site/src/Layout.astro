@@ -1,0 +1,23 @@
+---
+import {github} from './catalog.mjs';
+import './style.css';
+const {title,description}=Astro.props;
+const base=import.meta.env.BASE_URL;
+---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{title} · MasterRL</title>
+<meta name="description" content={description}/>
+<link rel="icon" href={base+'mark.svg'}/>
+<link rel="canonical" href={new URL(Astro.url.pathname,Astro.site)}/>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header><a class="logo" href={base}><img width="35" height="35" alt="" src={base+'mark.svg'}/>MasterRL</a>
+<nav aria-label="Main"><a href={base+'#workflow'}>How it works</a><a href={base+'#hardware'}>Hardware</a><a href={base+'guides/'}>Guides</a><a href={base+'download/'}>Download</a></nav></header>
+<main id="main"><slot/></main>
+<footer><b>MasterRL</b><a href={github}>GitHub</a><a href={base+'troubleshooting/'}>Troubleshooting</a><a href={base+'privacy/'}>Privacy</a><a href={base+'terms/'}>Terms</a></footer>
+</body></html>

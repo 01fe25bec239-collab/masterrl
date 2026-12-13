@@ -3,7 +3,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { solo } from '../backup/core.mjs';
 
-export async function soak(call, output, seconds = 604800, interval = 60) {
+export async function soak(call, output, seconds = 604800, interval = 60, requireJob = false) {
   if (!output || ![seconds, interval].every((n) => Number.isSafeInteger(n) && n > 0 && n <= 604800))
     throw Error(
       'Use a new evidence file, duration and interval in whole seconds (up to seven days).',
@@ -15,12 +15,17 @@ export async function soak(call, output, seconds = 604800, interval = 60) {
   try {
     do {
       const t = performance.now();
+      if (t >= start + (count + 1) * interval * 1000) {
+        failed++;
+        count = Math.floor((t - start) / (interval * 1000));
+      }
       const sample = { at: new Date().toISOString() };
       try {
         const state = await call('desktop/state');
         const activity = await call('desktop/activity');
         if (!state.bundled_database || !Array.isArray(activity.running)) throw Error();
-        sample.running = activity.running.length;
+        sample.running = activity.running.filter((job) => job.state === 'RUNNING').length;
+        if (requireJob && !sample.running) throw Error();
         sample.version = state.version;
       } catch {
         sample.failed = true;
@@ -31,7 +36,10 @@ export async function soak(call, output, seconds = 604800, interval = 60) {
       fsyncSync(fd);
       count++;
       await wait(
-        Math.max(0, Math.min(start + seconds * 1000, t + interval * 1000) - performance.now()),
+        Math.max(
+          0,
+          Math.min(start + seconds * 1000, start + count * interval * 1000) - performance.now(),
+        ),
       );
     } while (performance.now() - start < seconds * 1000 - 1);
   } finally {
@@ -43,5 +51,9 @@ export async function soak(call, output, seconds = 604800, interval = 60) {
 }
 if (import.meta.main) {
   const [file, ...values] = process.argv.slice(2);
-  console.log(await soak(solo(), file, ...values.map(Number)), 'successful samples');
+  const requireJob = values.at(-1) === '--require-job';
+  if (requireJob) values.pop();
+  if (values.length > 2) throw Error('Use FILE [SECONDS [INTERVAL]] [--require-job].');
+  const [duration, interval] = values.map(Number);
+  console.log(await soak(solo(), file, duration, interval, requireJob), 'successful samples');
 }

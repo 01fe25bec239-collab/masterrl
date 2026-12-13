@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { solo } from '../../tools/backup/core.mjs';
@@ -71,7 +71,8 @@ test('upgrade receipt requires checkpoint and backup and the same running jobs',
   const file = tmp(t);
   const job = { job_id: 'a', state: 'RUNNING' };
   const result = {
-    version: '1',
+    version: '0.1.0',
+    data_dir: 'solo',
     running: [job],
     backup: 'b',
     ready: true,
@@ -79,10 +80,25 @@ test('upgrade receipt requires checkpoint and backup and the same running jobs',
     checkpoints: [],
   };
   const call = async () => result;
-  await assert.rejects(verify(call, 'before', file), /Stop/);
+  const metadata = tmp(t);
+  const setVersion = (version, failed) =>
+    writeFileSync(metadata, JSON.stringify({ version, failed }));
+  setVersion('1.0.0-rc.2');
+  await assert.rejects(verify(call, 'before', file, metadata), /Stop/);
   result.checkpoints.push({ ...job, outcome: 'committed', checkpoint_id: 'c' });
-  await verify(call, 'before', file);
-  await verify(call, 'after', file);
+  await verify(call, 'before', file, metadata);
+  await assert.rejects(verify(call, 'after', file, metadata), /newer/);
+  setVersion('1.0.0-rc.1');
+  await assert.rejects(verify(call, 'after', file, metadata), /newer/);
+  setVersion('1.0.0-rc.2', '1.0.0');
+  await assert.rejects(verify(call, 'after', file, metadata), /recovery/);
+  setVersion('1.0.0');
+  await verify(call, 'after', file, metadata);
   job.job_id = 'other';
-  await assert.rejects(verify(call, 'after', file), /missing/);
+  await assert.rejects(verify(call, 'after', file, metadata), /missing/);
+});
+
+test('a healthy but idle desktop cannot pass the laptop soak', async (t) => {
+  const call = async () => ({ bundled_database: true, running: [{ state: 'QUEUED' }] });
+  await assert.rejects(soak(call, tmp(t), 1, 1, true), /failed samples/);
 });

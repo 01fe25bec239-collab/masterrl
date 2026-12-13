@@ -13,6 +13,18 @@ const manual =
 const downloads = 'https://github.com/01fe25bec239-collab/masterrl/releases/latest';
 
 export class Updates extends DesktopUpdates {
+  constructor(options) {
+    super({
+      ...options,
+      updater: async () => {
+        const updater = await options.updater();
+        // The combined release feed describes complete installers only.
+        updater.disableDifferentialDownload = true;
+        return updater;
+      },
+    });
+  }
+
   status() {
     const status = super.status();
     if (!manual || status.phase !== 'available') return status;

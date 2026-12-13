@@ -1,0 +1,18 @@
+{
+  "name": "masterrl-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "astro build",
+    "test": "node --test test/*.test.mjs",
+    "check": "node test/accessibility.mjs"
+  },
+  "devDependencies": {
+    "astro": "7.5.1",
+    "lighthouse": "13.8.0",
+    "yaml": "2.9.1"
+  },
+  "overrides": {
+    "css-what": "8.1.0"
+  }
+}

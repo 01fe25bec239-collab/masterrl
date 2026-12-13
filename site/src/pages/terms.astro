@@ -1,0 +1,10 @@
+---
+import Layout from '../Layout.astro';
+import {catalog,github} from '../catalog.mjs';
+---
+<Layout title="Terms of use" description="Review the open source license and responsibilities when using models, training data and external AI services.">
+<h1>Terms of use</h1>
+<p>MasterRL is distributed under the <a href={github+'/blob/main/LICENSE'}>Apache License 2.0</a>, without warranties. Use only models, data and machines you have permission to use. Review the license before sharing a model or dataset.</p>
+<section><h2>Bring your own AI</h2><p>You choose the provider and are responsible for charges and any data sent to it. Do not send private or restricted examples without permission.</p>
+{catalog.notices.map(n=><article><h3>{n.title}</h3><p>{n.body.join(' ')}</p></article>)}</section>
+</Layout>
