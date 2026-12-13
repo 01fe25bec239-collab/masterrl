@@ -22,20 +22,25 @@ it.each([
 ])(
   'replays a committed action after a lost reply and a $status $code answer',
   async ({ status, code }) => {
-    // Lost reply → the answer (e.g. access denied for a while) → access back: same key, one run.
-    const runs = new Map<string, number>();
+    // Lost reply → the answer (e.g. access denied for a while) → access back: same key, one
+    // checkpoint. 'stored' mode, so this goes through canRetryTrainingAction.
+    const saves = new Map<string, number>();
     const submit = (attempt: 'lost' | 'refused' | 'replay') =>
-      submitTrainingAction('training control:run_1:branch', (headers) => {
-        if (attempt === 'refused') throw problem(status, code);
-        const key = headers['Idempotency-Key'] ?? '';
-        if (!runs.has(key)) runs.set(key, runs.size + 1);
-        if (attempt === 'lost') throw new TypeError('Lost reply');
-        return Promise.resolve(runs.get(key));
-      });
+      submitTrainingAction(
+        'training control:run_1:checkpoint',
+        (headers) => {
+          if (attempt === 'refused') throw problem(status, code);
+          const key = headers['Idempotency-Key'] ?? '';
+          if (!saves.has(key)) saves.set(key, saves.size + 1);
+          if (attempt === 'lost') throw new TypeError('Lost reply');
+          return Promise.resolve(saves.get(key));
+        },
+        'stored',
+      );
     await expect(submit('lost')).rejects.toThrow('Lost reply');
     await expect(submit('refused')).rejects.toThrow('Refused');
     expect((await submit('replay')).value).toBe(1);
-    expect(runs.size).toBe(1);
+    expect(saves.size).toBe(1);
   },
 );
 
@@ -110,7 +115,7 @@ it('keeps the key when a 409 body is cut off on the way', async () => {
   const keys: (string | null)[] = [];
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
     keys.push(new Headers(init?.headers).get('Idempotency-Key'));
-    if (keys.length > 1) return Promise.resolve(Response.json({ id: 'run_3', state: 'QUEUED' }));
+    if (keys.length > 1) return Promise.resolve(Response.json({ checkpoint_id: 'ckpt_3' }));
     let sent = false;
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -130,12 +135,14 @@ it('keeps the key when a 409 body is cut off on the way', async () => {
     );
   });
   const submit = () =>
-    submitTrainingAction('training control:run_3:resume', (headers) =>
-      mrl().POST('/api/v1/runs/{run}:resume', { path: { run: 'run_3' }, headers, body: {} }),
+    submitTrainingAction(
+      'training control:run_3:checkpoint',
+      (headers) => mrl().POST('/api/v1/runs/{run}:checkpoint', { path: { run: 'run_3' }, headers }),
+      'stored',
     );
   try {
     await expect(submit()).rejects.toMatchObject({ status: 409, code: undefined });
-    await expect(submit()).resolves.toMatchObject({ value: { id: 'run_3' } });
+    await expect(submit()).resolves.toMatchObject({ value: { checkpoint_id: 'ckpt_3' } });
   } finally {
     fetch.mockRestore();
   }
