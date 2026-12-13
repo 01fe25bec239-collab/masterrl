@@ -4,7 +4,8 @@ set -euo pipefail
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 prefix="$PWD/target/postgres"
-test ! -e "$prefix"
+# The Rust cache restores target/, which can include an earlier build. Always rebuild.
+rm -rf "$prefix"
 cd "$dir"
 if [[ -n "${MRL_PG_SOURCE:-}" ]]; then
   cp "$MRL_PG_SOURCE" source.tar.bz2
