@@ -1,0 +1,9 @@
+---
+import Layout from '../Layout.astro';
+import {catalog} from '../catalog.mjs';
+---
+<Layout title="Troubleshooting" description="Find an error code from MasterRL Desktop and follow the recovery steps from the guidance catalog.">
+<h1>Troubleshooting</h1><p>Use your browser’s Find command to look up a code. Open the message to see what to do next.</p>
+{catalog.errors.map(e=><details id={e.code}><summary>{e.code} · {e.title}</summary><p>{e.why}</p>
+<ol>{e.what_to_do.steps.map(step=><li>{step}</li>)}</ol></details>)}
+</Layout>

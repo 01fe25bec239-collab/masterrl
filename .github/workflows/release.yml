@@ -1,0 +1,156 @@
+name: Desktop candidates
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rollout:
+        description: Percentage offered this candidate
+        default: '10'
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: candidates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.private && '["ubuntu-24.04","ubuntu-24.04-arm"]' || '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel","windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+      - run: cargo build --locked --release -p mrl-server -p mrl-agent
+      - if: runner.os == 'Linux'
+        run: .github/scripts/install-ubuntu-packages.sh patchelf bison flex
+      - if: runner.os != 'Windows'
+        run: tools/release/postgres.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/release/postgres.ps1
+      - name: Pack native binaries without losing executable bits
+        run: |
+          mkdir bundles
+          target/release/mrl-server --version
+          target/release/mrl-agent --version
+          ext=''
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
+          tar -cf "bundles/$RUNNER_OS-$RUNNER_ARCH.tar" -C target postgres "release/mrl-server$ext" "release/mrl-agent$ext"
+      - name: Verify team archive on the target and bind builds to this revision
+        if: runner.os != 'Windows'
+        run: |
+          tests/e2e/team/package.sh target/release/mrl-server target/postgres
+          tests/e2e/team/restart.sh mrl-team-*.tar.gz
+          mv mrl-team-*.tar.gz bundles/
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp target/release/mrl-agent "bundles/mrl-agent-linux-$(uname -m)"
+          fi
+          for file in bundles/mrl-*; do
+            echo "$(shasum -a 256 "$file" | cut -d' ' -f1) $GITHUB_SHA" > "$file.manifest"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-${{ matrix.os }}
+          path: bundles/
+          retention-days: 2
+          if-no-files-found: error
+  installer:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.private && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-15","macos-15-intel","windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      MRL_REMOTE_AGENT_DIR: ${{ github.workspace }}/bundles
+      MRL_LINUX_ONLY: ${{ github.event_name == 'pull_request' && github.event.repository.private && '1' || '0' }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      # On macos-15-intel, pnpm's self-update to the pinned version fails its identity
+      # check (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE for @pnpm/exe.darwin-x64), so
+      # install the pinned pnpm from package.json directly there.
+      - if: matrix.os != 'macos-15-intel'
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - if: matrix.os == 'macos-15-intel'
+        shell: bash
+        run: npm install -g "$(node -p "require('./package.json').packageManager.split('+')[0]")"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: bundles
+      - shell: bash
+        run: |
+          mkdir -p target
+          tar -xf "bundles/$RUNNER_OS-$RUNNER_ARCH.tar" -C target
+          pnpm install --frozen-lockfile
+          pnpm --filter web build
+      - if: runner.os == 'Linux'
+        run: |
+          .github/scripts/install-ubuntu-packages.sh rpm fakeroot xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build unsigned installers without publishing
+        run: pnpm --filter desktop candidate
+      - if: runner.os == 'Linux'
+        run: |
+          node tools/release/feed.mjs apps/desktop/release/candidate 10 linux
+          tools/release/smoke-linux.sh
+      - if: runner.os == 'macOS'
+        run: tools/release/smoke-mac.sh
+      - if: runner.os == 'Windows'
+        run: ./tools/release/smoke-win.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: installers-${{ matrix.os }}
+          path: apps/desktop/release/candidate/MasterRL-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  checksums:
+    needs: installer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: installers
+      - env:
+          ROLLOUT: ${{ inputs.rollout || '10' }}
+          PLATFORMS: ${{ github.event_name == 'pull_request' && github.event.repository.private && 'linux' || 'linux mac win' }}
+        run: |
+          read -r -a platforms <<< "$PLATFORMS"
+          node tools/release/feed.mjs installers "$ROLLOUT" "${platforms[@]}"
+          (cd installers && sha256sum -c SHA256SUMS)
+          cat installers/sizes.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checksums-and-update-feeds
+          path: |
+            installers/SHA256SUMS
+            installers/sizes.txt
+            installers/latest*.yml
+          if-no-files-found: error
+          retention-days: 7

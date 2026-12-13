@@ -1,0 +1,54 @@
+appId: dev.masterrl.desktop
+productName: MasterRL
+icon: build/icon.png
+artifactName: MasterRL-${version}-${os}-${arch}.${ext}
+directories:
+  output: release/candidate
+extraMetadata:
+  name: masterrl
+  version: 1.0.0-rc.2
+  homepage: https://github.com/01fe25bec239-collab/masterrl
+  license: Apache-2.0
+  author: MasterRL contributors
+protocols:
+  - name: MasterRL
+    schemes: [masterrl]
+asar: true
+npmRebuild: false
+files:
+  - dist/main/**
+  - dist/preload/**
+  - '!node_modules/**'
+extraResources:
+  - from: ../web/dist
+    to: renderer
+  - from: dist/bin
+    to: bin
+  - from: dist/legal
+    to: legal
+publish:
+  provider: github
+  owner: 01fe25bec239-collab
+  repo: masterrl
+  releaseType: release
+mac:
+  target: [dmg, zip]
+  category: public.app-category.developer-tools
+  identity: null
+  notarize: false
+win:
+  target: nsis
+nsis:
+  oneClick: true
+  perMachine: false
+  runAfterFinish: false
+linux:
+  artifactName: MasterRL-${version}-linux-x64.${ext}
+  target: [AppImage, deb, rpm]
+  executableName: masterrl
+  category: Development
+  maintainer: MasterRL contributors <01fe25bec239-collab@users.noreply.github.com>
+  synopsis: Train and evaluate models on your machines
+  desktop:
+    entry:
+      StartupWMClass: MasterRL

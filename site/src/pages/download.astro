@@ -1,0 +1,25 @@
+---
+import Layout from '../Layout.astro';
+import {latest,github} from '../catalog.mjs';
+const installers=await latest();
+---
+<Layout title="Download MasterRL Desktop" description="Choose an installer for Windows, macOS or Linux. Compare SHA-256 checksums and follow the installation instructions.">
+<h1>Download MasterRL</h1>
+<p id="platform">Choose your operating system.</p>
+{installers.length===0 && <p>No verified stable installer is available yet. <a href={github+'/releases'}>Check GitHub Releases</a> for updates.</p>}
+{installers.map(file=><section data-platform={file.os}><h2>{file.label}</h2>
+<p><a href={file.href}>Download {file.name}</a></p><p>SHA-256 <code>{file.hash}</code></p></section>)}
+<section><h2>Before opening an unsigned build</h2>
+<p>Use the official release page. Compare the full SHA-256 with the value above. A checksum can catch a damaged download. An unsigned file has no verified publisher. If the values differ or you are unsure, stop.</p>
+<h3>Windows</h3><p>In PowerShell run <code>Get-FileHash .\FILE.exe</code>. Open the installer for your account. If Windows blocks it, check your organization’s rules before proceeding.</p>
+<h3>macOS</h3><p>Run <code>shasum -a 256 FILE.dmg</code>. Open the disk image and drag MasterRL into Applications. If blocked, review Privacy &amp; Security for this app. Keep system protections enabled. Back up in Settings before replacing an unsigned version.</p>
+<h3>Linux</h3><p>Run <code>sha256sum FILE</code>. For AppImage, run <code>chmod +x FILE.AppImage</code> and open it. Install a Debian or RPM package with your distribution’s software manager.</p>
+<p>Replace FILE with your download’s name. <a href={import.meta.env.BASE_URL+'guides/'}>Set up your first run</a>.</p></section>
+<script>
+const ua=navigator.userAgent;
+const os=/Windows/.test(ua)?'win':/Macintosh/.test(ua)?'mac':/Linux/.test(ua)&&!/Android/.test(ua)?'linux':'';
+const first=os && document.querySelector('[data-platform="'+os+'"]');
+const hint=document.querySelector('#platform');
+if(first && hint){hint.textContent='Showing downloads for your system first. All platforms are listed below.';hint.after(...document.querySelectorAll('[data-platform="'+os+'"]'));}
+</script>
+</Layout>

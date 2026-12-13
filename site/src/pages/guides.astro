@@ -1,0 +1,27 @@
+---
+import Layout from '../Layout.astro';
+import {github} from '../catalog.mjs';
+const base=import.meta.env.BASE_URL;
+---
+<Layout title="Desktop guides" description="Start in Guided training, connect a machine, work with teammates and build an engine adapter.">
+<h1>Desktop guides</h1>
+<p>Start with one small dataset and one machine. You can use Solo without creating a team.</p>
+<section id="examples"><h2>Train your first model</h2>
+<ol><li>Open Guided training and choose a goal. For a first run, teach the model to label short messages.</li>
+<li>In Dataset Studio import <a href={base+'sft.prompt_completion.v1.jsonl'} download>six support requests</a> as prompt and completion pairs. Inspect the rows and fix any warnings before continuing.</li>
+<li>In Model Registry choose a small model you have permission to use. Read its license before accepting. Run Environment Doctor on your training machine.</li>
+<li>Return to Guided training, choose the model and dataset, review the memory estimate and run the checks. Start with a short run. In Training runs, watch the loss and save a checkpoint.</li>
+<li>Open Playground and try “My card was charged twice.” Compare the original model with your checkpoint. These six rows illustrate the format. Use more examples and a separate test set to measure quality.</li></ol>
+<p>For an advanced exercise, import <a href={base+'rl.prompt.v1.jsonl'} download>two arithmetic prompts</a>. In Reward Studio check that a correct answer scores higher than an incorrect one before starting reinforcement learning.</p>
+<p><a href={github+'/blob/main/docs/quickstart.md'}>Run the CPU quickstart from source</a></p></section>
+<section><h2>Connect a machine</h2>
+<h3>SSH and Windows</h3><p>In Machines choose Add a machine. Enter its SSH host, verify the fingerprint directly on the machine and confirm only if it matches. Install the agent. On Windows use WSL2 and review the networking changes before restarting. Wait for Online and open Environment Doctor.</p>
+<h3>Local network and VPN</h3><p>Use the wizard’s direct connection on a trusted network or a private VPN address when away. For outbound-only machines choose the tunnel option. Run the connection test and keep the enrollment command private. For two machines run Link Doctor in both directions and check transfer speed before committing to a long job.</p>
+<h3>Mac</h3><p>On Apple Silicon choose an MLX preset that fits free unified memory. Close memory-heavy applications and check again before training. Intel Macs can manage a remote worker.</p></section>
+<section><h2>Share a team</h2><p>Sign in and choose Team. Choose an always-on machine enrolled over SSH. Add the exact server origin to trusted cores (<code>team.trusted_cores</code>) on each desktop and restart. For direct HTTPS, first put the certificate and private key in <code>~/.local/share/masterrl-team/</code> on the server as <code>cert.pem</code> and <code>key.pem</code>. Keep the key private. For an SSH tunnel use a loopback address. Install a team core on the online machine. Invite each person separately with the least access they need.</p>
+<p>Switch to the team before uploading data. Review the queue, GPU and runtime limits. Revoke access when someone leaves. A copied Solo project carries history. Move its files separately.</p></section>
+<section><h2>Recover a setup</h2><p>In Settings, open Data and backups. Make a backup before an update and copy important artifacts and checkpoints separately. The database backup covers metadata. Stop work, restore a listed copy and restart the app. A safety copy keeps the previous state.</p></section>
+<section><h2>Develop an engine plugin</h2><p>Use the <a href={github+'/tree/main/python/adapters/mrl-adapter-mlx'}>MLX adapter</a> as a working example. Create a separate Python project. Register an entry point in <code>mrl_runtime.engines</code> and declare supported hardware, tasks and the runtime lock in its manifest.</p>
+<p>Implement probe, validation, estimation, preparation and training. Emit progress and verify a checkpoint resumes at the next step. Run the <a href={github+'/tree/main/python/mrl-runtime/src/mrl_runtime/testkit'}>conformance suite</a> before registering. Give a changed manifest a new version. Never ship credentials with an adapter.</p></section>
+<a href={base+'troubleshooting/'}>Look up an error message</a>
+</Layout>
