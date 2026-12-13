@@ -128,10 +128,8 @@ impl Plan {
                     .keys()
                     .map(|name| (name.clone(), engine[name].clone()))
                     .collect();
-                [true, false].into_iter().any(|pilot| {
-                    self.training(&choice, pilot)
-                        .is_some_and(|t| t == args["config"])
-                })
+                self.training(&choice, true)
+                    .is_some_and(|t| t == args["config"])
             }
             _ => false,
         }
@@ -167,8 +165,11 @@ pub(crate) async fn list(
     c.human()?;
     let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'plan',plan,'runs',runs,'gpu_seconds',gpu_seconds,'spend',spend,'deadline',deadline,
          'stopped',stopped OR deadline<=now(),'journal',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'tool',tool,'arguments',arguments,'result',result,
-         'reason',reason,'state',state,'at',created_at,'approved_at',approved_at) ORDER BY created_at) FROM experiment_journal j WHERE j.session_id=s.id),'[]'))
-         FROM experiment_sessions s WHERE org_id=$1 AND project_id=$2 AND owner_id=$3 ORDER BY created_at DESC LIMIT 30")
+         'reason',reason,'state',state,'at',created_at,'approved_at',approved_at,'requested_by',actor,'decided_by',decided_by) ORDER BY created_at) FROM experiment_journal j WHERE j.session_id=s.id),'[]'))
+         FROM experiment_sessions s WHERE org_id=$1 AND project_id=$2 AND owner_id=$3
+         AND ((NOT stopped AND deadline>now()) OR s.id IN
+             (SELECT id FROM experiment_sessions WHERE org_id=$1 AND project_id=$2 AND owner_id=$3 ORDER BY created_at DESC LIMIT 30))
+         ORDER BY created_at DESC")
         .bind(c.org).bind(c.project).bind(c.owner().await?).fetch_all(c.db().pool()).await?;
     Ok(Json(json!({"sessions":rows})))
 }
@@ -225,11 +226,7 @@ pub(crate) async fn change(
             .bind(session)
             .execute(&mut *tx)
             .await?;
-        let pending:Vec<Uuid>=sqlx::query_scalar("UPDATE experiment_journal SET state='declined' WHERE session_id=$1 AND state='pending' RETURNING id")
-            .bind(session).fetch_all(&mut *tx).await?;
-        for id in pending {
-            AlertSink::resolve(&mut tx, c.org, &alert_key(session, id), c.actor()).await?;
-        }
+        close_pending(&mut tx, c.org, session, c.actor()).await?;
         c.audit(&mut tx, "experiment.stop", session).await?;
         tx.commit().await?;
         return Ok(Json(json!({"stopped":true})));
@@ -243,7 +240,7 @@ pub(crate) async fn change(
             .ok_or_else(|| JobsError::not_found("approval"))?;
         if action == "retry"
             && entry.state == "reserved"
-            && entry.actor == c.actor()
+            && entry.decided_by.as_deref().unwrap_or(&entry.actor) == c.actor()
             && entry.tool != "suggest"
         {
             tx.commit().await?;
@@ -271,7 +268,7 @@ pub(crate) async fn change(
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query("UPDATE experiment_journal SET state=$3,actor=$4,approved_at=CASE WHEN $5 THEN now() END WHERE session_id=$1 AND id=$2")
+        sqlx::query("UPDATE experiment_journal SET state=$3,decided_by=$4,approved_at=CASE WHEN $5 THEN now() END WHERE session_id=$1 AND id=$2")
             .bind(session).bind(id).bind(if yes{"reserved"}else{"declined"}).bind(c.actor()).bind(yes).execute(&mut *tx).await?;
         AlertSink::resolve(&mut tx, c.org, &alert_key(session, id), c.actor()).await?;
         c.audit(
@@ -332,6 +329,7 @@ struct Entry {
     arguments: Value,
     state: String,
     actor: String,
+    decided_by: Option<String>,
     reason: String,
     result: Option<Value>,
 }
@@ -343,6 +341,14 @@ async fn entry(tx: &mut Tx, session: Uuid, id: Uuid) -> Result<Option<Entry>> {
             .fetch_optional(&mut **tx)
             .await?,
     )
+}
+async fn close_pending(tx: &mut Tx, org: Uuid, session: Uuid, actor: &str) -> Result<()> {
+    let pending:Vec<Uuid>=sqlx::query_scalar("UPDATE experiment_journal SET state='declined' WHERE session_id=$1 AND state='pending' RETURNING id")
+            .bind(session).fetch_all(&mut **tx).await?;
+    for id in pending {
+        AlertSink::resolve(tx, org, &alert_key(session, id), actor).await?;
+    }
+    Ok(())
 }
 fn alert_key(session: Uuid, id: Uuid) -> String {
     format!("experiment:{session}:{id}")
@@ -399,6 +405,18 @@ pub(crate) async fn call(
         c.allow("runs.submit").await?;
     }
     let owner = c.owner().await?;
+    // The plan is immutable. Read pilot evidence outside the session lock.
+    let mut winner = None;
+    if name == "start_run" {
+        let raw:Value=sqlx::query_scalar("SELECT plan FROM experiment_sessions WHERE id=$1 AND owner_id=$2 AND org_id=$3 AND project_id=$4 AND NOT stopped AND deadline>now()")
+            .bind(session).bind(owner).bind(c.org).bind(c.project).fetch_optional(c.db().pool()).await?.ok_or_else(||JobsError::not_found("live session"))?;
+        let plan: Plan = decode(raw)?;
+        if plan.mode == Mode::AutoReview && !plan.review(name, &args) {
+            if let Ok(choice) = agent::promising(c, session, &plan).await {
+                winner = plan.training(&choice, false);
+            }
+        }
+    }
     let mut tx = c.db().begin().await?;
     let row = locked(c, &mut tx, owner, session).await?;
     row.live()?;
@@ -414,7 +432,22 @@ pub(crate) async fn call(
             ));
         }
         tx.commit().await?;
-        return if old.state == "reserved" {
+        if old.state == "failed" {
+            let result = old.result.unwrap_or_default();
+            let status = result["status"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok())
+                .and_then(|s| axum::http::StatusCode::from_u16(s).ok())
+                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            return Err(tools_api::problem(
+                &result["error"],
+                status,
+                &result["message"],
+            ));
+        }
+        return if old.state == "reserved"
+            && old.decided_by.as_deref().is_none_or(|a| a == c.actor())
+        {
             finish(c, session, old, &plan).await
         } else {
             Ok(old
@@ -425,7 +458,7 @@ pub(crate) async fn call(
     let extra = charge(&plan, name, &args)?;
     let compute = risk == "compute";
     let over = compute && !plan.fits(row.runs, row.gpu_seconds, extra);
-    let flag = compute && !plan.review(name, &args);
+    let flag = compute && !plan.review(name, &args) && winner.as_ref() != Some(&args["config"]);
     let ask = asks(plan.mode, risk, flag, over);
     let reason = if over {
         BUDGET
@@ -503,7 +536,7 @@ async fn finish(c: &Call, session: Uuid, item: Entry, plan: &Plan) -> Result<Val
         ));
     }
     let live:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM experiment_journal j JOIN experiment_sessions s ON s.id=j.session_id
-        WHERE j.ticket=$1 AND j.session_id=$2 AND j.state='reserved' AND j.actor=$3 AND NOT s.stopped AND s.deadline>now())")
+        WHERE j.ticket=$1 AND j.session_id=$2 AND j.state='reserved' AND COALESCE(j.decided_by,j.actor)=$3 AND NOT s.stopped AND s.deadline>now())")
         .bind(item.ticket).bind(session).bind(c.actor()).fetch_one(&mut conn).await?;
     if !live {
         return Err(JobsError::illegal(
@@ -513,11 +546,23 @@ async fn finish(c: &Call, session: Uuid, item: Entry, plan: &Plan) -> Result<Val
     let out = tools_api::execute(c, item.ticket, &item.tool, &item.arguments, &plan.machines).await;
     let (status, result) = match &out {
         Ok(v) => ("done", v.clone()),
-        Err(e @ (JobsError::Db(_) | JobsError::Seam(_))) => (
-            "failed",
-            json!({"error":e.code(),"message":"The request could not be confirmed. Check the run list before trying again."}),
-        ),
-        Err(e) => ("failed", json!({"error":e.code(),"message":e.to_string()})),
+        Err(e) => {
+            use axum::http::StatusCode;
+            let uncertain =
+                "The request could not be confirmed. Check the run list before trying again.";
+            let (status, message) = match e {
+                JobsError::Api(a) => (a.code.status(), a.detail.as_str()),
+                JobsError::Domain(d) => (d.status, d.detail.as_str()),
+                JobsError::Db(crate::db::DbError::Unavailable(_)) | JobsError::Seam(_) => {
+                    (StatusCode::SERVICE_UNAVAILABLE, uncertain)
+                }
+                JobsError::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, uncertain),
+            };
+            (
+                "failed",
+                json!({"error":e.code(),"status":status.as_u16(),"message":message}),
+            )
+        }
     };
     let mut tx = c.db().begin().await?;
     sqlx::query(
@@ -565,7 +610,7 @@ mod tests {
         for (pilot, steps) in [(true, 10), (false, 100)] {
             let mut args = json!({"config":plan.training(&choice,pilot).unwrap()});
             assert_eq!(args["config"]["config"]["engine"]["max_steps"], steps);
-            assert!(plan.review("start_run", &args));
+            assert_eq!(plan.review("start_run", &args), pilot);
             args["config"]["config"]["engine"]["max_steps"] = json!(101);
             assert!(!plan.review("start_run", &args));
         }

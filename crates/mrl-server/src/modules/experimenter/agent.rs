@@ -33,7 +33,7 @@ async fn choose(c: &Call, session: Uuid, id: Uuid, plan: &Plan) -> Result<Value>
         json!(history),plan.goal,json!(plan.variables),plan.success,json!(plan.guards));
     let price = match (limits.price_in_per_mtok, limits.price_out_per_mtok) {
         (Some(a), Some(b)) => ((prompt.len() + 1024) as f64 * a + 512. * b) / 1_000_000.,
-        _ if row.kind == "local" => 0.,
+        (None, None) if row.kind == "local" => 0.,
         _ => return Err(invalid("Set both token prices before using this provider.")),
     };
     let owner = c.owner().await?;
@@ -89,6 +89,9 @@ async fn choose(c: &Call, session: Uuid, id: Uuid, plan: &Plan) -> Result<Value>
         let key = api::key(&c.state, c.db(), &row).await.ok()?;
         let gate = Gate::of(row.id, limits, row.limits_revision);
         let _slot = gate.acquire(Duration::from_secs(1)).await.ok()?;
+        let live:bool=sqlx::query_scalar("SELECT NOT stopped AND deadline>clock_timestamp() FROM experiment_sessions WHERE id=$1")
+            .bind(session).fetch_one(c.db().pool()).await.ok()?;
+        if !live { return None; }
         let target = api::target(c.state.config.server.mode, &row, key);
         let reply = connect::answer(&target, &prompt, 512).await.ok()?;
         serde_json::from_str::<Value>(&reply.text)
@@ -121,11 +124,12 @@ pub(super) fn valid_choice(plan: &Plan, v: &Value) -> bool {
 // Promote the lowest final training loss among completed small trials.
 // This ranking is only for allocating more compute. Applying a result still
 // requires separate held-out evaluation and the promotion gates.
-async fn promising(c: &Call, session: Uuid, plan: &Plan) -> Result<Value> {
+pub(super) async fn promising(c: &Call, session: Uuid, plan: &Plan) -> Result<Value> {
     c.allow("runs.read").await?;
+    c.allow(tools_api::action("get_metrics")).await?;
     let trials: Vec<(Uuid, Value)> = sqlx::query_as(
         "SELECT r.id,j.arguments FROM experiment_journal j
-        JOIN runs r ON r.submit_key='experiment-'||j.ticket::text AND r.created_by=j.actor
+        JOIN runs r ON r.submit_key='experiment-'||j.ticket::text AND r.created_by=COALESCE(j.decided_by,j.actor)
         WHERE j.session_id=$1 AND j.tool='start_run' AND r.org_id=$2 AND r.project_id=$3
         AND r.status_summary='COMPLETED' ORDER BY j.created_at",
     )
@@ -148,11 +152,13 @@ async fn promising(c: &Call, session: Uuid, plan: &Plan) -> Result<Value> {
         {
             continue;
         }
-        let metrics=tools_api::dispatch(c, tools_api::ExperimentCall {
-            session:session.to_string(),id:Uuid::now_v7().to_string(),name:"get_metrics".into(),
-            arguments:json!({"run_id":mrl_domain::ids::RunId::from_uuid(run),"names":["train/loss"]}),
-        }).await?;
-        if let Some(loss) = metrics["results"][0]["value"].as_f64() {
+        let metrics = tools_api::read(
+            c,
+            "get_metrics",
+            &json!({"run_id":mrl_domain::ids::RunId::from_uuid(run),"names":["train/loss"]}),
+        )
+        .await?;
+        if let Some(loss) = metrics["final"]["train/loss"].as_f64() {
             if best.as_ref().is_none_or(|(score, _)| loss < *score) {
                 best = Some((loss, choice));
             }
@@ -229,29 +235,55 @@ pub(super) async fn report(
     apply: bool,
 ) -> Result<Value> {
     c.allow("evaluations.read").await?;
+    let saved:Option<Value>=sqlx::query_scalar("SELECT result FROM experiment_journal WHERE session_id=$1 AND id=$2 AND tool='report' AND actor=$3 AND state='done'")
+        .bind(session).bind(id).bind(c.actor()).fetch_optional(c.db().pool()).await?;
+    if apply {
+        let version = saved
+            .as_ref()
+            .and_then(|r| r["best"].as_str())
+            .ok_or_else(|| invalid("Choose a saved report with a recommendation."))?;
+        return tools_api::dispatch(
+            c,
+            tools_api::ExperimentCall {
+                session: session.to_string(),
+                id: Uuid::from_u128(id.as_u128() ^ 4).to_string(),
+                name: "promote_model".into(),
+                arguments: json!({"model_version_id":version}),
+            },
+        )
+        .await;
+    }
+    if let Some(result) = saved {
+        return Ok(result);
+    }
     let suite = plan
         .benchmark
         .as_deref()
         .and_then(|s| evals::ids::parse(evals::ids::SUITE_VERSION, s))
         .ok_or_else(|| invalid("Choose an evaluation suite version."))?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT e.id FROM experiment_journal j JOIN runs r ON r.submit_key='experiment-'||j.ticket::text AND r.created_by=j.actor
+    // The first evaluated model is the baseline. A retry must evaluate that
+    // same version on the selected suite, even if another model finished first.
+    let evaluations:Vec<(Uuid,Uuid,String)>=sqlx::query_as("SELECT e.id,e.model_version_id,e.state FROM experiment_journal j JOIN runs r ON r.submit_key='experiment-'||j.ticket::text AND r.created_by=COALESCE(j.decided_by,j.actor)
         JOIN evaluations e ON e.run_id=r.id WHERE j.session_id=$1 AND j.tool='start_eval' AND e.org_id=$2 AND e.project_id=$3 AND e.suite_version_id=$4
-        ORDER BY j.created_at")
+        ORDER BY j.created_at,j.id")
         .bind(session).bind(c.org).bind(c.project).bind(suite).fetch_all(c.db().pool()).await?;
-    if ids.len() < 2 {
-        return Err(invalid(
-            "Finish the baseline and at least one candidate evaluation first.",
-        ));
-    }
+    let baseline = evaluations
+        .first()
+        .and_then(|(_, model, _)| {
+            evaluations
+                .iter()
+                .find(|(_, v, state)| v == model && state == "READY")
+        })
+        .ok_or_else(|| invalid("Finish a successful evaluation of the baseline version first."))?;
     let load = |id| evals::store::evaluation(c.db(), id);
     let missing = || JobsError::not_found("evaluation");
-    let base = load(ids[0]).await?.ok_or_else(missing)?;
-    if base.state != "READY" {
-        return Err(invalid("Wait for the baseline evaluation to finish."));
-    }
+    let base = load(baseline.0).await?.ok_or_else(missing)?;
     let mut best = None;
     let mut evidence = vec![];
-    for eval in &ids[1..] {
+    for (eval, model, _) in &evaluations {
+        if *model == base.model_version_id {
+            continue;
+        }
         let candidate = load(*eval).await?.ok_or_else(missing)?;
         if candidate.state != "READY" {
             continue;
@@ -290,32 +322,40 @@ pub(super) async fn report(
         return Err(invalid("Finish a candidate evaluation first."));
     }
     let winner = best.map(|(_, v)| v);
-    if apply {
-        let version = winner
-            .ok_or_else(|| invalid("No candidate clearly improved without a guard regression."))?;
-        return tools_api::dispatch(
-            c,
-            tools_api::ExperimentCall {
-                session: session.to_string(),
-                id: id.to_string(),
-                name: "promote_model".into(),
-                arguments: json!({"model_version_id":version}),
-            },
-        )
-        .await;
-    }
     let summary = if winner.is_some() {
         "The recommended version improved the success metric and held every guard."
     } else {
         "Keep the baseline. No clear improvement passed every guard."
     };
     let settings: Option<Value> = if let Some(model) = winner.as_ref() {
-        sqlx::query_scalar("SELECT arguments FROM experiment_journal WHERE session_id=$1 AND tool='apply_weight_control' AND result->>'model_version_id'=$2")
-        .bind(session).bind(model).fetch_optional(c.db().pool()).await?
+        let v = crate::modules::weightlab::ready(c, model).await?;
+        if v.source_kind == "checkpoint" {
+            if let Some(run) = v.source_ref["run_id"]
+                .as_str()
+                .and_then(|s| s.parse::<mrl_domain::ids::RunId>().ok())
+            {
+                c.allow("runs.read").await?;
+                sqlx::query_scalar(
+                    "SELECT jsonb_build_object('config',f.submitted)
+                    FROM runs r JOIN run_configs f ON f.run_id=r.id AND f.org_id=r.org_id
+                    WHERE r.id=$1 AND r.org_id=$2 AND r.project_id=$3 AND r.kind='TRAIN'",
+                )
+                .bind(run.as_uuid())
+                .bind(c.org)
+                .bind(c.project)
+                .fetch_optional(c.db().pool())
+                .await?
+            } else {
+                None
+            }
+        } else {
+            sqlx::query_scalar("SELECT arguments FROM experiment_journal WHERE session_id=$1 AND tool='apply_weight_control' AND result->>'model_version_id'=$2")
+                .bind(session).bind(model).fetch_optional(c.db().pool()).await?
+        }
     } else {
         None
     };
-    let result = json!({"settings":settings,"summary":summary,"baseline":ModelVersionId::from_uuid(base.model_version_id),"best":winner,"evidence":evidence});
+    let result = json!({"settings":settings,"summary":summary,"baseline_evaluation":mrl_domain::ids::EvaluationId::from_uuid(base.id),"baseline":ModelVersionId::from_uuid(base.model_version_id),"best":winner,"evidence":evidence});
     let mut tx = c.db().begin().await?;
     locked(c, &mut tx, c.owner().await?, session)
         .await?

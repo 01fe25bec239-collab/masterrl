@@ -3,7 +3,7 @@ use crate::app::{AppState, ServerModule};
 use crate::modules::{
     engines::CapabilityValidator,
     evals, experimenter,
-    jobs::{scope, Chains, JobsError, Projects},
+    jobs::{scope, Chains, JobsError, Projects, ResolveError, SubmissionResolver, SubmitScope},
     preflight, promotion, runs, submission,
     weightlab::{self, decode, invalid, Call, Lab, Result},
 };
@@ -110,7 +110,8 @@ pub(crate) fn action(name: &str) -> &'static str {
         "get_eval_results" => "evaluations.read",
         "promote_model" => "promotions.request",
         "start_eval" => "evaluations.run",
-        "list_runs" | "get_run" | "get_metrics" => "runs.read",
+        "list_runs" | "get_run" => "runs.read",
+        "get_metrics" => "metrics_logs.read",
         _ => "runs.submit",
     }
 }
@@ -166,10 +167,16 @@ pub(crate) async fn read(c: &Call, name: &str, args: &Value) -> Result<Value> {
             }
             let rows: Vec<Value> = if name == "get_metrics" {
                 let names: Option<Vec<String>> = decode(args["names"].clone())?;
-                sqlx::query_scalar("SELECT jsonb_build_object('name',s.name,'step',p.step,'value',p.value,'split',s.split)
+                let mut final_values =
+                    crate::modules::telemetry::history::final_values(db, id).await?;
+                if let Some(selected) = &names {
+                    final_values.retain(|k, _| selected.contains(k));
+                }
+                let history: Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('name',s.name,'step',p.step,'value',p.value,'split',s.split,'rank',s.rank,'attempt',p.attempt_no)
                     FROM metric_series s JOIN metric_points p ON p.series_id=s.id
                     WHERE s.run_id=$1 AND s.org_id=$2 AND ($3::text[] IS NULL OR s.name=ANY($3))
-                    ORDER BY p.ts DESC LIMIT 1000").bind(id).bind(c.org).bind(names).fetch_all(db.pool()).await?
+                    ORDER BY p.step DESC,p.attempt_no DESC,p.ts DESC,p.batch_id DESC LIMIT 1000").bind(id).bind(c.org).bind(names).fetch_all(db.pool()).await?;
+                return Ok(json!({"status":status,"results":history,"final":final_values}));
             } else {
                 sqlx::query_scalar("SELECT jsonb_build_object('metric',r.metric,'task',r.task,'value',r.value,'lo',r.ci_lo,'hi',r.ci_hi,'n',r.n)
                     FROM evaluations e JOIN evaluation_results r ON r.evaluation_id=e.id WHERE e.run_id=$1 AND e.org_id=$2 AND e.state='READY'")
@@ -181,7 +188,20 @@ pub(crate) async fn read(c: &Call, name: &str, args: &Value) -> Result<Value> {
     }
 }
 
+pub(super) fn problem(code: &Value, status: axum::http::StatusCode, detail: &Value) -> JobsError {
+    let detail = detail
+        .as_str()
+        .unwrap_or("The project rejected this action.");
+    match code.as_str().and_then(|s| s.parse().ok()) {
+        Some(code) => JobsError::domain(code, status, detail),
+        None => crate::error::ApiError::new(crate::error::ErrorCode::Internal, detail).into(),
+    }
+}
+
 async fn response(res: Response) -> Result<Value> {
+    if let Some(e) = res.extensions().get::<Arc<crate::error::ApiError>>() {
+        return Err(JobsError::Api(e.as_ref().clone()));
+    }
     let status = res.status();
     let bytes = to_bytes(res.into_body(), 2 * 1024 * 1024)
         .await
@@ -189,13 +209,74 @@ async fn response(res: Response) -> Result<Value> {
     let v: Value =
         serde_json::from_slice(&bytes).map_err(|_| invalid("The tool did not return a result."))?;
     if !status.is_success() {
-        return Err(invalid(
-            v["detail"]
-                .as_str()
-                .unwrap_or("The project rejected this action."),
-        ));
+        return Err(problem(&v["code"], status, &v["detail"]));
     }
     Ok(v)
+}
+
+// P32 writes the note in the transaction that records the gate decision.
+// If P32 reused an unrelated open request, an interrupted call with no matching
+// note must be checked by a human. Retrying it could reopen a rejected request.
+async fn promote(c: &Call, ticket: Uuid, model: &str) -> Result<Value> {
+    let db = c.db();
+    let version = weightlab::ready(c, model).await?;
+    let note = format!("Weight Lab request {ticket}");
+    let mut tx = db.begin().await?;
+    let first=sqlx::query("UPDATE experiment_journal SET promotion_dispatched=true WHERE ticket=$1 AND NOT promotion_dispatched")
+        .bind(ticket).execute(&mut *tx).await?.rows_affected()==1;
+    if first {
+        c.audit(&mut tx, "experiment.promotion", ticket).await?;
+        tx.commit().await?;
+        return response(
+            promotion::api::request(&c.state, db, &c.ctx, model, Some(json!({"note":note})))
+                .await?,
+        )
+        .await;
+    }
+    tx.commit().await?;
+    let id:Uuid=sqlx::query_scalar("SELECT id FROM promotions WHERE org_id=$1 AND project_id=$2 AND model_version_id=$3 AND requested_by=$4 AND note=$5 ORDER BY requested_at LIMIT 1")
+        .bind(c.org).bind(c.project).bind(version.id).bind(c.actor()).bind(note).fetch_optional(db.pool()).await?
+        .ok_or_else(|| JobsError::illegal("Check the project promotion history before making a new request."))?;
+    let prm = evals::ids::text(evals::ids::PROMOTION, id);
+    let req = Request::get(format!("/promotions/{prm}"))
+        .extension(c.ctx.clone())
+        .body(Body::empty())
+        .map_err(|_| invalid("Check the promotion id."))?;
+    let res = promotion::PromotionModule::new(db.clone(), &c.state.config)
+        .routes()
+        .with_state(c.state.clone())
+        .oneshot(req)
+        .await
+        .unwrap_or_else(|never| match never {});
+    response(res).await
+}
+
+// P32 builds the EVAL submission itself. Carry only the session's approved
+// node set through that request, without accepting an override from a client.
+tokio::task_local! { static EVAL_MACHINES: Vec<NodeId>; }
+
+/// Pin Experimenter evaluations before validation and scheduling.
+pub struct EvalMachines;
+#[async_trait::async_trait]
+impl SubmissionResolver for EvalMachines {
+    fn name(&self) -> &'static str {
+        "experiment_machines"
+    }
+    async fn resolve(
+        &self,
+        scope: &mut SubmitScope,
+        _: &Value,
+        resolved: Value,
+    ) -> std::result::Result<Value, ResolveError> {
+        if scope.kind == "EVAL" {
+            if let Ok(nodes) = EVAL_MACHINES.try_with(Clone::clone) {
+                for role in &mut scope.resources.roles {
+                    role.node_ids.clone_from(&nodes);
+                }
+            }
+        }
+        Ok(resolved)
+    }
 }
 
 pub(crate) async fn execute(
@@ -246,10 +327,7 @@ pub(crate) async fn execute(
             )
             .await
         }
-        "promote_model" => {
-            weightlab::ready(c, model).await?;
-            response(promotion::api::request(&c.state, db, &c.ctx, model, None).await?).await
-        }
+        "promote_model" => promote(c, ticket, model).await,
         "start_run" | "start_eval" => {
             let (router, path, body) = if name == "start_run" {
                 (
@@ -273,11 +351,13 @@ pub(crate) async fn execute(
                 .header("idempotency-key", key)
                 .body(Body::from(body.to_string()))
                 .map_err(|_| invalid("Check the project id."))?;
-            let res = router
-                .with_state(c.state.clone())
-                .oneshot(req)
-                .await
-                .unwrap_or_else(|never| match never {});
+            let submit = router.with_state(c.state.clone()).oneshot(req);
+            let res = if name == "start_eval" {
+                EVAL_MACHINES.scope(machines.to_vec(), submit).await
+            } else {
+                submit.await
+            }
+            .unwrap_or_else(|never| match never {});
             response(res).await
         }
         _ => Err(invalid("This tool cannot make changes.")),

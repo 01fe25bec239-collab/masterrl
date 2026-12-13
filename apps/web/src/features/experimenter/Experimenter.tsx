@@ -415,7 +415,7 @@ function Journal({
           {report.result?.best && (
             <>
               {report.result.best}
-              {act('Apply recommendation', 'apply')}
+              {act('Apply recommendation', 'apply', report.id)}
             </>
           )}
           <pre className="whitespace-pre-wrap break-all">

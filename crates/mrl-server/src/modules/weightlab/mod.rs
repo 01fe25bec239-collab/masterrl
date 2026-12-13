@@ -190,6 +190,14 @@ impl ServerModule for Lab {
     fn name(&self) -> &'static str {
         "weightlab"
     }
+    fn handler_idempotency_paths(&self) -> &'static [&'static str] {
+        &[
+            "/projects/{prj}/weight-lab",
+            "/projects/{prj}/experimenter",
+            "/projects/{prj}/tools",
+            "/projects/{prj}/mcp/{session}",
+        ]
+    }
     fn routes(&self) -> Router<AppState> {
         Router::new()
             .route("/projects/{prj}/weight-lab", get(view).post(start))
@@ -211,22 +219,34 @@ impl ServerModule for Lab {
         Doc::openapi()
     }
     fn background_tasks_with_state(&self, state: &AppState) -> Vec<Task> {
-        let (lab, state) = (self.clone(), state.clone());
-        vec![Task::new(
-            "weightlab",
-            crate::config::Role::Background,
-            move |cancel| async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
-                loop {
-                    tokio::select! {_=cancel.cancelled()=>return Ok(()),_=interval.tick()=>{}}
-                    if let Err(e) = weights::settle(&lab).await {
-                        tracing::warn!("Weight Lab output: {e}");
+        let (lab, guard, state) = (self.clone(), self.clone(), state.clone());
+        vec![
+            Task::new(
+                "weightlab",
+                crate::config::Role::Background,
+                move |cancel| async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+                    loop {
+                        tokio::select! {_=cancel.cancelled()=>return Ok(()),_=interval.tick()=>{}}
+                        if let Err(e) = weights::settle(&lab).await {
+                            tracing::warn!("Weight Lab output: {e}");
+                        }
                     }
-                    if let Err(e) = experimenter::expire(&lab, &state).await {
-                        tracing::warn!("Experiment limit: {e}");
+                },
+            ),
+            Task::new(
+                "experiment_limits",
+                crate::config::Role::Background,
+                move |cancel| async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+                    loop {
+                        tokio::select! {_=cancel.cancelled()=>return Ok(()),_=interval.tick()=>{}}
+                        if let Err(e) = experimenter::expire(&guard, &state).await {
+                            tracing::warn!("Experiment limit: {e}");
+                        }
                     }
-                }
-            },
-        )]
+                },
+            ),
+        ]
     }
 }

@@ -175,6 +175,32 @@ async fn restart_and_pat_approval() {
         assert_eq!(r.status, status, "{}", r.text());
     }
     assert_eq!(core.db.count("weight_controls").await, 1);
+    let endpoint = format!("{root}/mcp/{session}");
+    let replay = core
+        .call(Method::POST, &endpoint, &pat, Some(rpc))
+        .await
+        .json();
+    let other = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"apply_weight_control","arguments":op}});
+    let pending = core
+        .call(Method::POST, &endpoint, &pat, Some(other.clone()))
+        .await
+        .json();
+    let decision = json!({"action":"decline","session":session,"id":pending["result"]["structuredContent"]["id"]});
+    assert_eq!(
+        core.call(Method::POST, &path, &owner, Some(decision))
+            .await
+            .status,
+        200
+    );
+    let declined = core
+        .call(Method::POST, &endpoint, &pat, Some(other))
+        .await
+        .json();
+    assert!(
+        replay["result"]["structuredContent"]["model_version_id"].is_string()
+            && declined["result"]["structuredContent"]["state"] == "declined",
+        "{replay} {declined}"
+    );
     let retry = json!({"session":session,"id":uid(),"name":"apply_weight_control","arguments":op});
     let r = core
         .call(Method::POST, &format!("{root}/tools"), &owner, Some(retry))
@@ -202,6 +228,44 @@ async fn restart_and_pat_approval() {
             .await;
         assert_eq!(r.status, 200, "{}", r.text());
     }
+    let second = uid();
+    let mut auto = plan();
+    auto["mode"] = json!("full_permission");
+    let opened = core
+        .call(
+            Method::POST,
+            &path,
+            &owner,
+            Some(json!({"session":second,"action":"open","plan":auto})),
+        )
+        .await;
+    assert_eq!(opened.status, 200);
+    let suite = mrl_server::modules::evals::ids::text(
+        mrl_server::modules::evals::ids::SUITE_VERSION,
+        Uuid::now_v7(),
+    );
+    let invalid = json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"start_eval","arguments":{"model_version_id":a,"benchmark":suite}}});
+    for _ in 0..2 {
+        let response = core
+            .call(
+                Method::POST,
+                &format!("{root}/mcp/{second}"),
+                &pat,
+                Some(invalid.clone()),
+            )
+            .await;
+        assert_eq!(
+            response.json()["result"]["isError"],
+            true,
+            "{}",
+            response.text()
+        );
+        assert!(
+            response.text().contains("MRL-RES-001"),
+            "{}",
+            response.text()
+        );
+    }
     assert_eq!(core.db.count("weight_inspections").await, 1);
     core.stop().await;
 }
@@ -216,9 +280,15 @@ async fn local_mock_proposes_a_bounded_control() {
     let provider = Uuid::now_v7();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
     let mock = tokio::spawn(async move {
-        let app = axum::Router::new().fallback(|| async {
-            axum::Json(json!({"choices":[{"message":{"content":"{\"ratio\":0.35}"}}]}))
+        let app = axum::Router::new().fallback(move || {
+            let seen = seen.clone();
+            async move {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                axum::Json(json!({"choices":[{"message":{"content":"{\"ratio\":0.35}"}}]}))
+            }
         });
         axum::serve(listener, app).await.unwrap();
     });
@@ -245,6 +315,83 @@ async fn local_mock_proposes_a_bounded_control() {
         .await
         .unwrap();
     assert_eq!(request["control"]["ratio"], 0.35);
+    let limits = mrl_server::modules::providers::spec::Limits {
+        price_in_per_mtok: Some(1.),
+        price_out_per_mtok: None,
+        ..Default::default()
+    };
+    sqlx::query("UPDATE ai_providers SET limits=$1")
+        .bind(json!(limits))
+        .execute(core.db.pool())
+        .await
+        .unwrap();
+    let paid = uid();
+    let root = format!("/api/v1/projects/{project}");
+    open_session(&core, &root, &paid, plan.clone()).await;
+    let partial = core
+        .call(
+            Method::POST,
+            &path,
+            &Auth::Launch,
+            Some(json!({"action":"step","id":uid(),"session":paid})),
+        )
+        .await;
+    let limits = mrl_server::modules::providers::spec::Limits {
+        max_concurrency: 1,
+        ..Default::default()
+    };
+    sqlx::query("UPDATE ai_providers SET limits=$1")
+        .bind(json!(limits))
+        .execute(core.db.pool())
+        .await
+        .unwrap();
+    let gate = mrl_server::modules::providers::limits::Gate::of(provider, &limits, 999);
+    let hold = gate
+        .acquire(std::time::Duration::from_secs(1))
+        .await
+        .unwrap();
+    let delayed = uid();
+    open_session(&core, &root, &delayed, plan).await;
+    let step = core.call(
+        Method::POST,
+        &path,
+        &Auth::Launch,
+        Some(json!({"action":"step","id":uid(),"session":delayed})),
+    );
+    let stop = async {
+        for _ in 0..80 {
+            if core
+                .db
+                .count(&format!(
+                    "experiment_journal WHERE session_id='{delayed}' AND tool='suggest'"
+                ))
+                .await
+                == 1
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        core.call(
+            Method::POST,
+            &path,
+            &Auth::Launch,
+            Some(json!({"action":"stop","session":delayed})),
+        )
+        .await;
+        drop(hold);
+    };
+    tokio::join!(step, stop);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(
+        (
+            partial.status,
+            core.db
+                .count("experiment_journal WHERE tool='suggest' AND state='done'")
+                .await
+        ),
+        (422, 1)
+    );
     mock.abort();
     core.stop().await;
 }
@@ -280,7 +427,16 @@ async fn compare_session_evaluations_and_escalate_promotion() {
     plan["benchmark"] = benchmark.clone();
     plan["success"] = json!("exact_match");
     plan["guards"] = json!(["loss"]);
-    plan["max_runs"] = json!(2);
+    plan["max_runs"] = json!(3);
+    let allowed = plan["machines"][0]
+        .as_str()
+        .unwrap()
+        .parse::<NodeId>()
+        .unwrap();
+    core.db.seed(&format!(r#"INSERT INTO compute_pools(id,org_id,name) VALUES ('{pool}','{org}','Lab');
+        INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory)
+        SELECT id,'{pool}',label,'STATIC','ONLINE','{{"ram_bytes":17179869184,"platform":"PLATFORM_LINUX","arch":"x86_64"}}'
+        FROM (VALUES ('{a}'::uuid,'allowed'),('{b}'::uuid,'other')) AS nodes(id,label)"#,pool=uid(),org=org.as_uuid(),a=allowed.as_uuid(),b=uid())).await;
     plan["mode"] = json!("auto_review");
     let path = format!("{root}/experimenter");
     let r = core
@@ -292,7 +448,7 @@ async fn compare_session_evaluations_and_escalate_promotion() {
         )
         .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    for model in [base, candidate] {
+    for model in [base, candidate, base] {
         let req = json!({"session":session,"id":uid(),"name":"start_eval","arguments":{"benchmark":benchmark,"model_version_id":model}});
         let r = core
             .call(
@@ -310,23 +466,53 @@ async fn compare_session_evaluations_and_escalate_promotion() {
         INSERT INTO evaluation_samples(evaluation_id,org_id,task,sample_id,position,input,prediction,scores)
         SELECT e.id,e.org_id,'test',i::text,i,'test','answer',jsonb_build_object('exact_match',(e.model_version_id='{}')::int,'loss',1)
         FROM evaluations e CROSS JOIN generate_series(1,5) i;",uid(),candidate.as_uuid())).await;
-    for action in ["report", "apply"] {
-        let r = core
-            .call(
-                Method::POST,
-                &path,
-                &Auth::Launch,
-                Some(json!({"action":action,"session":session,"id":uid()})),
-            )
-            .await;
-        assert_eq!(r.status, 200, "{}", r.text());
-        if action == "report" {
-            assert_eq!(r.json()["best"], json!(candidate), "{}", r.text());
-            assert_eq!(r.json()["evidence"][0]["comparison"][0]["n_paired"], 5);
-        } else {
-            assert_eq!(r.json()["state"], "pending", "{}", r.text());
-        }
-    }
+    let placement: Vec<Value> =
+        sqlx::query_scalar("SELECT resource_request FROM jobs WHERE kind='EVAL'")
+            .fetch_all(core.db.pool())
+            .await
+            .unwrap();
+    let pinned = placement.len() == 3
+        && placement
+            .iter()
+            .all(|r| r["roles"][0]["node_ids"] == plan["machines"]);
+    let training = mrl_domain::ids::RunId::new();
+    let settings = json!({"config":{"config":{"engine":{"learning_rate":0.001}}}});
+    core.db.seed(&format!("INSERT INTO runs(id,org_id,project_id,experiment_id,name,kind,algorithm_id,base_model_version_id,submit_key,submit_fingerprint,created_by,status_summary)
+        SELECT '{run}',org_id,project_id,experiment_id,'trial','TRAIN','sft','{base}','trial','','local-owner','COMPLETED' FROM runs LIMIT 1;
+        INSERT INTO run_configs(run_id,org_id,submitted,resolved,resolved_sha256,dataset_version_ids,seeds)
+        SELECT id,org_id,'{submitted}','{{}}',decode(repeat('ab',32),'hex'),'{{}}','{{}}' FROM runs WHERE id='{run}';
+        UPDATE model_versions SET source_kind='checkpoint',source_ref=jsonb_build_object('run_id','{training}') WHERE id='{candidate}';",
+        submitted=settings["config"],run=training.as_uuid(),base=base.as_uuid(),candidate=candidate.as_uuid())).await;
+    let report_id = uid();
+    let report = core
+        .call(
+            Method::POST,
+            &path,
+            &Auth::Launch,
+            Some(json!({"action":"report","session":session,"id":report_id})),
+        )
+        .await;
+    assert_eq!(report.json()["best"], json!(candidate), "{}", report.text());
+    assert_eq!(report.json()["evidence"][0]["comparison"][0]["n_paired"], 5);
+    let lineage = report.json()["settings"] == settings;
+    let failed:Uuid=sqlx::query_scalar("UPDATE evaluations SET state='FAILED' WHERE id=(SELECT e.id FROM evaluations e JOIN runs r ON e.run_id=r.id JOIN experiment_journal j ON r.submit_key='experiment-'||j.ticket::text ORDER BY j.created_at LIMIT 1) RETURNING id").fetch_one(core.db.pool()).await.unwrap();
+    let retry = core
+        .call(
+            Method::POST,
+            &path,
+            &Auth::Launch,
+            Some(json!({"action":"report","session":session,"id":uid()})),
+        )
+        .await;
+    let recovered = retry.json()["best"] == json!(candidate)
+        && retry.json()["baseline_evaluation"]
+            .as_str()
+            .is_some_and(|s| s != mrl_domain::ids::EvaluationId::from_uuid(failed).to_string());
+    sqlx::query("UPDATE evaluations SET state='READY' WHERE id=$1")
+        .bind(failed)
+        .execute(core.db.pool())
+        .await
+        .unwrap();
     core.db
         .seed(&format!(
             "UPDATE evaluation_samples SET scores=scores||'{{\"loss\":2}}'::jsonb
@@ -344,5 +530,408 @@ async fn compare_session_evaluations_and_escalate_promotion() {
         .await;
     assert_eq!(r.status, 200, "{}", r.text());
     assert!(r.json()["best"].is_null(), "{}", r.text());
+    let apply = core
+        .call(
+            Method::POST,
+            &path,
+            &Auth::Launch,
+            Some(json!({"action":"apply","session":session,"id":report_id})),
+        )
+        .await;
+    let saved = apply.json()["state"] == "pending";
+    assert!(pinned && lineage && recovered && saved, "pinned {pinned} lineage {lineage} recovered {recovered} saved {saved} placement {placement:?} retry {} apply {}",retry.text(),apply.text());
+    core.stop().await;
+}
+
+async fn solo() -> (CoreServer, String, String, ModelVersionId, ModelVersionId) {
+    let sb = MockSupabase::start().await;
+    let core = CoreServer::start(Mode::Solo, &sb, TestDb::new().await, Default::default()).await;
+    let project = ProjectId::new();
+    let (a, b) = setup(&core, OrgId::new(), project).await;
+    let root = format!("/api/v1/projects/{project}");
+    let session = uid();
+    open_session(&core, &root, &session, plan()).await;
+    (core, root, session, a, b)
+}
+async fn open_session(core: &CoreServer, root: &str, id: &str, plan: Value) {
+    let r = core
+        .call(
+            Method::POST,
+            &format!("{root}/experimenter"),
+            &Auth::Launch,
+            Some(json!({"action":"open","session":id,"plan":plan})),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn scoped_tokens_and_idempotency_recheck_access() {
+    let sb = MockSupabase::start().await;
+    let core = CoreServer::start(Mode::Team, &sb, TestDb::new().await, Default::default()).await;
+    let (org, project) = (OrgId::new(), ProjectId::new());
+    let (model, _) = setup(&core, org, project).await;
+    let owner = user(&core, &sb, org, Role::Owner, "owner").await;
+    let root = format!("/api/v1/projects/{project}");
+    let session = uid();
+    let r = core
+        .call(
+            Method::POST,
+            &format!("{root}/experimenter"),
+            &owner,
+            Some(json!({"action":"open","session":session,"plan":plan()})),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let r = core
+        .call(
+            Method::POST,
+            "/api/v1/auth/tokens",
+            &owner,
+            Some(json!({"name":"read","scopes":["runs:read"],"project_id":project})),
+        )
+        .await;
+    assert_eq!(r.status, 201, "{}", r.text());
+    let pat = Auth::Bearer(r.json()["token"].as_str().unwrap().to_owned());
+    let tools = format!("{root}/tools");
+    let mcp = format!("{root}/mcp/{session}");
+    let names = json!({"name":"list_runs","arguments":{"project_id":project}});
+    let experiment = format!("{root}/experimenter");
+    let lab = format!("{root}/weight-lab");
+    let queries = [
+        (
+            &experiment,
+            json!({"action":"open","session":uid(),"plan":plan()}),
+            uid(),
+            &owner,
+        ),
+        (
+            &lab,
+            json!({"model_version_id":model,"id":uid()}),
+            uid(),
+            &owner,
+        ),
+        (
+            &tools,
+            json!({"name":"list_runs","arguments":names["arguments"],"id":uid(),"session":session}),
+            uid(),
+            &pat,
+        ),
+        (
+            &mcp,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":names}),
+            uid(),
+            &pat,
+        ),
+    ];
+    for (p, b, k, auth) in &queries {
+        let r = core
+            .call_with(
+                Method::POST,
+                p,
+                auth,
+                Some(b.clone()),
+                &[("idempotency-key", k)],
+            )
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+    }
+    let args = json!({"run_id":mrl_domain::ids::RunId::new(),"names":["train/loss"]});
+    let r = core
+        .call(
+            Method::POST,
+            &tools,
+            &pat,
+            Some(json!({"session":session,"id":uid(),"name":"get_metrics","arguments":args})),
+        )
+        .await;
+    let rpc=core.call(Method::POST,&mcp,&pat,Some(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_metrics","arguments":args}}))).await;
+    core.db.seed("DELETE FROM role_bindings").await;
+    let mut statuses = vec![];
+    for (p, b, k, auth) in queries {
+        let retry = core
+            .call_with(Method::POST, p, auth, Some(b), &[("idempotency-key", &k)])
+            .await;
+        statuses.push(retry.status);
+    }
+    assert_eq!(
+        (r.status, statuses),
+        (403, vec![404; 4]),
+        "{} {}",
+        r.text(),
+        rpc.text()
+    );
+    assert!(rpc.text().contains("MRL-PERM-001"), "{}", rpc.text());
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn failed_submission_keeps_original_problem_on_replay() {
+    let (core, root, session, a, _) = solo().await;
+    let id = uid();
+    let foreign = mrl_server::modules::evals::ids::text(
+        mrl_server::modules::evals::ids::SUITE_VERSION,
+        Uuid::now_v7(),
+    );
+    let call = json!({"id":id,"session":session,"name":"start_eval","arguments":{"benchmark":foreign,"model_version_id":a}});
+    let path = format!("{root}/tools");
+    let r = core
+        .call(Method::POST, &path, &Auth::Launch, Some(call.clone()))
+        .await;
+    assert_eq!(r.json()["state"], "pending");
+    let fail = core
+        .call(
+            Method::POST,
+            &format!("{root}/experimenter"),
+            &Auth::Launch,
+            Some(json!({"action":"approve","id":id,"session":session})),
+        )
+        .await;
+    let replay = core
+        .call(Method::POST, &path, &Auth::Launch, Some(call))
+        .await;
+    assert_eq!(
+        (fail.status, replay.status),
+        (404, 404),
+        "{} {}",
+        fail.text(),
+        replay.text()
+    );
+    assert_eq!(fail.json()["code"], "MRL-RES-001");
+    assert_eq!(fail.json()["code"], replay.json()["code"]);
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn expired_inbox_closes_and_old_live_sessions_remain_visible() {
+    let (core, root, session, a, b) = solo().await;
+    let r=core.call(Method::POST,&format!("{root}/tools"),&Auth::Launch,Some(json!({"session":session,"id":uid(),"name":"apply_weight_control","arguments":{"model_version_id":a,"control":{"method":"linear","ratio":0.5,"other":b}}}))).await;
+    assert_eq!(r.json()["state"], "pending");
+    core.db.seed("INSERT INTO experiment_sessions(id,org_id,project_id,owner_id,plan,deadline) SELECT gen_random_uuid(),org_id,project_id,owner_id,plan,deadline FROM experiment_sessions CROSS JOIN generate_series(1,31)").await;
+    let all = core
+        .call(
+            Method::GET,
+            &format!("{root}/experimenter"),
+            &Auth::Launch,
+            None,
+        )
+        .await
+        .json();
+    let visible = all["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == session);
+    core.db.seed(&format!("UPDATE experiment_sessions SET deadline=now()-interval '1 second' WHERE id='{session}'")).await;
+    for _ in 0..40 {
+        if core
+            .db
+            .count("experiment_journal WHERE state='pending'")
+            .await
+            == 0
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        (
+            visible,
+            core.db
+                .count("experiment_journal WHERE state='pending'")
+                .await,
+            core.db
+                .count("alerts WHERE code='experiment.approval' AND state='OPEN'")
+                .await
+        ),
+        (true, 0, 0)
+    );
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn full_training_needs_a_winning_pilot() {
+    let (core, root, _, a, _) = solo().await;
+    let session = uid();
+    let mut p = plan();
+    let template = json!({"name":"Trial","algorithm_id":"sft","base_model_version_id":a,"config":{"engine":{"max_steps":100,"learning_rate":0.01}},"max_runtime_seconds":60,
+        "resources":{"roles":[{"role":"trainer","replicas":1,"gpu_count":0,"cpu_millis":1000,"mem_bytes":1073741824,"node_ids":p["machines"]}]}});
+    p["mode"] = json!("auto_review");
+    p["max_runs"] = json!(6);
+    p["template"] = template.clone();
+    p["variables"] = json!({"learning_rate":[0.001,0.1]});
+    open_session(&core, &root, &session, p).await;
+    let run = |rate: f64, steps: i32| {
+        let mut config = template.clone();
+        config["config"]["engine"] = json!({"learning_rate":rate,"max_steps":steps});
+        json!({"name":"start_run","session":session,"id":uid(),"arguments":{"config":config}})
+    };
+    let path = format!("{root}/tools");
+    let early = core
+        .call(Method::POST, &path, &Auth::Launch, Some(run(0.01, 100)))
+        .await;
+    for rate in [0.01, 0.02] {
+        let r = core
+            .call(Method::POST, &path, &Auth::Launch, Some(run(rate, 10)))
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+    }
+    mrl_server::modules::telemetry::rollup::ensure_partitions(
+        core.db.db(),
+        time::OffsetDateTime::now_utc(),
+    )
+    .await
+    .unwrap();
+    core.db.seed("UPDATE runs SET status_summary='COMPLETED';
+        INSERT INTO metric_series(org_id,run_id,name,rank,freshness,declared)
+        SELECT org_id,id,'train/loss',rank,'live',true FROM runs CROSS JOIN (VALUES (NULL::int),(0)) ranks(rank);
+        INSERT INTO metric_points(series_id,attempt_id,attempt_no,batch_id,step,ts,value)
+        SELECT s.id,gen_random_uuid(),attempt,delay,step,now()-delay*interval '1 second',
+        CASE WHEN j.arguments#>>'{config,config,engine,learning_rate}'='0.01' THEN
+            CASE WHEN rank IS NULL AND step=10 AND attempt=2 THEN 0.1 ELSE 0.9 END ELSE 0.5 END
+        FROM metric_series s JOIN runs r ON r.id=s.run_id JOIN experiment_journal j ON r.submit_key='experiment-'||j.ticket::text
+        CROSS JOIN (VALUES (2,10,4),(1,10,3),(2,2,2)) pts(attempt,step,delay)").await;
+    let losing = core
+        .call(Method::POST, &path, &Auth::Launch, Some(run(0.02, 100)))
+        .await;
+    let winning = core
+        .call(Method::POST, &path, &Auth::Launch, Some(run(0.01, 100)))
+        .await;
+    let advance = core
+        .call(
+            Method::POST,
+            &format!("{root}/experimenter"),
+            &Auth::Launch,
+            Some(json!({"action":"advance","session":session,"id":uid()})),
+        )
+        .await;
+    let choice:Option<Value>=sqlx::query_scalar("SELECT arguments#>'{plan,settings,learning_rate}' FROM experiment_journal WHERE tool='propose_experiment'").fetch_optional(core.db.pool()).await.unwrap();
+    assert_eq!(
+        (
+            early.json()["state"] == "pending",
+            losing.json()["state"] == "pending",
+            winning.json()["state"] != "pending" && winning.status == 200,
+            choice
+        ),
+        (true, true, true, Some(json!(0.01))),
+        "{}",
+        advance.text()
+    );
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn blocked_promotion_is_bound_across_interrupted_completion() {
+    let (core, root, session, a, _) = solo().await;
+    let policy = json!({"gates":[{"suite_id":mrl_server::modules::evals::ids::text("evs",Uuid::now_v7()),"task":"test","min_value":1.0}]});
+    sqlx::query("INSERT INTO promotion_policies(org_id,project_id,policy,updated_by) SELECT org_id,project_id,$1,'test' FROM experiment_sessions")
+        .bind(policy).execute(core.db.pool()).await.unwrap();
+    let id = uid();
+    let body = json!({"name":"promote_model","arguments":{"model_version_id":a},"session":session,"id":id});
+    core.call(
+        Method::POST,
+        &format!("{root}/tools"),
+        &Auth::Launch,
+        Some(body),
+    )
+    .await;
+    let mut outcomes = vec![];
+    for action in ["approve", "retry"] {
+        if action == "retry" {
+            core.db.seed("UPDATE experiment_journal SET state='reserved',result=NULL WHERE tool='promote_model'").await;
+        }
+        let r = core
+            .call(
+                Method::POST,
+                &format!("{root}/experimenter"),
+                &Auth::Launch,
+                Some(json!({"action":action,"session":session,"id":id})),
+            )
+            .await;
+        assert_eq!(r.json()["state"], "BLOCKED", "{}", r.text());
+        outcomes.push(r.json()["id"].clone());
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+    assert_eq!(core.db.count("promotions").await, 1);
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn launch_refuses_work_that_will_outlast_the_session() {
+    use mrl_server::modules::{
+        experimenter::Guard,
+        jobs::{AttemptRow, JobRow},
+        scheduler::pipeline::{LaunchContributor, LaunchPlan, Placement},
+    };
+    let (core, root, session, a, b) = solo().await;
+    let id = uid();
+    let req = json!({"id":id,"session":session,"name":"apply_weight_control","arguments":{"model_version_id":a,"control":{"method":"linear","ratio":0.5,"other":b}}});
+    core.call(
+        Method::POST,
+        &format!("{root}/tools"),
+        &Auth::Launch,
+        Some(req),
+    )
+    .await;
+    let r = core
+        .call(
+            Method::POST,
+            &format!("{root}/experimenter"),
+            &Auth::Launch,
+            Some(json!({"session":session,"id":id,"action":"approve"})),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let node: String = sqlx::query_scalar("SELECT plan->'machines'->>0 FROM experiment_sessions")
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    let place = Placement {
+        node_id: node.parse::<NodeId>().unwrap().as_uuid(),
+        roles: vec![],
+        mem_bytes: 0,
+        cpu_millis: 0,
+    };
+    core.db.seed(&format!("INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state) SELECT '{}',org_id,id,1,1,'EXITED_OK' FROM jobs WHERE kind='CONVERT'",uid())).await;
+    let job: JobRow = sqlx::query_as("SELECT * FROM jobs WHERE kind='CONVERT'")
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    let attempt: AttemptRow = sqlx::query_as("SELECT * FROM job_attempts")
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    let guard = Guard(core.db.db().clone());
+    let mut launch = LaunchPlan::default();
+    launch.launch.lease_duration_s = 90;
+    guard
+        .contribute(&job, &attempt, &place, &mut launch)
+        .await
+        .unwrap();
+    assert_eq!(launch.launch.lease_duration_s, 90);
+    core.db
+        .seed("UPDATE jobs SET max_runtime_seconds=10 WHERE kind='CONVERT'")
+        .await;
+    guard
+        .contribute(&job, &attempt, &place, &mut launch)
+        .await
+        .unwrap();
+    assert!((1..=10).contains(&launch.launch.lease_duration_s));
+    core.db
+        .seed("UPDATE experiment_sessions SET deadline=now()+interval '4 seconds'")
+        .await;
+    assert!(
+        guard
+            .contribute(&job, &attempt, &place, &mut launch)
+            .await
+            .is_err()
+            || launch.launch.lease_duration_s <= 4
+    );
     core.stop().await;
 }
