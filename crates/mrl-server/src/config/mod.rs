@@ -133,6 +133,8 @@ pub struct Config {
     pub team: crate::modules::team::TeamConfig,
     // <mrl:config P44> P44 settings fields go right below this line.
     // <mrl:config P45> P45 settings fields go right below this line.
+    /// Loopback port for the OpenAI API. Zero chooses a free port.
+    pub playground_port: u16,
 }
 
 /// `[server]`.

@@ -7,13 +7,13 @@ use tokio::process::{Child, Command};
     not(any(target_os = "linux", target_os = "macos", test)),
     allow(dead_code)
 )]
-pub(super) enum Power {
+pub(crate) enum Power {
     Ac,
     Battery(Option<u32>),
     Unknown,
 }
 
-pub(super) fn power() -> Power {
+pub(crate) fn power() -> Power {
     #[cfg(target_os = "macos")]
     {
         if let Ok(output) = std::process::Command::new("/usr/bin/pmset")
@@ -83,7 +83,7 @@ fn mac_power(text: &str) -> Power {
     }
 }
 
-pub(super) fn inhibit() -> std::io::Result<Option<Child>> {
+pub(crate) fn inhibit() -> std::io::Result<Option<Child>> {
     use std::process::Stdio;
 
     let mut command =

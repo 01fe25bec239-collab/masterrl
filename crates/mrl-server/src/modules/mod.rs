@@ -83,4 +83,6 @@ pub mod ephemeral;
 #[path = "scheduler/gang/mod.rs"]
 pub mod gang;
 // <mrl:modules P45> P45 `pub mod` lines go right below this line.
+pub mod playground;
+pub mod serving;
 // </mrl:modules>

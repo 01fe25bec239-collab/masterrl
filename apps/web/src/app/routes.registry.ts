@@ -41,4 +41,5 @@ export const pageRoutes: readonly PageRoute[] = [
   { path: '/team/join/$payload/$signature', load: () => import('../features/team/TeamPage') },
   // <mrl:entries P44> P44 entries go right below this line.
   // <mrl:entries P45> P45 entries go right below this line.
+  { path: '/playground/$runId', load: () => import('../features/playground/PlaygroundPage') },
 ];

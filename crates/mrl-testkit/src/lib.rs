@@ -141,6 +141,9 @@ mod p43_team;
 #[path = "../../mrl-server/src/modules/scheduler/gang/integration_tests.rs"]
 mod p44_distributed;
 // <mrl:testkit P45> P45 `pub mod` lines go right below this line.
+#[cfg(test)]
+#[path = "../../mrl-server/src/modules/serving/integration_tests.rs"]
+mod p45_playground;
 
 #[cfg(test)]
 #[path = "../../mrl-server/src/modules/rl/integration_tests.rs"]

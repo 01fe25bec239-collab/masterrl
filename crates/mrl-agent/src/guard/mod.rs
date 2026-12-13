@@ -1,6 +1,6 @@
 //! Machine-side training guard. Uses the existing attempt command and durable control paths.
 
-mod power;
+pub(crate) mod power;
 #[cfg(unix)]
 mod prune;
 pub(crate) mod sizing;
@@ -483,19 +483,24 @@ fn ratio(used: u64, total: u64) -> Option<f64> {
     (total > 0).then(|| used as f64 / total as f64)
 }
 
+pub(crate) fn host_pressure(
+    mem: &crate::hw::cpu::MemoryInfo,
+    pressure: Option<f64>,
+) -> Option<f64> {
+    let ram = ratio(
+        mem.total_bytes.saturating_sub(mem.available_bytes),
+        mem.total_bytes,
+    );
+    let fixed_swap = (!cfg!(target_os = "macos"))
+        .then(|| ratio(mem.swap_used_bytes, mem.swap_total_bytes))
+        .flatten();
+    // macOS grows its swap file on demand. The share of that file in use is not a pressure reading.
+    pressure.or_else(|| ram.into_iter().chain(fixed_swap).reduce(f64::max))
+}
+
 impl Sample {
     fn host_pressure(&self) -> Option<f64> {
-        let mem = &self.memory;
-        let ram = ratio(
-            mem.total_bytes.saturating_sub(mem.available_bytes),
-            mem.total_bytes,
-        );
-        let fixed_swap = (!cfg!(target_os = "macos"))
-            .then(|| ratio(mem.swap_used_bytes, mem.swap_total_bytes))
-            .flatten();
-        // macOS grows its swap file on demand. The share of that file in use is not a pressure reading.
-        self.pressure
-            .or_else(|| ram.into_iter().chain(fixed_swap).reduce(f64::max))
+        host_pressure(&self.memory, self.pressure)
     }
 
     fn readings(&self, r: &AttemptRecord, cfg: &GuardConfig) -> Vec<Reading> {

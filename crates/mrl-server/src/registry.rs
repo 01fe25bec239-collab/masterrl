@@ -209,6 +209,10 @@ pub fn modules_with_audit(
         // <mrl:register P44> P44 modules go right below this line.
         Box::new(crate::modules::gang::DistributedModule),
         // <mrl:register P45> P45 modules go right below this line.
+        Box::new(crate::modules::serving::ServingModule::new(
+            db.clone(),
+            config,
+        )),
         // </mrl:register>
     ]
 }
