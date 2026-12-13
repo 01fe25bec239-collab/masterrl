@@ -126,13 +126,15 @@ async fn scenario(case: &str) {
     core.db.seed(&format!("INSERT INTO license_acknowledgements(org_id,project_id,model_id,user_id,license_text_sha256)
         VALUES ('{org}','{project}','{model}','seed',decode(repeat('ab',32),'hex'));")).await;
     if case == "replay" {
+        let key = Uuid::now_v7().to_string();
+        let headers = [("idempotency-key", key.as_str())];
         let submit = || {
             core.call_with(
                 Method::POST,
                 &url,
                 &Auth::Launch,
                 Some(json!({"format":"f16"})),
-                &[("idempotency-key", "gguf-repeat-123")],
+                &headers,
             )
         };
         let first = submit().await;

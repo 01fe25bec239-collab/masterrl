@@ -417,8 +417,9 @@ impl CompletionVerifier for GgufOutputs {
         if !(1..=1024 * 1024).contains(&cfg.size_bytes) || source.size_bytes < 8 {
             return Ok(failed());
         }
+        let config_range = 0..cfg.size_bytes as u64;
         let config = st
-            .get_range(&cfg.object_key, 0..cfg.size_bytes as u64)
+            .get_range(&cfg.object_key, config_range)
             .await
             .map_err(seam)?;
         let raw = st.get_range(&source.object_key, 0..8).await.map_err(seam)?;
