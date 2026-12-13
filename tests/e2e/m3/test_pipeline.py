@@ -30,6 +30,8 @@ from mrl_runtime.rewards_client import RewardClient, Sample
 from mrl_runtime.testkit.agent import AgentScript
 from mrl_runtime.testkit.runner import job_spec, run_in_process
 
+from .test_judge import exercise_preview
+
 BASE = Path(__file__).resolve().parents[2] / "fixtures/models/.cache/tiny-llama"
 VERSION = "rwdv_" + "0" * 26
 MODEL = "mv_" + "1" * 26
@@ -115,8 +117,7 @@ def scorer(folder, model, *, crash=False):
             MODEL,
             "--reward-version-id",
             VERSION,
-            "--nonce-fd",
-            "0",
+            "--supervised",
             "--listen",
             "unix:" + str(sock),
         ],
@@ -124,8 +125,8 @@ def scorer(folder, model, *, crash=False):
     ) as process:
         try:
             assert process.stdin is not None
-            process.stdin.write(b"test-nonce")
-            process.stdin.close()
+            process.stdin.write(b'{"nonce":"test-nonce"}\n')
+            process.stdin.flush()
             end = time.monotonic() + 90
             while not sock.exists():
                 assert process.poll() is None
@@ -136,6 +137,8 @@ def scorer(folder, model, *, crash=False):
             )
             try:
                 assert client.describe().components[0].component_ref == "builtin/learned_rm@1"
+                if crash:
+                    exercise_preview(folder, policy(sha), VERSION, sock, "test-nonce")
                 yield client
             finally:
                 client.close()
@@ -143,7 +146,8 @@ def scorer(folder, model, *, crash=False):
             if crash:
                 process.kill()
             else:
-                process.terminate()
+                assert process.stdin is not None
+                process.stdin.close()
             try:
                 process.wait(timeout=15)
             except subprocess.TimeoutExpired:

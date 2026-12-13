@@ -25,13 +25,14 @@ def managed_registry() -> Registry:
     return reg
 
 
-def service(
+def service(  # noqa: PLR0913 - preview disables the training cache
     root: Path,
     version: str,
     nonce: str,
     *,
     models: Mapping[tuple[str, str], Callable[[RewardSample], float]],
     judges: Mapping[str, Judge],
+    preview: bool = False,
 ) -> CheckpointedService:
     """Bind only the exact models and provider clients granted for this attempt."""
     if (root / "code").exists():
@@ -61,6 +62,8 @@ def service(
         runtime,
         nonce=nonce,
         reward_version_id=version,
-        limits=ExecLimits(per_sample_timeout_ms=30000),
+        limits=ExecLimits(
+            per_sample_timeout_ms=30000, result_cache_entries=0 if preview else 65536
+        ),
         audit=Audit(),
     )

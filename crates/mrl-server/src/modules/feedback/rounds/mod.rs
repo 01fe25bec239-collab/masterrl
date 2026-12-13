@@ -276,6 +276,14 @@ async fn sample(
     LineageWriter::link(
         &mut tx,
         scope::org_text(org).as_deref().unwrap_or(LOCAL_ORG),
+        NodeRef::new("run", source.id),
+        Relation::Produced,
+        NodeRef::new("ckpt", ck.as_uuid()),
+    )
+    .await?;
+    LineageWriter::link(
+        &mut tx,
+        scope::org_text(org).as_deref().unwrap_or(LOCAL_ORG),
         NodeRef::new("fbt", task),
         Relation::GeneratedBy,
         NodeRef::new("ckpt", ck.as_uuid()),

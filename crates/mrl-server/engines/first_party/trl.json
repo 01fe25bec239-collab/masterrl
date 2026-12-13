@@ -1310,6 +1310,32 @@
         },
         {
           "config": {
+            "presets": [
+              {
+                "id": "grpo-learned-rm",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "beta": 0.04,
+                    "gradient_checkpointing": true,
+                    "learning_rate": 5e-06,
+                    "max_completion_length": 64,
+                    "num_generations": 2,
+                    "per_device_train_batch_size": 2
+                  }
+                },
+                "tier": "beginner",
+                "title": "Train with a reward model"
+              }
+            ],
             "schema": "rl/grpo.schema.json"
           },
           "displayName": "GRPO",
@@ -1352,6 +1378,11 @@
               "name": "rl/entropy",
               "required": false,
               "source": "entropy"
+            },
+            {
+              "kind": "delayed",
+              "name": "rl/audit/top_reward_rejection_rate",
+              "required": false
             },
             {
               "kind": "live",
@@ -1483,6 +1514,11 @@
               "name": "rl/entropy",
               "required": false,
               "source": "entropy"
+            },
+            {
+              "kind": "delayed",
+              "name": "rl/audit/top_reward_rejection_rate",
+              "required": false
             },
             {
               "kind": "live",
@@ -1617,6 +1653,11 @@
               "source": "entropy"
             },
             {
+              "kind": "delayed",
+              "name": "rl/audit/top_reward_rejection_rate",
+              "required": false
+            },
+            {
               "kind": "live",
               "name": "rl/reward/mean",
               "required": false
@@ -1748,6 +1789,11 @@
               "source": "entropy"
             },
             {
+              "kind": "delayed",
+              "name": "rl/audit/top_reward_rejection_rate",
+              "required": false
+            },
+            {
               "kind": "live",
               "name": "rl/reward/mean",
               "required": false
@@ -1836,6 +1882,32 @@
         },
         {
           "config": {
+            "presets": [
+              {
+                "id": "rloo-learned-rm",
+                "patch": {
+                  "common": {
+                    "update": {
+                      "lora": {
+                        "alpha": 8,
+                        "r": 4
+                      },
+                      "strategy": "lora"
+                    }
+                  },
+                  "engine": {
+                    "beta": 0.04,
+                    "gradient_checkpointing": true,
+                    "learning_rate": 5e-06,
+                    "max_completion_length": 64,
+                    "num_generations": 2,
+                    "per_device_train_batch_size": 2
+                  }
+                },
+                "tier": "beginner",
+                "title": "Train with a reward model"
+              }
+            ],
             "schema": "rl/rloo.schema.json"
           },
           "displayName": "RLOO",
@@ -1878,6 +1950,11 @@
               "name": "rl/entropy",
               "required": false,
               "source": "entropy"
+            },
+            {
+              "kind": "delayed",
+              "name": "rl/audit/top_reward_rejection_rate",
+              "required": false
             },
             {
               "kind": "live",
@@ -2009,6 +2086,11 @@
               "name": "rl/entropy",
               "required": false,
               "source": "entropy"
+            },
+            {
+              "kind": "delayed",
+              "name": "rl/audit/top_reward_rejection_rate",
+              "required": false
             },
             {
               "kind": "live",

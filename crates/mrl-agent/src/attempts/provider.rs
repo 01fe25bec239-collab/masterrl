@@ -17,17 +17,25 @@ pub(super) async fn start(
     local_token: String,
     tasks: &mut JoinSet<()>,
 ) -> Result<(), AttemptError> {
+    let judge = spec
+        .managed_rewards()
+        .any(|(_, pin)| pin["judge_provider"]["shared_admission"] == true);
     let job = &mut spec.job_spec;
-    if spec.engine != "builtin"
-        || job["job_kind"] != "GENERATE"
-        || !matches!(job["task"].as_str(), Some("generate" | "judge_label"))
-        || job["inputs"]["provider"]["shared_admission"] != true
+    if !judge
+        && (spec.engine != "builtin"
+            || job["job_kind"] != "GENERATE"
+            || !matches!(job["task"].as_str(), Some("generate" | "judge_label"))
+            || job["inputs"]["provider"]["shared_admission"] != true)
     {
         return Ok(());
     }
     // Re-adoption restores the port from the private attempt record. The worker
     // verifies the agent before handing over its single-attempt admission credential.
-    let port = &mut job["inputs"]["provider"]["relay_port"];
+    let port = if judge {
+        &mut job["managed_relay_port"]
+    } else {
+        &mut job["inputs"]["provider"]["relay_port"]
+    };
     let previous = port
         .as_u64()
         .and_then(|v| u16::try_from(v).ok())
@@ -152,6 +160,20 @@ mod tests {
             .await
             .unwrap();
         assert!(tasks.is_empty());
+        for kind in ["TRAIN", "REWARD_PREVIEW"] {
+            let mut managed = spec.clone();
+            let pin = json!({"policy":{"spec":{"components":[{"use":"judge/ai_judge@1"}]}},"judge_provider":{"shared_admission":true}});
+            managed.job_spec = if kind == "TRAIN" {
+                json!({"job_kind":kind,"reward":pin})
+            } else {
+                json!({"job_kind":kind,"task":"reward_preview","inputs":{"other":pin}})
+            };
+            start(&mut managed, client.clone(), token.clone(), &mut tasks)
+                .await
+                .unwrap();
+            assert!(managed.job_spec["managed_relay_port"].as_u64().unwrap() > 0);
+            tasks.shutdown().await;
+        }
         spec.job_spec["task"] = json!("judge_label");
         start(&mut spec, client, token.clone(), &mut tasks)
             .await

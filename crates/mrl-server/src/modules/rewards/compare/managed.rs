@@ -102,6 +102,22 @@ fn parts(policy: &Value) -> impl Iterator<Item = &Value> {
         .filter(|c| c["use"] == JUDGE || c["use"] == RM)
 }
 
+pub(crate) fn managed(policy: &Value) -> bool {
+    parts(policy).next().is_some()
+}
+
+pub(crate) fn reward_role() -> RoleRequest {
+    RoleRequest {
+        role: WorkloadRole::Reward,
+        replicas: 1,
+        gpu_count: 0,
+        gpu: Default::default(),
+        node_ids: vec![],
+        cpu_millis: 1000,
+        mem_bytes: 4 << 30,
+    }
+}
+
 /// Use before publishing, under the reward version lock. Never infer consent from its author.
 pub async fn check_publish(tx: &mut Tx, v: &VersionRow, who: &str) -> Result<(), JobsError> {
     check(tx, (v.org_id, v.project_id), &v.policy, who).await
@@ -113,6 +129,7 @@ async fn check(
     policy: &Value,
     who: &str,
 ) -> Result<(), JobsError> {
+    let mut provider = None;
     for component in parts(policy) {
         let p = &component["params"];
         if component["use"] == JUDGE {
@@ -121,8 +138,15 @@ async fn check(
                 .as_str()
                 .and_then(providers::parse_provider_id)
                 .ok_or_else(missing)?;
+            if provider.replace(id).is_some_and(|prior| prior != id) {
+                return Err(JobsError::domain(
+                    crate::modules::rewards::codes::PARAMS_INVALID,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Use one judge provider per version. Compare providers in separate versions.",
+                ));
+            }
             let (kind,open):(String,bool)=sqlx::query_as(
-                "SELECT kind,open_weight FROM ai_providers WHERE id=$1 AND org_id=$2 AND project_id=$3 AND deleted_at IS NULL FOR SHARE")
+                "SELECT kind,open_weight FROM ai_providers WHERE id=$1 AND org_id=$2 AND project_id=$3 AND deleted_at IS NULL AND kind <> 'custom_command' FOR SHARE")
                 .bind(id).bind(org).bind(project).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
             let notices = providers::notices::statuses(tx, (id, &kind, open), PURPOSE, who).await?;
             if notices.iter().any(|s| !s.acknowledged) {
@@ -215,7 +239,7 @@ impl SubmissionResolver for Managed {
             let doc = policy(&mut tx, id, (scope.org_id, scope.project_id))
                 .await
                 .map_err(seam)?;
-            if parts(&doc).any(|c| c["use"] == RM) {
+            if managed(&doc) {
                 let roles = &mut scope.resources.roles;
                 if let Some(role) = roles.iter_mut().find(|r| r.role == WorkloadRole::Reward) {
                     if role.replicas != 1 || role.gpu_count > 1 {
@@ -224,15 +248,7 @@ impl SubmissionResolver for Managed {
                     role.mem_bytes = role.mem_bytes.max(4 << 30);
                     role.cpu_millis = role.cpu_millis.max(1000);
                 } else {
-                    roles.push(RoleRequest {
-                        role: WorkloadRole::Reward,
-                        replicas: 1,
-                        gpu_count: 0,
-                        gpu: Default::default(),
-                        node_ids: vec![],
-                        cpu_millis: 1000,
-                        mem_bytes: 4 << 30,
-                    });
+                    roles.push(reward_role());
                 }
             }
         }
@@ -244,6 +260,34 @@ impl SubmissionResolver for Managed {
         run: Uuid,
         scope: &SubmitScope,
     ) -> Result<(), ResolveError> {
+        let org = scope::org_text(scope.org_id);
+        let storage = org.as_deref().unwrap_or(LOCAL_ORG);
+        if scope.kind == "TRAIN" && matches!(scope.algorithm_id.as_str(), "reward_model" | "dpo") {
+            // Use the dataset the submitter actually pinned, including after a restart.
+            let sources = sqlx::query_scalar::<_, Uuid>(
+                "SELECT DISTINCT e.dataset_version_id
+                FROM feedback_exports e JOIN feedback_rounds f ON f.task_id=e.task_id
+                JOIN feedback_tasks t ON t.id=e.task_id AND t.org_id=e.org_id
+                WHERE t.org_id=$1 AND t.project_id=$2 AND e.dataset_version_id=ANY($3)",
+            )
+            .bind(scope.org_id)
+            .bind(scope.project_id)
+            .bind(&scope.dataset_version_ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(seam)?;
+            for source in sources {
+                LineageWriter::link(
+                    tx,
+                    storage,
+                    NodeRef::new("run", run),
+                    Relation::TrainedOn,
+                    NodeRef::new("dsv", source),
+                )
+                .await
+                .map_err(seam)?;
+            }
+        }
         let Some(id) = scope.reward_version_id else {
             return Ok(());
         };
@@ -274,9 +318,37 @@ impl SubmissionResolver for Managed {
                     .map(|v| NodeRef::new("prv", v))
             }
             .ok_or_else(|| invalid("The reward reference is invalid."))?;
+            if target.kind == "mv" {
+                // Only follow an existing, scoped P26 promotion edge.
+                let promoted = sqlx::query_as::<_, (Uuid, Uuid)>(
+                    "SELECT k.run_id,k.id
+                    FROM lineage_edges e JOIN checkpoints k ON k.id=e.from_id
+                    JOIN runs r ON r.id=k.run_id AND r.org_id=k.org_id
+                    WHERE e.org_id=$1 AND e.from_kind='ckpt' AND e.relation='promoted_to'
+                      AND e.to_kind='mv' AND e.to_id=$2 AND r.org_id=$3 AND r.project_id=$4",
+                )
+                .bind(storage)
+                .bind(target.id)
+                .bind(owner.0)
+                .bind(owner.1)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(seam)?;
+                for (origin, checkpoint) in promoted {
+                    LineageWriter::link(
+                        tx,
+                        storage,
+                        NodeRef::new("run", origin),
+                        Relation::Produced,
+                        NodeRef::new("ckpt", checkpoint),
+                    )
+                    .await
+                    .map_err(seam)?;
+                }
+            }
             LineageWriter::link(
                 tx,
-                scope::org_text(owner.0).as_deref().unwrap_or(LOCAL_ORG),
+                storage,
                 NodeRef::new("rwdv", id),
                 Relation::DerivedFrom,
                 target,
@@ -288,43 +360,93 @@ impl SubmissionResolver for Managed {
     }
 }
 
+/// Checks the actual stored pin before staging models or issuing grants.
+pub(crate) struct ManagedLaunch {
+    db: Db,
+    grants: providers::admission::JudgeGrants,
+}
+impl ManagedLaunch {
+    pub(crate) fn new(db: &Db, cfg: &crate::Config) -> Self {
+        Self {
+            db: db.clone(),
+            grants: providers::admission::JudgeGrants::new(db, cfg),
+        }
+    }
+}
+
 #[async_trait::async_trait]
-impl LaunchContributor for Managed {
+impl LaunchContributor for ManagedLaunch {
     fn name(&self) -> &'static str {
         "managed-reward-inputs"
     }
     async fn contribute(
         &self,
         job: &JobRow,
-        _: &AttemptRow,
-        _: &Placement,
+        attempt: &AttemptRow,
+        placement: &Placement,
         plan: &mut LaunchPlan,
     ) -> Result<(), LaunchError> {
-        if plan.launch.job_spec_json.is_empty() {
+        if !matches!(job.kind.as_str(), "TRAIN" | "REWARD_PREVIEW")
+            || plan.launch.job_spec_json.is_empty()
+        {
             return Ok(());
         }
         let transient = |e: String| LaunchError::Transient(e);
         let bad = |why: &str| LaunchError::Fail(FailureClass::UserConfig, why.into());
-        let spec: Value = serde_json::from_str(&plan.launch.job_spec_json)
+        let mut spec: Value = serde_json::from_str(&plan.launch.job_spec_json)
             .map_err(|_| bad("Cannot read reward inputs."))?;
-        for (name, reward) in [
-            ("reward_model", &spec["reward"]),
-            ("reward_model", &spec["inputs"]["reward"]),
-            ("reward_model_b", &spec["inputs"]["other"]),
-        ] {
-            if parts(&reward["policy"]).next().is_none() {
+        let preview = job.kind == "REWARD_PREVIEW";
+        for slot in ["A", "B"] {
+            let path = match (preview, slot) {
+                (true, "A") => "/inputs/reward",
+                (true, _) => "/inputs/other",
+                (false, "A") => "/reward",
+                _ => continue,
+            };
+            let Some(reward) = spec.pointer_mut(path) else {
                 continue;
+            };
+            let name = if slot == "A" {
+                "reward_model"
+            } else {
+                "reward_model_b"
+            };
+            if !managed(&reward["policy"]) {
+                continue;
+            }
+            if preview {
+                for role in &mut plan.launch.roles {
+                    role.primary = role.kind == "service";
+                }
+            }
+            if !plan
+                .launch
+                .roles
+                .iter()
+                .any(|role| role.kind == "reward" && !role.primary && role.count == 1)
+            {
+                return Err(bad("Reserve one Reward role beside the primary worker."));
             }
             let id = reward["version_id"]
                 .as_str()
                 .and_then(|s| s.parse::<RewardVersionId>().ok())
                 .ok_or_else(|| bad("Choose a reward version."))?;
-            let mut tx = self.0.begin().await.map_err(|e| transient(e.to_string()))?;
+            let mut tx = self
+                .db
+                .begin()
+                .await
+                .map_err(|e| transient(e.to_string()))?;
             let owner = (job.org_id, job.project_id);
             let stored = policy(&mut tx, id.as_uuid(), owner)
                 .await
                 .map_err(|_| bad("Choose a reward from this project."))?;
-            if stored != reward["policy"] {
+            let bound:bool=sqlx::query_scalar("SELECT EXISTS (
+                SELECT 1 FROM runs WHERE id=$1 AND org_id=$2 AND project_id=$3 AND reward_version_id=$4 AND NOT $5
+                UNION ALL SELECT 1 FROM reward_reports WHERE job_id=$6 AND org_id=$2 AND project_id=$3
+                    AND $5 AND CASE WHEN $7 THEN version_id ELSE other_version_id END=$4)")
+                .bind(job.run_id).bind(owner.0).bind(owner.1).bind(id.as_uuid()).bind(preview)
+                .bind(job.id).bind(slot=="A").fetch_one(&mut *tx).await.map_err(|e|transient(e.to_string()))?;
+            if !bound || stored != reward["policy"] {
                 return Err(bad("The reward policy changed."));
             }
             check(&mut tx, owner, &stored, &job.created_by)
@@ -332,14 +454,26 @@ impl LaunchContributor for Managed {
                 .map_err(|_| {
                     bad("Check the reward model and accept the judge notice before starting.")
                 })?;
+            if let Some(judge) = parts(&stored).find(|c| c["use"] == JUDGE) {
+                let provider = judge["params"]["provider_id"]
+                    .as_str()
+                    .and_then(providers::parse_provider_id)
+                    .ok_or_else(|| bad("Select a registered judge."))?;
+                reward["judge_provider"] = self
+                    .grants
+                    .issue(job, attempt, placement, plan, slot, provider)
+                    .await?;
+            }
             drop(tx);
             for component in parts(&stored).filter(|c| c["use"] == RM) {
                 let model: Model = serde_json::from_value(component["params"].clone())
                     .map_err(|_| bad("Invalid reward model."))?;
-                let files =
-                    crate::modules::models::store::files(&self.0, model.model_version_id.as_uuid())
-                        .await
-                        .map_err(|e| transient(e.to_string()))?;
+                let files = crate::modules::models::store::files(
+                    &self.db,
+                    model.model_version_id.as_uuid(),
+                )
+                .await
+                .map_err(|e| transient(e.to_string()))?;
                 for file in files {
                     plan.inputs.push(InputFile {
                         name: name.into(),
@@ -351,6 +485,7 @@ impl LaunchContributor for Managed {
                 }
             }
         }
+        plan.launch.job_spec_json = spec.to_string();
         Ok(())
     }
 }

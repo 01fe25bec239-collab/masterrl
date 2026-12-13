@@ -219,6 +219,7 @@ pub fn modules_with_audit(
             config,
         )),
         // <mrl:register P46> P46 modules go right below this line.
+        Box::new(crate::modules::rh04::Audit::new(db, config)),
         Box::new(crate::modules::reward_compare::Comparison(db.clone())),
         Box::new(crate::modules::feedback_rounds::Rounds::new(
             db.clone(),

@@ -21,10 +21,10 @@ from mrl_runtime.testkit.runner import job_spec, run_subprocess
 
 TESTS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TESTS / "gpu/s13"))
-sys.path.insert(0, str(TESTS / "e2e/m3"))
+sys.path.insert(0, str(TESTS / "e2e"))
 
+from m3.test_pipeline import probabilities, reward_values, scorer  # noqa: E402
 from readiness import examples, score, train  # noqa: E402
-from test_pipeline import probabilities, reward_values, scorer  # noqa: E402
 
 
 def export(work: Path, base: Path, checkpoint: Path) -> Path:

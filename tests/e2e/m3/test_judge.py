@@ -4,13 +4,40 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from mrl_rewards.exec.server import serve
 from mrl_rewards.scorers import service
+from mrl_runtime.builtin import reward_preview
+from mrl_runtime.builtin.tasks import TaskContext
 from mrl_runtime.providers import ProviderClient, ProviderSpec
 from mrl_runtime.rewards_client import RewardClient, Sample
+
+
+def exercise_preview(root, policy, version, sock, nonce):
+    """Use the actual built-in worker for tests and stored-answer previews."""
+    sample = {"prompt": "Say A", "completion": "A"}
+    dataset = root / "preview.jsonl"
+    dataset.write_text(json.dumps(sample) + "\n", encoding="utf-8")
+    reward = {"version_id": version, "policy": policy, "managed_socket": str(sock)}
+    inputs = {"reward": reward, "mode": "test", "cases": [{"sample": sample}]}
+    ctx = TaskContext(
+        inputs=inputs,
+        staged_paths={"dataset": dataset},
+        output_dir=root / "reports",
+        cancelled=lambda: False,
+    )
+    with patch.dict(os.environ, MRL_WORKER_NONCE=nonce):
+        list(reward_preview._run(ctx))
+        cases = json.loads((ctx.output_dir / reward_preview.REPORT).read_bytes())["cases"]
+        assert cases[0]["repeatable"]
+        assert set(cases[0]["statuses"].values()) == {"OK"}
+        inputs["mode"] = "preview"
+        list(reward_preview._run(ctx))
+        row = json.loads((ctx.output_dir / reward_preview.ROWS).read_bytes())
+        assert row["total"] == cases[0]["total"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="RewardClient uses Unix sockets")
@@ -72,6 +99,7 @@ def test_provider_judge(tmp_path):
             system, user = calls[0]
             assert "Accurate" in system["content"]
             assert json.loads(user["content"])["answer"] == "The answer is 2."
+            exercise_preview(tmp_path, doc, "v", sock, "nonce")
         finally:
             client.close()
             server.stop(0).wait()

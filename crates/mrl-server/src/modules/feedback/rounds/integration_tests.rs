@@ -86,6 +86,27 @@ async fn p46_notice_is_personal_and_submission_rechecks_it() {
     core.db.seed(&format!("INSERT INTO ai_providers(id,org_id,project_id,name,kind,open_weight,limits,created_by) VALUES ('{prv}','{o}','{p}','test','openai_compatible',false,'{{}}','owner');
         INSERT INTO reward_definitions(id,org_id,project_id,name,created_by) VALUES ('{def}','{o}','{p}','judge','owner');
         INSERT INTO reward_versions(id,org_id,project_id,reward_id,version_no,state,policy,content_sha256,hash_inputs,sandbox_tier,created_by) VALUES ('{version}','{o}','{p}','{def}',1,'PUBLISHED','{policy}',repeat('a',64),'{{}}','standard','owner');")).await;
+    let blocked = Uuid::now_v7();
+    core.db.seed(&format!(r#"INSERT INTO reward_versions(id,org_id,project_id,reward_id,version_no,state,policy,content_sha256,hash_inputs,sandbox_tier,created_by,exec_sha256,test_summary,regression)
+        VALUES ('{blocked}','{o}','{p}','{def}',2,'TESTING','{policy}',repeat('b',64),'{{}}','standard','owner',repeat('c',64),'{{"passed":true}}','{{"against_version_id":"{}"}}');"#,RewardVersionId::from_uuid(version))).await;
+    let publish = core
+        .call(
+            Method::POST,
+            &format!(
+                "/api/v1/reward-versions/{}:publish",
+                RewardVersionId::from_uuid(blocked)
+            ),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(publish.status, 409, "{}", publish.text());
+    assert_eq!(
+        publish.json()["code"],
+        "MRL-STATE-390",
+        "{}",
+        publish.text()
+    );
     let mut tx = core.db.db().begin().await.unwrap();
     let row = store::lock_version(&mut tx, version)
         .await
@@ -242,6 +263,61 @@ async fn p46_duplicate_sampling_and_restart_keep_one_task_and_lineage() {
         listed[0]["dataset_version_id"],
         export.json()["dataset_version_id"]
     );
+    let exported = export.json()["dataset_version_id"]
+        .as_str()
+        .unwrap()
+        .parse::<mrl_domain::ids::DatasetVersionId>()
+        .unwrap()
+        .as_uuid();
+    for method in ["dpo", "reward_model"] {
+        let child = Uuid::now_v7();
+        use mrl_server::modules::{
+            jobs::{SubmissionResolver, SubmitScope},
+            reward_compare::Managed,
+        };
+        let scope = SubmitScope {
+            org_id: o,
+            project_id: project.as_uuid(),
+            kind: "TRAIN".into(),
+            algorithm_id: method.into(),
+            base_model_version_id: Uuid::now_v7(),
+            dataset_version_ids: vec![exported],
+            reward_version_id: None,
+            parent_checkpoint_id: None,
+            resources: mrl_domain::resources::ResourceRequest { roles: vec![] },
+            estimate_id: None,
+            notes: Default::default(),
+        };
+        let mut tx = core.db.db().begin().await.unwrap();
+        sqlx::query("INSERT INTO runs(id,org_id,project_id,experiment_id,name,kind,algorithm_id,
+                base_model_version_id,submit_key,submit_fingerprint,created_by)
+            SELECT $2,org_id,project_id,experiment_id,$3,'TRAIN',$3,base_model_version_id,$3,submit_fingerprint,created_by
+            FROM runs WHERE id=$1").bind(r).bind(child).bind(method).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO run_configs(run_id,org_id,submitted,resolved,resolved_sha256,dataset_version_ids,seeds)
+            SELECT $2,org_id,submitted,resolved,resolved_sha256,ARRAY[$3::uuid],seeds FROM run_configs WHERE run_id=$1")
+            .bind(r).bind(child).bind(exported).execute(&mut *tx).await.unwrap();
+        Managed(core.db.db().clone())
+            .record(&mut tx, child, &scope)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let path: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM lineage_edges x
+            JOIN lineage_edges y ON y.from_id=x.to_id AND y.relation='labelled_from'
+            JOIN lineage_edges z ON z.from_id=y.to_id AND z.relation='generated_by'
+            JOIN lineage_edges w ON w.to_id=z.to_id AND w.relation='produced'
+            WHERE x.from_id=$1 AND x.relation='trained_on' AND w.from_id=$2)",
+        )
+        .bind(child)
+        .bind(r)
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+        assert!(path);
+    }
+    let listed = core.call(Method::GET, &url, &auth, None).await.json();
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert!(listed[0]["training_run_id"].is_string());
     let key: String =
         sqlx::query_scalar("SELECT object_key FROM dataset_files WHERE role='original'")
             .fetch_one(core.db.pool())
@@ -475,5 +551,305 @@ async fn p46_model_pin_requires_license_and_one_reward_role() {
         .resolve(&mut scope, &json!({}), json!({}))
         .await
         .is_err());
+    use mrl_server::modules::{
+        audit::PgAuditSink,
+        jobs::JobTransitions,
+        rewards::submission::RewardVersions,
+        scheduler::{
+            self,
+            pipeline::{LaunchPlan, Placement},
+        },
+    };
+    scope.resources.roles[0].replicas = 1;
+    let seed = crate::p22_telemetry::seed_run_in(
+        &core.db,
+        crate::p22_telemetry::Seeded {
+            org: o,
+            project: p,
+            run: Uuid::now_v7(),
+            job: Uuid::now_v7(),
+            attempt: Uuid::now_v7(),
+            attempt_no: 1,
+            node: Uuid::now_v7(),
+        },
+        json!({}),
+    )
+    .await;
+    let db = core.db.db();
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("UPDATE runs SET algorithm_id='grpo',reward_version_id=$1 WHERE id=$2")
+        .bind(version)
+        .bind(seed.run)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE jobs SET current_attempt_id=$1 WHERE id=$2")
+        .bind(seed.attempt)
+        .bind(seed.job)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    RewardVersions::new(db.clone())
+        .record(&mut tx, seed.run, &scope)
+        .await
+        .unwrap();
+    resolver.record(&mut tx, seed.run, &scope).await.unwrap();
+    let job = JobTransitions::lock(&mut tx, o, seed.job)
+        .await
+        .unwrap()
+        .unwrap();
+    let attempt = JobTransitions::lock_attempt(&mut tx, o, seed.attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lineage_edges e JOIN lineage_edges m ON e.to_id=m.from_id
+        WHERE e.from_id=$1 AND e.relation='rewarded_by' AND m.relation='derived_from' AND m.to_id=$2)").bind(seed.run).bind(mv.as_uuid()).fetch_one(db.pool()).await.unwrap();
+    assert!(linked);
+    let mut plan = LaunchPlan::default();
+    let placement = Placement {
+        node_id: seed.node,
+        roles: vec![("trainer".into(), vec![]), ("reward".into(), vec![])],
+        cpu_millis: 2000,
+        mem_bytes: 6 << 30,
+    };
+    plan.launch.roles = placement
+        .roles
+        .iter()
+        .map(|(name, _)| mrl_proto::agent::v1::RoleLaunch {
+            kind: name.clone(),
+            role_id: name.clone(),
+            primary: name == "trainer",
+            count: 1,
+            ..Default::default()
+        })
+        .collect();
+    let pipeline =
+        scheduler::registry::pipeline(db, &core.config, Arc::new(PgAuditSink::new(db.clone())));
+    for c in pipeline.launch.iter().filter(|c| {
+        matches!(
+            c.name(),
+            "run_config_spec" | "reward_inputs" | "managed-reward-inputs"
+        )
+    }) {
+        c.contribute(&job, &attempt, &placement, &mut plan)
+            .await
+            .unwrap();
+    }
+    assert_eq!(plan.inputs.len(), 1);
+    assert_eq!(plan.inputs[0].local_path, "reward_model/preference.json");
+    let store = ArtifactsModule::new(db.clone(), &core.config).store();
+    let st = store.org_store(&org.to_string()).await.unwrap();
+    let bytes=serde_json::to_vec(&json!({"samples":[{"completion":" ","truncated":false,"reward_total":10.0},{"completion":"ok","truncated":false,"reward_total":2.0}]})).unwrap();
+    let sha = mrl_storage::sha256_hex(&bytes);
+    let key = st.keys().blob(&sha).unwrap();
+    st.put(&key, bytes.into()).await.unwrap();
+    sqlx::query("INSERT INTO samples(org_id,run_id,attempt_id,worker_seq,step,object_key,count,sha256,reward_max) VALUES($1,$2,$3,1,1,$4,2,$5,10)")
+        .bind(o).bind(seed.run).bind(seed.attempt).bind(key).bind(sha).execute(db.pool()).await.unwrap();
+    let read = || {
+        sqlx::query_scalar::<_,f64>("SELECT p.value FROM metric_points p JOIN metric_series s ON s.id=p.series_id WHERE s.name='rl/audit/top_reward_rejection_rate' AND p.attempt_id=$1").bind(seed.attempt).fetch_all(db.pool())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(25), async {
+        while read().await.unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(read().await.unwrap(), vec![1.0]);
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn p46_judge_launch_and_failed_attempt_release() {
+    use mrl_domain::{
+        ids::{AttemptId, JobId},
+        resources::ReservationOwner,
+    };
+    use mrl_proto::{
+        agent::v1::{
+            agent_message::Body, AgentMessage, AttemptPhase, AttemptStatus, Lane, RoleLaunch,
+        },
+        common::v1::{AttemptRef, Failure, FailureClass},
+        worker::v1::ExitKind,
+    };
+    use mrl_server::modules::{
+        audit::PgAuditSink,
+        jobs::{Chains, JobTransitions},
+        nodes::{
+            lanes::{LaneItem, LaneKind, LaneRouter},
+            NodesModule,
+        },
+        scheduler::{
+            self,
+            launch::Transfer,
+            pipeline::{LaunchPlan, Placement},
+            reservations, SchedulerModule,
+        },
+    };
+    let (core, _sb, auth, org, project, _tmp) = setup().await;
+    let (o, p, provider, def, v) = (
+        org.as_uuid(),
+        project.as_uuid(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    );
+    let prv = provider_id_text(provider);
+    let policy = json!({"spec":{"components":[{"id":"j","use":"judge/ai_judge@1","weight":1,"params":{"provider_id":prv,"criteria":[{"description":"Clear","weight":1}]}}]}});
+    let (pool, node, a) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    core.db.seed(&format!("INSERT INTO compute_pools(id,org_id,name) VALUES ('{pool}','{o}','CPU');
+        INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status) VALUES ('{node}','{pool}','test','STATIC','ONLINE');
+        INSERT INTO ai_providers(id,org_id,project_id,name,kind,open_weight,limits,created_by,model,base_url) VALUES ('{provider}','{o}','{p}','test','openai_compatible',false,'{{}}','owner','tiny','https://mock.invalid/v1');
+        INSERT INTO reward_definitions(id,org_id,project_id,name,created_by) VALUES ('{def}','{o}','{p}','judge','owner');
+        INSERT INTO reward_versions(id,org_id,project_id,reward_id,version_no,state,policy,content_sha256,hash_inputs,sandbox_tier,created_by) VALUES ('{v}','{o}','{p}','{def}',1,'DRAFT','{policy}',repeat('a',64),'{{}}','standard','owner');
+        INSERT INTO reward_test_cases(version_id,org_id,position,name,sample,expect) VALUES ('{v}','{o}',0,'test','{{\"prompt\":\"Say A\",\"completion\":\"A\"}}','{{}}');")).await;
+    let uri = format!(
+        "/api/v1/reward-versions/{}:test",
+        RewardVersionId::from_uuid(v)
+    );
+    let denied = core.call(Method::POST, &uri, &auth, None).await;
+    assert_eq!(denied.json()["code"], "MRL-STATE-390", "{}", denied.text());
+    assert_eq!(core.db.count("reward_reports").await, 0);
+    let notice = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/providers/{prv}/notice:acknowledge"),
+            &auth,
+            Some(json!({"use":"judge_rewards","notice":"distillation","version":1})),
+        )
+        .await;
+    assert_eq!(notice.status, 200, "{}", notice.text());
+    let test = core.call(Method::POST, &uri, &auth, None).await;
+    assert_eq!(test.status, 202, "{}", test.text());
+    let j: Uuid = sqlx::query_scalar("SELECT job_id FROM reward_reports WHERE version_id=$1")
+        .bind(v)
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    core.db.seed(&format!("UPDATE jobs SET state='RUNNING',epoch=1 WHERE id='{j}';
+        INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state,lease_expires_at) VALUES ('{a}','{o}','{j}',1,1,'RUNNING',now()+interval '1 minute');
+        UPDATE jobs SET current_attempt_id='{a}' WHERE id='{j}';
+        INSERT INTO attempt_placements(attempt_id,node_id,org_id,node_rank,rank_lo,rank_hi) VALUES ('{a}','{node}','{o}',0,0,0);")).await;
+    let db = core.db.db();
+    let cfg = &core.config;
+    let mut tx = db.begin().await.unwrap();
+    let job = JobTransitions::lock(&mut tx, o, j).await.unwrap().unwrap();
+    let attempt = JobTransitions::lock_attempt(&mut tx, o, a)
+        .await
+        .unwrap()
+        .unwrap();
+    let roles = job.resource_request["roles"].as_array().unwrap();
+    assert_eq!(roles.len(), 2);
+    assert_eq!(roles[1]["role"], "reward");
+    assert_eq!(roles[1]["gpu_count"], 0);
+    let placement = Placement {
+        node_id: node,
+        roles: vec![("reward".into(), vec![]), ("service".into(), vec![])],
+        cpu_millis: roles
+            .iter()
+            .map(|r| r["cpu_millis"].as_u64().unwrap())
+            .sum(),
+        mem_bytes: roles.iter().map(|r| r["mem_bytes"].as_u64().unwrap()).sum(),
+    };
+    let held = reservations::hold(
+        &mut tx,
+        &reservations::NewReservation {
+            id: Uuid::now_v7(),
+            org_id: o,
+            owner: ReservationOwner::Job(JobId::from_uuid(j)),
+            pool_id: pool,
+            node_id: node,
+            gpus: vec![],
+            roles: json!({"reward":[],"service":[]}),
+            cpu_millis: placement.cpu_millis,
+            mem_bytes: placement.mem_bytes,
+            epoch: 1,
+            lease: std::time::Duration::from_secs(60),
+        },
+    )
+    .await
+    .unwrap();
+    reservations::activate(&mut tx, &held, a, 1).await.unwrap();
+    tx.commit().await.unwrap();
+    let pipeline = scheduler::registry::pipeline(db, cfg, Arc::new(PgAuditSink::new(db.clone())));
+    let mut plan = LaunchPlan::default();
+    plan.launch.roles = placement
+        .roles
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| RoleLaunch {
+            kind: name.clone(),
+            role_id: name.clone(),
+            primary: i == 0,
+            count: 1,
+            ..Default::default()
+        })
+        .collect();
+    for contributor in &pipeline.launch {
+        contributor
+            .contribute(&job, &attempt, &placement, &mut plan)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e:?}", contributor.name()));
+    }
+    let launched: serde_json::Value = serde_json::from_str(&plan.launch.job_spec_json).unwrap();
+    assert_eq!(launched["inputs"]["reward"]["judge_provider"]["id"], prv);
+    assert!(plan.launch.roles[1].primary && !plan.launch.roles[0].primary);
+    assert_eq!(plan.credentials.len(), 1);
+    assert!(plan.credentials[0].name.ends_with("_ADMISSION"));
+    assert_eq!(core.db.count("provider_call_grants").await, 1);
+    let lanes = LaneRouter::new();
+    let gateway = NodesModule::from_config(db.clone(), cfg).gateway();
+    let _scheduler = SchedulerModule::with_parts(
+        db.clone(),
+        cfg.scheduler.clone(),
+        &gateway,
+        &lanes,
+        Chains::registered(db, cfg),
+        pipeline,
+        Transfer::from_config(db, cfg),
+    );
+    let sink = lanes.control_sink("attempt_status").unwrap();
+    for seq in [1, 1, 2] {
+        let status = AttemptStatus {
+            attempt: Some(AttemptRef {
+                job_id: JobId::from_uuid(j).to_string(),
+                attempt_id: AttemptId::from_uuid(a).to_string(),
+                fencing_epoch: 1,
+            }),
+            phase: AttemptPhase::Exited as i32,
+            exit_kind: ExitKind::Failed as i32,
+            failure: Some(Failure {
+                class: FailureClass::RewardInfra as i32,
+                message: "Scorer stopped".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        sink.deliver(LaneItem {
+            node_id: node,
+            session_epoch: 1,
+            lane: LaneKind::Control,
+            stream: Lane::Control,
+            seq,
+            dropped_before: 0,
+            message: AgentMessage {
+                seq,
+                body: Some(Body::AttemptStatus(status)),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    }
+    let mut tx = db.begin().await.unwrap();
+    assert!(reservations::live_for_job(&mut tx, j)
+        .await
+        .unwrap()
+        .is_empty());
+    let row = JobTransitions::lock(&mut tx, o, j).await.unwrap().unwrap();
+    assert_eq!(row.retries_used["REWARD_INFRA"], 1, "{}", row.state);
+    tx.commit().await.unwrap();
     core.stop().await;
 }

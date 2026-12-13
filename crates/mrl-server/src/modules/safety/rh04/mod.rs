@@ -1,4 +1,6 @@
 //! D-RH-04 consumes independent audits of high-reward answers.
+mod audit;
+pub(crate) use audit::Audit;
 use std::collections::BTreeMap;
 
 pub(crate) const INPUT: &str = "rl/audit/top_reward_rejection_rate";
