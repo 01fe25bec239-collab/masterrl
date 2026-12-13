@@ -210,8 +210,14 @@ pub(super) async fn start(
     .await?;
     if managed {
         for version in std::iter::once(v).chain(check.other) {
-            crate::modules::reward_compare::record_preview(tx, version, job.id, &check.created_by)
-                .await?;
+            crate::modules::reward_compare::record_preview(
+                tx,
+                version,
+                job.id,
+                &check.created_by,
+                &check.request,
+            )
+            .await?;
         }
         sqlx::query(
             "UPDATE jobs SET resource_request=jsonb_set(resource_request,'{roles}',

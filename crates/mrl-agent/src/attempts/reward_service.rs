@@ -283,10 +283,10 @@ fn managed_start(
         .ok_or_else(|| invalid("No primary worker."))?;
     let nonce = crate::worker_server::role_nonce(&rec.nonce, primary, workers.len());
     let mut roles = spec.roles.iter().filter(|r| r.kind == "reward");
-    let role = roles
+    roles
         .next()
-        .filter(|r| !r.primary && r.count == 1 && r.gpus.len() <= 1 && roles.next().is_none())
-        .ok_or_else(|| invalid("Reserve one Reward role beside the primary worker."))?;
+        .filter(|r| !r.primary && r.count == 1 && r.gpus.is_empty() && roles.next().is_none())
+        .ok_or_else(|| invalid("Reserve one CPU Reward role beside the primary worker."))?;
     let Some(WorkerCommand::Process { program }) = envs.get(&host_runtime_ref()).map(|m| &m.worker)
     else {
         return Err(invalid("The managed reward runtime is missing."));
@@ -335,10 +335,7 @@ fn managed_start(
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .env(
-                "CUDA_VISIBLE_DEVICES",
-                role.gpus.first().map(u32::to_string).unwrap_or_default(),
-            )
+            .env("CUDA_VISIBLE_DEVICES", "")
             .env("OMP_NUM_THREADS", "1")
             .env("HF_HUB_OFFLINE", "1")
             .args([
@@ -374,9 +371,6 @@ fn managed_start(
                 "--manifest-sha256",
                 params["manifest_sha256"].as_str().unwrap_or_default(),
             ]);
-            if !role.gpus.is_empty() {
-                command.args(["--device", "cuda"]);
-            }
         }
         let mut provider = pin["judge_provider"].clone();
         if !provider.is_null() {
@@ -457,13 +451,13 @@ impl RewardService {
         envs: &HashMap<String, Materialized>,
     ) -> Result<(), AttemptError> {
         let spec = &runner.rec.spec;
+        if !Self::required(spec) {
+            return Ok(());
+        }
         if spec.managed_rewards().next().is_some() {
             return managed_start(runner, envs);
         }
         let pin = &spec.job_spec["reward"];
-        if !Self::required(spec) {
-            return Ok(());
-        }
         let workers = spec.workers();
         let Some((role_id, role, _)) = workers.iter().find(|(_, _, primary)| *primary) else {
             return Ok(());
@@ -596,8 +590,11 @@ impl RewardService {
     }
 
     fn required(spec: &AttemptSpec) -> bool {
-        (spec.managed_rewards().next().is_some()
-            || (spec.trains() && !spec.job_spec["reward"].is_null()))
+        let managed = spec.managed_rewards().next().is_some();
+        if managed && spec.dry_run && spec.job_spec["managed_reward_probe"] == true {
+            return false;
+        }
+        (managed || (spec.trains() && !spec.job_spec["reward"].is_null()))
             && spec.workers().iter().any(|(_, _, primary)| *primary)
     }
 
@@ -895,6 +892,13 @@ mod tests {
         assert!(!RewardService::required(&spec));
         spec.job_spec["reward"] = serde_json::json!({"version_id": "rwdv_test"});
         assert!(RewardService::required(&spec));
+        spec.job_spec["reward"]["policy"] =
+            serde_json::json!({"spec":{"components":[{"use":"judge/ai_judge@1"}]}});
+        spec.job_spec["managed_reward_probe"] = serde_json::json!(true);
+        assert!(RewardService::required(&spec));
+        spec.dry_run = true;
+        assert!(!RewardService::required(&spec));
+        spec.dry_run = false;
         spec.job_spec["job_kind"] = serde_json::json!("EVAL");
         assert!(!RewardService::required(&spec));
         let mut service = RewardService::default();

@@ -13,7 +13,7 @@ use crate::modules::scheduler::pipeline::{LaunchContributor, LaunchError, Launch
 use crate::seams::{RequestContext, SeamError};
 use axum::http::StatusCode;
 use mrl_domain::failure::FailureClass;
-use mrl_domain::ids::{ModelVersionId, RewardVersionId};
+use mrl_domain::ids::{ArtifactId, JobId, ModelVersionId, RewardVersionId};
 use mrl_domain::resources::{RoleRequest, WorkloadRole};
 use serde::Deserialize;
 use serde_json::Value;
@@ -118,9 +118,66 @@ pub(crate) fn reward_role() -> RoleRequest {
     }
 }
 
+fn judge(policy: &Value) -> bool {
+    parts(policy).any(|c| c["use"] == JUDGE)
+}
+
+async fn allow_judge_data(tx: &mut Tx, versions: &[Uuid]) -> Result<(), JobsError> {
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM unnest($1::uuid[]) src(id)
+        LEFT JOIN dataset_versions v ON v.id=src.id
+        WHERE v.id IS NULL OR dataset_version_is_restricted(v.id))",
+    )
+    .bind(versions)
+    .fetch_one(&mut **tx)
+    .await?;
+    if blocked {
+        return Err(JobsError::domain(crate::modules::datasets::codes::EXPORT_REFUSED,StatusCode::FORBIDDEN,
+        "Restricted data cannot be sent to a judge. Choose an unrestricted dataset or a local reward model."));
+    }
+    Ok(())
+}
+
+async fn check_preview_data(tx: &mut Tx, request: &Value) -> Result<(), JobsError> {
+    let Some(raw) = request
+        .get("dataset_artifact_id")
+        .or_else(|| request.pointer("/samples/dataset_artifact_id"))
+    else {
+        return Ok(());
+    };
+    let artifact = raw
+        .as_str()
+        .and_then(|id| id.parse::<ArtifactId>().ok())
+        .ok_or_else(|| JobsError::not_found("dataset artifact"))?
+        .as_uuid();
+    // A built-in job can commit the artifact before updating its receipt.
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM artifacts WHERE id=$1 AND created_by='system:builtin'",
+    )
+    .bind(artifact)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let job = name
+        .as_deref()
+        .and_then(|n| n.split_once('-'))
+        .and_then(|(j, _)| j.parse::<JobId>().ok())
+        .map(|j| j.as_uuid());
+    let versions=sqlx::query_scalar("SELECT id FROM dataset_versions WHERE artifact_id=$1
+        UNION SELECT version_id FROM dataset_work WHERE job_id=$2
+        UNION SELECT w.version_id FROM builtin_jobs b JOIN dataset_work w ON w.job_id=b.job_id WHERE b.artifact_id=$1")
+        .bind(artifact).bind(job).fetch_all(&mut **tx).await?;
+    allow_judge_data(tx, &versions).await
+}
+
+enum Use {
+    Validate,
+    Admit(Uuid),
+    Launch(Uuid),
+}
+
 /// Use before publishing, under the reward version lock. Never infer consent from its author.
 pub async fn check_publish(tx: &mut Tx, v: &VersionRow, who: &str) -> Result<(), JobsError> {
-    check(tx, (v.org_id, v.project_id), &v.policy, who, None).await
+    check(tx, (v.org_id, v.project_id), &v.policy, who, Use::Validate).await
 }
 
 /// Save the admitting actor and exact notice hashes after a job ID is assigned.
@@ -133,18 +190,33 @@ pub async fn record_use(
     if let Some(id) = scope.reward_version_id {
         let owner = (scope.org_id, scope.project_id);
         let doc = policy(tx, id, owner).await?;
-        check(tx, owner, &doc, who, Some(job)).await?;
+        if judge(&doc) {
+            allow_judge_data(tx, &scope.dataset_version_ids).await?;
+        }
+        check(tx, owner, &doc, who, Use::Admit(job)).await?;
     }
     Ok(())
 }
 
-pub(crate) async fn record_preview(
+/// Check preview or comparison data before recording the provider use.
+pub async fn record_preview(
     tx: &mut Tx,
     v: &VersionRow,
     job: Uuid,
     who: &str,
+    request: &Value,
 ) -> Result<(), JobsError> {
-    check(tx, (v.org_id, v.project_id), &v.policy, who, Some(job)).await
+    if judge(&v.policy) {
+        check_preview_data(tx, request).await?;
+    }
+    check(
+        tx,
+        (v.org_id, v.project_id),
+        &v.policy,
+        who,
+        Use::Admit(job),
+    )
+    .await
 }
 
 async fn check(
@@ -152,7 +224,7 @@ async fn check(
     (org, project): (Uuid, Uuid),
     policy: &Value,
     who: &str,
-    job: Option<Uuid>,
+    action: Use,
 ) -> Result<(), JobsError> {
     let mut provider = None;
     for component in parts(policy) {
@@ -187,8 +259,17 @@ async fn check(
                     };
                 return Err(JobsError::domain(COMMAND,StatusCode::UNPROCESSABLE_ENTITY,"Choose a web provider for the judge. Custom commands run only on the Solo core."));
             }
+            let admitted = if let Use::Launch(job) = action {
+                Some(sqlx::query_as::<_,(String,Value,Value)>("SELECT used_by,provider,notices FROM provider_uses
+                    WHERE org_id=$1 AND project_id=$2 AND job_id=$3 AND provider_id=$4 AND use_kind='judge_rewards'
+                    ORDER BY created_at DESC,id DESC LIMIT 1")
+                    .bind(org).bind(project).bind(job).bind(id).fetch_optional(&mut **tx).await?.ok_or_else(missing)?)
+            } else {
+                None
+            };
+            let actor = admitted.as_ref().map_or(who, |a| a.0.as_str());
             let notices =
-                providers::notices::statuses(tx, (id, &row.kind, row.open_weight), PURPOSE, who)
+                providers::notices::statuses(tx, (id, &row.kind, row.open_weight), PURPOSE, actor)
                     .await?;
             if notices.iter().any(|s| !s.acknowledged) {
                 return Err(JobsError::domain(
@@ -197,8 +278,14 @@ async fn check(
                     "Read and accept this provider's current judge notice before using it.",
                 ));
             }
-            if let Some(job) = job {
-                let accepted=Value::Array(notices.into_iter().map(|s|serde_json::json!({"notice":s.notice.id,"version":s.notice.version,"text_sha256":s.notice.text_sha256})).collect());
+            let accepted=Value::Array(notices.into_iter().map(|s|serde_json::json!({"notice":s.notice.id,"version":s.notice.version,"text_sha256":s.notice.text_sha256})).collect());
+            if let Some((_, snapshot, hashes)) = admitted {
+                if snapshot != providers::api::snapshot(&row) || hashes != accepted {
+                    return Err(JobsError::domain(providers::codes::NOTICE_REQUIRED,StatusCode::CONFLICT,
+                    "The judge settings or notices changed. Check the provider and submit the job again."));
+                }
+            }
+            if let Use::Admit(job) = action {
                 providers::api::record_use(tx, &row, PURPOSE, Some(job), None, &accepted, who)
                     .await?;
             }
@@ -269,7 +356,7 @@ impl SubmissionResolver for Managed {
             let mut tx = self.0.begin().await?;
             // RewardVersions validates missing and out-of-scope pins as field errors.
             if let Some(doc) = find_policy(&mut tx, id.as_uuid(), owner).await? {
-                check(&mut tx, owner, &doc, &ctx.principal.id, None).await?;
+                check(&mut tx, owner, &doc, &ctx.principal.id, Use::Validate).await?;
             }
         }
         Ok(())
@@ -288,8 +375,12 @@ impl SubmissionResolver for Managed {
             if managed(&doc) {
                 let roles = &mut scope.resources.roles;
                 if let Some(role) = roles.iter_mut().find(|r| r.role == WorkloadRole::Reward) {
-                    if role.replicas != 1 || role.gpu_count > 1 {
-                        return Err(invalid("Use one scorer with at most one GPU."));
+                    if role.replicas != 1 || role.gpu_count != 0 {
+                        return Err(ResolveError::Invalid(vec![FieldError::new(
+                            "/resources/roles",ErrorCode::FieldValue,
+                            "Managed reward scorers run on CPU only.",
+                            "Use one Reward replica with gpu_count set to zero, or omit the Reward role.",
+                        )]));
                     }
                     role.mem_bytes = role.mem_bytes.max(4 << 30);
                     role.cpu_millis = role.cpu_millis.max(1000);
@@ -434,6 +525,20 @@ impl LaunchContributor for ManagedLaunch {
         let mut spec: Value = serde_json::from_str(&plan.launch.job_spec_json)
             .map_err(|_| bad("Cannot read reward inputs."))?;
         let preview = job.kind == "REWARD_PREVIEW";
+        let probe = crate::modules::submission::probe::probe_estimate(job);
+        let allowed = if let Some(run) = job.run_id {
+            sqlx::query_scalar::<_, bool>("SELECT rollout_archive_allowed($1,$2)")
+                .bind(job.org_id)
+                .bind(run)
+                .fetch_one(self.db.pool())
+                .await
+                .map_err(|e| transient(e.to_string()))?
+        } else {
+            false
+        };
+        if !preview {
+            spec["allow_reward_samples"] = serde_json::json!(allowed);
+        }
         for slot in ["A", "B"] {
             let path = match (preview, slot) {
                 (true, "A") => "/inputs/reward",
@@ -457,11 +562,12 @@ impl LaunchContributor for ManagedLaunch {
                     role.primary = role.kind == "service";
                 }
             }
-            if !plan
-                .launch
-                .roles
-                .iter()
-                .any(|role| role.kind == "reward" && !role.primary && role.count == 1)
+            if probe.is_none()
+                && !plan
+                    .launch
+                    .roles
+                    .iter()
+                    .any(|role| role.kind == "reward" && !role.primary && role.count == 1)
             {
                 return Err(bad("Reserve one Reward role beside the primary worker."));
             }
@@ -478,6 +584,24 @@ impl LaunchContributor for ManagedLaunch {
             let stored = policy(&mut tx, id.as_uuid(), owner)
                 .await
                 .map_err(|_| bad("Choose a reward from this project."))?;
+            if let Some(estimate) = probe {
+                let bound:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource_estimates
+                    WHERE id=$1 AND job_id=$2 AND org_id=$3 AND project_id=$4 AND probe_spec->>'reward_version_id'=$5)")
+                    .bind(estimate).bind(job.id).bind(owner.0).bind(owner.1).bind(id.to_string()).fetch_one(&mut *tx).await.map_err(|e|transient(e.to_string()))?;
+                if preview
+                    || job.run_id.is_some()
+                    || !plan.launch.dry_run
+                    || !bound
+                    || stored != reward["policy"]
+                {
+                    return Err(bad("The settings check lost its reward version."));
+                }
+                check(&mut tx, owner, &stored, &job.created_by, Use::Validate)
+                    .await
+                    .map_err(|_| bad("Check the reward model or judge notices."))?;
+                spec["managed_reward_probe"] = serde_json::json!(true);
+                continue;
+            }
             let bound:bool=sqlx::query_scalar("SELECT EXISTS (
                 SELECT 1 FROM runs WHERE id=$1 AND org_id=$2 AND project_id=$3 AND reward_version_id=$4 AND NOT $5
                 UNION ALL SELECT 1 FROM reward_reports WHERE job_id=$6 AND org_id=$2 AND project_id=$3
@@ -487,21 +611,31 @@ impl LaunchContributor for ManagedLaunch {
             if !bound || stored != reward["policy"] {
                 return Err(bad("The reward policy changed."));
             }
-            let who = if let Some(c) = parts(&stored).find(|c| c["use"] == JUDGE) {
-                let id = c["params"]["provider_id"]
-                    .as_str()
-                    .and_then(providers::parse_provider_id)
-                    .ok_or_else(|| bad("Select a registered judge."))?;
-                sqlx::query_scalar::<_,String>("SELECT used_by FROM provider_uses WHERE org_id=$1 AND project_id=$2 AND job_id=$3 AND provider_id=$4 AND use_kind='judge_rewards' ORDER BY created_at DESC,id DESC LIMIT 1")
-                    .bind(owner.0).bind(owner.1).bind(job.id).bind(id).fetch_optional(&mut *tx).await.map_err(|e|transient(e.to_string()))?.ok_or_else(||bad("Submit the job with a current judge notice."))?
-            } else {
-                job.created_by.clone()
-            };
-            check(&mut tx, owner, &stored, &who, None)
-                .await
-                .map_err(|_| {
-                    bad("Check the reward model and accept the judge notice before starting.")
-                })?;
+            if judge(&stored) {
+                let restricted = || {
+                    bad("Restricted data cannot be sent to a judge. Choose an unrestricted dataset or a local reward model.")
+                };
+                if preview {
+                    let request:Value=sqlx::query_scalar("SELECT request FROM reward_reports WHERE job_id=$1 AND org_id=$2 AND project_id=$3")
+                        .bind(job.id).bind(owner.0).bind(owner.1).fetch_one(&mut *tx).await.map_err(|e|transient(e.to_string()))?;
+                    check_preview_data(&mut tx, &request)
+                        .await
+                        .map_err(|_| restricted())?;
+                } else if !allowed {
+                    return Err(restricted());
+                }
+            }
+            check(
+                &mut tx,
+                owner,
+                &stored,
+                &job.created_by,
+                Use::Launch(job.id),
+            )
+            .await
+            .map_err(|_| {
+                bad("Check the reward model, judge settings and notices, then resubmit the job.")
+            })?;
             if let Some(judge) = parts(&stored).find(|c| c["use"] == JUDGE) {
                 let provider = judge["params"]["provider_id"]
                     .as_str()

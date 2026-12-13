@@ -532,15 +532,15 @@ impl Watch {
             "WITH audit_neighbors AS (
                SELECT neighbor.step FROM unnest($4::bigint[]) AS changed(step)
                CROSS JOIN LATERAL (
-                 (SELECT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
+                 (SELECT DISTINCT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
                   WHERE s.run_id=$1 AND s.name=$7 AND s.rank IS NULL AND s.split IN ('', 'train')
                     AND p.attempt_id=$3 AND COALESCE(p.declared,s.declared) AND p.step < changed.step
                   ORDER BY p.step DESC LIMIT 1)
                  UNION ALL
-                 (SELECT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
+                 (SELECT DISTINCT p.step FROM metric_series s JOIN metric_points p ON p.series_id=s.id
                   WHERE s.run_id=$1 AND s.name=$7 AND s.rank IS NULL AND s.split IN ('', 'train')
                     AND p.attempt_id=$3 AND COALESCE(p.declared,s.declared) AND p.step > changed.step
-                  ORDER BY p.step LIMIT 1)
+                  ORDER BY p.step LIMIT 2)
                ) neighbor
              ), current_points AS (
                SELECT DISTINCT ON (s.name, p.step) s.name, p.step, p.value,
@@ -626,12 +626,12 @@ impl Watch {
                 before > 0 && (baseline_changed || step - steps[before - 1] <= 300)
             })
             .collect();
-        // A late audit can change the next audit even when the two are far apart.
+        // A late audit may open an alert. Replay both subsequent clears, even across gaps.
         // Do not widen any other detector's window or evaluation steps.
         let mut audit_only = std::collections::BTreeSet::new();
         if let Some(audits) = history.series.get(crate::modules::rh04::INPUT) {
             for step in steps.iter().filter(|s| audits.contains_key(s)) {
-                if let Some((&next, _)) = audits.range((step + 1)..).next() {
+                for (&next, _) in audits.range((step + 1)..).take(2) {
                     if evaluation_steps.insert(next) {
                         audit_only.insert(next);
                     }

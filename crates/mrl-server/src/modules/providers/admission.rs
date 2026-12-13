@@ -281,8 +281,9 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
         // timeout, bare release, repeated settlement or replacement of an attempt.
         if !req.release {
             let reserved = sqlx::query(
-                "INSERT INTO provider_job_spend (job_id, call_id, attempt_id)
-                 SELECT $1, $2, $3 FROM provider_job_spend WHERE job_id = $1
+                "INSERT INTO provider_job_spend (job_id, call_id, attempt_id, provider_id)
+                 SELECT $1, $2, $3, $5 FROM provider_job_spend WHERE job_id = $1
+                    AND provider_id IN ($5, '00000000-0000-0000-0000-000000000000')
                  HAVING count(*) = count(cost_microusd)
                     AND coalesce(sum(cost_microusd), 0) < $4::text::numeric * 1000000
                  ON CONFLICT DO NOTHING",
@@ -291,6 +292,7 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
             .bind(call)
             .bind(req.attempt.as_uuid())
             .bind(cap.to_string())
+            .bind(provider)
             .execute(&mut *tx)
             .await?;
             if reserved.rows_affected() == 0 {
@@ -303,7 +305,7 @@ async fn apply(db: &Db, digest: Vec<u8>, req: Request) -> Result<StatusCode, sql
                    + $5::text::numeric * (p.limits->>'price_out_per_mtok')::numeric
                  FROM ai_providers p
                  WHERE s.job_id = $1 AND s.call_id = $2 AND s.attempt_id = $3
-                   AND s.cost_microusd IS NULL AND p.id = $6",
+                   AND s.cost_microusd IS NULL AND p.id = $6 AND s.provider_id = p.id",
             )
             .bind(job)
             .bind(call)
