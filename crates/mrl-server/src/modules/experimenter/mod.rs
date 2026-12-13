@@ -443,6 +443,7 @@ pub(crate) async fn call(
                 &result["error"],
                 status,
                 &result["message"],
+                &result["errors"],
             ));
         }
         return if old.state == "reserved"
@@ -558,10 +559,13 @@ async fn finish(c: &Call, session: Uuid, item: Entry, plan: &Plan) -> Result<Val
                 }
                 JobsError::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, uncertain),
             };
-            (
-                "failed",
-                json!({"error":e.code(),"status":status.as_u16(),"message":message}),
-            )
+            let mut result = json!({"error":e.code(),"status":status.as_u16(),"message":message});
+            if let JobsError::Api(a) = e {
+                if !a.errors.is_empty() {
+                    result["errors"] = json!(a.errors);
+                }
+            }
+            ("failed", result)
         }
     };
     let mut tx = c.db().begin().await?;

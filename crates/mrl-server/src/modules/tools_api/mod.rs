@@ -188,10 +188,36 @@ pub(crate) async fn read(c: &Call, name: &str, args: &Value) -> Result<Value> {
     }
 }
 
-pub(super) fn problem(code: &Value, status: axum::http::StatusCode, detail: &Value) -> JobsError {
+pub(super) fn problem(
+    code: &Value,
+    status: axum::http::StatusCode,
+    detail: &Value,
+    errors: &Value,
+) -> JobsError {
+    use crate::error::{ApiError, ErrorCode, FieldError};
     let detail = detail
         .as_str()
         .unwrap_or("The project rejected this action.");
+    if let Some(api) = ErrorCode::ALL
+        .iter()
+        .find(|c| code == c.as_str() && status == c.status())
+    {
+        let mut err = ApiError::new(*api, detail);
+        if let Some(fields) = errors.as_array() {
+            err.errors = fields
+                .iter()
+                .filter_map(|f| {
+                    Some(FieldError {
+                        path: f["path"].as_str()?.into(),
+                        code: f["code"].as_str()?.into(),
+                        message: f["message"].as_str()?.into(),
+                        hint: f["hint"].as_str()?.into(),
+                    })
+                })
+                .collect();
+        }
+        return err.into();
+    }
     match code.as_str().and_then(|s| s.parse().ok()) {
         Some(code) => JobsError::domain(code, status, detail),
         None => crate::error::ApiError::new(crate::error::ErrorCode::Internal, detail).into(),
@@ -209,7 +235,7 @@ async fn response(res: Response) -> Result<Value> {
     let v: Value =
         serde_json::from_slice(&bytes).map_err(|_| invalid("The tool did not return a result."))?;
     if !status.is_success() {
-        return Err(problem(&v["code"], status, &v["detail"]));
+        return Err(problem(&v["code"], status, &v["detail"], &v["errors"]));
     }
     Ok(v)
 }

@@ -266,6 +266,49 @@ async fn restart_and_pat_approval() {
             response.text()
         );
     }
+    // A PAT requests training, but the human who approves it submits the run.
+    let train_session = uid();
+    let train_plan = plan();
+    let node = train_plan["machines"][0]
+        .as_str()
+        .unwrap()
+        .parse::<NodeId>()
+        .unwrap();
+    let open = core
+        .call(
+            Method::POST,
+            &path,
+            &owner,
+            Some(json!({"action":"open","session":train_session,"plan":train_plan})),
+        )
+        .await;
+    assert_eq!(open.status, 200, "{}", open.text());
+    let train_id = uid();
+    let req = json!({"session":train_session,"id":train_id,"name":"start_run","arguments":{"config":{
+        "name":"Trial","algorithm_id":"sft","base_model_version_id":a,"max_runtime_seconds":60,
+        "resources":{"roles":[{"role":"trainer","replicas":1,"gpu_count":0,"cpu_millis":1000,"mem_bytes":1073741824,"node_ids":[node]}]}}}});
+    let pending = core
+        .call(Method::POST, &format!("{root}/tools"), &pat, Some(req))
+        .await;
+    assert_eq!(pending.json()["state"], "pending", "{}", pending.text());
+    let ok = core
+        .call(
+            Method::POST,
+            &path,
+            &owner,
+            Some(json!({"action":"approve","id":train_id,"session":train_session})),
+        )
+        .await;
+    assert_eq!(ok.status, 200, "{}", ok.text());
+    let job: Uuid = sqlx::query_scalar(
+        "SELECT b.id FROM jobs b JOIN runs r ON r.id=b.run_id
+        JOIN experiment_journal j ON r.submit_key='experiment-'||j.ticket::text
+        WHERE j.actor<>j.decided_by AND r.created_by=j.decided_by AND b.kind='TRAIN'",
+    )
+    .fetch_one(core.db.pool())
+    .await
+    .unwrap();
+    assert!((1..=60).contains(&launch_seconds(&core, job, node).await.unwrap()));
     assert_eq!(core.db.count("weight_inspections").await, 1);
     core.stop().await;
 }
@@ -427,7 +470,7 @@ async fn compare_session_evaluations_and_escalate_promotion() {
     plan["benchmark"] = benchmark.clone();
     plan["success"] = json!("exact_match");
     plan["guards"] = json!(["loss"]);
-    plan["max_runs"] = json!(3);
+    plan["max_runs"] = json!(4);
     let allowed = plan["machines"][0]
         .as_str()
         .unwrap()
@@ -437,7 +480,7 @@ async fn compare_session_evaluations_and_escalate_promotion() {
         INSERT INTO compute_nodes(id,pool_id,hostname,lifecycle,status,inventory)
         SELECT id,'{pool}',label,'STATIC','ONLINE','{{"ram_bytes":17179869184,"platform":"PLATFORM_LINUX","arch":"x86_64"}}'
         FROM (VALUES ('{a}'::uuid,'allowed'),('{b}'::uuid,'other')) AS nodes(id,label)"#,pool=uid(),org=org.as_uuid(),a=allowed.as_uuid(),b=uid())).await;
-    plan["mode"] = json!("auto_review");
+    plan["mode"] = json!("ask_every_time");
     let path = format!("{root}/experimenter");
     let r = core
         .call(
@@ -448,8 +491,13 @@ async fn compare_session_evaluations_and_escalate_promotion() {
         )
         .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    for model in [base, candidate, base] {
-        let req = json!({"session":session,"id":uid(),"name":"start_eval","arguments":{"benchmark":benchmark,"model_version_id":model}});
+    let late = ModelVersionId::new();
+    core.db.seed(&format!("INSERT INTO model_versions(id,org_id,project_id,model_id,seq,source_kind,source_ref,state,kind,architecture,tokenizer_sha256,weights_sha256,created_by)
+        SELECT '{}',org_id,project_id,model_id,3,source_kind,source_ref,state,kind,architecture,tokenizer_sha256,weights_sha256,created_by FROM model_versions LIMIT 1",late.as_uuid())).await;
+    let mut approvals = vec![];
+    for model in [late, base, candidate, base] {
+        let id = uid();
+        let req = json!({"session":session,"id":id,"name":"start_eval","arguments":{"benchmark":benchmark,"model_version_id":model}});
         let r = core
             .call(
                 Method::POST,
@@ -458,7 +506,13 @@ async fn compare_session_evaluations_and_escalate_promotion() {
                 Some(req),
             )
             .await;
-        assert_eq!(r.status, 200, "{}", r.text());
+        assert_eq!(r.json()["state"], "pending", "{}", r.text());
+        approvals.push(json!({"action":"approve","session":session,"id":id}));
+    }
+    for approval in &approvals[1..] {
+        let r = core
+            .call(Method::POST, &path, &Auth::Launch, Some(approval.clone()))
+            .await;
         assert!(r.json()["run_id"].is_string(), "{}", r.text());
     }
     // Feed paired scores to the same store the P32 verifier populates.
@@ -495,7 +549,49 @@ async fn compare_session_evaluations_and_escalate_promotion() {
     assert_eq!(report.json()["best"], json!(candidate), "{}", report.text());
     assert_eq!(report.json()["evidence"][0]["comparison"][0]["n_paired"], 5);
     let lineage = report.json()["settings"] == settings;
-    let failed:Uuid=sqlx::query_scalar("UPDATE evaluations SET state='FAILED' WHERE id=(SELECT e.id FROM evaluations e JOIN runs r ON e.run_id=r.id JOIN experiment_journal j ON r.submit_key='experiment-'||j.ticket::text ORDER BY j.created_at LIMIT 1) RETURNING id").fetch_one(core.db.pool()).await.unwrap();
+    // Approving the earliest proposal last must never change the baseline.
+    let late_run = core
+        .call(
+            Method::POST,
+            &path,
+            &Auth::Launch,
+            Some(approvals[0].clone()),
+        )
+        .await;
+    assert!(late_run.json()["run_id"].is_string(), "{}", late_run.text());
+    for ready in [false, true] {
+        if ready {
+            core.db.seed(&format!("UPDATE evaluations SET state='READY',results_checkpoint_id='{}' WHERE model_version_id='{}';
+                INSERT INTO evaluation_samples(evaluation_id,org_id,task,sample_id,position,input,prediction,scores)
+                SELECT e.id,e.org_id,'test',i::text,i,'test','answer',jsonb_build_object('exact_match',0,'loss',1)
+                FROM evaluations e CROSS JOIN generate_series(1,5) i WHERE e.model_version_id='{}';",uid(),late.as_uuid(),late.as_uuid())).await;
+        }
+        let check = core
+            .call(
+                Method::POST,
+                &path,
+                &Auth::Launch,
+                Some(json!({"action":"report","session":session,"id":uid()})),
+            )
+            .await;
+        assert_eq!(
+            check.json()["baseline_evaluation"],
+            report.json()["baseline_evaluation"],
+            "{}",
+            check.text()
+        );
+    }
+    let failed = report.json()["baseline_evaluation"]
+        .as_str()
+        .unwrap()
+        .parse::<mrl_domain::ids::EvaluationId>()
+        .unwrap()
+        .as_uuid();
+    sqlx::query("UPDATE evaluations SET state='FAILED' WHERE id=$1")
+        .bind(failed)
+        .execute(core.db.pool())
+        .await
+        .unwrap();
     let retry = core
         .call(
             Method::POST,
@@ -864,11 +960,6 @@ async fn blocked_promotion_is_bound_across_interrupted_completion() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn launch_refuses_work_that_will_outlast_the_session() {
-    use mrl_server::modules::{
-        experimenter::Guard,
-        jobs::{AttemptRow, JobRow},
-        scheduler::pipeline::{LaunchContributor, LaunchPlan, Placement},
-    };
     let (core, root, session, a, b) = solo().await;
     let id = uid();
     let req = json!({"id":id,"session":session,"name":"apply_weight_control","arguments":{"model_version_id":a,"control":{"method":"linear","ratio":0.5,"other":b}}});
@@ -892,46 +983,152 @@ async fn launch_refuses_work_that_will_outlast_the_session() {
         .fetch_one(core.db.pool())
         .await
         .unwrap();
+    let node = node.parse::<NodeId>().unwrap();
+    let job: Uuid = sqlx::query_scalar("SELECT id FROM jobs WHERE kind='CONVERT'")
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(launch_seconds(&core, job, node).await.unwrap(), 90);
+    core.db
+        .seed("UPDATE jobs SET max_runtime_seconds=10 WHERE kind='CONVERT'")
+        .await;
+    assert!(matches!(launch_seconds(&core, job, node).await, Ok(1..=10)));
+    core.db
+        .seed("UPDATE experiment_sessions SET deadline=now()+interval '4 seconds'")
+        .await;
+    assert!(matches!(
+        launch_seconds(&core, job, node).await,
+        Ok(1..=4)
+            | Err(mrl_server::modules::scheduler::pipeline::LaunchError::Fail(
+                ..
+            ))
+    ));
+    core.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn replay_preserves_validation_fields() {
+    let (core, root, _, model, _) = solo().await;
+    let session = uid();
+    let mut p = plan();
+    p["mode"] = json!("full_permission");
+    let config = json!({"name":"Trial","algorithm_id":"sft","priority":1001,"base_model_version_id":model,"max_runtime_seconds":60,
+        "resources":{"roles":[{"role":"trainer","replicas":1,"gpu_count":0,"cpu_millis":1000,"mem_bytes":1073741824,"node_ids":p["machines"]}]}});
+    open_session(&core, &root, &session, p).await;
+    let req =
+        json!({"name":"start_run","session":session,"id":uid(),"arguments":{"config":config}});
+    let mut errors = vec![];
+    for _ in 0..2 {
+        let r = core
+            .call(
+                Method::POST,
+                &format!("{root}/tools"),
+                &Auth::Launch,
+                Some(req.clone()),
+            )
+            .await;
+        assert_eq!(r.status, 422, "{}", r.text());
+        errors.push(r.json()["errors"].clone());
+    }
+    assert_eq!(errors[0][0]["path"], "/priority", "{errors:?}");
+    assert!(errors[0][0]["message"].as_str().unwrap().contains("1000"));
+    assert_eq!(errors[1], errors[0]);
+    let journal = core
+        .call(
+            Method::GET,
+            &format!("{root}/experimenter"),
+            &Auth::Launch,
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(
+        journal["sessions"][0]["journal"][0]["result"]["errors"],
+        errors[0]
+    );
+    core.stop().await;
+}
+
+async fn launch_seconds(
+    core: &CoreServer,
+    id: Uuid,
+    node: NodeId,
+) -> Result<u32, mrl_server::modules::scheduler::pipeline::LaunchError> {
+    use mrl_server::modules::{
+        experimenter::Guard,
+        jobs::{AttemptRow, JobRow},
+        scheduler::pipeline::{LaunchContributor, LaunchPlan, Placement},
+    };
+    let job: JobRow = sqlx::query_as("SELECT * FROM jobs WHERE id=$1")
+        .bind(id)
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    let attempt: AttemptRow = sqlx::query_as(
+        "INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state)
+        SELECT gen_random_uuid(),org_id,id,1,1,'EXITED_OK' FROM jobs WHERE id=$1
+        ON CONFLICT(job_id,attempt_no) DO UPDATE SET epoch=EXCLUDED.epoch RETURNING *",
+    )
+    .bind(id)
+    .fetch_one(core.db.pool())
+    .await
+    .unwrap();
     let place = Placement {
-        node_id: node.parse::<NodeId>().unwrap().as_uuid(),
+        node_id: node.as_uuid(),
         roles: vec![],
         mem_bytes: 0,
         cpu_millis: 0,
     };
-    core.db.seed(&format!("INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state) SELECT '{}',org_id,id,1,1,'EXITED_OK' FROM jobs WHERE kind='CONVERT'",uid())).await;
-    let job: JobRow = sqlx::query_as("SELECT * FROM jobs WHERE kind='CONVERT'")
-        .fetch_one(core.db.pool())
-        .await
-        .unwrap();
-    let attempt: AttemptRow = sqlx::query_as("SELECT * FROM job_attempts")
-        .fetch_one(core.db.pool())
-        .await
-        .unwrap();
-    let guard = Guard(core.db.db().clone());
     let mut launch = LaunchPlan::default();
     launch.launch.lease_duration_s = 90;
-    guard
+    Guard(core.db.db().clone())
         .contribute(&job, &attempt, &place, &mut launch)
+        .await?;
+    Ok(launch.launch.lease_duration_s)
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn train_and_eval_launch_check_remaining_time_and_estimates() {
+    use mrl_server::modules::scheduler::pipeline::LaunchError;
+    let (core, _, session, model, _) = solo().await;
+    let node: String = sqlx::query_scalar("SELECT plan->'machines'->>0 FROM experiment_sessions")
+        .fetch_one(core.db.pool())
         .await
         .unwrap();
-    assert_eq!(launch.launch.lease_duration_s, 90);
+    let node = node.parse::<NodeId>().unwrap();
     core.db
-        .seed("UPDATE jobs SET max_runtime_seconds=10 WHERE kind='CONVERT'")
+        .seed(
+            "UPDATE experiment_sessions SET deadline=now()+interval '40 seconds';
+        INSERT INTO experiments(id,org_id,project_id,name,created_by)
+        SELECT gen_random_uuid(),org_id,project_id,'trial','local-owner' FROM experiment_sessions",
+        )
         .await;
-    guard
-        .contribute(&job, &attempt, &place, &mut launch)
-        .await
-        .unwrap();
-    assert!((1..=10).contains(&launch.launch.lease_duration_s));
-    core.db
-        .seed("UPDATE experiment_sessions SET deadline=now()+interval '4 seconds'")
-        .await;
-    assert!(
-        guard
-            .contribute(&job, &attempt, &place, &mut launch)
-            .await
-            .is_err()
-            || launch.launch.lease_duration_s <= 4
-    );
+    for (kind, tool) in [("TRAIN", "start_run"), ("EVAL", "start_eval")] {
+        for estimate in [1, 50] {
+            let job = Uuid::now_v7();
+            core.db.seed(&format!("INSERT INTO experiment_journal(session_id,id,ticket,actor,tool,arguments,reason,state)
+                VALUES ('{session}',gen_random_uuid(),'{ticket}','local-owner','{tool}','{{}}','trial','done');
+                INSERT INTO runs(id,org_id,project_id,experiment_id,name,kind,algorithm_id,base_model_version_id,submit_key,submit_fingerprint,created_by)
+                SELECT '{run}',org_id,project_id,id,'trial','{kind}','sft','{model}','experiment-{ticket}','','local-owner' FROM experiments LIMIT 1;
+                INSERT INTO jobs(id,org_id,project_id,kind,run_id,state,resource_request,retry_policy,created_by)
+                SELECT '{job}',org_id,project_id,kind,id,'ALLOCATING','{{}}','{{}}',created_by FROM runs WHERE id='{run}';
+                INSERT INTO resource_estimates(id,org_id,project_id,job_id,inputs_sha256,engine_version_id,algorithm_id,calibration_key,estimator_version,probe_spec,state,wall_hi_seconds,deadline)
+                SELECT '{est}',org_id,project_id,id,decode(repeat('ab',32),'hex'),(SELECT id FROM engine_versions LIMIT 1),'sft','test','test','{{}}','READY',{estimate},now() FROM jobs WHERE id='{job}';
+                INSERT INTO run_configs(run_id,org_id,submitted,resolved,resolved_sha256,dataset_version_ids,seeds,estimate_id)
+                SELECT id,org_id,'{{}}','{{}}',decode(repeat('ab',32),'hex'),'{{}}','{{}}','{est}' FROM runs WHERE id='{run}';",
+                ticket=uid(),run=uid(),model=model.as_uuid(),est=uid())).await;
+            let result = launch_seconds(&core, job, node).await;
+            if estimate == 1 {
+                assert!(matches!(result, Ok(1..=40)), "{kind}: {result:?}");
+            } else {
+                assert!(
+                    matches!(result, Err(LaunchError::Fail(..))),
+                    "{kind}: {result:?}"
+                );
+            }
+        }
+    }
     core.stop().await;
 }

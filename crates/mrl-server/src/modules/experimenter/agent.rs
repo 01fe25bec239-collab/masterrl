@@ -261,11 +261,11 @@ pub(super) async fn report(
         .as_deref()
         .and_then(|s| evals::ids::parse(evals::ids::SUITE_VERSION, s))
         .ok_or_else(|| invalid("Choose an evaluation suite version."))?;
-    // The first evaluated model is the baseline. A retry must evaluate that
-    // same version on the selected suite, even if another model finished first.
+    // P32 creates the evaluation on submission. Approval and completion can
+    // arrive in any order. Retries must use the first submitted model.
     let evaluations:Vec<(Uuid,Uuid,String)>=sqlx::query_as("SELECT e.id,e.model_version_id,e.state FROM experiment_journal j JOIN runs r ON r.submit_key='experiment-'||j.ticket::text AND r.created_by=COALESCE(j.decided_by,j.actor)
         JOIN evaluations e ON e.run_id=r.id WHERE j.session_id=$1 AND j.tool='start_eval' AND e.org_id=$2 AND e.project_id=$3 AND e.suite_version_id=$4
-        ORDER BY j.created_at,j.id")
+        ORDER BY e.created_at,e.id")
         .bind(session).bind(c.org).bind(c.project).bind(suite).fetch_all(c.db().pool()).await?;
     let baseline = evaluations
         .first()
