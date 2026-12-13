@@ -302,6 +302,32 @@ async fn startup_preserves_earlier_trl_versions() {
     let db = TestDb::new().await;
     let mut prior: Value =
         serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
+    let mut preferences = prior.clone();
+    preferences["manifest"]["metadata"]["version"] = json!("0.2.2");
+    preferences["manifest"]["spec"]["adapter"]["entrypoint"] =
+        json!("mrl_adapter_trl.preference:TrlEngine");
+    keep_methods(
+        &mut preferences,
+        &[
+            "cpo",
+            "cpt",
+            "dapo",
+            "dpo",
+            "dr_grpo",
+            "grpo",
+            "gspo",
+            "ipo",
+            "kto",
+            "online_dpo",
+            "orpo",
+            "reinforce_pp",
+            "reward_model",
+            "rloo",
+            "sft",
+            "simpo",
+        ],
+    );
+    let before_advanced = Bundle::parse(&preferences.to_string()).unwrap();
     keep_methods(
         &mut prior,
         &[
@@ -357,7 +383,7 @@ async fn startup_preserves_earlier_trl_versions() {
     let old = Bundle::parse(&prior.to_string()).unwrap();
     store::register(
         db.db(),
-        &[&old, &before_signals, &before_preferences],
+        &[&old, &before_signals, &before_preferences, &before_advanced],
         false,
     )
     .await
@@ -394,6 +420,7 @@ async fn startup_preserves_earlier_trl_versions() {
                 "0.2.2".into(),
                 "mrl_adapter_trl.preference:TrlEngine".into()
             ),
+            ("0.2.3".into(), "mrl_adapter_trl.advanced:TrlEngine".into()),
         ],
     );
 }
@@ -450,6 +477,8 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
             "cpo",
             "cpt",
             "dapo",
+            "distill_logit",
+            "distill_offline",
             "dpo",
             "dpo",
             "dr_grpo",
@@ -462,6 +491,7 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
             "kto",
             "online_dpo",
             "orpo",
+            "pretrain_clm",
             "reinforce_pp",
             "reward_model",
             "rloo",
@@ -469,7 +499,8 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
             "sft",
             "sft",
             "simpo",
-            "x-fake.steps"
+            "x-fake.steps",
+            "x-trl.mm_sft"
         ]
     );
 
