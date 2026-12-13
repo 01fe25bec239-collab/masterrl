@@ -92,6 +92,130 @@ impl Core {
             .collect())
     }
 
+    /// A licensed GGUF version, or the most recently completed GGUF export of
+    /// the selected full version. Bind the session to one checked blob.
+    pub(super) async fn gguf_source(
+        &self,
+        state: &AppState,
+        ctx: &RequestContext,
+        scope @ (org, project): Scope,
+        subject: &str,
+    ) -> Result<Source> {
+        let mv: ModelVersionId = scope::parse_id(subject, "model version")?;
+        let v = self.version(scope, mv.as_uuid()).await?;
+        let project_id = ProjectId::from_uuid(project).to_string();
+        let storage_org = crate::modules::checkpoints::service::storage_org(org);
+        let mut caller = ctx.clone().with_project(project_id.clone());
+        caller.org = Some(storage_org.clone());
+        state
+            .authorize(
+                &caller,
+                "models.read",
+                &scope::resource(
+                    "model",
+                    Some(mrl_domain::ids::ModelId::from_uuid(v.model_id).to_string()),
+                    org,
+                    project,
+                ),
+            )
+            .await?;
+        let choose = || invalid("Choose a single GGUF model or export this version to GGUF first.");
+        let (key, sha256, size) = match v.kind.as_deref() {
+            Some("inference_only") => {
+                let mut files = store::files(&self.db, v.id)
+                    .await?
+                    .into_iter()
+                    .filter(|f| f.format == "gguf");
+                let file = files.next().ok_or_else(choose)?;
+                if files.next().is_some() || !safe_name(&file.path) || !file.path.ends_with(".gguf")
+                {
+                    return Err(choose());
+                }
+                (
+                    file.object_key,
+                    store::hex(&file.sha256),
+                    u64::try_from(file.size_bytes).map_err(unavailable)?,
+                )
+            }
+            Some("full_weights") => {
+                let id: Uuid = sqlx::query_scalar(
+                    "SELECT b.artifact_id FROM jobs j JOIN builtin_jobs b ON j.id=b.job_id
+                     JOIN lineage_edges e ON e.org_id=$1 AND e.from_kind='mv' AND e.from_id=$2
+                       AND e.relation='exported_as' AND e.to_kind='art' AND e.to_id=b.artifact_id
+                     WHERE j.org_id=$3 AND j.project_id=$4 AND j.state='COMPLETED'
+                       AND j.subject_ref->>'kind'='gguf' AND j.subject_ref->>'model_version_id'=$5
+                       AND b.task IN ('gguf','quantize')
+                     ORDER BY j.finished_at DESC, j.id DESC LIMIT 1",
+                )
+                .bind(&storage_org)
+                .bind(v.id)
+                .bind(org)
+                .bind(project)
+                .bind(subject)
+                .fetch_optional(self.db.pool())
+                .await?
+                .ok_or_else(choose)?;
+                let artifact = self
+                    .store
+                    .get(&storage_org, id)
+                    .await
+                    .map_err(unavailable)?
+                    .filter(|a| {
+                        a.project_id.as_deref() == Some(project_id.as_str())
+                            && a.kind == "model"
+                            && a.state == "COMMITTED"
+                    })
+                    .ok_or_else(|| JobsError::not_found("artifact"))?;
+                state
+                    .authorize(
+                        &caller,
+                        crate::modules::artifacts::READ,
+                        &artifact.resource(&storage_org),
+                    )
+                    .await?;
+                let (key, file) = self
+                    .store
+                    .download_source(&storage_org, &artifact, "model.gguf")
+                    .await
+                    .map_err(unavailable)?;
+                if file.role != "weights" || file.format.as_deref() != Some("gguf") {
+                    return Err(choose());
+                }
+                (key, file.sha256, file.size)
+            }
+            _ => return Err(choose()),
+        };
+        if !(1..=2 << 30).contains(&size) {
+            return Err(invalid("Choose a GGUF file up to 2 GiB."));
+        }
+        let ticket = self
+            .store
+            .agent_ticket(
+                &state.seams,
+                &caller,
+                &key,
+                mrl_storage::TicketMethod::Get,
+                size,
+            )
+            .await
+            .map_err(unavailable)?;
+        Ok(Source {
+            inputs: vec![InputSpec {
+                name: "model".into(),
+                local_path: "model/model.gguf".into(),
+                sha256,
+                size,
+                url: Some(ticket.url),
+                expires_at: Some(ticket.expires_at),
+                file: None,
+                headers: ticket.headers,
+            }],
+            training_template: v.chat_template_sha256.as_deref().map(store::hex),
+            versions: vec![v.id],
+            checkpoint: None,
+        })
+    }
+
     pub(super) async fn source(
         &self,
         state: &AppState,

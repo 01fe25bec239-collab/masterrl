@@ -27,9 +27,63 @@ pub(crate) fn lock_hash() -> String {
     mrl_storage::sha256_hex(LOCK)
 }
 
+const LLAMA_FILES: &[(&str, &[u8])] = &[
+    (
+        "install.sh",
+        include_bytes!("../../../../images/llama-cpp/install.sh"),
+    ),
+    (
+        "service.py",
+        include_bytes!("../../../../images/llama-cpp/service.py"),
+    ),
+    (
+        "supervise.py",
+        include_bytes!("../../../../images/llama-cpp/supervise.py"),
+    ),
+];
+
+/// Install the verified upstream bundle only for a pinned built-in GGUF worker.
+pub(crate) async fn llama_cpp(env: &super::Materialized) -> Result<(), AttemptError> {
+    static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let fail = |reason: &str| AttemptError::EnvInstall {
+        runtime_ref: env.runtime_ref.clone(),
+        reason: reason.into(),
+    };
+    if env.runtime_ref != format!("uv:sha256:{}", lock_hash())
+        || !env
+            .dir
+            .ends_with(format!("uv-sha256-{}-{}", lock_hash(), builtin_digest()))
+    {
+        return Err(fail("Use the built-in CPU environment for llama.cpp."));
+    }
+    let _guard = INSTALL.lock().await;
+    let target = env.dir.join("share/mrl-llama-b9000");
+    if target.is_dir() {
+        return Ok(());
+    }
+    let src = tempfile::tempdir().map_err(|_| fail("Could not stage the llama.cpp installer."))?;
+    for (name, bytes) in LLAMA_FILES {
+        let path = src.path().join(name);
+        std::fs::write(&path, bytes).map_err(|e| AgentError::state(&path, e))?;
+    }
+    let status = tokio::process::Command::new("bash")
+        .arg(src.path().join("install.sh"))
+        .arg(env.dir.join("bin/python"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .map_err(|_| fail("Install bash to set up llama.cpp."))?;
+    if !status.success() || !target.is_dir() {
+        return Err(fail("Could not install pinned llama.cpp. Check network access and use Apple silicon or Linux x64."));
+    }
+    Ok(())
+}
+
 fn builtin_digest() -> &'static str {
     static DIGEST: OnceLock<String> = OnceLock::new();
-    DIGEST.get_or_init(|| digest(BUILTIN_FILES))
+    DIGEST.get_or_init(|| digest(&[BUILTIN_FILES, LLAMA_FILES].concat()))
 }
 
 pub(crate) fn project(state: &Path, lock_sha256: &str) -> Result<Option<PathBuf>, AttemptError> {

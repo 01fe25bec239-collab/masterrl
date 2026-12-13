@@ -30,6 +30,6 @@ pub(crate) const ENGINES: &[PlaygroundEngine] = &[
     PlaygroundEngine {
         id: "llama_cpp",
         label: "llama.cpp · GGUF on CPU",
-        unavailable: Some("This agent build cannot start GGUF sessions yet."),
+        unavailable: None,
     },
 ];

@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from mrl_adapter_trl.advanced import TrlEngine as AdvancedEngine
 from mrl_adapter_trl.common import Device
 from mrl_adapter_trl.preference import STATE, TrlEngine
 from mrl_adapter_trl.preference.config import METHODS, PRECOMPUTE
@@ -79,8 +80,8 @@ def completed(result, step):
 
 def test_installed_entrypoint(tmp_path, model_dir):
     manifest = resolve_engine("trl")
-    assert type(load_engine(manifest)) is TrlEngine
-    assert manifest.entrypoint == "mrl_adapter_trl.preference:TrlEngine"
+    assert type(load_engine(manifest)) is AdvancedEngine
+    assert manifest.entrypoint == "mrl_adapter_trl.advanced:TrlEngine"
     attempt = asyncio.run(run_subprocess("trl", script(tmp_path, model_dir, "dpo"), timeout=180))
     completed(attempt, 2)
 
