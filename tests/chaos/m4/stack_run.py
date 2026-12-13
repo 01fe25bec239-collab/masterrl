@@ -204,7 +204,15 @@ def verify(stack, peer, run, step, recovered=None):
 
 def peer_loss(stack, peer, path, body):
     body["retry"]["budgets"]["HARNESS_ERROR"] = 0
-    body["config"]["engine"].update(max_steps=10000, checkpoint_every=10000)
+    # An orphan trainer can keep fitting the tiny fixture until its lease expires.
+    # Give peer loss time to win before a long PPO run triggers the loss detector.
+    stack.sql(
+        "UPDATE compute_pools SET attempt_lease_ttl=interval '20 seconds' WHERE id=:'pool'",
+        pool=db_id(stack.pool),
+    )
+    body["config"]["engine"].update(
+        max_steps=10000, checkpoint_every=10000, max_completion_length=128
+    )
     failed = stack.api("POST", path, body, key=str(uuid.uuid4()))["id"]
     stack.wait_run(failed, {"RUNNING"}, 180)
     stack.wait(lambda: Run(stack).losses(failed), 120, "first sampled batch")

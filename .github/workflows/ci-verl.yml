@@ -30,7 +30,9 @@ jobs:
           uv run --locked python tools/fixtures/make_fixtures.py
           adapter=python/adapters/mrl-adapter-verl
           uv sync --locked --project "$adapter"
-          "$adapter/.venv/bin/python" -m pytest -q "$adapter/tests" tests/chaos/m4
+          "$adapter/.venv/bin/python" -m pytest -vv -x -p no:cacheprovider \
+            -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true \
+            "$adapter/tests" tests/chaos/m4
 
   installs:
     name: M4 signed adapter and live machine (CPU)
