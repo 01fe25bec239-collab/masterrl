@@ -1,0 +1,169 @@
+"""probe and validate: what the engine refuses before any training, and why (no MLX needed:
+validation runs for a target Mac, the way the scheduler asks a machine that isn't the one
+answering)."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from helpers import FULL, LORA, request
+
+from mrl_adapter_mlx import engine as mlx_engine
+from mrl_adapter_mlx.config import parse
+from mrl_adapter_mlx.engine import MlxEngine
+from mrl_adapter_mlx.memory import fit, precision
+from mrl_runtime.adapter import (
+    EnvInfo,
+    HardwareProfile,
+    ResolvedConfig,
+    TargetDevice,
+    ValidationRequest,
+)
+from mrl_runtime.model import inspect_model
+
+MAC_24GB = HardwareProfile(target=TargetDevice("mps", "Apple M4 Pro", 24.0, bf16=True))
+GOOD = {"max_steps": 4, "max_length": 128}
+
+
+def _codes(issues: Any, severity: str = "error") -> list[tuple[str, str]]:
+    return [(i.code, i.path) for i in issues if i.severity == severity]
+
+
+def _staged(model_dir: Path, train_file: Path, **more: Path) -> dict[str, Path]:
+    return {"model": model_dir, "train": train_file, **more}
+
+
+def test_probe_off_apple_silicon_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mlx_engine, "on_apple_silicon", lambda: False)
+    report = MlxEngine().probe(EnvInfo("linux/x86_64", "3.12", "0.1.0"))
+    assert not report.ok
+    [issue] = report.issues
+    assert issue.code == "MRL-ENV-400"
+    assert "Apple Silicon" in issue.message
+
+
+def test_validate_off_apple_silicon_refuses_a_local_run(
+    monkeypatch: pytest.MonkeyPatch, model_dir: Path, train_file: Path
+) -> None:
+    monkeypatch.setattr(mlx_engine, "on_apple_silicon", lambda: False)
+    report = MlxEngine().validate(request(GOOD, _staged(model_dir, train_file)))
+    assert ("MRL-ENV-400", "/resources") in _codes(report.issues)
+
+
+def test_a_good_job_for_a_24gb_mac_passes(model_dir: Path, train_file: Path) -> None:
+    for common in (FULL, LORA):
+        report = MlxEngine().validate(
+            request(GOOD, _staged(model_dir, train_file), common=common, hardware=MAC_24GB)
+        )
+        assert report.ok, report.issues
+
+
+def test_missing_inputs_and_unknown_methods_are_named() -> None:
+    report = MlxEngine().validate(request(GOOD, {}, hardware=MAC_24GB))
+    assert _codes(report.issues) == [
+        ("MRL-VAL-002", "/inputs/model"),
+        ("MRL-VAL-002", "/inputs/train"),
+    ]
+    dpo = ValidationRequest(ResolvedConfig("dpo", {}, {}, {}, {}), {}, MAC_24GB)
+    assert _codes(MlxEngine().validate(dpo).issues) == [("MRL-CAP-001", "/algorithm")]
+
+
+def test_fp16_is_refused(model_dir: Path, train_file: Path) -> None:
+    common = {**LORA, "precision": "fp16"}
+    report = MlxEngine().validate(
+        request(GOOD, _staged(model_dir, train_file), common=common, hardware=MAC_24GB)
+    )
+    assert ("MRL-VAL-003", "/common/precision") in _codes(report.issues)
+
+
+def test_full_fine_tuning_of_a_big_model_is_refused(
+    monkeypatch: pytest.MonkeyPatch, model_dir: Path, train_file: Path
+) -> None:
+    monkeypatch.setattr(mlx_engine, "FULL_MAX_PARAMS", 1000)
+    report = MlxEngine().validate(
+        request(GOOD, _staged(model_dir, train_file), common=FULL, hardware=MAC_24GB)
+    )
+    assert ("MRL-CAP-401", "/common/update/strategy") in _codes(report.issues)
+    lora = MlxEngine().validate(
+        request(GOOD, _staged(model_dir, train_file), common=LORA, hardware=MAC_24GB)
+    )
+    assert lora.ok
+
+
+def test_a_run_that_does_not_fit_the_mac_is_refused(model_dir: Path, train_file: Path) -> None:
+    tiny_mac = HardwareProfile(target=TargetDevice("mps", "small", 0.01))
+    report = MlxEngine().validate(
+        request(GOOD, _staged(model_dir, train_file), common=FULL, hardware=tiny_mac)
+    )
+    [issue] = [i for i in report.issues if i.code == "MRL-CAP-402"]
+    assert issue.severity == "error"
+    assert "GiB" in issue.message
+
+
+def test_max_length_past_the_context_is_a_warning(model_dir: Path, train_file: Path) -> None:
+    report = MlxEngine().validate(
+        request({**GOOD, "max_length": 4096}, _staged(model_dir, train_file), hardware=MAC_24GB)
+    )
+    assert report.ok
+    assert ("MRL-VAL-003", "/engine/max_length") in _codes(report.issues, "warning")
+
+
+def test_resuming_another_engines_checkpoint_is_refused(
+    tmp_path: Path, model_dir: Path, train_file: Path
+) -> None:
+    ckpt = tmp_path / "trl-ckpt"
+    ckpt.mkdir()
+    doc = {"engine": {"name": "trl", "version": "1"}, "format": "hf-trainer-v1"}
+    (ckpt / "checkpoint-manifest.json").write_text(json.dumps(doc), encoding="utf-8")
+    staged = _staged(model_dir, train_file, resume_from=ckpt)
+    report = MlxEngine().validate(request(GOOD, staged, hardware=MAC_24GB))
+    assert ("MRL-CAP-020", "/inputs/resume_from") in _codes(report.issues)
+
+
+def test_a_dataset_with_tools_is_refused(tmp_path: Path, model_dir: Path) -> None:
+    record = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
+    path = tmp_path / "tools.jsonl"
+    path.write_text(json.dumps({**record, "tools": []}) + "\n", encoding="utf-8")
+    report = MlxEngine().validate(request(GOOD, _staged(model_dir, path), hardware=MAC_24GB))
+    assert [c for c, _ in _codes(report.issues)] == ["MRL-DATA-001"]
+
+
+def test_export_needs_a_checkpoint_and_a_base_for_merging(tmp_path: Path) -> None:
+    def export(staged: dict[str, Path], fmt: str) -> list[tuple[str, str]]:
+        req = request({}, staged, job_kind="EXPORT", export={"format": fmt})
+        return _codes(MlxEngine().validate(req).issues)
+
+    assert export({}, "hf-safetensors") == [("MRL-VAL-002", "/inputs/checkpoint")]
+    ckpt = tmp_path / "adapter"
+    ckpt.mkdir()
+    (ckpt / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (ckpt / "adapter_model.safetensors").write_bytes(b"x")
+    assert export({"checkpoint": ckpt}, "hf-peft-adapter") == []
+    assert export({"checkpoint": ckpt}, "mlx") == [("MRL-VAL-002", "/inputs/model")]
+    (ckpt / "adapter_model.safetensors").unlink()
+    (ckpt / "adapter_model.bin").write_bytes(b"x")
+    assert ("MRL-MODEL-001", "/inputs/checkpoint") in export({"checkpoint": ckpt}, "mlx")
+
+
+def test_precision_auto_follows_the_strategy_and_the_model() -> None:
+    def settings(common: dict[str, Any]) -> Any:
+        s, issues = parse("sft", common, {}, {}, {})
+        assert not issues
+        return s
+
+    assert precision(settings(FULL), "bfloat16") == "fp32"
+    assert precision(settings(LORA), "bfloat16") == "bf16"
+    assert precision(settings(LORA), "float32") == "fp32"
+    assert precision(settings({**LORA, "precision": "fp32"}), "bfloat16") == "fp32"
+
+
+def test_the_estimate_keeps_a_quarter_of_the_mac_for_macos(model_dir: Path) -> None:
+    s, _ = parse("sft", LORA, {"max_length": 128}, {}, {})
+    assert s is not None
+    result = fit(inspect_model(model_dir), s, 24.0, "fp32", working_set=17.8)
+    device = result.estimate.devices[0]
+    assert device.usable_gib == pytest.approx(18.0)
+    low, expected, high = result.peak
+    assert 0 < low <= expected <= high < 2  # a fixed runtime overhead dominates a tiny model
+    assert any("17.8 GiB" in note for note in result.notes())

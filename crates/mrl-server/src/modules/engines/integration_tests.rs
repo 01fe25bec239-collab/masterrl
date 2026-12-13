@@ -293,8 +293,10 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
     .await
     .unwrap();
     let names: Vec<_> = rows.iter().map(|r| r.0.as_str()).collect();
-    // TRL (P25) and lm-eval (P32) are first-party bundles too.
-    assert_eq!(names, ["fake", "golden", "lmeval", "mrl-builtin", "trl"]);
+    assert_eq!(
+        names,
+        ["fake", "golden", "lmeval", "mlx", "mrl-builtin", "trl"]
+    );
     assert!(rows.iter().all(|r| r.2 == "PROBING"), "{rows:?}");
     let registered: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox_events WHERE type = 'engine_version.registered'",
@@ -303,7 +305,7 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
     .await
     .unwrap();
     assert_eq!(
-        registered, 5,
+        registered, 6,
         "one registration event per version, across restarts"
     );
     let algos: Vec<String> =
@@ -319,6 +321,7 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
             "eval",
             "grpo",
             "kto",
+            "sft",
             "sft",
             "sft",
             "x-fake.steps"
@@ -343,7 +346,7 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
         .iter()
         .map(|e| e["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["lmeval", "mrl-builtin", "trl"]);
+    assert_eq!(names, ["lmeval", "mlx", "mrl-builtin", "trl"]);
     assert_eq!(
         get(&s, "/api/v1/engines/fake/versions/0.1.0").await.status,
         404

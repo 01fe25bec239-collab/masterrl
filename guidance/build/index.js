@@ -2351,6 +2351,40 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CAP-400",
+      "title": "MLX can't train this kind of model.",
+      "why": "MLX has no code for this model's design. Or MLX names its layers differently from Hugging Face, so the app couldn't read its checkpoints.",
+      "what_to_do": {
+        "steps": [
+          "Pick a model MLX supports, like Llama, Qwen, Mistral, Gemma or Phi.",
+          "Or train this model with the TRL engine on an NVIDIA machine."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-401",
+      "title": "This model is too big for full fine-tuning on a Mac.",
+      "why": "Full fine-tuning updates every weight and keeps the optimizer state for each one. With MLX, the app offers it for models up to 3 billion parameters.",
+      "what_to_do": {
+        "steps": [
+          "Pick LoRA or QLoRA for this model. Both train a small adapter and need far less memory.",
+          "Or pick a model with 3 billion parameters or fewer."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CAP-402",
+      "title": "This run needs more memory than the Mac can give it.",
+      "why": "The app keeps a quarter of the Mac's memory free for macOS and other apps. The run's estimated peak doesn't fit in the rest.",
+      "what_to_do": {
+        "steps": [
+          "Use QLoRA, which trains on a 4-bit copy of the model.",
+          "Lower the batch size or max_length, or turn on gradient checkpointing.",
+          "Or pick a smaller model, or the preset for this Mac's memory size."
+        ]
+      }
+    },
+    {
       "code": "MRL-CONFLICT-001",
       "title": "Someone changed this item after you opened it.",
       "why": "The version you edited is older than the saved one.",
@@ -3078,6 +3112,20 @@ export const catalog = deepFreeze({
         "steps": [
           "Check that the machine is online.",
           "Wait for any current download or check to finish, then try again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-ENV-400",
+      "title": "MLX can't train on this machine.",
+      "why": "MLX runs only on Apple Silicon Macs with macOS 14 or later, and it needs the Mac's GPU. This machine is another kind of computer, or its macOS is too old.",
+      "what_to_do": {
+        "steps": [
+          "Run the job on an Apple Silicon Mac, or pick the TRL engine for an NVIDIA machine."
+        ],
+        "macos": [
+          "Update macOS to version 14 or later in System Settings, then run the job again.",
+          "Check that the app runs as an Apple Silicon program, not under Rosetta."
         ]
       }
     },

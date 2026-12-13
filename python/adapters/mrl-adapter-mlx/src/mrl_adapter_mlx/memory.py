@@ -1,0 +1,124 @@
+"""This Mac and the unified-memory estimate for a run.
+
+The estimate is P15's (Doc 07 §6) on a `unified` device with Doc 24's headroom: macOS and the
+app keep 25% of total memory, so a run may plan on the other 75%. MLX also caps what the GPU
+may hold at once (its recommended working set, about 75% on Apple Silicon); the estimate
+notes it when it is lower. No MLX import is needed except for that cap, so validation and
+the estimate work before the trainer thread starts.
+"""
+
+# pyright: reportMissingImports=false
+# (the root type check runs without this adapter's environment)
+
+import os
+import platform
+import sys
+from dataclasses import dataclass
+from typing import Literal
+
+from mrl_adapter_mlx.config import Settings
+from mrl_runtime.estimate import DeviceSpec, Estimate, Headroom, Topology, TrainConfig, estimate
+from mrl_runtime.estimate.memory import DEFAULT_TARGETS, Optimizer
+from mrl_runtime.model import ModelInspection
+
+UNIFIED_RESERVED_PCT = 25.0  # Doc 24 §3: keep 25% of a Mac's memory for macOS and the app
+GIB = 2**30
+OPTIMIZERS: dict[str, Optimizer] = {
+    "adamw": "adamw",
+    "adam": "adamw",
+    "sgd": "sgd",
+    "adafactor": "adafactor",
+}
+
+
+def on_apple_silicon() -> bool:
+    """macOS on an Apple chip (the only place MLX runs)."""
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def memory_gib() -> float | None:
+    """This machine's physical memory (unified memory on a Mac), GiB."""
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / GIB
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def gpu_working_set_gib() -> float | None:
+    """MLX's recommended GPU working set on this Mac, GiB (None off Apple Silicon)."""
+    if not on_apple_silicon():
+        return None
+    import mlx.core as mx  # noqa: PLC0415 (MLX installs only on macOS)
+
+    info = mx.device_info()
+    size = info.get("max_recommended_working_set_size")
+    return float(size) / GIB if isinstance(size, int | float) and size > 0 else None
+
+
+def precision(settings: Settings, stored_dtype: str | None) -> Literal["bf16", "fp32"]:
+    """The dtype the model trains in. auto: fp32 for full fine-tuning (fp32 master weights),
+    bf16 for LoRA/QLoRA on a 16-bit model (the frozen copy), else fp32."""
+    chosen = settings.common.precision
+    if chosen in ("bf16", "fp32"):
+        return chosen
+    if settings.adapter and stored_dtype in ("bfloat16", "float16"):
+        return "bf16"
+    return "fp32"
+
+
+@dataclass(frozen=True)
+class Fit:
+    """A run's memory estimate on one Mac."""
+
+    estimate: Estimate
+    memory_gib: float | None
+    working_set_gib: float | None
+
+    @property
+    def peak(self) -> tuple[float, float, float]:
+        device = self.estimate.devices[0] if self.estimate.devices else None
+        if device is None:
+            return (0.0, 0.0, 0.0)
+        p = device.peak
+        return (p.low, p.expected, p.high)
+
+    def notes(self) -> tuple[str, ...]:
+        e = self.estimate
+        out = [f"verdict {e.verdict}, confidence {e.confidence}", *e.assumptions]
+        if self.working_set_gib is not None:
+            out.append(f"MLX lets the GPU use about {self.working_set_gib:.1f} GiB on this Mac")
+        return tuple(out)
+
+
+def fit(
+    inspection: ModelInspection,
+    settings: Settings,
+    memory: float | None,
+    train_dtype: str,
+    working_set: float | None = None,
+) -> Fit:
+    """P15's estimate for this run on a Mac with `memory` GiB (None: unknown). `working_set`:
+    MLX's GPU cap on that Mac, when it is this one."""
+    e = settings.engine
+    lora = settings.common.update.lora
+    targets = lora.target_modules
+    dtype = "bfloat16" if train_dtype == "bf16" else "float32"
+    config = TrainConfig(
+        method=settings.strategy,
+        seq_len=e.max_length,
+        micro_batch=e.per_device_train_batch_size,
+        weight_dtype=dtype,
+        optimizer=OPTIMIZERS[e.optim],
+        grad_checkpointing=e.gradient_checkpointing,
+        activation_dtype=dtype,
+        lora_rank=lora.r,
+        lora_targets=DEFAULT_TARGETS if isinstance(targets, str) else tuple(targets),
+        dataloader_workers=0,
+    )
+    spec = DeviceSpec(
+        "unified",
+        memory,
+        "apple-silicon",
+        Headroom(unified_memory_reserved_pct=UNIFIED_RESERVED_PCT),
+    )
+    return Fit(estimate(inspection, config, Topology(spec)), memory, working_set)
