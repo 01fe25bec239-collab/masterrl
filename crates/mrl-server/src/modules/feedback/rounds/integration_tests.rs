@@ -34,6 +34,7 @@ async fn setup() -> (
     let sb = MockSupabase::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = config(Mode::Team, &sb);
+    cfg.server.rate_limit.principal.burst = 160;
     cfg.server
         .roles
         .retain(|r| *r != mrl_server::config::Role::Scheduler);
@@ -119,6 +120,19 @@ async fn p46_notice_is_personal_and_submission_rechecks_it() {
             .code(),
         "MRL-STATE-390"
     );
+    sqlx::query("UPDATE ai_providers SET kind='custom_command',command=jsonb_build_object('program','/bin/true') WHERE id=$1").bind(prv).execute(&mut *tx).await.unwrap();
+    assert_eq!(
+        check_publish(&mut tx, &row, "owner")
+            .await
+            .unwrap_err()
+            .code(),
+        "MRL-RWD-461"
+    );
+    sqlx::query("UPDATE ai_providers SET kind='openai_compatible',command=NULL WHERE id=$1")
+        .bind(prv)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let notice = notices::text(notices::DISTILLATION).unwrap();
     notices::acknowledge(&mut tx, (o, p), prv, "judge_rewards", &notice, "owner")
         .await
@@ -126,18 +140,130 @@ async fn p46_notice_is_personal_and_submission_rechecks_it() {
     check_publish(&mut tx, &row, "owner").await.unwrap();
     assert!(check_publish(&mut tx, &row, "other").await.is_err());
     tx.commit().await.unwrap();
-    let request = json!({"name":"notice","algorithm_id":"grpo","base_model_version_id":ModelVersionId::new().to_string(),"reward_version_id":RewardVersionId::from_uuid(version).to_string(),"dataset_version_ids":[]});
+    let dataset = mrl_domain::ids::DatasetVersionId::new();
+    let request = json!({"name":"notice","algorithm_id":"grpo","base_model_version_id":ModelVersionId::new().to_string(),"reward_version_id":RewardVersionId::from_uuid(version).to_string(),"dataset_version_ids":[dataset.to_string()]});
     let reply = core
         .call_with(
             Method::POST,
             &format!("/api/v1/projects/{project}/runs"),
             &auth,
-            Some(request),
+            Some(request.clone()),
             &[("Idempotency-Key", "p46-notice-denied")],
         )
         .await;
     assert_eq!(reply.status, 409, "{}", reply.text());
     assert_eq!(reply.json()["code"], "MRL-STATE-390");
+    // The real submit transaction records the consenting actor, even for a different author.
+    let consent = core
+        .call(
+            Method::POST,
+            &format!(
+                "/api/v1/providers/{}/notice:acknowledge",
+                provider_id_text(prv)
+            ),
+            &auth,
+            Some(json!({"use":"judge_rewards","notice":"distillation","version":1})),
+        )
+        .await;
+    assert_eq!(consent.status, 200, "{}", consent.text());
+    let submitted = core
+        .call_with(
+            Method::POST,
+            &format!("/api/v1/projects/{project}/runs"),
+            &auth,
+            Some(request),
+            &[("Idempotency-Key", "p46-notice-accepted")],
+        )
+        .await;
+    assert_eq!(submitted.status, 201, "{}", submitted.text());
+    let job = submitted.json()["job_id"]
+        .as_str()
+        .unwrap()
+        .parse::<mrl_domain::ids::JobId>()
+        .unwrap()
+        .as_uuid();
+    let uses = || {
+        sqlx::query_scalar::<_,String>("SELECT u.used_by FROM provider_uses u JOIN jobs j ON j.id=u.job_id
+        WHERE j.id=$1 AND u.provider_id=$2 AND u.use_kind='judge_rewards' AND u.provider->>'kind'='openai_compatible'
+        AND u.notices->0->>'version'='1' AND length(u.notices->0->>'text_sha256')=64 ORDER BY u.created_at,u.id")
+        .bind(job).bind(prv)
+    };
+    let first = uses().fetch_all(core.db.pool()).await.unwrap();
+    assert_eq!(first.len(), 1);
+    let actor: String = sqlx::query_scalar("SELECT created_by FROM jobs WHERE id=$1")
+        .bind(job)
+        .fetch_one(core.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(first[0], actor);
+    // Simulate a superseded notice with a real, readable resume point.
+    let r = submitted.json()["id"]
+        .as_str()
+        .unwrap()
+        .parse::<mrl_domain::ids::RunId>()
+        .unwrap();
+    let (a, c) = (Uuid::now_v7(), CheckpointId::new());
+    let path = format!("orgs/{org}/checkpoints/{c}/state");
+    let store = ArtifactsModule::new(core.db.db().clone(), &core.config).store();
+    store
+        .org_store(&org.to_string())
+        .await
+        .unwrap()
+        .put(&path, "state".into())
+        .await
+        .unwrap();
+    core.db.seed(&format!("UPDATE jobs SET state='PAUSED',epoch=1 WHERE id='{job}';
+        INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state,ended_at)
+        VALUES ('{a}','{o}','{job}',1,1,'EXITED_ERROR',now());
+        INSERT INTO checkpoints(id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,kind,layout,state,committed_at)
+        VALUES ('{checkpoint}','{o}','{org}','{run}','{job}','{a}',1,10,'full_resume','fake-v1','COMMITTED',now());
+        INSERT INTO checkpoint_files(checkpoint_id,org_id,path,role,object_key,sha256,size_bytes)
+        VALUES ('{checkpoint}','{o}','state','weights','{path}',decode('{sha}','hex'),5);
+        UPDATE runs SET latest_committed_checkpoint_id='{checkpoint}',status_summary='PAUSED' WHERE id='{run}';
+        DELETE FROM provider_notice_acks WHERE provider_id='{prv}';",
+        checkpoint=c.as_uuid(),run=r.as_uuid(),sha=mrl_storage::sha256_hex(b"state"))).await;
+    let resume = core
+        .call(
+            Method::POST,
+            &format!("/api/v1/runs/{r}:resume"),
+            &auth,
+            None,
+        )
+        .await;
+    assert_eq!(resume.json()["code"], "MRL-STATE-390", "{}", resume.text());
+    assert_eq!(uses().fetch_all(core.db.pool()).await.unwrap(), first);
+    // In-place resume uses the same job, but must re-check the resuming actor.
+    use mrl_server::modules::{jobs::SubmitScope, reward_compare::record_use};
+    let scope = SubmitScope {
+        org_id: o,
+        project_id: p,
+        kind: "TRAIN".into(),
+        algorithm_id: "grpo".into(),
+        base_model_version_id: Uuid::now_v7(),
+        dataset_version_ids: vec![dataset.as_uuid()],
+        reward_version_id: Some(version),
+        parent_checkpoint_id: Some(c.as_uuid()),
+        resources: mrl_domain::resources::ResourceRequest { roles: vec![] },
+        estimate_id: None,
+        notes: Default::default(),
+    };
+    let mut tx = core.db.db().begin().await.unwrap();
+    assert_eq!(
+        record_use(&mut tx, &scope, job, "other")
+            .await
+            .unwrap_err()
+            .code(),
+        "MRL-STATE-390"
+    );
+    notices::acknowledge(&mut tx, (o, p), prv, "judge_rewards", &notice, "other")
+        .await
+        .unwrap();
+    record_use(&mut tx, &scope, job, "other").await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        uses().fetch_all(core.db.pool()).await.unwrap(),
+        vec![actor, "other".to_owned()]
+    );
     core.stop().await;
 }
 
@@ -181,6 +307,19 @@ async fn p46_duplicate_sampling_and_restart_keep_one_task_and_lineage() {
         UPDATE runs SET status_summary='PAUSED',latest_committed_checkpoint_id='{c}' WHERE id='{r}';
         UPDATE jobs SET state='PAUSED' WHERE id='{j}';
         INSERT INTO samples(org_id,run_id,attempt_id,worker_seq,step,object_key,count,sha256) VALUES ('{o}','{r}','{a}',1,1,'{key}',64,'{sha}');")).await;
+    // Fill page one with a different attempt at the same step.
+    let old = Uuid::now_v7();
+    let old_bytes = serde_json::to_vec(&json!({"samples":vec![samples[0].clone();500]})).unwrap();
+    let old_sha = mrl_storage::sha256_hex(&old_bytes);
+    let old_key = st.keys().blob(&old_sha).unwrap();
+    st.put(&old_key, old_bytes.into()).await.unwrap();
+    core.db
+        .seed(&format!(
+            "UPDATE samples SET id=10000 WHERE run_id='{r}';
+        INSERT INTO samples(org_id,run_id,attempt_id,worker_seq,step,object_key,count,sha256)
+        VALUES ('{o}','{r}','{old}',2,1,'{old_key}',500,'{old_sha}');"
+        ))
+        .await;
     let url = format!("/api/v1/projects/{project}/feedback/rounds");
     let body = json!({"run_id":seed.run_id(),"checkpoint_id":CheckpointId::from_uuid(c).to_string(),"guidelines":"Choose the first letter."});
     let (one, two) = tokio::join!(
@@ -269,8 +408,10 @@ async fn p46_duplicate_sampling_and_restart_keep_one_task_and_lineage() {
         .parse::<mrl_domain::ids::DatasetVersionId>()
         .unwrap()
         .as_uuid();
+    let mut children = Vec::new();
     for method in ["dpo", "reward_model"] {
         let child = Uuid::now_v7();
+        children.push(child);
         use mrl_server::modules::{
             jobs::{SubmissionResolver, SubmitScope},
             reward_compare::Managed,
@@ -329,6 +470,29 @@ async fn p46_duplicate_sampling_and_restart_keep_one_task_and_lineage() {
         assert_eq!(row["chosen"], "A", "{row}");
         assert_eq!(row["rejected"], "B", "{row}");
     }
+    // A child trained on restricted feedback must never copy its prompts into a task.
+    let child = children[0];
+    let (job, attempt, checkpoint) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    core.db.seed(&format!("UPDATE datasets SET sensitivity='restricted-pii' WHERE id=(SELECT dataset_id FROM dataset_versions WHERE id='{exported}');
+        INSERT INTO jobs(id,org_id,project_id,kind,run_id,state,epoch,resource_request,retry_policy,created_by)
+        SELECT '{job}',org_id,project_id,kind,'{child}','PAUSED',1,resource_request,retry_policy,created_by FROM jobs WHERE id='{j}';
+        INSERT INTO job_attempts(id,org_id,job_id,attempt_no,epoch,state) VALUES ('{attempt}','{o}','{job}',1,1,'RUNNING');
+        INSERT INTO checkpoints(id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,kind,layout,state) VALUES ('{checkpoint}','{o}','{org}','{child}','{job}','{attempt}',1,1,'full_resume','fake-v1','COMMITTED');
+        UPDATE runs SET status_summary='PAUSED',latest_committed_checkpoint_id='{checkpoint}' WHERE id='{child}';
+        INSERT INTO samples(org_id,run_id,attempt_id,worker_seq,step,object_key,count,sha256)
+        SELECT org_id,'{child}','{attempt}',worker_seq,step,object_key,count,sha256 FROM samples WHERE run_id='{r}' AND attempt_id='{a}';")).await;
+    let before = core.db.count("feedback_tasks").await;
+    let restricted = core.call(Method::POST,&url,&auth,Some(json!({
+        "run_id":mrl_domain::ids::RunId::from_uuid(child).to_string(),
+        "checkpoint_id":CheckpointId::from_uuid(checkpoint).to_string(),"guidelines":"Choose A."
+    }))).await;
+    assert_eq!(restricted.status, 409, "{}", restricted.text());
+    assert!(
+        restricted.text().contains("sharing answers"),
+        "{}",
+        restricted.text()
+    );
+    assert_eq!(before, core.db.count("feedback_tasks").await);
     if let Some(python) = std::env::var_os("MRL_M3_PYTHON") {
         let stage = tempfile::tempdir().unwrap();
         let source = stage.path().join("feedback.jsonl");
@@ -351,8 +515,109 @@ async fn p46_duplicate_sampling_and_restart_keep_one_task_and_lineage() {
             .unwrap();
         assert!(status.success());
         promote(&core, &sb, &auth, org, project, &result).await;
+        let mut cfg = core.config.clone();
+        cfg.server.mode = Mode::Solo;
+        let core = core.restart(cfg).await;
+        trainer_rounds(&core, &Auth::Launch, org, project, &result).await;
+        core.stop().await;
+        return;
     }
     core.stop().await;
+}
+
+async fn trainer_rounds(
+    core: &CoreServer,
+    auth: &Auth,
+    org: OrgId,
+    project: ProjectId,
+    result: &std::path::Path,
+) {
+    use crate::p22_telemetry::{relay, seed_run_in, Seeded};
+    use mrl_proto::worker::v1::{worker_message::Body as WorkerBody, SampleBatch};
+    use mrl_server::modules::{
+        nodes::lanes::{LaneItem, LaneKind, LaneSink},
+        telemetry::{Ingest, MetricObservers, MetricsSink},
+    };
+    use prost::Message;
+    let o = org.as_uuid();
+    let seed = seed_run_in(
+        &core.db,
+        Seeded {
+            org: o,
+            project: project.as_uuid(),
+            run: Uuid::now_v7(),
+            job: Uuid::now_v7(),
+            attempt: Uuid::now_v7(),
+            attempt_no: 1,
+            node: Uuid::now_v7(),
+        },
+        json!({}),
+    )
+    .await;
+    let (r, j, a) = (seed.run, seed.job, seed.attempt);
+    let store = ArtifactsModule::new(core.db.db().clone(), &core.config).store();
+    let sink = MetricsSink(Arc::new(Ingest::new(
+        core.db.db().clone(),
+        store,
+        MetricObservers::new(),
+        1000,
+    )));
+    let url = format!("/api/v1/projects/{project}/feedback/rounds");
+    let mut tasks = Vec::new();
+    for i in 0..2 {
+        let bytes = std::fs::read(result.join(format!("round-{i}.pb"))).unwrap();
+        let batch = SampleBatch::decode(bytes.as_slice()).unwrap();
+        let step = batch.step;
+        let seq = i + 1;
+        core.db.seed(&format!("UPDATE jobs SET state='RUNNING' WHERE id='{j}'; UPDATE runs SET status_summary='RUNNING',created_by='local-owner' WHERE id='{r}';")).await;
+        sink.deliver(LaneItem {
+            node_id: seed.node,
+            session_epoch: 1,
+            lane: LaneKind::Metrics,
+            stream: mrl_proto::agent::v1::Lane::Bulk,
+            seq,
+            dropped_before: 0,
+            message: relay(&seed, seq, WorkerBody::Samples(batch)),
+        })
+        .await
+        .unwrap();
+        let c = Uuid::now_v7();
+        core.db.seed(&format!("INSERT INTO checkpoints(id,org_id,storage_org,run_id,job_id,attempt_id,attempt_epoch,global_step,kind,layout,state) VALUES ('{c}','{o}','{org}','{r}','{j}','{a}',1,{step},'full_resume','fake-v1','COMMITTED');
+            UPDATE runs SET status_summary='PAUSED',latest_committed_checkpoint_id='{c}' WHERE id='{r}';
+            UPDATE jobs SET state='PAUSED' WHERE id='{j}';")).await;
+        let created=core.call(Method::POST,&url,auth,Some(json!({"run_id":seed.run_id(),"checkpoint_id":CheckpointId::from_uuid(c).to_string(),"guidelines":"Choose the first letter."}))).await;
+        assert_eq!(created.status, 200, "{}", created.text());
+        assert!(created.json()["pairs"].as_u64().unwrap() > 0);
+        let task = created.json()["task_id"].as_str().unwrap().to_owned();
+        let base = format!("/api/v1/feedback/tasks/{task}");
+        let member = core
+            .call(
+                Method::PUT,
+                &format!("{base}/members/local-owner"),
+                auth,
+                Some(json!({"member":true,"pii_allowed":false})),
+            )
+            .await;
+        assert_eq!(member.status, 204, "{}", member.text());
+        let item = core
+            .call(Method::POST, &format!("{base}/next-item"), auth, None)
+            .await;
+        assert_eq!(item.status, 200, "{}", item.text());
+        let pair = item.json();
+        let id = pair["id"].as_str().unwrap();
+        let choice = if pair["left"] == "A" { "left" } else { "right" };
+        let vote = core
+            .call(
+                Method::POST,
+                &format!("/api/v1/feedback/items/{id}/records"),
+                auth,
+                Some(json!({"lease_id":pair["lease_id"],"value":{"choice":choice},"time_ms":5000})),
+            )
+            .await;
+        assert_eq!(vote.status, 201, "{}", vote.text());
+        tasks.push(task);
+    }
+    assert_ne!(tasks[0], tasks[1]);
 }
 
 // As in P32, stage the worker's committed samples in the isolated store. The verifier,
@@ -657,6 +922,64 @@ async fn p46_model_pin_requires_license_and_one_reward_role() {
     .await
     .unwrap();
     assert_eq!(read().await.unwrap(), vec![1.0]);
+    use mrl_server::modules::telemetry::{
+        ingest::{Delivery, Owner},
+        Ingest, MetricObservers,
+    };
+    let observers = MetricObservers::new();
+    let _watch = mrl_server::modules::safety::SafetyModule::with_observers(
+        db.clone(),
+        &observers,
+        Arc::new(PgAuditSink::new(db.clone())),
+    );
+    let ingest = Ingest::new(db.clone(), store, observers, 1000);
+    sqlx::query("INSERT INTO safety_run_settings(run_id,action,options) VALUES($1,'alert','{}') ON CONFLICT(run_id) DO UPDATE SET action='alert'").bind(seed.run).execute(db.pool()).await.unwrap();
+    for (seq, step, rate) in [
+        (10, 500, 0.),
+        (11, 1500, 0.4),
+        (12, 1000, 0.4),
+        (13, 2000, 0.4),
+    ] {
+        let batch = ingest
+            .metrics(
+                Owner {
+                    org: o,
+                    run: seed.run,
+                    attempt: seed.attempt,
+                    attempt_no: 1,
+                },
+                Delivery {
+                    node: seed.node,
+                    stream: mrl_proto::agent::v1::Lane::Telemetry,
+                    seq,
+                },
+                None,
+                &crate::p22_telemetry::points(
+                    "rl/audit/top_reward_rejection_rate",
+                    step..step + 1,
+                    |_| rate,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM safety_metric_receipts WHERE batch_id=$1)",
+            )
+            .bind(batch)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    let critical=sqlx::query_scalar::<_,i64>("SELECT step FROM safety_findings WHERE attempt_id=$1 AND detector='D-RH-04' AND severity=2 ORDER BY step").bind(seed.attempt).fetch_all(db.pool()).await.unwrap();
+    assert_eq!(critical, vec![1500, 2000]);
     core.stop().await;
 }
 
@@ -723,6 +1046,8 @@ async fn p46_judge_launch_and_failed_attempt_release() {
     assert_eq!(notice.status, 200, "{}", notice.text());
     let test = core.call(Method::POST, &uri, &auth, None).await;
     assert_eq!(test.status, 202, "{}", test.text());
+    let recorded:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_uses u JOIN reward_reports r ON r.job_id=u.job_id WHERE u.provider_id=$1 AND u.use_kind='judge_rewards' AND u.used_by=r.created_by AND u.provider->>'id'=$2 AND u.notices->0->>'version'='1' AND length(u.notices->0->>'text_sha256')=64)").bind(provider).bind(&prv).fetch_one(core.db.pool()).await.unwrap();
+    assert!(recorded);
     let j: Uuid = sqlx::query_scalar("SELECT job_id FROM reward_reports WHERE version_id=$1")
         .bind(v)
         .fetch_one(core.db.pool())

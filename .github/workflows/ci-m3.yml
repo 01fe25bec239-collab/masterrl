@@ -48,7 +48,8 @@ jobs:
 
       - name: Check agreement, audit and project permissions
         run: |
-          cargo test --locked -p mrl-server --lib -- reward_compare rh04
+          cargo test --locked -p mrl-server --lib -- reward_compare rh04 generated_answers never_splice managed_services
+          cargo test --locked -p mrl-agent --lib -- managed_process_death provider_relay
           cargo test --locked -p mrl-testkit --lib -- --ignored every_route_answers_by_role_in_team_mode
       - name: Sample, label, export and train twice
         run: |

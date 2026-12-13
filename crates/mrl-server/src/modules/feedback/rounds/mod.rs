@@ -41,6 +41,13 @@ struct RlhfRound {
     training_run_id: Option<String>,
 }
 
+fn round_config(mode: crate::config::Mode) -> spec::TaskConfig {
+    spec::TaskConfig {
+        no_self_review: mode != crate::config::Mode::Solo,
+        ..Default::default()
+    }
+}
+
 fn group(samples: Vec<SampleView>, run: &str, creator: &str) -> Vec<ItemInput> {
     let mut first = std::collections::HashMap::new();
     let mut pairs = vec![];
@@ -49,6 +56,7 @@ fn group(samples: Vec<SampleView>, run: &str, creator: &str) -> Vec<ItemInput> {
             continue;
         }
         let key = (
+            s.batch_id,
             s.attempt_id,
             s.step,
             s.policy_version,
@@ -202,28 +210,35 @@ async fn sample(
     .fetch_one(t.db.pool())
     .await?;
     let last = last.ok_or_else(|| JobsError::illegal("This run has no saved answers."))?;
-    let page = samples::list(
-        State(state.clone()),
-        Extension(t.clone()),
-        ctx.clone(),
-        Path(input.run_id.clone()),
-        Query(samples::SampleParams {
-            step: Some(last.to_string()),
-            limit: Some("500".into()),
-            ..Default::default()
-        }),
-    )
-    .await?;
     let attempt_id = mrl_domain::ids::AttemptId::from_uuid(attempt).to_string();
-    let items = group(
-        page.0
-            .items
-            .into_iter()
-            .filter(|s| s.attempt_id == attempt_id)
-            .collect(),
-        &input.run_id,
-        &source.created_by,
-    );
+    let mut cursor = None;
+    let mut selected = Vec::new();
+    loop {
+        let Json(page) = samples::list(
+            State(state.clone()),
+            Extension(t.clone()),
+            ctx.clone(),
+            Path(input.run_id.clone()),
+            Query(samples::SampleParams {
+                step: Some(last.to_string()),
+                limit: Some("500".into()),
+                cursor,
+                ..Default::default()
+            }),
+        )
+        .await?;
+        selected.extend(
+            page.items
+                .into_iter()
+                .filter(|s| s.attempt_id == attempt_id)
+                .take(500 - selected.len()),
+        );
+        cursor = page.next_cursor;
+        if selected.len() == 500 || cursor.is_none() {
+            break;
+        }
+    }
+    let items = group(selected, &input.run_id, &source.created_by);
     if items.is_empty() {
         return Err(JobsError::illegal(
             "Save two distinct answers for each prompt before sampling.",
@@ -249,12 +264,24 @@ async fn sample(
     if !paused {
         return Err(JobsError::changed("source run"));
     }
+    // P35 checks inherited restrictions too. Do not copy text to an unrestricted task.
+    let allowed: bool = sqlx::query_scalar("SELECT rollout_archive_allowed($1,$2)")
+        .bind(org)
+        .bind(source.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !allowed {
+        return Err(JobsError::illegal(
+            "Use a run whose training data allows sharing answers with reviewers.",
+        ));
+    }
     let task = state.seams.ids.new_uuid();
     let request = TaskInput {
         name: format!("round-{task}"),
         kind: "pairwise".into(),
         items,
         guidelines: input.guidelines,
+        config: Some(round_config(state.config.server.mode)),
         ..Default::default()
     };
     let config = spec::check_task(&request).map_err(|_| {
@@ -340,5 +367,40 @@ impl ServerModule for Rounds {
     }
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         Doc::openapi()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Mode;
+    #[test]
+    fn generated_answers_allow_self_review_only_in_solo() {
+        assert!(!round_config(Mode::Solo).no_self_review);
+        assert!(round_config(Mode::Team).no_self_review);
+    }
+    #[test]
+    fn never_splice_two_different_batches() {
+        let sample = |batch_id, answer: &str| SampleView {
+            batch_id,
+            step: 1,
+            attempt_id: "a".into(),
+            sample_id: answer.into(),
+            group_id: "g".into(),
+            prompt: "question".into(),
+            completion: answer.into(),
+            reward_total: Some(1.),
+            reward_components: Default::default(),
+            truncated: false,
+            completion_tokens: 1,
+            policy_version: 1,
+        };
+        assert!(group(vec![sample(1, "a"), sample(2, "b")], "r", "u").is_empty());
+        let paired = group(
+            vec![sample(1, "a"), sample(2, "b"), sample(2, "c")],
+            "r",
+            "u",
+        );
+        assert_eq!(paired[0].origin.as_ref().unwrap()["sample_a"], "b");
     }
 }
