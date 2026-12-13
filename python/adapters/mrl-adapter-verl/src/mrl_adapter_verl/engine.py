@@ -6,6 +6,8 @@ import json
 import os
 from collections.abc import Iterator
 from importlib.metadata import version
+from multiprocessing import resource_tracker
+from typing import Any
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -33,8 +35,8 @@ from mrl_runtime.rewards_client import RewardClient, Sample
 from mrl_runtime.rl import PolicySync
 
 from .cluster import Completion, addresses, cluster, release, wait_for_head
-from .config import parse, pins
-from .training import Peer, Sampler, Trainer, distributions
+from .config import LagError, parse, pins
+from .training import CriticError, Peer, Sampler, Trainer, distributions
 
 
 def prompts(paths):
@@ -74,7 +76,15 @@ def load_model(path):
 class VerlEngine(BaseEngine):
     """Run a small language model with a Ray sampler inside this job's reservation."""
 
+    _tracker: Any = None
+
     def probe(self, env):
+        # Python 3.12 can start a tracker that inherits both harness log pipes.
+        # Start before capture and wait for it on cleanup only when we own it.
+        tracker: Any = resource_tracker._resource_tracker
+        if tracker._fd is None:
+            resource_tracker.ensure_running()
+            self._tracker = tracker
         versions = {k: version(k) for k in ("torch", "ray", "transformers")}
         return ProbeReport(versions["ray"] == "2.61.0", versions, {"hf-generate": True})
 
@@ -88,6 +98,8 @@ class VerlEngine(BaseEngine):
                 raise ValueError("Stage the base model first.")
             if next(prompts(req.staged_paths), None) is None:
                 raise ValueError("Add at least one training prompt.")
+        except LagError as exc:
+            return ValidationReport((Issue("MRL-MODEL-471", str(exc)),))
         except (KeyError, TypeError, ValueError, MrlError) as exc:
             return ValidationReport((Issue(FIELD_INVALID, str(exc)),))
         return ValidationReport()
@@ -110,7 +122,7 @@ class VerlEngine(BaseEngine):
         cfg = ctx.config
         self.settings = parse(cfg)
         self.total = min(ctx.smoke_steps or self.settings.max_steps, self.settings.max_steps)
-        self.seed = int(cfg.common.get("seed", 0))
+        self.seed = int(cfg.raw.get("seeds", {}).get("global", cfg.common.get("seed", 0)))
         self.start = 0
         self.parent = None
         self.rows = []
@@ -140,12 +152,14 @@ class VerlEngine(BaseEngine):
                 )
                 resume = restored
             self.trainer = Trainer(load_model(resume or base), cfg.algorithm, self.settings)
+            self.reward_metrics = {}
             self.client = RewardClient(
                 ctx.reward_socket,
                 nonce=os.environ["MRL_WORKER_NONCE"],
                 reward_version_id=self.version,
                 attempt_id=ctx.attempt_id,
                 expected_sha256=digest,
+                emit=self.reward_metrics.update,
             )
             self.client.describe()
             if resume:
@@ -156,10 +170,13 @@ class VerlEngine(BaseEngine):
     def _restore(self, ctx, root):
         state = json.loads((root / "trainer_state.json").read_text(encoding="utf-8"))
         self.start, self.parent = state["global_step"], state["policy_version"]
+        # Branches may change rates. Still require the same policy, reward and sampling setup.
+        for name in ("learning_rate", "critic_lr"):
+            state["signature"]["settings"][name] = self.signature["settings"][name]
         if (
             state["signature"] != self.signature
             or type(self.start) is not int
-            or not 0 < self.start < self.total
+            or not 0 < self.start <= self.total
             or type(self.parent) is not int
             or ctx.config.raw.get("parent_policy_version") != self.parent
         ):
@@ -174,6 +191,11 @@ class VerlEngine(BaseEngine):
         trainer.scheduler.load_state_dict(
             torch.load(root / "scheduler.pt", map_location="cpu", weights_only=True)
         )
+        rate = self.settings.learning_rate
+        trainer.optimizer.param_groups[0].update(lr=rate, initial_lr=rate)
+        trainer.scheduler.base_lrs = [rate]
+        if trainer.critic is not None:
+            trainer.critic_optimizer.param_groups[0]["lr"] = self.settings.critic_lr
         rng_name = "rng_state_0.pth" if ctx.allocation.world_size > 1 else "rng_state.pth"
         torch.set_rng_state(torch.load(root / rng_name, map_location="cpu", weights_only=True))
         if ctx.allocation.world_size > 1:
@@ -259,9 +281,11 @@ class VerlEngine(BaseEngine):
             for row, valid, cut in zip(generated, mask, truncated, strict=True)
         ]
         outcomes = self.client.score(samples, trainer_step=step - 1)
-        if len(outcomes) != len(samples) or any(r.value is None for r in outcomes):
+        if len(outcomes) != len(samples):
             raise ValueError("The reward service did not score the full group.")
-        rewards = torch.tensor([r.value for r in outcomes]) - truncated.float() * s.overlong_penalty
+        keep = [i for i, outcome in enumerate(outcomes) if not outcome.masked]
+        rewards = torch.tensor([outcomes[i].value for i in keep])
+        rewards -= truncated[keep].float() * s.overlong_penalty
         summary = pb.RolloutBatchSummary(
             batch_no=self.client.state_dict()["batches"],
             trainer_step=step - 1,
@@ -274,22 +298,30 @@ class VerlEngine(BaseEngine):
             truncated_frac=truncated.float().mean().item(),
             reward_version_id=self.version,
         )
-        return (ids, start, old, mask), rewards, RolloutBatch(summary), lag
+        return (ids[keep], start, old[keep], mask[keep]), rewards, RolloutBatch(summary), lag
 
-    def _train(self, ctx, ray):
-        cfg, s = ctx.config, self.settings
-        model = self.trainer.model
-        events = []
-        base = cfg.raw.get("policy_version_base", 0)
-        limit = cfg.raw.get("policy_version_limit", 2**63 - 1)
-        if (
-            type(base) is not int
-            or type(limit) is not int
-            or not 0 <= base <= limit < 2**63
-            or (self.parent is not None and base <= self.parent)
-        ):
-            raise ValueError("The attempt needs a fresh range of policy versions.")
-        sync = PolicySync(ctx.run_id, base, self.parent, events.append, last_version=limit)
+    def _batch(self, ray, worker, sync, step, pending):
+        s = self.settings
+        for retry in range(8):
+            batch, rewards, rollout, lag = self._score(
+                ray, pending or self._sample(worker, step, retry), sync, step
+            )
+            yield rollout
+            pending = None
+            # Reward evidence describes the entire sampled group, including fallbacks.
+            evidence = {
+                k: v
+                for k, v in self.reward_metrics.items()
+                if not k.startswith("rl/reward/component/") and k != "rl/reward/mean"
+            }
+            self.reward_metrics.clear()
+            yield Metrics(step, evidence)
+            minimum = 1 if self.signature["algorithm"] == "ppo" else 2
+            if len(rewards) >= minimum and (not s.dynamic_sampling or rewards.std() > 0):
+                return batch, rewards, lag
+        raise ValueError("Eight groups had too few usable rewards. Check the reward rule.")
+
+    def _peer(self, ctx, ray, model):
         tokens = self._prompt(1)[2][:8]
         if len(tokens) == 1:
             tokens *= 2
@@ -306,7 +338,28 @@ class VerlEngine(BaseEngine):
         worker = actor.remote(model.config)
         if ctx.resume_from and ctx.allocation.world_size > 1:
             ray.get(worker.restore_rng.remote(self.peer_rng), timeout=30)
-        peer = Peer(ray, worker, model, tokens)
+        return Peer(ray, worker, model, tokens), worker, tokens
+
+    def _train(self, ctx, ray):
+        if self.start == self.total:
+            # The harness reports the staged parent's committed id on a no-op retry.
+            yield Progress(self.start, self.total)
+            return
+        cfg, s = ctx.config, self.settings
+        model = self.trainer.model
+        events = []
+        base = cfg.raw.get("policy_version_base", 0)
+        limit = cfg.raw.get("policy_version_limit", 2**63 - 1)
+        if (
+            type(base) is not int
+            or type(limit) is not int
+            or not 0 <= base <= limit < 2**63
+            or (self.parent is not None and base <= self.parent)
+        ):
+            raise ValueError("The attempt needs a fresh range of policy versions.")
+        sync = PolicySync(ctx.run_id, base, self.parent, events.append, last_version=limit)
+        sync.emit_metrics = events.append
+        peer, worker, tokens = self._peer(ctx, ray, model)
 
         def publish(step):
             with torch.no_grad():
@@ -320,19 +373,15 @@ class VerlEngine(BaseEngine):
         for step in range(self.start + 1, self.total + 1):
             if self.cancel_requested.is_set():
                 return
-            for retry in range(8):
-                batch, rewards, rollout, lag = self._score(
-                    ray, pending or self._sample(worker, step, retry), sync, step
-                )
-                yield rollout
-                pending = None
-                if not s.dynamic_sampling or rewards.std() > 0:
-                    break
-            else:
-                raise ValueError("Eight groups had identical rewards. Check the reward rule.")
+            batch, rewards, lag = yield from self._batch(ray, worker, sync, step, pending)
+            pending = None
             if s.mode != "on_policy_sync" and step < self.total:
                 pending = self._sample(worker, step + 1)
-            stats = self.trainer.update(batch, rewards)
+            try:
+                stats = self.trainer.update(batch, rewards)
+            except CriticError:
+                yield Metrics(step, {"rl/critic_nonfinite": 1.0})
+                raise
             stats["rl/policy_lag/max"] = stats["rl/policy_lag/p99"] = float(lag)
             policy = publish(step)
             yield from events
@@ -366,6 +415,9 @@ class VerlEngine(BaseEngine):
     def cleanup(self, ctx):
         if hasattr(self, "client"):
             self.client.close()
+        if self._tracker is not None:
+            self._tracker._stop()
+            self._tracker = None
 
     def export(self, ctx):
         if ctx.format != "hf-safetensors":

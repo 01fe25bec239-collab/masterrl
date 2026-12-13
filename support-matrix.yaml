@@ -420,7 +420,7 @@
     "version": "0.1.0",
     "algorithm": "grpo",
     "hardware": "cpu",
-    "bundle_sha256": "90be890b0a7f31525ae6988cfdb47c2ccf8afe4815fbac643199fa8861a58953",
+    "bundle_sha256": "eeb49d1900eb145058208aa547ba77c667743d136cc12470d98a7b9e4ea08288",
     "label": "Estimated"
   },
   {
@@ -428,7 +428,7 @@
     "version": "0.1.0",
     "algorithm": "dr_grpo",
     "hardware": "cpu",
-    "bundle_sha256": "90be890b0a7f31525ae6988cfdb47c2ccf8afe4815fbac643199fa8861a58953",
+    "bundle_sha256": "eeb49d1900eb145058208aa547ba77c667743d136cc12470d98a7b9e4ea08288",
     "label": "Estimated"
   },
   {
@@ -436,7 +436,7 @@
     "version": "0.1.0",
     "algorithm": "dapo",
     "hardware": "cpu",
-    "bundle_sha256": "90be890b0a7f31525ae6988cfdb47c2ccf8afe4815fbac643199fa8861a58953",
+    "bundle_sha256": "eeb49d1900eb145058208aa547ba77c667743d136cc12470d98a7b9e4ea08288",
     "label": "Estimated"
   },
   {
@@ -444,7 +444,7 @@
     "version": "0.1.0",
     "algorithm": "gspo",
     "hardware": "cpu",
-    "bundle_sha256": "90be890b0a7f31525ae6988cfdb47c2ccf8afe4815fbac643199fa8861a58953",
+    "bundle_sha256": "eeb49d1900eb145058208aa547ba77c667743d136cc12470d98a7b9e4ea08288",
     "label": "Estimated"
   },
   {
@@ -452,7 +452,7 @@
     "version": "0.1.0",
     "algorithm": "rloo",
     "hardware": "cpu",
-    "bundle_sha256": "90be890b0a7f31525ae6988cfdb47c2ccf8afe4815fbac643199fa8861a58953",
+    "bundle_sha256": "eeb49d1900eb145058208aa547ba77c667743d136cc12470d98a7b9e4ea08288",
     "label": "Estimated"
   },
   {
@@ -460,7 +460,7 @@
     "version": "0.1.0",
     "algorithm": "reinforce_pp",
     "hardware": "cpu",
-    "bundle_sha256": "90be890b0a7f31525ae6988cfdb47c2ccf8afe4815fbac643199fa8861a58953",
+    "bundle_sha256": "eeb49d1900eb145058208aa547ba77c667743d136cc12470d98a7b9e4ea08288",
     "label": "Estimated"
   },
   {
@@ -468,7 +468,7 @@
     "version": "0.1.0",
     "algorithm": "ppo",
     "hardware": "cpu",
-    "bundle_sha256": "90be890b0a7f31525ae6988cfdb47c2ccf8afe4815fbac643199fa8861a58953",
+    "bundle_sha256": "eeb49d1900eb145058208aa547ba77c667743d136cc12470d98a7b9e4ea08288",
     "label": "Estimated"
   }
 ]

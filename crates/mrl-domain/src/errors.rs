@@ -1176,6 +1176,10 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
         code(ErrorFamily::Model, 470),
         "The critic is losing accuracy.",
     ),
+    (
+        code(ErrorFamily::Model, 471),
+        "Choose a supported rollout mode.",
+    ),
     // <mrl:errors P48> rows for P48 go right below this line.
     // <mrl:errors P49> rows for P49 go right below this line.
     // <mrl:errors P50> rows for P50 go right below this line.

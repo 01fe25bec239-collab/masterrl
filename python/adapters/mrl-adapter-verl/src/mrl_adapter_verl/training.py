@@ -97,6 +97,10 @@ def advantages(method: str, rewards: Any, mask: Any, values: Any, cfg: Settings)
     return centered[:, None], None
 
 
+class CriticError(FloatingPointError):
+    """A non-finite loss or gradient must reach the safety monitor."""
+
+
 class Trainer:
     def __init__(self, model, method: str, cfg: Settings):
         self.model, self.method, self.cfg = model, method, cfg
@@ -124,10 +128,12 @@ class Trainer:
                 self.critic_optimizer.zero_grad()
                 error = self.critic(features).squeeze(-1) - target
                 value_loss = error[mask].square().mean()
+                if not torch.isfinite(value_loss):
+                    raise CriticError("The critic loss is not finite.")
                 value_loss.backward()
-                torch.nn.utils.clip_grad_norm_(
-                    self.critic.parameters(), 1.0, error_if_nonfinite=True
-                )
+                norm = torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
+                if not torch.isfinite(norm):
+                    raise CriticError("The critic gradient is not finite.")
                 self.critic_optimizer.step()
                 stats["rl/value_loss"] = value_loss.item()
             self.optimizer.zero_grad()

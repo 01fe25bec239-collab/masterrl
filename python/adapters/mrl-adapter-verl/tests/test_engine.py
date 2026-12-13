@@ -138,7 +138,11 @@ def test_resume_critic(context):
 
 @pytest.mark.parametrize("mode", ["one_step_off", "async"])
 def test_uses_previous_policy_within_bound(context, mode):
-    cfg = replace(context.config, engine={**context.config.engine, "max_steps": 2, "mode": mode})
+    cfg = replace(
+        context.config,
+        engine={**context.config.engine, "max_steps": 2, "mode": mode},
+        raw={**context.config.raw, "rollout": {"sync": {"max_policy_lag": 1}}},
+    )
     last, _ = execute(replace(context, config=cfg))
     assert last.metrics["rl/policy_lag/max"] == 1
 
@@ -148,3 +152,132 @@ def test_rejects_missing_reward(context):
         replace(context.config, raw={}), context.staged_paths, HardwareProfile()
     )
     assert not VerlEngine().validate(req).ok
+
+
+@pytest.mark.parametrize("method", sorted(set(SWITCH) - {"ppo"}))
+@pytest.mark.parametrize("mode", ["one_step_off", "async"])
+def test_lag_requires_server_admission(context, method, mode):
+    cfg = replace(context.config, algorithm=method, engine={"mode": mode})
+    report = VerlEngine().validate(ValidationRequest(cfg, context.staged_paths, HardwareProfile()))
+    assert not report.ok
+    assert report.issues[0].code == "MRL-MODEL-471"
+
+
+def test_resolves_aliases_before_schema_defaults(context):
+    schema = json.loads(
+        (Path(__file__).parents[1] / "src/mrl_adapter_verl/settings.json").read_text()
+    )
+    defaults = {k: v["default"] for k, v in schema["properties"].items() if "default" in v}
+    cfg = replace(
+        context.config,
+        engine=defaults,
+        common={"max_steps": 50, "learning_rate": 0.03},
+        raw={"execution": {"mode": "async"}, "rollout": {"sync": {"max_policy_lag": 1}}},
+    )
+    settings = parse(cfg)
+    assert (settings.max_steps, settings.learning_rate, settings.mode) == (50, 0.03, "async")
+    for rollout in ({}, {"sync": {"mode": "synchronous"}}, {"sync": {"max_policy_lag": 0}}):
+        with pytest.raises(ValueError, match="lag"):
+            parse(replace(cfg, raw={**cfg.raw, "rollout": rollout}))
+
+
+def test_seed_and_critic_selection(context):
+    cfg = context.config
+    pin = replace(cfg, raw={**cfg.raw, "inputs": {"critic_model_version_id": "mv_other"}})
+    assert (
+        not VerlEngine()
+        .validate(ValidationRequest(pin, context.staged_paths, HardwareProfile()))
+        .ok
+    )
+    weights = []
+    for seed in (42, 43):
+        engine = VerlEngine()
+        try:
+            engine.prepare(
+                replace(context, config=replace(cfg, raw={**cfg.raw, "seeds": {"global": seed}}))
+            )
+            assert engine.seed == seed
+            weights.append(engine.trainer.critic.weight.detach().tolist())
+        finally:
+            engine.cleanup(context)
+    assert weights[0] != weights[1]
+
+
+def test_final_commit_and_rollback(context):
+    first, _ = execute(context)
+    for total in (1, 2):
+        cfg = replace(
+            context.config,
+            engine={
+                **context.config.engine,
+                "max_steps": total,
+                "learning_rate": 5e-6,
+                "critic_lr": 5e-5,
+            },
+            raw={**context.config.raw, "parent_policy_version": 1, "policy_version_base": 2},
+        )
+        ctx = replace(context, config=cfg, attempt_id="retry", resume_from=first.path)
+        engine = VerlEngine()
+        try:
+            engine.prepare(ctx)
+            assert engine.trainer.optimizer.param_groups[0]["lr"] == 5e-6
+            assert engine.trainer.critic_optimizer.param_groups[0]["lr"] == 5e-5
+            events = list(engine.run(ctx))
+            if total == 1:
+                assert not any(
+                    isinstance(e, (Metrics, CheckpointReady, RolloutBatch)) for e in events
+                )
+            else:
+                assert engine.trainer.scheduler.get_last_lr() == [5e-6]
+                assert [e.step for e in events if isinstance(e, CheckpointReady)] == [2]
+        finally:
+            engine.cleanup(ctx)
+
+
+def test_critic_failure_is_reported_before_raise(context):
+    engine = VerlEngine()
+    try:
+        engine.prepare(context)
+        engine.trainer.critic.weight.data.fill_(float("nan"))
+        seen = []
+        with pytest.raises(FloatingPointError):
+            seen.extend(e.values for e in engine.run(context) if isinstance(e, Metrics))
+        assert any(m.get("rl/critic_nonfinite") == 1.0 for m in seen)
+    finally:
+        engine.cleanup(context)
+
+
+def test_masked_sample_does_not_train_or_drop_the_other_samples(context):
+    engine = VerlEngine()
+    try:
+        engine.prepare(context)
+        score = engine.client._chunk
+
+        def masked(*args, **kwargs):
+            result, latency = score(*args, **kwargs)
+            result[0] = replace(
+                result[0], resolution="MASKED", value=None, statuses={"correct": "TIMEOUT"}
+            )
+            result[1] = replace(
+                result[1], resolution="FALLBACK_APPLIED", value=0.25, statuses={"correct": "ERROR"}
+            )
+            return result, latency
+
+        engine.client._chunk = masked
+        events = list(engine.run(context))
+        assert any(isinstance(e, CheckpointReady) for e in events)
+        metrics = {k: v for e in events if isinstance(e, Metrics) for k, v in e.values.items()}
+        assert metrics["rl/reward/mean"] == 0.25
+        assert metrics["rl/reward/failure_rate"] == 1.0
+        assert metrics["rl/reward/fallback_rate"] == 0.5
+        assert metrics["rl/reward/masked_rate"] == 0.5
+        assert metrics["rl/reward/timeout_rate"] == 0.5
+        assert {
+            "rl/reward/fallback_rate",
+            "rl/reward/failure_rate",
+            "rl/reward/masked_rate",
+            "rl/sampling/probe_logp_diff_mean",
+            "rl/sampling/probe_logp_diff_mean_v0",
+        } <= metrics.keys()
+    finally:
+        engine.cleanup(context)

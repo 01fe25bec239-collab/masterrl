@@ -2,7 +2,6 @@
   "additionalProperties": false,
   "properties": {
     "max_steps": {
-      "default": 10,
       "maximum": 1000000,
       "minimum": 1,
       "title": "Max Steps",
@@ -23,7 +22,6 @@
       "type": "integer"
     },
     "learning_rate": {
-      "default": 1e-05,
       "exclusiveMinimum": 0,
       "maximum": 1,
       "title": "Learning Rate",
@@ -78,7 +76,6 @@
       "type": "integer"
     },
     "mode": {
-      "default": "on_policy_sync",
       "enum": [
         "on_policy_sync",
         "one_step_off",
@@ -88,7 +85,6 @@
       "type": "string"
     },
     "max_policy_lag": {
-      "default": 1,
       "maximum": 4,
       "minimum": 0,
       "title": "Max Policy Lag",

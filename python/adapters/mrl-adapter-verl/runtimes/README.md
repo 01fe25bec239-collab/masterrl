@@ -7,9 +7,13 @@ For two machines select verl, full updates, FP32 or auto, and the P44 `ddp`
 group option. This profile uses Ray to sample on the second member. The first
 member updates the model and writes the verified two-shard HF checkpoint.
 Run Link Doctor with the first member listening. Use P44's private worker
-network on Linux. The Mac supports loopback Ray tests. The shared training
-reward launcher can reject macOS hosts with other network interfaces
-(MRL-RWD-149). Use the Linux workflow for the full two-agent test.
+network on Linux. The Mac supports loopback Ray tests. Use the Linux workflow
+for the full two-agent test.
+
+Grouped methods require synchronous rollout. Experimental PPO also accepts
+`one_step_off` and `async` with `rollout.sync.max_policy_lag` set to 1.
+Use `seeds.global` to reproduce a run. PPO trains its own value head.
+Use the shared worker suite in `tests/test_conformance.py` for all seven methods.
 
 Ray gets one CPU and 96 MiB of object storage per member. Reserve at least two
 CPUs per machine and allow for model copies, gradients, Adam and Ray. The

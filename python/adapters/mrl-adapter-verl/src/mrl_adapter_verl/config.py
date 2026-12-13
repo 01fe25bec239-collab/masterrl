@@ -42,6 +42,10 @@ def pins(method: str) -> dict[str, str]:
     return {"adv_estimator": estimator, "loss_mode": loss}
 
 
+class LagError(ValueError):
+    """The submitted rollout mode cannot be admitted or monitored."""
+
+
 def parse(cfg: ResolvedConfig) -> Settings:  # noqa: PLR0912
     if cfg.algorithm not in SWITCH:
         raise ValueError("Choose an available verl training method.")
@@ -54,9 +58,8 @@ def parse(cfg: ResolvedConfig) -> Settings:  # noqa: PLR0912
             raise ValueError("The advantage and loss settings are fixed by the method.")
     for key in ("max_steps", "learning_rate"):
         if key in cfg.common:
-            if key in options and options[key] != cfg.common[key]:
-                raise ValueError(f"Use the same {key} in both settings.")
-            options[key] = cfg.common[key]
+            # An explicit engine patch (including rollback) overrides the common fallback.
+            options.setdefault(key, cfg.common[key])
     execution = cfg.raw.get("execution", {})
     if not isinstance(execution, dict):
         raise ValueError("Use an execution settings object.")
@@ -66,8 +69,26 @@ def parse(cfg: ResolvedConfig) -> Settings:  # noqa: PLR0912
                 raise ValueError("The two execution settings disagree.")
             options[key] = execution[key]
     settings = Settings.model_validate(options)
-    if settings.mode != "on_policy_sync" and settings.max_policy_lag < 1:
-        raise ValueError("Allow at least one step of lag for asynchronous training.")
+    inputs = cfg.raw.get("inputs", {})
+    if not isinstance(inputs, dict) or inputs.get("critic_model_version_id") is not None:
+        raise ValueError("Remove the separate critic model. CPU PPO trains its own value head.")
+    rollout = cfg.raw.get("rollout", {})
+    if not isinstance(rollout, dict) or rollout.get("mode", "hf") != "hf":
+        raise ValueError("Use Hugging Face rollout for the CPU profile.")
+    if settings.mode != "on_policy_sync":
+        sync = rollout.get("sync", {})
+        if cfg.algorithm != "ppo":
+            raise LagError("This method requires zero policy lag. Choose on_policy_sync.")
+        if (
+            not isinstance(sync, dict)
+            or sync.get("mode") == "synchronous"
+            or type(sync.get("max_policy_lag")) is not int
+            or sync["max_policy_lag"] != 1
+            or settings.max_policy_lag != 1
+        ):
+            raise LagError(
+                "For asynchronous PPO set rollout.sync.max_policy_lag and the policy lag to 1."
+            )
     if cfg.algorithm != "dapo" and (settings.dynamic_sampling or settings.overlong_penalty):
         raise ValueError("Only DAPO uses dynamic sampling or an overlong penalty.")
     update = cfg.common.get("update", {})
@@ -75,6 +96,4 @@ def parse(cfg: ResolvedConfig) -> Settings:  # noqa: PLR0912
         raise ValueError("The CPU profile updates all weights.")
     if cfg.common.get("precision", "auto") not in ("auto", "fp32"):
         raise ValueError("Choose automatic or full precision for the CPU profile.")
-    if cfg.raw.get("rollout", {}).get("mode", "hf") != "hf":
-        raise ValueError("Use Hugging Face rollout for the CPU profile.")
     return settings

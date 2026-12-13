@@ -82,6 +82,14 @@ spec:
       metrics: &metrics
         - { name: train/loss, kind: live, required: true }
         - { name: rl/reward/mean, kind: live, required: true }
+        - { name: rl/reward/failure_rate, kind: live, required: true }
+        - { name: rl/reward/fallback_rate, kind: live, required: true }
+        - { name: rl/reward/masked_rate, kind: live, required: true }
+        - { name: rl/reward/timeout_rate, kind: live, required: true }
+        - { name: rl/reward/groups_dropped, kind: live, required: true }
+        - { name: rl/reward/latency_ms_p95, kind: live, required: true }
+        - { name: rl/sampling/probe_logp_diff_mean, kind: live, required: true }
+        - { name: rl/sampling/probe_logp_diff_mean_v0, kind: live, required: false }
         - { name: rl/policy_loss, kind: live, required: true }
         - { name: rl/entropy, kind: live, required: true }
         - { name: rl/clip_fraction, kind: live, required: true }
@@ -191,9 +199,18 @@ spec:
       metrics:
         - { name: train/loss, kind: live, required: true }
         - { name: rl/reward/mean, kind: live, required: true }
+        - { name: rl/reward/failure_rate, kind: live, required: true }
+        - { name: rl/reward/fallback_rate, kind: live, required: true }
+        - { name: rl/reward/masked_rate, kind: live, required: true }
+        - { name: rl/reward/timeout_rate, kind: live, required: true }
+        - { name: rl/reward/groups_dropped, kind: live, required: true }
+        - { name: rl/reward/latency_ms_p95, kind: live, required: true }
+        - { name: rl/sampling/probe_logp_diff_mean, kind: live, required: true }
+        - { name: rl/sampling/probe_logp_diff_mean_v0, kind: live, required: false }
         - { name: rl/policy_loss, kind: live, required: true }
         - { name: rl/entropy, kind: live, required: true }
         - { name: rl/clip_fraction, kind: live, required: true }
         - { name: rl/policy_lag/max, kind: live, required: true }
         - { name: rl/policy_lag/p99, kind: live, required: true }
         - { name: rl/value_loss, kind: live, required: true }
+        - { name: rl/critic_nonfinite, kind: live, required: false }

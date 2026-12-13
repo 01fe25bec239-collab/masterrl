@@ -126,7 +126,7 @@ def cluster(allocation: Allocation, scratch: Path, attempt: str):
                 yield ray
             finally:
                 ray.shutdown()
-                node.kill_all_processes(check_alive=False, allow_graceful=False, wait=True)
+                node.kill_all_processes(check_alive=False, allow_graceful=True, wait=True)
     finally:
         for key, value in previous.items():
             if value is None:

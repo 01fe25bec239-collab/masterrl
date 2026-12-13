@@ -40,6 +40,46 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/policy_loss",
               "required": true
             },
@@ -110,6 +150,46 @@
               "kind": "live",
               "name": "rl/reward/mean",
               "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
             },
             {
               "kind": "live",
@@ -186,6 +266,46 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/policy_loss",
               "required": true
             },
@@ -256,6 +376,46 @@
               "kind": "live",
               "name": "rl/reward/mean",
               "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
             },
             {
               "kind": "live",
@@ -332,6 +492,46 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/policy_loss",
               "required": true
             },
@@ -402,6 +602,46 @@
               "kind": "live",
               "name": "rl/reward/mean",
               "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
             },
             {
               "kind": "live",
@@ -478,6 +718,46 @@
             },
             {
               "kind": "live",
+              "name": "rl/reward/failure_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/fallback_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/masked_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/timeout_rate",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/groups_dropped",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/reward/latency_ms_p95",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean",
+              "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/sampling/probe_logp_diff_mean_v0",
+              "required": false
+            },
+            {
+              "kind": "live",
               "name": "rl/policy_loss",
               "required": true
             },
@@ -505,6 +785,11 @@
               "kind": "live",
               "name": "rl/value_loss",
               "required": true
+            },
+            {
+              "kind": "live",
+              "name": "rl/critic_nonfinite",
+              "required": false
             }
           ],
           "parent": "mrl_adapter_verl.engine.VerlEngine",
@@ -727,7 +1012,6 @@
           "type": "number"
         },
         "learning_rate": {
-          "default": 1e-05,
           "exclusiveMinimum": 0,
           "maximum": 1,
           "title": "Learning Rate",
@@ -741,21 +1025,18 @@
           "type": "integer"
         },
         "max_policy_lag": {
-          "default": 1,
           "maximum": 4,
           "minimum": 0,
           "title": "Max Policy Lag",
           "type": "integer"
         },
         "max_steps": {
-          "default": 10,
           "maximum": 1000000,
           "minimum": 1,
           "title": "Max Steps",
           "type": "integer"
         },
         "mode": {
-          "default": "on_policy_sync",
           "enum": [
             "on_policy_sync",
             "one_step_off",

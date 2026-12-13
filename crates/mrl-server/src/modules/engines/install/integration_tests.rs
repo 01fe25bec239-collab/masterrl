@@ -340,3 +340,34 @@ fn assert_machine_gate(
     assert_eq!(check(NodeId::from_uuid(node)), vec![]);
     assert!(!check(NodeId::new()).is_empty());
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn finite_critic_failure_triggers_a_real_hold() {
+    use crate::p22_telemetry::{points, send_metrics, World};
+    use mrl_server::modules::{audit::PgAuditSink, safety::SafetyModule};
+    let w = World::solo().await;
+    let s = crate::p37_guardian::running(&w.db).await;
+    SafetyModule::with_observers(
+        w.db.db().clone(),
+        &w.observers,
+        Arc::new(PgAuditSink::new(w.db.db().clone())),
+    );
+    send_metrics(&w, &s, 1, points("rl/critic_nonfinite", 3..4, |_| 1.0)).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while w.db.count("safety_metric_receipts").await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(w.db.count("safety_holds").await, 1);
+    let detector: String =
+        sqlx::query_scalar("SELECT detector FROM safety_findings WHERE attempt_id=$1")
+            .bind(s.attempt)
+            .fetch_one(w.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(detector, "D-VL-01");
+    w.srv.shutdown().await.unwrap();
+}
