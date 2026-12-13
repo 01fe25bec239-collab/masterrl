@@ -4081,6 +4081,17 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-MODEL-470")),
+            ("title", Value::Str("The critic is losing accuracy.")),
+            ("why", Value::Str("The critic's prediction error grew sharply or stopped being a finite number.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the reward scale and lower the critic learning rate."),
+                    Value::Str("Resume from a healthy checkpoint."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-NODE-121")),
             ("title", Value::Str("The agent could not save or read its local files.")),
             ("why", Value::Str("The disk may be full, or the agent may not have permission to use its state folder.")),

@@ -1,0 +1,8 @@
+errors:
+  - code: MRL-MODEL-470
+    title: The critic is losing accuracy.
+    why: The critic's prediction error grew sharply or stopped being a finite number.
+    what_to_do:
+      steps:
+        - Check the reward scale and lower the critic learning rate.
+        - Resume from a healthy checkpoint.

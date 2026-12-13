@@ -1,0 +1,25 @@
+name: ci-verl
+on:
+  pull_request:
+  push:
+    branches: [main, wave-10/p47-verl]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu:
+    name: M4 adapter and evidence (CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.12"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          version: "0.11.28"
+      - name: Check support claims
+        run: |
+          uv run --locked python tools/capability-evidence/matrix.py --check
+          uv run --locked python -m pytest -q --import-mode=prepend tools/capability-evidence

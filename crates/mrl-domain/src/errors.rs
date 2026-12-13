@@ -1172,6 +1172,10 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     // <mrl:errors P45> rows for P45 go right below this line.
     // <mrl:errors P46> rows for P46 go right below this line.
     // <mrl:errors P47> rows for P47 go right below this line.
+    (
+        code(ErrorFamily::Model, 470),
+        "The critic is losing accuracy.",
+    ),
     // <mrl:errors P48> rows for P48 go right below this line.
     // <mrl:errors P49> rows for P49 go right below this line.
     // <mrl:errors P50> rows for P50 go right below this line.
