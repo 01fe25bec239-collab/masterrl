@@ -1,19 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-  appendFileSync,
-  readFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { setTimeout as wait } from 'node:timers/promises';
-import { solo } from '../backup/core.mjs';
+import { solo, childEnv } from '../backup/core.mjs';
 
 function required(key) {
   const value = process.env[key];
@@ -195,10 +188,7 @@ async function run() {
     const call = solo();
     const nodes = (report.machines = await doctors(call, names));
     const [file, ...args] = command(suite, nodes, dir);
-    const env = { ...process.env, TMPDIR: scratch, MRL_MAC_E2E: '1' };
-    if (env.MRL_SECRET_FILE)
-      env.MRL_LAUNCH_SECRET = readFileSync(env.MRL_SECRET_FILE, 'utf8').trim();
-    delete env.MRL_TOKEN;
+    const env = childEnv({ ...process.env, TMPDIR: scratch, MRL_MAC_E2E: '1' });
     const secrets = [env.MRL_LAUNCH_SECRET, env.DATABASE_URL, env.MRL_DATABASE__URL].filter(
       Boolean,
     );
