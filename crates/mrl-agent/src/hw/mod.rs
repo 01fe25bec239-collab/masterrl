@@ -13,6 +13,7 @@ pub mod nvml;
 pub mod registry;
 pub mod wsl;
 // <mrl:hw-mods P48> P48 `pub mod` lines go right below this line.
+pub mod rocm;
 
 use std::collections::HashMap;
 use std::path::Path;
