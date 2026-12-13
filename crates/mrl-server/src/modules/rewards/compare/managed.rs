@@ -120,7 +120,31 @@ pub(crate) fn reward_role() -> RoleRequest {
 
 /// Use before publishing, under the reward version lock. Never infer consent from its author.
 pub async fn check_publish(tx: &mut Tx, v: &VersionRow, who: &str) -> Result<(), JobsError> {
-    check(tx, (v.org_id, v.project_id), &v.policy, who).await
+    check(tx, (v.org_id, v.project_id), &v.policy, who, None).await
+}
+
+/// Save the admitting actor and exact notice hashes after a job ID is assigned.
+pub async fn record_use(
+    tx: &mut Tx,
+    scope: &SubmitScope,
+    job: Uuid,
+    who: &str,
+) -> Result<(), JobsError> {
+    if let Some(id) = scope.reward_version_id {
+        let owner = (scope.org_id, scope.project_id);
+        let doc = policy(tx, id, owner).await?;
+        check(tx, owner, &doc, who, Some(job)).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn record_preview(
+    tx: &mut Tx,
+    v: &VersionRow,
+    job: Uuid,
+    who: &str,
+) -> Result<(), JobsError> {
+    check(tx, (v.org_id, v.project_id), &v.policy, who, Some(job)).await
 }
 
 async fn check(
@@ -128,6 +152,7 @@ async fn check(
     (org, project): (Uuid, Uuid),
     policy: &Value,
     who: &str,
+    job: Option<Uuid>,
 ) -> Result<(), JobsError> {
     let mut provider = None;
     for component in parts(policy) {
@@ -138,6 +163,9 @@ async fn check(
                 .as_str()
                 .and_then(providers::parse_provider_id)
                 .ok_or_else(missing)?;
+            if provider == Some(id) {
+                continue;
+            }
             if provider.replace(id).is_some_and(|prior| prior != id) {
                 return Err(JobsError::domain(
                     crate::modules::rewards::codes::PARAMS_INVALID,
@@ -145,16 +173,34 @@ async fn check(
                     "Use one judge provider per version. Compare providers in separate versions.",
                 ));
             }
-            let (kind,open):(String,bool)=sqlx::query_as(
-                "SELECT kind,open_weight FROM ai_providers WHERE id=$1 AND org_id=$2 AND project_id=$3 AND deleted_at IS NULL AND kind <> 'custom_command' FOR SHARE")
+            let row=sqlx::query_as::<_,providers::api::Row>(
+                "SELECT * FROM ai_providers WHERE id=$1 AND org_id=$2 AND project_id=$3 AND deleted_at IS NULL FOR SHARE")
                 .bind(id).bind(org).bind(project).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
-            let notices = providers::notices::statuses(tx, (id, &kind, open), PURPOSE, who).await?;
+            if row.kind == "custom_command" {
+                const COMMAND: mrl_domain::errors::ErrorCode =
+                    match mrl_domain::errors::ErrorCode::new(
+                        mrl_domain::errors::ErrorFamily::Rwd,
+                        461,
+                    ) {
+                        Some(code) => code,
+                        None => unreachable!(),
+                    };
+                return Err(JobsError::domain(COMMAND,StatusCode::UNPROCESSABLE_ENTITY,"Choose a web provider for the judge. Custom commands run only on the Solo core."));
+            }
+            let notices =
+                providers::notices::statuses(tx, (id, &row.kind, row.open_weight), PURPOSE, who)
+                    .await?;
             if notices.iter().any(|s| !s.acknowledged) {
                 return Err(JobsError::domain(
                     providers::codes::NOTICE_REQUIRED,
                     StatusCode::CONFLICT,
                     "Read and accept this provider's current judge notice before using it.",
                 ));
+            }
+            if let Some(job) = job {
+                let accepted=Value::Array(notices.into_iter().map(|s|serde_json::json!({"notice":s.notice.id,"version":s.notice.version,"text_sha256":s.notice.text_sha256})).collect());
+                providers::api::record_use(tx, &row, PURPOSE, Some(job), None, &accepted, who)
+                    .await?;
             }
         } else {
             let missing = || JobsError::not_found("ready reward model");
@@ -223,7 +269,7 @@ impl SubmissionResolver for Managed {
             let mut tx = self.0.begin().await?;
             // RewardVersions validates missing and out-of-scope pins as field errors.
             if let Some(doc) = find_policy(&mut tx, id.as_uuid(), owner).await? {
-                check(&mut tx, owner, &doc, &ctx.principal.id).await?;
+                check(&mut tx, owner, &doc, &ctx.principal.id, None).await?;
             }
         }
         Ok(())
@@ -296,14 +342,6 @@ impl SubmissionResolver for Managed {
         if parts(&doc).next().is_none() {
             return Ok(());
         }
-        let who: String = sqlx::query_scalar("SELECT created_by FROM runs WHERE id=$1")
-            .bind(run)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(seam)?;
-        check(tx, owner, &doc, &who)
-            .await
-            .map_err(|_| invalid("The provider notice or model changed."))?;
         for c in parts(&doc) {
             let p = &c["params"];
             let target = if c["use"] == RM {
@@ -449,7 +487,17 @@ impl LaunchContributor for ManagedLaunch {
             if !bound || stored != reward["policy"] {
                 return Err(bad("The reward policy changed."));
             }
-            check(&mut tx, owner, &stored, &job.created_by)
+            let who = if let Some(c) = parts(&stored).find(|c| c["use"] == JUDGE) {
+                let id = c["params"]["provider_id"]
+                    .as_str()
+                    .and_then(providers::parse_provider_id)
+                    .ok_or_else(|| bad("Select a registered judge."))?;
+                sqlx::query_scalar::<_,String>("SELECT used_by FROM provider_uses WHERE org_id=$1 AND project_id=$2 AND job_id=$3 AND provider_id=$4 AND use_kind='judge_rewards' ORDER BY created_at DESC,id DESC LIMIT 1")
+                    .bind(owner.0).bind(owner.1).bind(job.id).bind(id).fetch_optional(&mut *tx).await.map_err(|e|transient(e.to_string()))?.ok_or_else(||bad("Submit the job with a current judge notice."))?
+            } else {
+                job.created_by.clone()
+            };
+            check(&mut tx, owner, &stored, &who, None)
                 .await
                 .map_err(|_| {
                     bad("Check the reward model and accept the judge notice before starting.")

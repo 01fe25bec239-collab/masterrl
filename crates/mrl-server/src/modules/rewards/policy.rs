@@ -189,6 +189,21 @@ pub fn check(
     let mut component_ids = Vec::new();
     let mut digests = BTreeSet::new();
     let mut tier2 = false;
+    if crate::modules::reward_compare::managed(policy)
+        && comps.iter().any(|c| {
+            matches!(
+                c["use"].as_str(),
+                Some("builtin/code.compiles@1" | "builtin/code.unit_tests@1")
+            )
+        })
+    {
+        return Err(vec![problem(
+            "/policy/spec/components",
+            codes::PARAMS_INVALID,
+            "Managed rewards cannot run code.".into(),
+            "Use a separate policy for code execution.",
+        )]);
+    }
     let mut models = BTreeSet::new();
     for (i, c) in comps.iter().enumerate() {
         let at = format!("/policy/spec/components/{i}");
@@ -647,6 +662,16 @@ mod tests {
             check(&p, &catalog(), None).unwrap_err()[0].code,
             "MRL-RWD-148"
         );
+    }
+
+    #[test]
+    fn managed_services_never_mix_with_code_execution() {
+        for code in ["builtin/code.compiles@1", "builtin/code.unit_tests@1"] {
+            let mut p = math_policy();
+            p["spec"]["components"][0]["use"] = json!(code);
+            p["spec"]["components"][1] = json!({"id":"rm","weight":1,"use":"builtin/learned_rm@1","params":{"model_version_id":mrl_domain::ids::ModelVersionId::new(),"manifest_sha256":"a".repeat(64)}});
+            assert!(check(&p, &catalog(), None).is_err());
+        }
     }
 
     #[test]

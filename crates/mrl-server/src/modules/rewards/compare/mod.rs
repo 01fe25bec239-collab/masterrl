@@ -1,7 +1,7 @@
 //! Paired evaluator comparisons. Positive margins prefer answer A, negative prefer B.
 mod managed;
-pub use managed::{check_publish, Managed};
-pub(crate) use managed::{managed, managed_component, reward_role, ManagedLaunch};
+pub use managed::{check_publish, record_use, Managed};
+pub(crate) use managed::{managed, managed_component, record_preview, reward_role, ManagedLaunch};
 
 use crate::app::{AppState, ServerModule};
 use crate::db::Db;

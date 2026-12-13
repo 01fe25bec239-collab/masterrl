@@ -1001,6 +1001,7 @@ pub(crate) async fn submit_claimed(
         },
     )
     .await?;
+    crate::modules::reward_compare::record_use(&mut tx, &scope, job.id, &ctx.principal.id).await?;
     let job = JobTransitions::apply(
         &mut tx,
         &job,
