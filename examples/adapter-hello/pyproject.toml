@@ -1,0 +1,18 @@
+[project]
+name = "mrl-adapter-hello"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["mrl-runtime"]
+
+[project.entry-points."mrl_runtime.engines"]
+ext-hello = "adapter_hello:manifest"
+
+[tool.uv.sources]
+mrl-runtime = { path = "../../python/mrl-runtime", editable = true }
+
+[build-system]
+requires = ["uv_build==0.11.28"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "adapter_hello"

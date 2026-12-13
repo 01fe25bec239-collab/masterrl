@@ -1514,6 +1514,27 @@ class EngineAlgorithm(TypedDict):
     """Hardware classes with a passed probe."""
 
 
+class EngineInstallReceipt(TypedDict):
+    id: str
+
+    name: str
+
+    status: str
+
+    version: str
+
+
+class EngineInstallRequest(TypedDict):
+    bundle: str
+    """Exact signed bundle JSON (manifest and inlined schemas)."""
+
+    digest: str
+    """Lowercase SHA-256 of the UTF-8 bundle."""
+
+    signature: str
+    """Base64url without padding, Ed25519 over the exact UTF-8 bundle."""
+
+
 class EngineList(TypedDict):
     """`GET /engines`."""
 
@@ -6997,6 +7018,8 @@ __all__ = [
     "EffectiveRetention",
     "Endpoint",
     "EngineAlgorithm",
+    "EngineInstallReceipt",
+    "EngineInstallRequest",
     "EngineList",
     "EngineSummary",
     "EngineVersionDetail",

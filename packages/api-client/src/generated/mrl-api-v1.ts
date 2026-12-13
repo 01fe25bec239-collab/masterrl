@@ -748,6 +748,54 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/engine-installs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_engine_installs'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/engine-installs/{id}/approve': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['approve_engine_install'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/engine-installs/{id}/disable': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['disable_engine_install'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/engines': {
     parameters: {
       query?: never;
@@ -757,7 +805,7 @@ export interface paths {
     };
     get: operations['list_engines'];
     put?: never;
-    post?: never;
+    post: operations['install_signed_engine'];
     delete?: never;
     options?: never;
     head?: never;
@@ -4859,6 +4907,20 @@ export interface components {
       summary: string;
       /** @description Hardware classes with a passed probe. */
       verified_hw: string[];
+    };
+    EngineInstallReceipt: {
+      id: string;
+      name: string;
+      status: string;
+      version: string;
+    };
+    EngineInstallRequest: {
+      /** @description Exact signed bundle JSON (manifest and inlined schemas). */
+      bundle: string;
+      /** @description Lowercase SHA-256 of the UTF-8 bundle. */
+      digest: string;
+      /** @description Base64url without padding, Ed25519 over the exact UTF-8 bundle. */
+      signature: string;
     };
     /** @description `GET /engines`. */
     EngineList: {
@@ -12163,6 +12225,70 @@ export interface operations {
       };
     };
   };
+  list_engine_installs: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Installations for this authority. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EngineInstallReceipt'][];
+        };
+      };
+    };
+  };
+  approve_engine_install: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Machine checks requested. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EngineInstallReceipt'];
+        };
+      };
+    };
+  };
+  disable_engine_install: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description New launches blocked. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EngineInstallReceipt'];
+        };
+      };
+    };
+  };
   list_engines: {
     parameters: {
       query?: never;
@@ -12179,6 +12305,30 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['EngineList'];
+        };
+      };
+    };
+  };
+  install_signed_engine: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EngineInstallRequest'];
+      };
+    };
+    responses: {
+      /** @description Installation status. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EngineInstallReceipt'];
         };
       };
     };

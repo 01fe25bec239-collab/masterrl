@@ -6,6 +6,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -82,19 +83,27 @@ if __name__ == "__main__":
 
 
 def test_killed_driver_releases_listener(tmp_path):
-    import time  # noqa: PLC0415
-
     marker = tmp_path / "gcs"
     script = """
 import sys, time
 from pathlib import Path
 from mrl_adapter_verl.cluster import cluster
 from mrl_runtime.adapter import Allocation
-with cluster(Allocation(), Path('/tmp'), 'crash') as ray:
+with cluster(Allocation(), Path(sys.argv[2]), 'crash') as ray:
     Path(sys.argv[1]).write_text(ray.get_runtime_context().gcs_address, encoding='utf-8')
     time.sleep(60)
 """
-    with subprocess.Popen([sys.executable, "-c", script, str(marker)], start_new_session=True) as p:
+    # The test parent owns the scratch space so a killed worker cannot leak its logs.
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="") as scratch:
+        run_killed_worker(script, marker, scratch)
+
+
+def run_killed_worker(script, marker, scratch):
+    import time  # noqa: PLC0415
+
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(marker), scratch], start_new_session=True
+    ) as p:
         try:
             for _ in range(300):
                 if marker.exists() and marker.stat().st_size:

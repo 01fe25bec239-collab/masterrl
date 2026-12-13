@@ -42,6 +42,7 @@ pub mod distributed;
 // <mrl:lib P45> P45 `pub mod` lines go right below this line.
 pub mod serving;
 // <mrl:lib P47> P47 `pub mod` lines go right below this line.
+pub mod probe;
 
 use std::path::PathBuf;
 use std::sync::Arc;

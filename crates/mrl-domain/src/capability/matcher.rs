@@ -934,6 +934,32 @@ pub fn check_with_placement(engine: Engine<'_>, req: &Request) -> Result<Placeme
     }
     // <mrl:capability-rules P46> P46 rule calls (push to `out`) go right below this line.
     // <mrl:capability-rules P47> P47 rule calls (push to `out`) go right below this line.
+    // Third-party versions receive their machine allowlist from the installation
+    // service. The P24 host-class result alone is insufficient, even on retry.
+    if m.metadata.name.starts_with("ext-") {
+        let probed = |node: &crate::ids::NodeId| {
+            engine
+                .schemas
+                .get("__mrl_nodes")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|ids| ids.iter().any(|id| id == &node.as_uuid().to_string()))
+        };
+        for fit in placement.values_mut() {
+            fit.nodes.retain(probed);
+        }
+        if !req
+            .machines
+            .as_ref()
+            .is_some_and(|nodes| nodes.iter().any(|n| probed(&n.node_id)))
+            || placement.values().any(|fit| fit.nodes.is_empty())
+        {
+            out.push(Problem::new(
+                Cap::NoEngineForHardware.code(),
+                Some("/resources"),
+                "This adapter has not passed its check on a matching machine.",
+            ));
+        }
+    }
     // <mrl:capability-rules P48> P48 rule calls (push to `out`) go right below this line.
     if out.is_empty() {
         Ok(placement)

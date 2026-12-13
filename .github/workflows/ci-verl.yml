@@ -29,3 +29,25 @@ jobs:
           adapter=python/adapters/mrl-adapter-verl
           uv sync --locked --project "$adapter"
           "$adapter/.venv/bin/python" -m pytest -q "$adapter/tests" tests/chaos/m4
+
+  installs:
+    name: M4 signed adapter and live machine (CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      UV_PYTHON: "3.12"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      DATABASE_URL: postgres://mrl:mrl-dev-only@127.0.0.1:55432/masterrl
+      MRL_P47_LIVE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          version: "0.11.28"
+      - run: docker compose -f deploy/local/compose.yaml up -d --wait postgres
+      - run: |
+          uv python install 3.12
+          uv run --locked python tools/gen/engines.py --validate examples/adapter-hello/src/adapter_hello
+          cargo test --locked -p mrl-testkit --lib -- --ignored p47_install every_route_answers_by_role_in_team_mode

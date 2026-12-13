@@ -1367,6 +1367,56 @@ paths:
           description: No bundled database (MRL-ENV-300), busy (MRL-CONFLICT-300) or a team core (MRL-STATE-300)
         '500':
           description: The required backup failed (MRL-INTERNAL-300)
+  /api/v1/engine-installs:
+    get:
+      tags:
+      - engines
+      operationId: list_engine_installs
+      responses:
+        '200':
+          description: Installations for this authority.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EngineInstallReceipt'
+  /api/v1/engine-installs/{id}/approve:
+    post:
+      tags:
+      - engines
+      operationId: approve_engine_install
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Machine checks requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EngineInstallReceipt'
+  /api/v1/engine-installs/{id}/disable:
+    post:
+      tags:
+      - engines
+      operationId: disable_engine_install
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: New launches blocked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EngineInstallReceipt'
   /api/v1/engines:
     get:
       tags:
@@ -1379,6 +1429,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EngineList'
+    post:
+      tags:
+      - engines
+      operationId: install_signed_engine
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EngineInstallRequest'
+        required: true
+      responses:
+        '200':
+          description: Installation status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EngineInstallReceipt'
   /api/v1/engines/{eng}/versions/{ver}:
     get:
       tags:
@@ -10037,6 +10104,39 @@ components:
           items:
             type: string
           description: Hardware classes with a passed probe.
+    EngineInstallReceipt:
+      type: object
+      required:
+      - id
+      - name
+      - version
+      - status
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+        version:
+          type: string
+    EngineInstallRequest:
+      type: object
+      required:
+      - bundle
+      - digest
+      - signature
+      properties:
+        bundle:
+          type: string
+          description: Exact signed bundle JSON (manifest and inlined schemas).
+        digest:
+          type: string
+          description: Lowercase SHA-256 of the UTF-8 bundle.
+        signature:
+          type: string
+          description: Base64url without padding, Ed25519 over the exact UTF-8 bundle.
+      additionalProperties: false
     EngineList:
       type: object
       description: '`GET /engines`.'
