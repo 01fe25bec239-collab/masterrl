@@ -86,3 +86,10 @@ jobs:
           script=tests/chaos/distributed/stack_linux.sh
           grep -Fxq 'uv run --no-project python tests/chaos/distributed/stack_run.py' "$script"
           sed 's|^uv run --no-project python tests/chaos/distributed/stack_run.py$|uv run --locked python tests/chaos/m4/stack_run.py|' "$script" | bash
+      - name: Save the two-agent diagnostic report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verl-gang-diagnostics
+          path: target/m1/p47-*/diagnostics.txt
+          if-no-files-found: ignore

@@ -2,12 +2,14 @@
 
 import json
 import os
+import re
 import runpy
 import shutil
 import signal
 import socket
 import subprocess
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[2]
@@ -200,6 +202,75 @@ def verify(stack, peer, run, step, recovered=None):
     return checkpoint["id"]
 
 
+def peer_loss(stack, peer, path, body):
+    body["retry"]["budgets"]["HARNESS_ERROR"] = 0
+    body["config"]["engine"].update(max_steps=10000, checkpoint_every=10000)
+    failed = stack.api("POST", path, body, key=str(uuid.uuid4()))["id"]
+    stack.wait_run(failed, {"RUNNING"}, 180)
+    stack.wait(lambda: Run(stack).losses(failed), 120, "first sampled batch")
+    peer.stop_agent(kill=True)
+    stack.wait_run(failed, {"FAILED"}, 240)
+    (attempt,) = stack.api("GET", f"/runs/{failed}/attempts")["items"]
+    assert attempt["state"] in {"LOST", "EXITED_ERROR"}, attempt
+    peer.start_agent()
+    released(stack, peer, attempt["id"])
+    log(f"{failed} failed after losing the peer agent and released both holds")
+
+
+def diagnostics(stack, peer):
+    """Capture the private stack before shutdown removes its database and Ray sessions."""
+    lines = []
+    for title, query in {
+        "run/status job/state/reason attempt/state/step": """
+            SELECT r.id,r.status_summary,j.id,j.state,j.state_reason->>'code',
+                   a.id,a.state,a.last_step,a.failure_class
+            FROM runs r JOIN jobs j ON j.run_id=r.id LEFT JOIN job_attempts a ON a.job_id=j.id
+            ORDER BY j.created_at DESC, a.attempt_no DESC LIMIT 10""",
+        "nodes": """
+            SELECT id,status,status_reason,last_heartbeat_at,running_attempts FROM compute_nodes""",
+        "reservations and barrier": """
+            SELECT r.attempt_id,r.node_id,r.state,s.seq,s.prepared,s.trainer_completed
+            FROM resource_reservations r LEFT JOIN scheduler_attempt_reports s
+            USING(attempt_id,node_id) ORDER BY r.created_at DESC LIMIT 12""",
+        "commands": """
+            SELECT updated_at,node_id,attempt_id,kind,state FROM agent_commands
+            WHERE attempt_id IS NOT NULL ORDER BY updated_at DESC LIMIT 16""",
+        "last events": """
+            SELECT created_at,aggregate_id,type FROM outbox_events ORDER BY id DESC LIMIT 20""",
+    }.items():
+        lines.append(title)
+        try:
+            lines.append(stack.sql(query) or "(none)")
+        except (OSError, subprocess.SubprocessError) as exc:
+            lines.append(f"unavailable ({type(exc).__name__})")
+
+    paths = [stack.work / "core.log"]
+    for agent in (stack, peer):
+        paths.append(agent.work / "agent.log")
+        jobs = agent.work / "agent-state" / "jobs"
+        for staging in sorted(jobs.glob("*/staging"), reverse=True)[:2]:
+            paths.extend(staging.glob("logs/trainer.*.log"))
+            for folder in staging.glob("scratch/*/session_*/logs"):
+                if folder.parent.name == "session_latest":
+                    continue
+                for pattern in ("raylet.*", "gcs_server.*", "worker-*.err", "python-core-driver*"):
+                    paths.extend(sorted(folder.glob(pattern))[:2])
+    for path in paths:
+        try:
+            with path.open("rb") as file:
+                file.seek(max(0, os.fstat(file.fileno()).st_size - 4096))
+                tail = file.read(4096).decode(errors="replace").splitlines()[-12:]
+        except OSError:
+            continue
+        lines.append(str(path.relative_to(stack.work)))
+        lines.extend(tail or ["(empty)"])
+    # Never publish launch specs, command payloads, environment files or credentials.
+    report = "\n".join(lines).replace(stack.secret, "[redacted]")
+    report = re.sub(r"(?i)[a-f0-9]{64,}", "[redacted]", report)
+    print(report, flush=True)
+    (stack.work / "diagnostics.txt").write_text(report, encoding="utf-8")
+
+
 def main():
     stack = Stack(
         own_storage=True, work=sft["fresh_work"]("p47"), db_name=f"mrl_p47_{uuid.uuid4().hex[:10]}"
@@ -253,18 +324,11 @@ def main():
             first_exit(stack, peer, child["id"], int(method == "ppo"))
             verify(stack, peer, child["id"], 2)
             assert [step for step, _ in Run(stack).losses(child["id"])] == [2]
-        body["retry"]["budgets"]["HARNESS_ERROR"] = 0
-        body["config"]["engine"].update(max_steps=10000, checkpoint_every=10000)
-        failed = stack.api("POST", path, body, key=str(uuid.uuid4()))["id"]
-        stack.wait_run(failed, {"RUNNING"}, 180)
-        stack.wait(lambda: Run(stack).losses(failed), 120, "first sampled batch")
-        peer.stop_agent(kill=True)
-        stack.wait_run(failed, {"FAILED"}, 240)
-        (attempt,) = stack.api("GET", f"/runs/{failed}/attempts")["items"]
-        assert attempt["state"] in {"LOST", "EXITED_ERROR"}, attempt
-        peer.start_agent()
-        released(stack, peer, attempt["id"])
-        log(f"{failed} failed after losing the peer agent and released both holds")
+        peer_loss(stack, peer, path, body)
+    except Exception:
+        with suppress(OSError):
+            diagnostics(stack, peer)
+        raise
     finally:
         peer.stop_agent()
         stack.down()
