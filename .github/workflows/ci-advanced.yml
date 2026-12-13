@@ -1,0 +1,53 @@
+name: ci-advanced
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-advanced-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    name: advanced training and GGUF (CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.12"
+      MRL_TEST_TRL_FIXTURES_REQUIRED: "1"
+      OMP_NUM_THREADS: "1"
+      ACCELERATE_USE_CPU: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.28"
+          enable-cache: true
+      - name: Enable the Linux serving sandbox
+        run: |
+          .github/scripts/install-ubuntu-packages.sh --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install CPU trainer and pinned llama.cpp tools
+        run: |
+          uv run --locked python tools/fixtures/make_fixtures.py
+          uv venv "$RUNNER_TEMP/p48"
+          py="$RUNNER_TEMP/p48/bin/python"
+          uv pip install --python "$py" --only-binary :all: --require-hashes \
+            --torch-backend cpu -r python/adapters/mrl-adapter-trl/runtimes/trainer.lock
+          uv pip install --python "$py" --no-deps python/mrl-rewards python/mrl-runtime \
+            -e python/adapters/mrl-adapter-trl \
+            pytest==9.2.0 iniconfig==2.3.1 pluggy==1.7.0 pygments==2.21.0
+          images/llama-cpp/install.sh "$py"
+      - name: Run tiny CPU suites twice
+        run: |
+          for pass in 1 2; do
+            uv run --locked pytest -q python/mrl-runtime/tests/{vlm,builtin/test_gguf.py}
+            "$RUNNER_TEMP/p48/bin/python" -m pytest -q python/adapters/mrl-adapter-trl/tests/{advanced,distill}
+            "$RUNNER_TEMP/p48/bin/python" tests/e2e/advanced/roundtrip.py
+          done

@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "LoraSettings": {
+      "additionalProperties": false,
+      "description": "LoRA adapter shape. Used by the `lora` and `qlora` strategies.",
+      "properties": {
+        "r": {
+          "default": 16,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "R",
+          "type": "integer",
+          "x-mrl-ui": {
+            "group": "lora",
+            "help": "Adapter rank.",
+            "order": 1,
+            "tier": "advanced"
+          }
+        },
+        "alpha": {
+          "default": 32.0,
+          "exclusiveMinimum": 0,
+          "maximum": 4096,
+          "title": "Alpha",
+          "type": "number",
+          "x-mrl-ui": {
+            "group": "lora",
+            "help": "Adapter scale.",
+            "order": 2,
+            "tier": "advanced"
+          }
+        },
+        "dropout": {
+          "default": 0.05,
+          "exclusiveMaximum": 1,
+          "minimum": 0,
+          "title": "Dropout",
+          "type": "number",
+          "x-mrl-ui": {
+            "group": "lora",
+            "help": "Adapter dropout.",
+            "order": 3,
+            "tier": "advanced"
+          }
+        },
+        "target_modules": {
+          "anyOf": [
+            {
+              "const": "all-linear",
+              "type": "string"
+            },
+            {
+              "items": {
+                "pattern": "^[A-Za-z0-9_.]{1,128}$",
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "default": "all-linear",
+          "minLength": 1,
+          "title": "Target Modules",
+          "x-mrl-ui": {
+            "group": "lora",
+            "help": "Layers that get an adapter.",
+            "order": 4,
+            "tier": "expert"
+          }
+        }
+      },
+      "title": "LoraSettings",
+      "type": "object"
+    },
+    "UpdateSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "strategy": {
+          "const": "full",
+          "default": "full"
+        },
+        "lora": {
+          "$ref": "#/$defs/LoraSettings",
+          "default": {
+            "r": 16,
+            "alpha": 32.0,
+            "dropout": 0.05,
+            "target_modules": "all-linear"
+          }
+        }
+      },
+      "title": "UpdateSettings",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "engine": {
+      "additionalProperties": false,
+      "description": "On-policy generation and generalized Jensen-Shannon loss.",
+      "properties": {
+        "max_length": {
+          "default": 128,
+          "maximum": 8192,
+          "minimum": 16,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "learning_rate": {
+          "default": 5e-05,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "save_steps": {
+          "default": 100,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Save Steps",
+          "type": "integer"
+        },
+        "beta": {
+          "default": 0.5,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Beta",
+          "type": "number"
+        },
+        "temperature": {
+          "default": 1.0,
+          "maximum": 10,
+          "minimum": 0.01,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "max_completion_length": {
+          "default": 8,
+          "maximum": 2048,
+          "minimum": 1,
+          "title": "Max Completion Length",
+          "type": "integer"
+        }
+      },
+      "title": "Logit",
+      "type": "object"
+    },
+    "common": {
+      "description": "These trainers use full updates and single precision.",
+      "properties": {
+        "seed": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer",
+          "x-mrl-ui": {
+            "group": "run",
+            "help": "Seed.",
+            "order": 1,
+            "tier": "advanced"
+          }
+        },
+        "precision": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "fp32"
+          ],
+          "title": "Precision",
+          "type": "string"
+        },
+        "update": {
+          "$ref": "#/$defs/UpdateSettings",
+          "default": {
+            "strategy": "full",
+            "lora": {
+              "alpha": 32.0,
+              "dropout": 0.05,
+              "r": 16,
+              "target_modules": "all-linear"
+            }
+          }
+        },
+        "teacher_model_version_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "max_steps": {
+          "default": 10,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        }
+      },
+      "title": "Common",
+      "type": "object",
+      "default": {}
+    }
+  }
+}

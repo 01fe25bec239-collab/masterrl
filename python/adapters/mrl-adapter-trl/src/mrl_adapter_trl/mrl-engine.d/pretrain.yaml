@@ -1,0 +1,29 @@
+spec:
+  algorithms:
+    - id: pretrain_clm
+      displayName: Pre-train from scratch
+      summary: Use the model shape and tokenizer with fresh random weights.
+      parent: trl.SFTTrainer
+      upstreamStatus: stable
+      maturity: experimental
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [pretrain.text.v1] }
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder]
+      supports: { updateStrategies: [full], parallelism: [single] }
+      config:
+        schema: advanced/train.schema.json
+        presets:
+          - id: pretrain-clm-small
+            title: Small model, full update
+            tier: advanced
+            patch:
+              common: { max_steps: 10, update: { strategy: full } }
+              engine: { max_length: 128 }
+      metrics:
+        - { name: train/loss, source: loss, kind: live, required: true }
+        - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
+        - { name: train/grad_norm, source: grad_norm, kind: live, required: false }
+      resume: true
+      pause: true

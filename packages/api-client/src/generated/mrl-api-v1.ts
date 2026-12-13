@@ -1134,6 +1134,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/gguf/{mv}/exports': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['gguf_export_model'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/guided/plan': {
     parameters: {
       query?: never;
@@ -5956,6 +5972,11 @@ export interface components {
       /** @description JSON Pointer to the field, like `/config/peft/r`. */
       path: string;
     };
+    GgufExport: {
+      format: components['schemas']['GgufFormat'];
+    };
+    /** @enum {string} */
+    GgufFormat: 'f16' | 'q8_0' | 'q4_0';
     /** @description A GPU and its latest reading. */
     GpuView: {
       /** @description Architecture, like `sm_80`. */
@@ -13275,6 +13296,42 @@ export interface operations {
         };
       };
       /** @description The task is closed (MRL-STATE-392). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Problem'];
+        };
+      };
+    };
+  };
+  gguf_export_model: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Full model version. */
+        mv: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GgufExport'];
+      };
+    };
+    responses: {
+      /** @description Inference-only export job. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['Job'];
+        };
+      };
+      /** @description The source cannot be converted. */
       409: {
         headers: {
           [name: string]: unknown;

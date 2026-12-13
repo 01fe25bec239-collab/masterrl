@@ -19,7 +19,7 @@ pub mod launch;
 pub mod outputs;
 pub(crate) mod rehome;
 pub mod store;
-mod submission;
+pub(crate) mod submission;
 
 use crate::app::{AppState, ServerModule};
 use crate::db::Db;

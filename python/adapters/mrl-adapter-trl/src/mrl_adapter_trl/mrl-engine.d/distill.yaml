@@ -1,0 +1,56 @@
+spec:
+  algorithms:
+    - id: distill_offline
+      displayName: Learn from teacher answers
+      summary: Train on saved answers from a teacher. Check its terms before generating data.
+      parent: trl.SFTTrainer
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [distill.v1] }
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: none }
+        modelFamilies: [decoder]
+      supports: { updateStrategies: [full], parallelism: [single] }
+      config:
+        schema: advanced/train.schema.json
+        presets:
+          - id: distill-offline-small
+            title: Small model, full update
+            tier: advanced
+            patch:
+              common: { max_steps: 10, update: { strategy: full } }
+              engine: { max_length: 128 }
+      metrics:
+        - { name: train/loss, source: loss, kind: live, required: true }
+        - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
+        - { name: train/grad_norm, source: grad_norm, kind: live, required: false }
+      resume: true
+      pause: true
+    - id: distill_logit
+      displayName: Learn from teacher scores
+      summary: Sample student answers and match a local teacher with the same tokenizer.
+      parent: trl.DistillationTrainer
+      upstreamStatus: stable
+      maturity: beta
+      fidelity: full
+      requires:
+        datasetSchemas: { train: [rl.prompt.v1] }
+        signals: { reward: none, reference: none, critic: none, rolloutEngine: none, teacher: required }
+        modelFamilies: [decoder]
+      supports: { updateStrategies: [full], parallelism: [single] }
+      config:
+        schema: advanced/logit.schema.json
+        presets:
+          - id: distill-logit-small
+            title: Small model, full update
+            tier: advanced
+            patch:
+              common: { max_steps: 10, update: { strategy: full } }
+              engine: { max_length: 128 }
+      metrics:
+        - { name: train/loss, source: loss, kind: live, required: true }
+        - { name: train/learning_rate, source: learning_rate, kind: live, required: true }
+        - { name: train/grad_norm, source: grad_norm, kind: live, required: false }
+      resume: true
+      pause: true

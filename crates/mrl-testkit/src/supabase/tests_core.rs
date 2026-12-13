@@ -1202,6 +1202,7 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P46> P46 seed data for the role table goes right below this line.
     // <mrl:roles-seed P47> P47 seed data for the role table goes right below this line.
     // <mrl:roles-seed P48> P48 seed data for the role table goes right below this line.
+    let gguf = format!("/api/v1/gguf/{p26_adapter}/exports");
     // <mrl:roles-seed P49> P49 seed data for the role table goes right below this line.
     // <mrl:roles-seed P50> P50 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
@@ -2496,6 +2497,7 @@ async fn every_route_answers_by_role_in_team_mode() {
         // <mrl:roles-routes P46> P46 role-table rows go right below this line.
         // <mrl:roles-routes P47> P47 role-table rows go right below this line.
         // <mrl:roles-routes P48> P48 role-table rows go right below this line.
+        row(Method::POST, gguf, Action::ModelsExport, Some(json!({"format":"q8_0"}))),
         // <mrl:roles-routes P49> P49 role-table rows go right below this line.
         // <mrl:roles-routes P50> P50 role-table rows go right below this line.
     ]);
@@ -2694,6 +2696,7 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P46> P46 expected-status arms go right below this line.
             // <mrl:roles-expected P47> P47 expected-status arms go right below this line.
             // <mrl:roles-expected P48> P48 expected-status arms go right below this line.
+            ("POST", p) if p.starts_with("/api/v1/gguf/") => &[409],
             // <mrl:roles-expected P49> P49 expected-status arms go right below this line.
             // <mrl:roles-expected P50> P50 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],

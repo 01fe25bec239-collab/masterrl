@@ -7,3 +7,7 @@
 259152a0f77ece44acb7084f720ee9473d14c01d:crates/mrl-server/src/modules/sync/mod.rs:curl-auth-header:1320
 # P39 used a synthetic header canary for the loopback mock judge. The test now generates it at runtime.
 db07f505f400254624f85a02d59f9cf70aa8e2c9:python/mrl-runtime/src/mrl_runtime/providers/tests/test_judge_tasks.py:generic-api-key:23
+# P48 read a config blob using its object key and byte range. No secret.
+9cd4cb1ec8ebdb7047706e0f6bbe815cca9dc695:crates/mrl-server/src/modules/serving/engines/llama_cpp/mod.rs:generic-api-key:421
+# P48 replay test used a synthetic idempotency key, now generated at runtime.
+6c72f3fdc1b074eb154f3c7e747a65a571ee01da:crates/mrl-server/src/modules/serving/engines/llama_cpp/integration_tests.rs:generic-api-key:111

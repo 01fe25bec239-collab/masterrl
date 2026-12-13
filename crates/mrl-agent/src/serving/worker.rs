@@ -109,6 +109,14 @@ pub(super) fn recover(ctx: &AgentContext) -> crate::Result<()> {
     Ok(())
 }
 
+fn inputs_ok(engine: &str, inputs: &[InputSpec]) -> bool {
+    if engine == "llama_cpp" {
+        return matches!(inputs, [i] if i.name=="model" && i.file.is_none() && i.url.is_some()
+            && i.local_path=="model/model.gguf" && (1..=2 << 30).contains(&i.size));
+    }
+    !inputs.is_empty() && inputs.len() <= 4096 && inputs.iter().all(input_ok)
+}
+
 fn input_ok(i: &InputSpec) -> bool {
     matches!(i.name.as_str(), "model" | "adapter")
         && i.file.is_none()
@@ -139,9 +147,8 @@ impl Service {
             || runtime(&engine).as_ref() != Some(&role.runtime_ref)
             || limits.cpu_millis.unwrap_or_default() == 0
             || limits.memory_bytes.unwrap_or_default() == 0
-            || inputs.is_empty()
-            || inputs.len() > 4096
-            || !inputs.iter().all(input_ok)
+            || !inputs_ok(&engine, &inputs)
+            || (engine == "llama_cpp" && !role.gpus.is_empty())
             || !(0.04..=0.35).contains(&headroom)
             || !(15..=90).contains(&battery)
         {
@@ -152,7 +159,10 @@ impl Service {
             project: None,
             package: None,
         };
-        rt.project = if engine == "hf-generate" {
+        rt.project = if engine == "llama_cpp" {
+            crate::envs::builtin::project(ctx.state.root(), &crate::envs::builtin::lock_hash())
+                .map_err(|_| failed())?
+        } else if engine == "hf-generate" {
             let hash = rt
                 .runtime_ref
                 .strip_prefix("uv:sha256:")
@@ -208,6 +218,12 @@ impl Service {
                 eprintln!("mrl-agent: serving environment: {e}");
                 failed()
             })?;
+        if self.spec.engine == "llama_cpp" {
+            crate::envs::builtin::llama_cpp(&env).await.map_err(|e| {
+                eprintln!("mrl-agent: llama.cpp environment: {e}");
+                failed()
+            })?;
+        }
         stage_inputs(&self.ctx, &self.spec, &self.folder.join("work"), holder)
             .await
             .map_err(|_| failed())?;
@@ -238,6 +254,13 @@ impl Service {
             &self.folder,
         );
         spec.gpus = self.spec.roles[0].gpus.iter().map(u32::to_string).collect();
+        #[cfg(unix)]
+        if self.spec.engine == "llama_cpp" {
+            // Only this short, private subdirectory is writable under bubblewrap.
+            // Agent stop and recovery already remove its parent.
+            spec.staging_dir = socket_dir(self.ctx.state.root(), holder).join("g");
+            private_dir(&spec.staging_dir).map_err(|_| failed())?;
+        }
         let home = spec.staging_dir.display().to_string();
         for (k, v) in [
             ("HF_HUB_OFFLINE", "1"),
@@ -448,6 +471,32 @@ async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gguf_requires_one_bounded_ticket_and_never_reaches_hf_or_mlx() {
+        let mut input: InputSpec = serde_json::from_value(serde_json::json!({
+            "name":"model","local_path":"model/model.gguf","sha256":"ab".repeat(32),
+            "size":2048,"url":"https://example.invalid/weights"
+        }))
+        .unwrap();
+        let check = |i: &InputSpec| inputs_ok("llama_cpp", std::slice::from_ref(i));
+        assert!(check(&input));
+        assert!(!inputs_ok("hf-generate", std::slice::from_ref(&input)));
+        assert!(!inputs_ok("mlx", std::slice::from_ref(&input)));
+        assert!(!inputs_ok("llama_cpp", &[input.clone(), input.clone()]));
+        input.file = Some("/outside".into());
+        assert!(!check(&input));
+        input.file = None;
+        input.size = (2 << 30) + 1;
+        assert!(!check(&input));
+        input.size = 2048;
+        input.local_path = "model/../model.gguf".into();
+        assert!(!check(&input));
+        input.local_path = "model/model.safetensors".into();
+        assert!(!check(&input));
+        assert!(inputs_ok("hf-generate", std::slice::from_ref(&input)));
+        assert!(inputs_ok("mlx", &[input]));
+    }
 
     #[test]
     fn service_uses_the_worker_sandbox_with_reserved_limits() {

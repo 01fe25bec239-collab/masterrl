@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 /// Process runtime installed like the corresponding training adapter.
 pub fn runtime(engine: &str) -> Option<String> {
     let lock: &[u8] = match engine {
+        "llama_cpp" => include_bytes!("../../../../python/builtin-env/uv.lock"),
         "mlx" => include_bytes!("../../../../python/adapters/mrl-adapter-mlx/uv.lock"),
         "hf-generate" => include_bytes!("../../../../python/adapters/mrl-adapter-trl/uv.lock"),
         _ => return None,

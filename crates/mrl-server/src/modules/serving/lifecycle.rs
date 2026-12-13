@@ -87,8 +87,8 @@ impl Core {
             .map_err(|_| invalid("Use a fresh session ID."))?;
         let node = crate::modules::machines::node_id(&body.node_id)?;
         let idle = body.idle_minutes.unwrap_or(30);
-        let reference =
-            runtime(&body.engine).ok_or_else(|| invalid("Choose MLX or Hugging Face on CPU."))?;
+        let reference = runtime(&body.engine)
+            .ok_or_else(|| invalid("Choose MLX, Hugging Face or llama.cpp."))?;
         if !(1..=1440).contains(&idle) {
             return Err(invalid("Set an idle time from 1 to 1440 minutes."));
         }
@@ -127,7 +127,11 @@ impl Core {
         .fetch_optional(self.db.pool())
         .await?
         .ok_or_else(|| JobsError::not_found("machine"))?;
-        let source = self.source(state, ctx, scope, &body.subject).await?;
+        let source = if body.engine == "llama_cpp" {
+            self.gguf_source(state, ctx, scope, &body.subject).await?
+        } else {
+            self.source(state, ctx, scope, &body.subject).await?
+        };
         let bytes = source
             .inputs
             .iter()
@@ -142,6 +146,13 @@ impl Core {
             .map_err(unavailable)?
             .into_iter()
             .find(|n| n.node_id == node);
+        if body.engine == "llama_cpp"
+            && capacity
+                .as_ref()
+                .is_some_and(|n| n.platform == Some(Platform::Windows))
+        {
+            return Err(invalid("Choose Apple silicon or Linux x64 for llama.cpp."));
+        }
         // PostgreSQL now() dates both the command and lease from transaction start.
         let mut tx = self.db.begin().await?;
         if let Some(existing) = retry.claim(&mut tx, &access, id).await? {

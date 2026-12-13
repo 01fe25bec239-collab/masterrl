@@ -2957,3 +2957,6 @@ async fn p37_mlx_wrong_tensor_keys_and_shapes_cannot_displace_a_verified_save() 
     }
     env.stop().await;
 }
+
+#[path = "../serving/engines/llama_cpp/recovery_tests.rs"]
+mod p48_recovery;

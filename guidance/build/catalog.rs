@@ -1237,6 +1237,13 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("The text the model writes after a prompt.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("continued pre-training")),
+            ("plain", Value::Str("Training an existing model on more plain text so it learns the vocabulary of a field.")),
+            ("aliases", Value::List(&[
+                Value::Str("CPT"),
+            ])),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("CPU")),
             ("aliases", Value::List(&[
                 Value::Str("processor"),
@@ -1355,6 +1362,10 @@ pub static CATALOG: Value = Value::Map(&[
                 Value::Str("gigabytes"),
             ])),
             ("plain", Value::Str("A gigabyte, a unit of memory or disk space equal to about one billion bytes.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("GGUF")),
+            ("plain", Value::Str("A file that packages weights and a tokenizer so a local model can answer prompts.")),
         ]),
         Value::Map(&[
             ("term", Value::Str("gold item")),
@@ -1777,6 +1788,13 @@ pub static CATALOG: Value = Value::Map(&[
             ("term", Value::Str("verl")),
             ("plain", Value::Str("A training engine built for large reinforcement learning runs.")),
             ("learn_more", Value::Str("https://github.com/volcengine/verl")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("vision-language model")),
+            ("plain", Value::Str("A model that reads images and text together and replies in words.")),
+            ("aliases", Value::List(&[
+                Value::Str("VLM"),
+            ])),
         ]),
         Value::Map(&[
             ("term", Value::Str("vLLM")),

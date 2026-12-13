@@ -179,6 +179,12 @@ def serve():
         channel.makefile("r", encoding="utf-8") as requests,
         channel.makefile("w", encoding="utf-8") as output,
     ):
+        if sys.argv[1] == "llama_cpp":
+            import runpy
+
+            service = runpy.run_path(str(Path(sys.prefix) / "share/mrl-llama-b9000/service.py"))
+            service["respond"](MODEL / "model.gguf", requests, output, Path.home(), channel)
+            return
         check_files(MODEL)
         check_files(ADAPTER)
         engine = load_mlx() if sys.argv[1] == "mlx" else load_hf()

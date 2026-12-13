@@ -360,6 +360,7 @@ pub async fn resolve(
             ),
         ));
     }
+    let submitted = crate::modules::teacher::normalize_steps(&first.algorithm_id, submitted)?;
     let effective = |method: &Method| {
         let patch = preset.as_deref().and_then(|p| method.preset(p));
         let mut config = layer(&submitted, patch, method.schema.as_ref());

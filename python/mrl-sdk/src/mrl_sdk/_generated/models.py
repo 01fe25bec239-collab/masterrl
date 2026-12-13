@@ -2710,6 +2710,13 @@ class FieldError(TypedDict):
     """JSON Pointer to the field, like `/config/peft/r`."""
 
 
+class GgufExport(TypedDict):
+    format: GgufFormat
+
+
+GgufFormat = Literal["f16", "q8_0", "q4_0"]
+
+
 class GpuView(TypedDict):
     """A GPU and its latest reading."""
 
@@ -7065,6 +7072,8 @@ __all__ = [
     "FeedbackTaskInput",
     "FeedbackTaskList",
     "FieldError",
+    "GgufExport",
+    "GgufFormat",
     "GpuView",
     "Graph",
     "GuardianSettings",

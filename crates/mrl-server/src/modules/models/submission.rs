@@ -13,7 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub(super) struct Submission<'a> {
+pub(crate) struct Submission<'a> {
     org: Uuid,
     project: Uuid,
     principal: &'a str,
@@ -22,7 +22,7 @@ pub(super) struct Submission<'a> {
 }
 
 impl<'a> Submission<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         (org, project): (Uuid, Uuid),
         ctx: &'a RequestContext,
         headers: &'a HeaderMap,
@@ -91,7 +91,7 @@ impl<'a> Submission<'a> {
         }
     }
 
-    pub(super) async fn claim(&self, tx: &mut crate::Tx) -> Result<Option<Response>, JobsError> {
+    pub(crate) async fn claim(&self, tx: &mut crate::Tx) -> Result<Option<Response>, JobsError> {
         let Some(key) = self.key else {
             return Ok(None);
         };
@@ -115,7 +115,7 @@ impl<'a> Submission<'a> {
         }
     }
 
-    pub(super) async fn save(
+    pub(crate) async fn save(
         &self,
         tx: &mut crate::Tx,
         body: &impl Serialize,
