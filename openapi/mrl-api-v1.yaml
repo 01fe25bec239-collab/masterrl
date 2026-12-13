@@ -4160,6 +4160,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/experimenter:
+    get:
+      tags:
+      - weightlab
+      operationId: experiment_sessions
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags:
+      - weightlab
+      operationId: experiment_change
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExperimentCommand'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
   /api/v1/projects/{prj}/experiments:
     get:
       tags:
@@ -4298,6 +4337,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/mcp/{session}:
+    post:
+      tags:
+      - weightlab
+      operationId: weight_lab_mcp
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: session
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+        '202':
+          description: Notification received.
   /api/v1/projects/{prj}/models:
     get:
       tags:
@@ -5003,6 +5072,89 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/tools:
+    get:
+      tags:
+      - weightlab
+      operationId: experiment_tools
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags:
+      - weightlab
+      operationId: experiment_invoke
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExperimentCall'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/projects/{prj}/weight-lab:
+    get:
+      tags:
+      - weightlab
+      operationId: weight_lab_view
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: version
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags:
+      - weightlab
+      operationId: weight_lab_start
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WeightRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
   /api/v1/promotions/{prm}:
     get:
       tags:
@@ -10934,6 +11086,42 @@ components:
           type: integer
           format: int64
           description: Bumped by every change; also the `ETag`.
+    ExperimentCall:
+      type: object
+      required:
+      - session
+      - id
+      - name
+      - arguments
+      properties:
+        arguments:
+          type: object
+        id:
+          type: string
+        name:
+          type: string
+        session:
+          type: string
+      additionalProperties: false
+    ExperimentCommand:
+      type: object
+      required:
+      - session
+      - action
+      properties:
+        action:
+          type: string
+        id:
+          type:
+          - string
+          - 'null'
+        plan:
+          type:
+          - object
+          - 'null'
+        session:
+          type: string
+      additionalProperties: false
     ExperimentPatch:
       type: object
       description: '`PATCH /experiments/{exp}` body; absent fields stay as they are.'
@@ -20043,6 +20231,21 @@ components:
       - tight
       - does_not_fit
       - unknown
+    WeightRequest:
+      type: object
+      required:
+      - id
+      - model_version_id
+      properties:
+        control:
+          type:
+          - object
+          - 'null'
+        id:
+          type: string
+        model_version_id:
+          type: string
+      additionalProperties: false
     Workspace:
       type: object
       description: A workspace.
@@ -20183,3 +20386,5 @@ tags:
   description: Bring-your-own AI providers, their limits and terms notices.
 - name: team
   description: Team access, machines and GPU sharing.
+- name: weightlab
+  description: Weight inspection, controls and experiment sessions.

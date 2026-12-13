@@ -222,6 +222,7 @@ pub fn modules_with_audit(
         // <mrl:register P47> P47 modules go right below this line.
         // <mrl:register P48> P48 modules go right below this line.
         // <mrl:register P49> P49 modules go right below this line.
+        Box::new(crate::modules::weightlab::Lab::new(db.clone(), config)),
         // <mrl:register P50> P50 modules go right below this line.
         // </mrl:register>
     ]
