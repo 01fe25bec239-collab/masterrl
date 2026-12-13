@@ -12,12 +12,19 @@ export async function soak(call, output, seconds = 604800, interval = 60, requir
   let failed = 0,
     count = 0;
   const start = performance.now();
+  const slots = Math.ceil(seconds / interval);
+  const record = (sample) => {
+    writeSync(fd, JSON.stringify(sample) + '\n');
+    fsyncSync(fd);
+    count++;
+  };
   try {
-    do {
+    while (count < slots) {
       const t = performance.now();
-      if (t >= start + (count + 1) * interval * 1000) {
+      if (t >= start + Math.min(seconds, (count + 1) * interval) * 1000) {
         failed++;
-        count = Math.floor((t - start) / (interval * 1000));
+        record({ at: new Date().toISOString(), failed: true, missed: true, slot: count });
+        continue;
       }
       const sample = { at: new Date().toISOString() };
       try {
@@ -32,21 +39,18 @@ export async function soak(call, output, seconds = 604800, interval = 60, requir
         failed++;
       }
       sample.ms = Math.round(performance.now() - t);
-      writeSync(fd, JSON.stringify(sample) + '\n');
-      fsyncSync(fd);
-      count++;
+      record(sample);
       await wait(
         Math.max(
           0,
           Math.min(start + seconds * 1000, start + count * interval * 1000) - performance.now(),
         ),
       );
-    } while (performance.now() - start < seconds * 1000 - 1);
+    }
   } finally {
     closeSync(fd);
   }
-  if (failed || count < Math.floor(seconds / interval))
-    throw Error('Missing or failed samples. Inspect the evidence file.');
+  if (failed) throw Error('Missing or failed samples. Inspect the evidence file.');
   return count;
 }
 if (import.meta.main) {

@@ -102,3 +102,20 @@ test('a healthy but idle desktop cannot pass the laptop soak', async (t) => {
   const call = async () => ({ bundled_database: true, running: [{ state: 'QUEUED' }] });
   await assert.rejects(soak(call, tmp(t), 1, 1, true), /failed samples/);
 });
+
+test('late response cannot hide the final partial sampling interval', async (t) => {
+  const file = tmp(t);
+  await assert.rejects(
+    soak(
+      async (path) => {
+        if (path === 'desktop/state') await new Promise((resolve) => setTimeout(resolve, 3050));
+        return { bundled_database: true, running: [] };
+      },
+      file,
+      3,
+      2,
+    ),
+    /failed samples/,
+  );
+  assert.equal(JSON.parse(readFileSync(file, 'utf8').trim().split('\n')[1]).missed, true);
+});
