@@ -15,13 +15,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { smokeLogs } from './smoke-logs.js';
 
 const [exe, action] = process.argv.slice(2);
 const update = action === '--update';
 const resume = action === '--resume';
 const home = update || resume ? process.argv[4] : mkdtempSync(join(tmpdir(), 'mrl-first-'));
 const feed = createServer();
-let desktop;
+let desktop, coreStatus;
+let stderr = '';
 try {
   const env = {
     ...process.env,
@@ -29,6 +31,7 @@ try {
     MRL_CORE_CONFIG: join(home, 'core.toml'),
     MRL_AGENT_CONFIG: join(home, 'agent.toml'),
     MRL_NO_PROTOCOL_REGISTER: '1',
+    MRL_SMOKE_LOGS: '1',
     HOME: home,
     XDG_CACHE_HOME: join(home, 'cache'),
   };
@@ -69,10 +72,16 @@ try {
     env.APPIMAGE_EXTRACT_AND_RUN = '1';
   }
   desktop = await electron.launch({ executablePath: resolve(exe), env, timeout: 120000 });
+  desktop.process().stderr?.on('data', (chunk) => {
+    stderr = (stderr + chunk).slice(-16384);
+  });
   const page = await desktop.firstWindow({ timeout: 120000 });
   await expect
     .poll(
-      () => page.evaluate(async () => globalThis.mrl && (await globalThis.mrl.core.status()).phase),
+      async () => {
+        coreStatus = await page.evaluate(() => globalThis.mrl?.core.status());
+        return coreStatus?.phase;
+      },
       { timeout: 120000 },
     )
     .toBe('ready');
@@ -119,6 +128,9 @@ try {
     desktop = null;
   }
   console.log('Passed first run', exe);
+} catch (error) {
+  console.error(smokeLogs(home, coreStatus, stderr));
+  throw error;
 } finally {
   try {
     await desktop?.close();

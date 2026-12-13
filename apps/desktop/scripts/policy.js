@@ -4,7 +4,8 @@ import { linkMlx } from './mlx.js';
 import { agentConfigPath } from '../src/main/core/agent-config';
 import { app, dialog, shell } from 'electron';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { safeTail } from './smoke-logs.js';
 import { join, dirname } from 'node:path';
 import { Updates as DesktopUpdates } from '../src/main/updates';
 import { CoreSupervisor as DesktopSupervisor } from '../src/main/core/supervisor';
@@ -122,6 +123,16 @@ export class CoreSupervisor extends DesktopSupervisor {
             tail = (tail + data).slice(-16384);
           });
           child.once('close', (code) => {
+            // The supervisor exposes only the error code. Keep the detail in the disposable smoke profile.
+            if (code && process.env.MRL_SMOKE_LOGS === '1') {
+              try {
+                writeFileSync(join(app.getPath('userData'), 'core.log'), safeTail(tail), {
+                  mode: 0o600,
+                });
+              } catch {
+                console.warn('Could not save the smoke test core log.');
+              }
+            }
             if (code === 1) rollback(tail);
           });
         }
