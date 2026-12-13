@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -80,11 +82,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--public-key", type=Path)
+    parser.add_argument("--records", type=Path, default=Path(__file__).parent / "records")
+    parser.add_argument("--output", type=Path, default=OUTPUT)
     args = parser.parse_args()
-    evidence = verified_records(Path(__file__).parent / "records", args.public_key)
+    with tempfile.TemporaryDirectory() as tmp:
+        key = args.public_key
+        if key is None and (pem := os.environ.get("MRL_TC7_PUBLIC_KEY")):
+            key = Path(tmp) / "tc7.pem"
+            key.write_text(pem, encoding="ascii")
+        evidence = verified_records(args.records, key)
     content = json.dumps(matrix(BUNDLES, evidence, datetime.now(UTC)), indent=2) + "\n"
     if args.check:
-        if OUTPUT.read_text(encoding="utf-8") != content:
+        if args.output.read_text(encoding="utf-8") != content:
             raise SystemExit("Run tools/capability-evidence/matrix.py to refresh the matrix.")
     else:
-        OUTPUT.write_text(content, encoding="utf-8")
+        args.output.write_text(content, encoding="utf-8")
