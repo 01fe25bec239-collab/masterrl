@@ -274,9 +274,55 @@ async fn startup_preserves_earlier_trl_versions() {
     use mrl_domain::capability::manifest::Bundle;
     use mrl_server::modules::engines::store;
 
+    fn keep_methods(bundle: &mut Value, ids: &[&str]) {
+        let spec = &mut bundle["manifest"]["spec"];
+        let methods = spec["algorithms"].as_array_mut().unwrap();
+        methods.retain(|method| ids.contains(&method["id"].as_str().unwrap()));
+        assert_eq!(methods.len(), ids.len());
+        let schemas: Vec<_> = methods
+            .iter()
+            .map(|method| method["config"]["schema"].as_str().unwrap().to_owned())
+            .collect();
+        spec["constraints"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|constraint| {
+                constraint["appliesTo"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|id| ids.contains(&id.as_str().unwrap()))
+            });
+        bundle["schemas"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|name, _| schemas.contains(name));
+    }
+
     let db = TestDb::new().await;
     let mut prior: Value =
         serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
+    keep_methods(
+        &mut prior,
+        &[
+            "grpo",
+            "dr_grpo",
+            "dapo",
+            "gspo",
+            "rloo",
+            "reinforce_pp",
+            "sft",
+            "cpt",
+        ],
+    );
+    prior["manifest"]["metadata"]["version"] = json!("0.2.1");
+    prior["manifest"]["spec"]["adapter"]["entrypoint"] = json!("mrl_adapter_trl.rl:TrlEngine");
+    prior["manifest"]["spec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("metrics");
+    let before_preferences = Bundle::parse(&prior.to_string()).unwrap();
+
     let mut online = prior.clone();
     online["manifest"]["metadata"]["version"] = json!("0.2.0");
     for method in online["manifest"]["spec"]["algorithms"]
@@ -296,31 +342,26 @@ async fn startup_preserves_earlier_trl_versions() {
                     )
                 )
             });
-            metrics[2]["source"] = json!("reward");
+            let reward = metrics
+                .iter_mut()
+                .find(|m| m["name"] == "rl/reward/mean")
+                .unwrap();
+            reward["source"] = json!("reward");
         }
     }
     let before_signals = Bundle::parse(&online.to_string()).unwrap();
     let manifest = &mut prior["manifest"];
     manifest["metadata"]["version"] = json!("0.1.0");
     manifest["spec"]["adapter"]["entrypoint"] = json!("mrl_adapter_trl.sft:TrlSftEngine");
-    manifest["spec"]["algorithms"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|method| matches!(method["id"].as_str(), Some("sft" | "cpt")));
-    manifest["spec"]["constraints"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|constraint| {
-            constraint["appliesTo"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|method| matches!(method.as_str(), Some("sft" | "cpt")))
-        });
+    keep_methods(&mut prior, &["sft", "cpt"]);
     let old = Bundle::parse(&prior.to_string()).unwrap();
-    store::register(db.db(), &[&old, &before_signals], false)
-        .await
-        .unwrap();
+    store::register(
+        db.db(),
+        &[&old, &before_signals, &before_preferences],
+        false,
+    )
+    .await
+    .unwrap();
 
     let secrets = Arc::new(InMemorySecretStore::default());
     for _ in 0..2 {
@@ -349,6 +390,10 @@ async fn startup_preserves_earlier_trl_versions() {
             ("0.1.0".into(), "mrl_adapter_trl.sft:TrlSftEngine".into()),
             ("0.2.0".into(), "mrl_adapter_trl.rl:TrlEngine".into()),
             ("0.2.1".into(), "mrl_adapter_trl.rl:TrlEngine".into()),
+            (
+                "0.2.2".into(),
+                "mrl_adapter_trl.preference:TrlEngine".into()
+            ),
         ],
     );
 }
@@ -402,20 +447,28 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
     assert_eq!(
         algos,
         [
+            "cpo",
             "cpt",
             "dapo",
+            "dpo",
             "dpo",
             "dr_grpo",
             "eval",
             "grpo",
             "grpo",
             "gspo",
+            "ipo",
             "kto",
+            "kto",
+            "online_dpo",
+            "orpo",
             "reinforce_pp",
+            "reward_model",
             "rloo",
             "sft",
             "sft",
             "sft",
+            "simpo",
             "x-fake.steps"
         ]
     );
