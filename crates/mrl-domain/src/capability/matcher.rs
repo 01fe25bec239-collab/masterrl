@@ -235,8 +235,8 @@ impl Machine {
         };
         if let Some(p) = target {
             let os = match p {
-                Platform::Linux => "linux",
-                Platform::Wsl2 | Platform::Windows => "windows",
+                Platform::Linux | Platform::Wsl2 => "linux",
+                Platform::Windows => "windows",
                 Platform::AppleSilicon => "macos",
             };
             if hw.is_some_and(|h| {

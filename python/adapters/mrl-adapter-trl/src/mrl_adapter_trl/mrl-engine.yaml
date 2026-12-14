@@ -70,7 +70,7 @@ spec:
     precision: [bf16, fp16, fp32]
     quantizedTraining: [bnb-4bit]
     parallelism: [single]
-    multiNode: false
+    multiNode: true
     execution: { modes: [offline, on_policy_sync] }
     rollout: { providers: [hf-generate, vllm-colocate] }
     liveWeightSync: [shared]

@@ -23,6 +23,7 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             // <mrl:admission-policies> Admission policies go right below this line.
             // <mrl:admission-policies P43> P43 policies go right below this line.
             // <mrl:admission-policies P44> P44 policies go right below this line.
+            std::sync::Arc::new(crate::modules::gang::Preflight(db.clone())),
         ],
         vec![
             Arc::new(SingleNodePacking),
@@ -97,6 +98,7 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             // <mrl:launch-contributors P42> P42 launch contributors go right below this line.
             // <mrl:launch-contributors P43> P43 launch contributors go right below this line.
             // <mrl:launch-contributors P44> P44 launch contributors go right below this line.
+            std::sync::Arc::new(crate::modules::gang::Launch(db.clone())),
             // <mrl:launch-contributors P45> P45 launch contributors go right below this line.
         ],
         vec![
@@ -109,6 +111,7 @@ pub fn pipeline(db: &Db, cfg: &Config, audit: Arc<dyn AuditSink>) -> Pipeline {
             Arc::new(LocalAgentPool::new(db.clone())),
             // <mrl:compute-providers> Compute providers go right below this line.
             // <mrl:compute-providers P44> P44 providers go right below this line.
+            std::sync::Arc::new(crate::modules::ephemeral::EphemeralPool::new(db.clone())),
         ],
     )
 }

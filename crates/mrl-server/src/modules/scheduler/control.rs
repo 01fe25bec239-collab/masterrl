@@ -80,8 +80,12 @@ impl LaneSink for ControlSink {
         // dropped, so one bad message never blocks the machine's CONTROL lane.
         for _ in 0..5 {
             let r = match &item.message.body {
-                Some(Body::AttemptStatus(s)) => on_status(core, item.node_id, seq, s).await,
-                Some(Body::Reconcile(r)) => on_reconcile(core, item.node_id, seq, r).await,
+                Some(Body::AttemptStatus(s)) => {
+                    on_status(core, item.node_id, item.session_epoch, seq, s).await
+                }
+                Some(Body::Reconcile(r)) => {
+                    on_reconcile(core, item.node_id, item.session_epoch, seq, r).await
+                }
                 _ => Ok(()),
             };
             match r {
@@ -144,6 +148,7 @@ async fn whose(core: &Core, attempt: Uuid, node: Uuid) -> Result<Option<(Uuid, b
 pub(crate) async fn on_status(
     core: &Core,
     node: Uuid,
+    session: i64,
     seq: i64,
     s: &AttemptStatus,
 ) -> Result<(), SchedError> {
@@ -203,9 +208,12 @@ pub(crate) async fn on_status(
         return Ok(());
     }
     let fresh: Option<i32> = sqlx::query_scalar(
-        "INSERT INTO scheduler_attempt_reports (attempt_id, node_id, seq, prepared) VALUES ($1, $2, $3, $4)
+        "INSERT INTO scheduler_attempt_reports (attempt_id, node_id, seq, prepared, prepared_session)
+         VALUES ($1, $2, $3, $4, CASE WHEN $4 THEN $5::bigint END)
          ON CONFLICT (attempt_id, node_id) DO UPDATE SET seq = EXCLUDED.seq,
-           prepared = scheduler_attempt_reports.prepared OR EXCLUDED.prepared
+           prepared_session = EXCLUDED.prepared_session,
+           prepared = EXCLUDED.prepared OR (scheduler_attempt_reports.prepared AND NOT EXISTS
+             (SELECT FROM trainer_gangs WHERE attempt_id=$1))
            WHERE scheduler_attempt_reports.seq < EXCLUDED.seq
          RETURNING 1",
     )
@@ -213,6 +221,7 @@ pub(crate) async fn on_status(
     .bind(node)
     .bind(seq)
     .bind(s.phase == AttemptPhase::Prepared as i32)
+    .bind(session)
     .fetch_optional(&mut *tx)
     .await?;
     if fresh.is_none() {
@@ -228,6 +237,10 @@ pub(crate) async fn on_status(
             "the machine confirmed the attempt ended",
         )
         .await?;
+        tx.commit().await?;
+        return Ok(());
+    }
+    if crate::modules::gang::hold_report(&mut tx, &attempt, node, s).await? {
         tx.commit().await?;
         return Ok(());
     }
@@ -398,7 +411,31 @@ async fn apply_live_status(
         AttemptPhase::Exited => {
             let a = acknowledge(tx, attempt).await?;
             let job = lock_job(tx, org, job_id).await?;
-            let kind = ExitKind::try_from(s.exit_kind).unwrap_or(ExitKind::Unspecified);
+            let kind = match ExitKind::try_from(s.exit_kind) {
+                // Only the writer can confirm a pause, at the step it actually saved.
+                Ok(ExitKind::Paused) if crate::modules::gang::requested(&job.resource_request) => {
+                    let saved: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT FROM checkpoints WHERE attempt_id=$1
+                          AND attempt_epoch=$2 AND node_id=$3 AND trainer_writer(attempt_id,node_id)
+                          AND state='COMMITTED' AND global_step=$4 AND 'shards.json'=ANY(hf_resume_files))",
+                    )
+                    .bind(a.id).bind(a.epoch).bind(node).bind(step)
+                    .fetch_one(&mut **tx).await?;
+                    if saved {
+                        ExitKind::Paused
+                    } else {
+                        ExitKind::Failed
+                    }
+                }
+                // A dry-run result cannot complete a real trainer group.
+                Ok(ExitKind::DryRunOk)
+                    if crate::modules::gang::requested(&job.resource_request) =>
+                {
+                    ExitKind::Failed
+                }
+                Ok(kind) => kind,
+                Err(_) => ExitKind::Unspecified,
+            };
             let companion_ended = trainer.is_some_and(|trainer| trainer != node)
                 && matches!(kind, ExitKind::Completed | ExitKind::DryRunOk);
             if companion_ended {
@@ -682,22 +719,39 @@ async fn settle_holds(
     end: HoldEnd<'_>,
     why: &str,
 ) -> Result<(), SchedError> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM resource_reservations WHERE attempt_id = $1
+    let claimed;
+    let end = if let HoldEnd::AttemptEnded(stopped) = end {
+        let epoch: Option<i64> = sqlx::query_scalar(
+            "SELECT epoch FROM job_attempts a JOIN trainer_gangs g ON g.attempt_id=a.id WHERE a.id=$1",
+        ).bind(attempt).fetch_optional(&mut **tx).await?;
+        if let Some(epoch) = epoch {
+            claimed = withdraw_launches(tx, attempt, epoch, stopped).await?;
+            HoldEnd::LaunchLost(&claimed)
+        } else {
+            end
+        }
+    } else {
+        end
+    };
+    let ids: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, EXISTS(SELECT FROM scheduler_attempt_reports s WHERE s.attempt_id=$1
+           AND s.node_id=r.node_id AND s.trainer_completed)
+         FROM resource_reservations r WHERE attempt_id = $1
            AND state IN ('HELD','ACTIVE','RELEASING','QUARANTINED') ORDER BY id",
     )
     .bind(attempt)
     .fetch_all(&mut **tx)
     .await?;
-    for id in ids {
+    for (id, completed) in ids {
         if let Some(r) = reservations::lock(tx, id).await? {
-            let release = match end {
-                HoldEnd::AllStopped => true,
-                HoldEnd::NodeStopped(node) if r.node_id == node => true,
-                HoldEnd::NodeStopped(_) => continue,
-                HoldEnd::AttemptEnded(node) => node == Some(r.node_id),
-                HoldEnd::LaunchLost(nodes) => !nodes.contains(&r.node_id),
-            };
+            let release = completed
+                || match end {
+                    HoldEnd::AllStopped => true,
+                    HoldEnd::NodeStopped(node) if r.node_id == node => true,
+                    HoldEnd::NodeStopped(_) => continue,
+                    HoldEnd::AttemptEnded(node) => node == Some(r.node_id),
+                    HoldEnd::LaunchLost(nodes) => !nodes.contains(&r.node_id),
+                };
             let (ended, action) = if release {
                 (
                     reservations::release(tx, &r, why).await?,
@@ -836,6 +890,43 @@ async fn end_pending(
     end_pending_locked(core, tx, a, class, why, stopped_node).await
 }
 
+/// Withdraw work under the gateway's command locks. Only a possibly delivered
+/// launch can keep a reservation after the attempt has been fenced.
+async fn withdraw_launches(
+    tx: &mut Tx,
+    id: Uuid,
+    epoch: i64,
+    stopped_node: Option<Uuid>,
+) -> Result<Vec<Uuid>, SchedError> {
+    // The gateway locks each command when it claims it. Withdraw unsent commands
+    // and keep the hold if any launch may already have left the core.
+    CommandSender::withdraw_in(
+        tx,
+        id,
+        epoch,
+        &[
+            CommandKind::LaunchAttempt,
+            CommandKind::StartAttempt,
+            CommandKind::StageArtifacts,
+            CommandKind::UpdateCredentials,
+        ],
+    )
+    .await?;
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT node_id FROM agent_commands
+         WHERE attempt_id = $1 AND epoch = $2 AND kind = 'LaunchAttempt'
+           AND ($3::uuid IS NULL OR node_id <> $3) AND sent_at IS NOT NULL AND (
+             state <> 'FAILED' OR COALESCE(result->'failure'->>'sub_code', '') NOT IN
+               ('node_draining', 'unsupported_command', 'MRL-VAL-200', 'MRL-VAL-205', 'MRL-NODE-206', 'MRL-NODE-207', 'MRL-STATE-210')
+           )",
+    )
+    .bind(id)
+    .bind(epoch)
+    .bind(stopped_node)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
 /// Settle a PENDING attempt without dropping the locks used to reject its launch.
 pub(super) async fn end_pending_locked(
     core: &Core,
@@ -845,33 +936,7 @@ pub(super) async fn end_pending_locked(
     why: String,
     stopped_node: Option<Uuid>,
 ) -> Result<(), SchedError> {
-    // The gateway locks each command when it claims it. Withdraw unsent commands
-    // and keep the hold if any launch may already have left the core.
-    CommandSender::withdraw_in(
-        &mut tx,
-        a.id,
-        a.epoch,
-        &[
-            CommandKind::LaunchAttempt,
-            CommandKind::StartAttempt,
-            CommandKind::StageArtifacts,
-            CommandKind::UpdateCredentials,
-        ],
-    )
-    .await?;
-    let may_have_started: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT node_id FROM agent_commands
-         WHERE attempt_id = $1 AND epoch = $2 AND kind = 'LaunchAttempt'
-           AND ($3::uuid IS NULL OR node_id <> $3) AND sent_at IS NOT NULL AND (
-             state <> 'FAILED' OR COALESCE(result->'failure'->>'sub_code', '') NOT IN
-               ('node_draining', 'unsupported_command', 'MRL-VAL-200', 'MRL-VAL-205', 'MRL-NODE-206', 'MRL-NODE-207', 'MRL-STATE-210')
-           )",
-    )
-    .bind(a.id)
-    .bind(a.epoch)
-    .bind(stopped_node)
-    .fetch_all(&mut *tx)
-    .await?;
+    let may_have_started = withdraw_launches(&mut tx, a.id, a.epoch, stopped_node).await?;
     if !may_have_started.is_empty() {
         let a = acknowledge(&mut tx, a).await?;
         lose_with_failure(
@@ -924,6 +989,7 @@ pub(super) async fn end_before_launch(
 pub(crate) async fn on_reconcile(
     core: &Core,
     node: Uuid,
+    session: i64,
     seq: i64,
     report: &ReconcileReport,
 ) -> Result<(), SchedError> {
@@ -948,14 +1014,14 @@ pub(crate) async fn on_reconcile(
                 running.insert(id.as_uuid());
             }
         }
-        on_status(core, node, seq, s).await?;
+        on_status(core, node, session, seq, s).await?;
     }
     // Live here, not in the report, and nothing newer heard: the machine lost it.
     let missing: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT DISTINCT a.id, a.org_id FROM job_attempts a
          JOIN attempt_placements p ON p.attempt_id = a.id AND p.node_id = $1
          LEFT JOIN scheduler_attempt_reports s ON s.attempt_id = a.id AND s.node_id = $1
-         WHERE a.state IN ('LAUNCHING','RUNNING') AND COALESCE(s.seq, 0) < $2",
+         WHERE a.state IN ('LAUNCHING','RUNNING') AND COALESCE(s.seq, 0) < $2 AND s.trainer_completed IS NOT TRUE",
     )
     .bind(node)
     .bind(seq)

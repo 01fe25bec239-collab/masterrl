@@ -1006,7 +1006,9 @@
           "summary": "Teach a model to answer like your examples, from conversations or prompt and completion pairs.",
           "supports": {
             "parallelism": [
-              "single"
+              "single",
+              "ddp",
+              "fsdp"
             ],
             "updateStrategies": [
               "full",
@@ -1142,7 +1144,7 @@
         "liveWeightSync": [
           "shared"
         ],
-        "multiNode": false,
+        "multiNode": true,
         "onDemandCheckpoint": true,
         "parallelism": [
           "single"

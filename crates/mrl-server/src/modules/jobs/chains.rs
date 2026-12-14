@@ -374,6 +374,7 @@ impl Chains {
             // <mrl:job-validators P42> P42 validators go right below this line.
             // <mrl:job-validators P43> P43 validators go right below this line.
             // <mrl:job-validators P44> P44 validators go right below this line.
+            std::sync::Arc::new(crate::modules::gang::Preflight(db.clone())),
             // <mrl:job-validators P45> P45 validators go right below this line.
         ]
     }
@@ -455,6 +456,10 @@ impl Chains {
                 // <mrl:completion-verifiers P42> P42 verifiers go right below this line.
                 // <mrl:completion-verifiers P43> P43 verifiers go right below this line.
                 // <mrl:completion-verifiers P44> P44 verifiers go right below this line.
+                std::sync::Arc::new(crate::modules::gang::ConvertedModel(
+                    db.clone(),
+                    crate::modules::artifacts::ArtifactsModule::new(db.clone(), config).store(),
+                )),
                 // <mrl:completion-verifiers P45> P45 verifiers go right below this line.
             ],
             vec![

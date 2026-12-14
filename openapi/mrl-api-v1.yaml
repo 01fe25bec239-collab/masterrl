@@ -667,6 +667,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/checkpoints/{ckpt}:consolidate:
+    post:
+      tags:
+      - checkpoints
+      summary: Queue one conversion per final checkpoint, after the route authorizes checkpoints.write.
+      operationId: consolidate_checkpoint
+      parameters:
+      - name: ckpt
+        in: path
+        description: Sharded checkpoint id.
+        required: true
+        schema:
+          type: string
+      responses:
+        '202':
+          description: The model conversion job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '409':
+          description: Choose a verified sharded final checkpoint.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/checkpoints/{ckpt}:promote:
     post:
       tags:

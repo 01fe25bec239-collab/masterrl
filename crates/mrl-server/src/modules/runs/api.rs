@@ -6,6 +6,7 @@ use crate::error::{ApiError, ErrorCode, FieldError};
 use crate::http::idempotency::{IDEMPOTENCY_KEY, REPLAYED};
 use crate::http::pagination::{Page, PageQuery};
 use crate::modules::artifacts::{self, ArtifactsModule, InputFile};
+use crate::modules::gang;
 use crate::modules::jobs::model::reason;
 use crate::modules::jobs::scope::{self, resource};
 use crate::modules::jobs::transitions::attempt_cols;
@@ -842,7 +843,7 @@ pub(crate) async fn submit_claimed(
         estimate_id: None,
         notes: serde_json::Map::new(),
     };
-    let resolved = chains
+    let mut resolved = chains
         .resolve(&mut scope, &sub.config)
         .await
         .map_err(resolve_error)?;
@@ -859,7 +860,33 @@ pub(crate) async fn submit_claimed(
         resources: resources.clone(),
         max_runtime_seconds: sub.max_runtime_seconds,
     };
-    let verdict = chains.validate(&spec).await?;
+    let (mut verdict, placement) = chains.validate_for_placement(&spec).await?;
+    if gang::gpu_group(&resources) {
+        if let Validation::Accepted(Some(engine)) = verdict {
+            let probe = gang::Probe {
+                db: &db,
+                spec: &spec,
+                engine,
+                placement: &placement,
+                who: &who,
+                sub: &sub,
+                timeout: state.config.submission.probe_timeout_seconds,
+            };
+            match probe.decide(true).await? {
+                Ok(pin) => {
+                    resolved = pin.resolved;
+                    scope.estimate_id = Some(pin.estimate.id);
+                }
+                Err(why) => {
+                    verdict = Validation::Rejected(vec![crate::modules::jobs::Rejection::new(
+                        crate::modules::submission::codes::DOES_NOT_FIT,
+                        Some("/resources/roles"),
+                        why.to_string(),
+                    )])
+                }
+            }
+        }
+    }
     let resource_request = json!(resources);
     let seeds = sub.seeds.clone().unwrap_or_else(|| {
         let n = u32::from_be_bytes(
@@ -990,6 +1017,16 @@ pub(crate) async fn submit_claimed(
                     .bind(engine)
                     .execute(&mut *tx)
                     .await?;
+            }
+            if gang::gpu_group(&resources) {
+                gang::publish(
+                    &mut tx,
+                    run_id,
+                    scope
+                        .estimate_id
+                        .ok_or_else(|| JobsError::changed("training estimate"))?,
+                )
+                .await?;
             }
             JobTransitions::apply(
                 &mut tx,

@@ -432,6 +432,17 @@ pub fn decide(input: &PreflightInput, all: &[MachineFacts], h: &Headroom) -> (Ru
                 best.hostname, estimate.expected, best.usable_gib
             );
         }
+        Verdict::Tight
+            if role.is_some_and(|r| {
+                r.role == WorkloadRole::Trainer && r.replicas > 1 && r.gpu_count > 0
+            }) =>
+        {
+            // Every pin must fit the exact measured configuration, including on submit.
+            out.message = format!(
+                "The fit is tight on {}. The group will use the measured settings. For more headroom, lower the batch size and validate again.",
+                best.hostname
+            );
+        }
         Verdict::Tight => {
             let nvidia = role.is_some_and(|r| {
                 r.gpu_count > 0

@@ -37,6 +37,8 @@ pub mod worker_server;
 // <mrl:lib P37> P37 `pub mod` lines go right below this line.
 pub mod guard;
 // <mrl:lib P44> P44 `pub mod` lines go right below this line.
+pub mod container;
+pub mod distributed;
 // <mrl:lib P45> P45 `pub mod` lines go right below this line.
 
 use std::path::PathBuf;

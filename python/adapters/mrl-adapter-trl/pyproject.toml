@@ -27,6 +27,7 @@ dependencies = [
 ]
 
 [project.entry-points."mrl_runtime.engines"]
+trl-distributed = "mrl_adapter_trl.launch:manifest"
 trl = "mrl_adapter_trl.rl:installed_manifest"
 trl-conformance = "mrl_adapter_trl.conformance:manifest"
 

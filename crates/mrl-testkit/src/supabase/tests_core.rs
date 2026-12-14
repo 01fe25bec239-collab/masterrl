@@ -1194,6 +1194,7 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P42> P42 seed data for the role table goes right below this line.
     // <mrl:roles-seed P43> P43 seed data for the role table goes right below this line.
     // <mrl:roles-seed P44> P44 seed data for the role table goes right below this line.
+    let consolidate = format!("/api/v1/checkpoints/{ckpt}:consolidate");
     // <mrl:roles-seed P45> P45 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
         &core.db,
@@ -2465,6 +2466,7 @@ async fn every_route_answers_by_role_in_team_mode() {
         // <mrl:roles-routes P42> P42 role-table rows go right below this line.
         // <mrl:roles-routes P43> P43 role-table rows go right below this line.
         // <mrl:roles-routes P44> P44 role-table rows go right below this line.
+        row(Method::POST, consolidate, Action::CheckpointsWrite, None),
         // <mrl:roles-routes P45> P45 role-table rows go right below this line.
     ]);
     // A run submission needs an Idempotency-Key (keys are per person).
@@ -2648,6 +2650,7 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P42> P42 expected-status arms go right below this line.
             // <mrl:roles-expected P43> P43 expected-status arms go right below this line.
             // <mrl:roles-expected P44> P44 expected-status arms go right below this line.
+            ("POST", p) if p.ends_with(":consolidate") => &[409],
             // <mrl:roles-expected P45> P45 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],
             ("DELETE", "/api/v1/auth/session") => &[204],

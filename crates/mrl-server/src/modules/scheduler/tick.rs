@@ -296,10 +296,11 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
     sqlx::query(
         "UPDATE job_attempts a SET lease_expires_at = deadlines.until
          FROM (
-           SELECT held.attempt_id, min(GREATEST(held.lease_expires_at, renewal.until)) AS until
+           SELECT held.attempt_id, min(GREATEST(held.lease_expires_at, renewal.until)) FILTER (WHERE s.trainer_completed IS NOT TRUE) AS until
            FROM resource_reservations held
            JOIN job_attempts live ON live.id = held.attempt_id AND live.state IN ('LAUNCHING','RUNNING')
            JOIN compute_pools pool ON pool.id = held.pool_id
+           LEFT JOIN scheduler_attempt_reports s ON s.attempt_id=held.attempt_id AND s.node_id=held.node_id
            LEFT JOIN LATERAL (
              SELECT max(cmd.updated_at + pool.attempt_lease_ttl) AS until
              FROM agent_commands cmd
@@ -353,10 +354,12 @@ async fn leases(core: &Core) -> Result<(), SchedError> {
                 .fetch_all(&mut *tx)
                 .await?;
                 let holds: Vec<(Uuid, time::OffsetDateTime)> = sqlx::query_as(
-                    "SELECT node_id, lease_expires_at FROM resource_reservations WHERE attempt_id = $1",
+                    "SELECT r.node_id, r.lease_expires_at FROM resource_reservations r
+                     LEFT JOIN scheduler_attempt_reports s ON s.attempt_id=r.attempt_id AND s.node_id=r.node_id
+                     WHERE r.attempt_id = $1 AND s.trainer_completed IS NOT TRUE",
                 ).bind(id).fetch_all(&mut *tx).await?;
                 let until = if holds.len() <= 1 {
-                    grants.into_iter().map(|(_, until)| until).chain(a.lease_expires_at).max()
+                    grants.into_iter().filter(|(id, _)| holds.first().is_none_or(|(node, _)| id == node)).map(|(_, until)| until).chain(a.lease_expires_at).max()
                 } else {
                     holds.into_iter().map(|(node, held_until)| {
                         grants.iter().filter(|(n, _)| *n == node)
@@ -557,6 +560,17 @@ async fn deliver_cancel(
     nodes: &[Uuid],
 ) -> Result<(), SchedError> {
     if attempt.attempt_state()? == JobAttemptState::Pending {
+        // A pending gang has no useful work to drain. Fence it now, even if
+        // every launch was accepted before the agents went offline.
+        if crate::modules::gang::requested(&job.resource_request) {
+            return end_unstarted(
+                core,
+                attempt,
+                FailureClass::CancelledByUser,
+                "Cancelled before all trainers started.".into(),
+            )
+            .await;
+        }
         let mut launched = false;
         for &node in nodes {
             let launch = latest_command(&core.db, "LaunchAttempt", attempt, node).await?;
@@ -671,6 +685,17 @@ async fn deliver_pause(
         }
         return Ok(());
     }
+    // Rank zero requests the synchronized save and stop. Other ranks must
+    // not wait for a checkpoint receipt they cannot publish.
+    let writer;
+    let nodes = if crate::modules::gang::requested(&job.resource_request) {
+        writer = sqlx::query_scalar::<_,Uuid>(
+            "SELECT node_id FROM attempt_placements WHERE attempt_id=$1 AND node_rank=0 AND role='trainer'",
+        ).bind(attempt.id).fetch_one(core.db.pool()).await?;
+        std::slice::from_ref(&writer)
+    } else {
+        nodes
+    };
     let refuse = |why: String| async move {
         let mut tx = core.db.begin().await?;
         let row = lock_job(&mut tx, job.org_id, job.id).await?;
@@ -979,7 +1004,19 @@ async fn place_one(
             .map(Vec::as_slice)
             .unwrap_or_default();
         let topology = topology(&job.resource_request, &demand);
-        let (fit, link) = if topology == Topology::AcrossNodes {
+        let mut gang = None;
+        let (fit, link) = if crate::modules::gang::requested(&job.resource_request) {
+            match crate::modules::gang::plan_for_run(&core.db, pool, &demand, nodes, job.run_id)
+                .await?
+            {
+                Ok(plan) => {
+                    let placements = plan.placements().to_vec();
+                    gang = Some(plan);
+                    (Ok(placements), None)
+                }
+                Err(refused) => (Err(refused), None),
+            }
+        } else if topology == Topology::AcrossNodes {
             match across_fit(core, pool, &demand, nodes, &hints).await? {
                 Ok((placements, link)) => (Ok(placements), Some(link)),
                 Err(refused) => (Err(refused), None),
@@ -1000,7 +1037,9 @@ async fn place_one(
         };
         match fit {
             Ok(placements) => {
-                match hold_and_launch(core, job, pool, &placements, link.as_ref()).await? {
+                match hold_and_launch(core, job, pool, &placements, link.as_ref(), gang.as_ref())
+                    .await?
+                {
                     Some((j, a)) => {
                         if let Some(nodes) = capacity.get_mut(&pool.id) {
                             for p in &placements {
@@ -1144,6 +1183,7 @@ async fn hold_and_launch(
     pool: &PoolInfo,
     placements: &[Placement],
     link: Option<&MeasuredLink>,
+    gang: Option<&crate::modules::gang::Plan>,
 ) -> Result<Option<(JobRow, crate::modules::jobs::AttemptRow)>, SchedError> {
     let Some(provider) = core.pipeline.providers.get(pool.provider_kind.as_str()) else {
         return Ok(None);
@@ -1170,7 +1210,8 @@ async fn hold_and_launch(
         .execute(&mut *tx)
         .await?;
     // Lock nodes in the same order even when jobs request their roles in opposite orders.
-    let mut ordered: Vec<_> = placements.iter().collect();
+    let ordinary = if gang.is_some() { &[][..] } else { placements };
+    let mut ordered: Vec<_> = ordinary.iter().collect();
     ordered.sort_unstable_by_key(|p| p.node_id);
     let mut held = Vec::with_capacity(ordered.len());
     for p in ordered {
@@ -1212,6 +1253,12 @@ async fn hold_and_launch(
         None => None,
     };
     let (job, attempt) = JobTransitions::launch(&mut tx, &placed, resume).await?;
+    if let Some(plan) = gang {
+        let Some(reserved) = plan.reserve(tx, provider.as_ref(), pool, &attempt).await? else {
+            return Ok(None);
+        };
+        tx = reserved;
+    }
     for r in &held {
         reservations::activate(&mut tx, r, attempt.id, attempt.epoch).await?;
     }
@@ -1230,7 +1277,7 @@ async fn hold_and_launch(
             return Ok(None);
         }
     }
-    for (rank, p) in placements.iter().enumerate() {
+    for (rank, p) in ordinary.iter().enumerate() {
         let rank = i32::try_from(rank).map_err(|e| SchedError::internal(e.to_string()))?;
         for (role, _) in &p.roles {
             sqlx::query(
