@@ -1193,6 +1193,7 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P41> P41 seed data for the role table goes right below this line.
     // <mrl:roles-seed P42> P42 seed data for the role table goes right below this line.
     // <mrl:roles-seed P43> P43 seed data for the role table goes right below this line.
+    core.db.seed(&format!("INSERT INTO team_settings(org_id,address,transport,signing_key) VALUES('{}','https://core.example','lan',decode(repeat('42',32),'hex'))",org.as_uuid())).await;
     // <mrl:roles-seed P44> P44 seed data for the role table goes right below this line.
     // <mrl:roles-seed P45> P45 seed data for the role table goes right below this line.
     let hidden = crate::p22_telemetry::seed_run_in(
@@ -2464,6 +2465,15 @@ async fn every_route_answers_by_role_in_team_mode() {
         // <mrl:roles-routes P41> P41 role-table rows go right below this line.
         // <mrl:roles-routes P42> P42 role-table rows go right below this line.
         // <mrl:roles-routes P43> P43 role-table rows go right below this line.
+        row(Method::POST, "/api/v1/team/join".into(), Action::AuthSession, Some(json!({"address":"https://core.example"}))),
+        row(Method::POST, "/api/v1/team/workspace".into(), Action::AdminManage, Some(json!({"address":"https://core.example","path":"/api/v1/me/scopes","method":"GET"}))),
+        row(Method::POST, "/api/v1/team/desktop".into(), Action::AdminManage, Some(json!({"address":"https://core.example"}))),
+        row(Method::POST, "/api/v1/team/install".into(), Action::AdminManage, Some(json!({"address":"https://core.example","node":"machine","transport":"lan","name":"Lab"}))),
+        row(Method::GET, format!("/api/v1/team/{org}/overview"), Action::TenancyRead, None),
+        row(Method::GET, format!("/api/v1/team/{org}/history"), Action::TenancyRead, None),
+        row(Method::PUT,format!("/api/v1/team/workspace/uploads/{}/parts/0?address=https://core.example",mrl_domain::ids::UploadId::new()),Action::AdminManage,None),
+        row(Method::POST, format!("/api/v1/team/{org}/manage"), Action::TenancyManageMembers, Some(json!({"action":"invite","role":"viewer","hours":1}))),
+        row(Method::POST, format!("/api/v1/team/{org}/import"), Action::TenancyManageOrg, Some(json!({"source":prj.to_string(),"name":"Copied","experiments":[],"runs":[]}))),
         // <mrl:roles-routes P44> P44 role-table rows go right below this line.
         // <mrl:roles-routes P45> P45 role-table rows go right below this line.
     ]);
@@ -2647,6 +2657,12 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P41> P41 expected-status arms go right below this line.
             // <mrl:roles-expected P42> P42 expected-status arms go right below this line.
             // <mrl:roles-expected P43> P43 expected-status arms go right below this line.
+            (
+                "POST",
+                "/api/v1/team/install" | "/api/v1/team/desktop" | "/api/v1/team/workspace",
+            ) => &[409],
+            ("PUT", p) if p.starts_with("/api/v1/team/workspace/uploads/") => &[409],
+            ("POST", p) if p.starts_with("/api/v1/team/") => &[200],
             // <mrl:roles-expected P44> P44 expected-status arms go right below this line.
             // <mrl:roles-expected P45> P45 expected-status arms go right below this line.
             ("POST", "/api/v1/auth/session") | ("POST", "/api/v1/auth/tokens") => &[201],

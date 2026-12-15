@@ -6779,6 +6779,213 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SyncStatus'
+  /api/v1/team/desktop:
+    post:
+      tags:
+      - team
+      operationId: team_desktop
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamConnect'
+        required: true
+      responses:
+        '200':
+          description: Remote workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamReply'
+        '503':
+          description: Server unreachable
+  /api/v1/team/install:
+    post:
+      tags:
+      - team
+      operationId: team_install
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamInstall'
+        required: true
+      responses:
+        '200':
+          description: Headless team service installed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamReply'
+  /api/v1/team/join:
+    post:
+      tags:
+      - team
+      operationId: team_join
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamJoin'
+        required: true
+      responses:
+        '200':
+          description: Your membership
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamIdentity'
+        '422':
+          description: Request a fresh invite
+  /api/v1/team/workspace:
+    post:
+      tags:
+      - team
+      operationId: team_workspace
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamRequest'
+        required: true
+      responses:
+        '200':
+          description: Response from the selected team
+        '503':
+          description: Server unreachable
+  /api/v1/team/workspace/uploads/{up}/parts/{n}:
+    put:
+      tags:
+      - team
+      operationId: team_upload_part
+      parameters:
+      - name: up
+        in: path
+        description: Upload ID
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        description: Part number
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: address
+        in: query
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              type: array
+              items:
+                type: integer
+                format: int32
+                minimum: 0
+        required: true
+      responses:
+        '200':
+          description: Part receipt
+        '503':
+          description: Server unreachable
+  /api/v1/team/{org}/history:
+    get:
+      tags:
+      - team
+      operationId: team_history
+      parameters:
+      - name: org
+        in: path
+        description: Team organization
+        required: true
+        schema:
+          type: string
+      - name: after
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: One imported project and its run history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamHistory'
+  /api/v1/team/{org}/import:
+    post:
+      tags:
+      - team
+      operationId: team_import
+      parameters:
+      - name: org
+        in: path
+        description: Team organization
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamProject'
+        required: true
+      responses:
+        '200':
+          description: Copied project and history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamReply'
+  /api/v1/team/{org}/manage:
+    post:
+      tags:
+      - team
+      operationId: team_manage
+      parameters:
+      - name: org
+        in: path
+        description: Team organization
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamChange'
+        required: true
+      responses:
+        '200':
+          description: Updated team or single-use invite
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamReply'
+  /api/v1/team/{org}/overview:
+    get:
+      tags:
+      - team
+      operationId: team_overview
+      parameters:
+      - name: org
+        in: path
+        description: Team organization
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Members, machines, queue and GPU hours
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamOverview'
   /api/v1/transfer/{ticket}:
     get:
       tags:
@@ -18690,6 +18897,248 @@ components:
         sign_in:
           $ref: '#/components/schemas/SignInState'
           description: This install's sign-in.
+    TeamChange:
+      oneOf:
+      - type: object
+        required:
+        - revision
+        - action
+        properties:
+          action:
+            type: string
+            enum:
+            - delete
+          revision:
+            type: integer
+            format: int64
+      - type: object
+        required:
+        - role
+        - hours
+        - action
+        properties:
+          action:
+            type: string
+            enum:
+            - invite
+          hours:
+            type: integer
+            format: int32
+            minimum: 0
+          role:
+            type: string
+      - type: object
+        required:
+        - user
+        - revision
+        - action
+        properties:
+          action:
+            type: string
+            enum:
+            - member
+          limits:
+            oneOf:
+            - $ref: '#/components/schemas/TeamLimits'
+            - type: 'null'
+          revision:
+            type: integer
+            format: int64
+          role:
+            type:
+            - string
+            - 'null'
+          user:
+            type: string
+      - type: object
+        required:
+        - preemption
+        - personal
+        - transport
+        - revision
+        - action
+        properties:
+          action:
+            type: string
+            enum:
+            - settings
+          personal:
+            type: array
+            items:
+              type: string
+          preemption:
+            type: boolean
+          revision:
+            type: integer
+            format: int64
+          transport:
+            type: string
+    TeamConnect:
+      type: object
+      required:
+      - address
+      properties:
+        address:
+          type: string
+        change:
+          oneOf:
+          - $ref: '#/components/schemas/TeamChange'
+          - type: 'null'
+        history_after:
+          type:
+          - string
+          - 'null'
+          description: Empty for the first history page. Omit for normal team operations.
+        invite:
+          type:
+          - string
+          - 'null'
+        project:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+    TeamExperiment:
+      type: object
+      required:
+      - id
+      - name
+      - tags
+      properties:
+        description:
+          type:
+          - string
+          - 'null'
+        id:
+          type: string
+        name:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+      additionalProperties: false
+    TeamHistory:
+      type: object
+      properties:
+        next:
+          type:
+          - string
+          - 'null'
+        project:
+          oneOf:
+          - $ref: '#/components/schemas/TeamProject'
+          - type: 'null'
+    TeamIdentity:
+      type: object
+      required:
+      - org
+      - name
+      - address
+      - role
+      - user
+      properties:
+        address:
+          type: string
+        name:
+          type: string
+        org:
+          type: string
+        role:
+          type: string
+        user:
+          type: string
+    TeamInstall:
+      type: object
+      required:
+      - node
+      - name
+      - address
+      - transport
+      properties:
+        address:
+          type: string
+        name:
+          type: string
+        node:
+          type: string
+        transport:
+          type: string
+      additionalProperties: false
+    TeamJoin:
+      type: object
+      required:
+      - address
+      properties:
+        address:
+          type: string
+        invite:
+          type:
+          - string
+          - 'null'
+          description: Omit to reopen an existing membership after a lost reply.
+      additionalProperties: false
+    TeamLimits:
+      type: object
+      description: One member's limits across all projects in the team.
+      required:
+      - max_gpus
+      - max_queued
+      - max_seconds
+      - machines
+      - high
+      properties:
+        high:
+          type: boolean
+          description: Place ahead of normal priority members.
+        machines:
+          type: array
+          items:
+            type: string
+          description: Allowed machine IDs. Empty means all shared machines.
+        max_gpus:
+          type: integer
+          format: int32
+          description: Maximum number of occupied devices.
+        max_queued:
+          type: integer
+          format: int32
+          description: Maximum number of jobs waiting.
+        max_seconds:
+          type: integer
+          format: int64
+          description: Maximum runtime in seconds.
+      additionalProperties: false
+    TeamMachine:
+      type: object
+      required:
+      - id
+      - name
+      - status
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+    TeamMember:
+      type: object
+      required:
+      - user
+      - name
+      - role
+      properties:
+        limits:
+          oneOf:
+          - $ref: '#/components/schemas/TeamLimits'
+          - type: 'null'
+        name:
+          type: string
+        role:
+          type: string
+        user:
+          type: string
     TeamMembership:
       type: object
       description: A team this person belongs to.
@@ -18709,6 +19158,189 @@ components:
           - 'null'
           description: The person's role there.
       additionalProperties: false
+    TeamOverview:
+      type: object
+      required:
+      - revision
+      - preemption
+      - transport
+      - personal
+      - members
+      - machines
+      - queue
+      - usage
+      properties:
+        machines:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamMachine'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamMember'
+        personal:
+          type: array
+          items:
+            type: string
+        preemption:
+          type: boolean
+        queue:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamWaiting'
+        revision:
+          type: integer
+          format: int64
+        transport:
+          type: string
+        usage:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamUsage'
+    TeamProject:
+      type: object
+      required:
+      - source
+      - name
+      - experiments
+      - runs
+      properties:
+        experiments:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamExperiment'
+        name:
+          type: string
+        runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamRun'
+        source:
+          type: string
+      additionalProperties: false
+    TeamReply:
+      type: object
+      properties:
+        history:
+          oneOf:
+          - $ref: '#/components/schemas/TeamHistory'
+          - type: 'null'
+        identity:
+          oneOf:
+          - $ref: '#/components/schemas/TeamIdentity'
+          - type: 'null'
+        invite:
+          type:
+          - string
+          - 'null'
+        overview:
+          oneOf:
+          - $ref: '#/components/schemas/TeamOverview'
+          - type: 'null'
+    TeamRequest:
+      type: object
+      description: A generated API request for a saved workspace. Only the Solo core sees the account token.
+      required:
+      - address
+      - path
+      - method
+      properties:
+        address:
+          type: string
+        binary:
+          type:
+          - boolean
+          - 'null'
+        body:
+          type:
+          - string
+          - 'null'
+        idempotency_key:
+          type:
+          - string
+          - 'null'
+        if_match:
+          type:
+          - string
+          - 'null'
+        last_event_id:
+          type:
+          - string
+          - 'null'
+        method:
+          type: string
+        path:
+          type: string
+        range:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+    TeamRun:
+      type: object
+      required:
+      - id
+      - experiment
+      - name
+      - algorithm
+      - status
+      properties:
+        algorithm:
+          type: string
+        experiment:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        parent:
+          type:
+          - string
+          - 'null'
+        status:
+          type: string
+      additionalProperties: false
+    TeamUsage:
+      type: object
+      required:
+      - member
+      - project
+      - project_id
+      - gpu_hours
+      properties:
+        gpu_hours:
+          type: number
+          format: double
+        member:
+          type: string
+        project:
+          type: string
+        project_id:
+          type: string
+    TeamWaiting:
+      type: object
+      required:
+      - job
+      - name
+      - member
+      - high
+      - reason
+      properties:
+        eta_seconds:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        high:
+          type: boolean
+        job:
+          type: string
+        member:
+          type: string
+        name:
+          type: string
+        reason:
+          type: string
     TimelineEntry:
       type: object
       description: 'One timeline entry: an outbox event of the run''s job or one of its attempts.'
@@ -19157,3 +19789,5 @@ tags:
   description: Feedback tasks, labels, quality and exports.
 - name: providers
   description: Bring-your-own AI providers, their limits and terms notices.
+- name: team
+  description: Team access, machines and GPU sharing.

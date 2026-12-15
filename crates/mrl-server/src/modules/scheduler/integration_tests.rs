@@ -152,6 +152,10 @@ fn pipeline(db: &Db, pause: bool) -> Pipeline {
             Arc::new(PoolMembership),
             Arc::new(PoolFlags),
             Arc::new(MaxQueuedPerProject { max: 100 }),
+            Arc::new(mrl_server::modules::policy::MemberLimits::new(
+                db.clone(),
+                &mrl_server::Config::default(),
+            )),
         ],
         vec![Arc::new(SingleNodePacking)],
         vec![
@@ -3766,3 +3770,6 @@ async fn p37_gateway_rechecks_saved_launch_and_barrier_before_send_and_replay() 
     assert!(commands_received(w.db.db(), node, 99, 104).await.unwrap());
     assert_eq!(w.db.count(&format!("agent_commands WHERE attempt_id='{pending}' AND state='SUPERSEDED' AND sent_at IS NOT NULL")).await,2);
 }
+
+#[path = "../team/scheduler_tests.rs"]
+mod p43_team;

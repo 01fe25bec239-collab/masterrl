@@ -2732,6 +2732,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "hmac",
  "hyper",
  "hyper-util",
  "jsonwebtoken",

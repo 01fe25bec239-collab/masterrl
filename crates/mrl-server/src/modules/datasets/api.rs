@@ -1537,12 +1537,24 @@ pub(super) async fn export_links(
     let mut ctx = ctx
         .clone()
         .with_project(ProjectId::from_uuid(v.project_id).to_string());
+    let (_, member) = crate::modules::team::access::Membership::authorize(
+        &svc.db,
+        &ctx,
+        Some(v.org_id),
+        scope::authorize(
+            state,
+            &ctx,
+            "datasets.export",
+            &dataset_resource(v.org_id, v.project_id, v.dataset_id),
+        ),
+    )
+    .await?;
     ctx.org = Some(storage_org(v.org_id));
     for f in files {
         let size = f.size;
         let t = svc
             .store
-            .ticket(&state.seams, &ctx, &f.key, TicketMethod::Get, size)
+            .bound_ticket(&state.seams, &ctx, &f.key, TicketMethod::Get, size, member)
             .await
             .map_err(storage)?;
         out.push(DatasetExportFile {

@@ -998,6 +998,11 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                                       'Run `mrl config set-token` and paste the token when asked.',
                                       'Or set the `MRL_TOKEN` environment variable for this '
                                       'terminal.']}},
+            {'code': 'MRL-AUTH-431',
+             'title': 'This team invite cannot be used.',
+             'why': 'The link has changed, expired, been used or been withdrawn.',
+             'what_to_do': {'steps': ['Ask a team owner for a new invite and check the server '
+                                      'address with them.']}},
             {'code': 'MRL-CAP-001',
              'title': 'No engine here supports this method.',
              'why': "The training engines on this machine can't run the method you picked.",
@@ -2041,6 +2046,12 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                                       'with `ollama serve`.',
                                       'Run the connection test again from Settings, then '
                                       'Providers.']}},
+            {'code': 'MRL-LINK-432',
+             'title': 'The team server is unreachable.',
+             'why': 'The app could not reach the team server over the selected connection.',
+             'what_to_do': {'steps': ['Your running jobs are safe. Check the server address and '
+                                      'your network, then try again.',
+                                      'For SSH or Cloudflare, make sure your tunnel is running.']}},
             {'code': 'MRL-MODEL-001',
              'title': "The app did not load this model's files, to keep your computer safe.",
              'why': 'The weights use the pickle format, which can run hidden code. The app allows '
@@ -2393,6 +2404,14 @@ CATALOG: dict[str, Any] = {'schema_version': 1,
                     'app stops before it goes past it.',
              'what_to_do': {'steps': ['Wait a minute and try again.',
                                       "Or raise the limit in the provider's settings."]}},
+            {'code': 'MRL-QUOTA-430',
+             'title': 'This job is waiting for its turn on the team.',
+             'why': 'A member limit, a personal machine, or another member’s turn is keeping this '
+                    'job in the queue.',
+             'what_to_do': {'steps': ['Check the reason in the team queue. A free machine goes to '
+                                      'the highest priority member with the least recent GPU use.',
+                                      'Ask the owner to review your limits if the job cannot '
+                                      'fit.']}},
             {'code': 'MRL-RES-001',
              'title': 'The item you asked for could not be found.',
              'why': 'It may have been deleted, or the link may point to the wrong item.',
