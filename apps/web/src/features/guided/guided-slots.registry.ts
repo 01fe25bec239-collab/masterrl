@@ -19,3 +19,14 @@ export const guidedTrySlots: readonly GuidedTrySlot[] = [
 export const guidedRecommendationSlots: readonly GuidedRecommendationSlot[] = [
   // <mrl:entries P49> Recommendation entries go right below this line.
 ];
+
+/** Goals that need a published reward before choosing a plan. */
+export const guidedRewardSlots: readonly {
+  goalId: string;
+  load: () => Promise<{ default: ComponentType<{ onReady: (version: string) => void }> }>;
+}[] = [
+  {
+    goalId: 'checkable-answers',
+    load: () => import('../rl/Signals').then((m) => ({ default: m.GuidedSignals })),
+  },
+];
