@@ -38,6 +38,7 @@ pub mod worker_server;
 pub mod guard;
 // <mrl:lib P44> P44 `pub mod` lines go right below this line.
 // <mrl:lib P45> P45 `pub mod` lines go right below this line.
+pub mod serving;
 
 use std::path::PathBuf;
 use std::sync::Arc;

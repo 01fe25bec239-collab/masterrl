@@ -4435,6 +4435,158 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/playground:
+    get:
+      tags: []
+      operationId: get_playground
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaygroundCatalog'
+  /api/v1/projects/{prj}/playground/chat:
+    post:
+      tags: []
+      operationId: chat_playground
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaygroundChat'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaygroundReply'
+  /api/v1/projects/{prj}/playground/prompts:
+    put:
+      tags: []
+      operationId: save_playground_prompts
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaygroundPrompts'
+        required: true
+      responses:
+        '204': {}
+  /api/v1/projects/{prj}/playground/sessions:
+    post:
+      tags: []
+      operationId: start_playground_session
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaygroundStart'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaygroundStarted'
+  /api/v1/projects/{prj}/playground/sessions/{id}:
+    put:
+      tags: []
+      operationId: share_playground_session
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaygroundShare'
+        required: true
+      responses:
+        '204': {}
+    delete:
+      tags: []
+      operationId: stop_playground_session
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204': {}
+  /api/v1/projects/{prj}/playground/sessions/{id}/token:
+    post:
+      tags: []
+      operationId: issue_playground_token
+      parameters:
+      - name: prj
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaygroundToken'
   /api/v1/projects/{prj}/promotion-policy:
     get:
       tags:
@@ -15770,6 +15922,220 @@ components:
         wsl:
           type: boolean
           description: True when the machine runs Windows and the agent goes inside WSL2.
+    PlaygroundCatalog:
+      type: object
+      required:
+      - sessions
+      - models
+      - machines
+      - engines
+      - prompt_sets
+      - team
+      properties:
+        engines:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaygroundEngine'
+        machines:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaygroundChoice'
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaygroundChoice'
+        prompt_sets:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaygroundPrompts'
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaygroundSession'
+        team:
+          type: boolean
+    PlaygroundChat:
+      type: object
+      required:
+      - session_id
+      - messages
+      properties:
+        max_tokens:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaygroundMessage'
+        session_id:
+          type: string
+        temperature:
+          type:
+          - number
+          - 'null'
+          format: double
+        top_p:
+          type:
+          - number
+          - 'null'
+          format: double
+      additionalProperties: false
+    PlaygroundChoice:
+      type: object
+      required:
+      - id
+      - label
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        run_id:
+          type:
+          - string
+          - 'null'
+    PlaygroundEngine:
+      type: object
+      required:
+      - id
+      - label
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        unavailable:
+          type:
+          - string
+          - 'null'
+    PlaygroundMessage:
+      type: object
+      required:
+      - role
+      - content
+      properties:
+        content:
+          type: string
+        role:
+          type: string
+      additionalProperties: false
+    PlaygroundPrompts:
+      type: object
+      required:
+      - name
+      - prompts
+      properties:
+        name:
+          type: string
+        prompts:
+          type: array
+          items:
+            type: string
+      additionalProperties: false
+    PlaygroundReply:
+      type: object
+      required:
+      - text
+      - warning
+      properties:
+        text:
+          type: string
+        warning:
+          type: boolean
+    PlaygroundSession:
+      type: object
+      required:
+      - id
+      - subject
+      - engine
+      - node_id
+      - state
+      - owner
+      - warning
+      - members
+      - version
+      - idle_minutes
+      properties:
+        engine:
+          type: string
+        id:
+          type: string
+        idle_minutes:
+          type: integer
+          format: int32
+        members:
+          type: array
+          items:
+            type: string
+        node_id:
+          type: string
+        owner:
+          type: boolean
+        state:
+          type: string
+        subject:
+          type: string
+        version:
+          type: integer
+          format: int32
+        warning:
+          type: boolean
+    PlaygroundShare:
+      type: object
+      required:
+      - members
+      - version
+      properties:
+        members:
+          type: array
+          items:
+            type: string
+        version:
+          type: integer
+          format: int32
+      additionalProperties: false
+    PlaygroundStart:
+      type: object
+      required:
+      - id
+      - node_id
+      - subject
+      - engine
+      properties:
+        engine:
+          type: string
+        id:
+          type: string
+        idle_minutes:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        node_id:
+          type: string
+        subject:
+          type: string
+      additionalProperties: false
+    PlaygroundStarted:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: string
+    PlaygroundToken:
+      type: object
+      required:
+      - base_url
+      - key
+      properties:
+        base_url:
+          type: string
+        key:
+          type: string
     PoolView:
       type: object
       description: A pool.

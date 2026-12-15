@@ -74,4 +74,6 @@ pub mod providers;
 // <mrl:modules P43> P43 `pub mod` lines go right below this line.
 // <mrl:modules P44> P44 `pub mod` lines go right below this line.
 // <mrl:modules P45> P45 `pub mod` lines go right below this line.
+pub mod playground;
+pub mod serving;
 // </mrl:modules>

@@ -153,4 +153,13 @@ export const navRegistry: readonly NavEntry[] = [
   // <mrl:entries P43> P43 entries go right below this line.
   // <mrl:entries P44> P44 entries go right below this line.
   // <mrl:entries P45> P45 entries go right below this line.
+  {
+    id: 'playground',
+    label: 'Playground',
+    path: '/playground',
+    icon: 'play',
+    section: 'project',
+    keywords: ['chat', 'compare', 'serve'],
+    load: () => import('../features/playground/PlaygroundPage'),
+  },
 ];

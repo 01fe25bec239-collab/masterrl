@@ -14,6 +14,7 @@ export interface GuidedRecommendationSlot {
 
 export const guidedTrySlots: readonly GuidedTrySlot[] = [
   // <mrl:entries P45> Try your model entries go right below this line.
+  { id: 'playground', load: () => import('../playground/TryModel') },
 ];
 
 export const guidedRecommendationSlots: readonly GuidedRecommendationSlot[] = [

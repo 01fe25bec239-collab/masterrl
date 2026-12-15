@@ -39,4 +39,5 @@ export const pageRoutes: readonly PageRoute[] = [
   // <mrl:entries P43> P43 entries go right below this line.
   // <mrl:entries P44> P44 entries go right below this line.
   // <mrl:entries P45> P45 entries go right below this line.
+  { path: '/playground/$runId', load: () => import('../features/playground/PlaygroundPage') },
 ];
