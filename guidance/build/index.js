@@ -1106,8 +1106,27 @@ export const catalog = deepFreeze({
       "plain": "A small set of new weights trained on top of a frozen model."
     },
     {
+      "term": "agreement",
+      "plain": "How often annotators give the same answer to the same item, beyond what chance would give."
+    },
+    {
+      "term": "AI",
+      "plain": "Computer programs that learn from data, like the language models you train here.",
+      "aliases": [
+        "artificial intelligence"
+      ]
+    },
+    {
       "term": "AMD",
       "plain": "A company that makes CPUs and GPUs."
+    },
+    {
+      "term": "API",
+      "plain": "A way for one program to ask another program to do something over the network."
+    },
+    {
+      "term": "API key",
+      "plain": "A secret code a provider gives you so its service knows the requests come from you."
     },
     {
       "term": "Apple Silicon",
@@ -1153,6 +1172,13 @@ export const catalog = deepFreeze({
         "checkpoints"
       ],
       "plain": "A saved copy of the model during training that you can resume from or use later."
+    },
+    {
+      "term": "CLI",
+      "plain": "A program you use by typing commands in a terminal instead of clicking buttons.",
+      "aliases": [
+        "command-line tool"
+      ]
     },
     {
       "term": "Colocated mode",
@@ -1244,6 +1270,10 @@ export const catalog = deepFreeze({
       "plain": "One full pass of training over every sample in the dataset."
     },
     {
+      "term": "feedback task",
+      "plain": "A list of answers for people or an AI judge to rate, compare or correct."
+    },
+    {
       "term": "Fine-tuning",
       "plain": "Training an existing model a little more so it gets better at your task."
     },
@@ -1277,6 +1307,10 @@ export const catalog = deepFreeze({
         "gigabytes"
       ],
       "plain": "A gigabyte, a unit of memory or disk space equal to about one billion bytes."
+    },
+    {
+      "term": "gold item",
+      "plain": "A feedback item with a known right answer, used to check how carefully people annotate."
     },
     {
       "term": "GPU",
@@ -1376,8 +1410,16 @@ export const catalog = deepFreeze({
       "plain": "A program that learned patterns from data and uses them to write answers."
     },
     {
+      "term": "model distillation",
+      "plain": "Training one model to copy the answers of another model."
+    },
+    {
       "term": "NVIDIA",
       "plain": "A company that makes the GPUs most training tools support."
+    },
+    {
+      "term": "open-weight model",
+      "plain": "A model whose files you can download and run on your own computer."
     },
     {
       "term": "OS",
@@ -1529,6 +1571,13 @@ export const catalog = deepFreeze({
       "plain": "Training where the model tries answers and learns from the scores they get."
     },
     {
+      "term": "RLAIF",
+      "plain": "Training with preferences that an AI judge chose, instead of people.",
+      "aliases": [
+        "AI feedback"
+      ]
+    },
+    {
       "term": "RLHF",
       "aliases": [
         "reinforcement learning from human feedback"
@@ -1639,6 +1688,10 @@ export const catalog = deepFreeze({
     {
       "term": "Unified memory",
       "plain": "Memory on Apple Silicon Macs that the CPU and GPU share."
+    },
+    {
+      "term": "URL",
+      "plain": "The address of a website or a service, like https://api.example.com."
     },
     {
       "term": "uv",
@@ -2351,6 +2404,19 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CAP-390",
+      "title": "Custom commands need Linux with bubblewrap on this computer.",
+      "why": "A custom command runs inside a sandbox with no access to your MasterRL data. Only Linux with bubblewrap offers that sandbox today.",
+      "what_to_do": {
+        "steps": [
+          "Use an API key provider or a local model server instead."
+        ],
+        "linux": [
+          "Install bubblewrap, for example with `sudo apt install bubblewrap`, then test the provider again."
+        ]
+      }
+    },
+    {
       "code": "MRL-CONFLICT-001",
       "title": "Someone changed this item after you opened it.",
       "why": "The version you edited is older than the saved one.",
@@ -2523,6 +2589,38 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-CONFLICT-390",
+      "title": "An AI provider with this name already exists in this project.",
+      "why": "Provider names are unique in a project, so runs and labels always name one provider.",
+      "what_to_do": {
+        "steps": [
+          "Pick another name.",
+          "Or change the existing provider instead."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CONFLICT-391",
+      "title": "A feedback task with this name already exists in this project.",
+      "why": "Task names are unique in a project, so exports always name one task.",
+      "what_to_do": {
+        "steps": [
+          "Pick another name."
+        ]
+      }
+    },
+    {
+      "code": "MRL-CONFLICT-392",
+      "title": "Another job is already using this AI provider for this project.",
+      "why": "One labelling or generation job runs per provider at a time. That keeps the provider's limits exact.",
+      "what_to_do": {
+        "steps": [
+          "Wait for the other job to finish, then start this one.",
+          "Or use another provider."
+        ]
+      }
+    },
+    {
       "code": "MRL-DATA-001",
       "title": "Your dataset did not pass its checks.",
       "why": "Some rows are empty, are missing fields, or don't match the chosen format.",
@@ -2654,6 +2752,17 @@ export const catalog = deepFreeze({
           "Open the scoring report to see the first problem.",
           "Make the script return a number in its range for each answer.",
           "Try the script on a few items with the trial run before you use it."
+        ]
+      }
+    },
+    {
+      "code": "MRL-DATA-390",
+      "title": "The job's generated answers or labels can't be used.",
+      "why": "The job's output file is missing, too large or doesn't match the task. Nothing was added to the task.",
+      "what_to_do": {
+        "steps": [
+          "Open the job's logs to see what it wrote.",
+          "Start the generation or labelling again."
         ]
       }
     },
@@ -3487,6 +3596,18 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-LINK-390",
+      "title": "The app couldn't reach the AI provider.",
+      "why": "The provider didn't answer, refused the request, or answered in a way the app can't read. The message names the step that failed.",
+      "what_to_do": {
+        "steps": [
+          "Check the provider's address, model name and API key.",
+          "For a local server, check that it is running, for example with `ollama serve`.",
+          "Run the connection test again from Settings, then Providers."
+        ]
+      }
+    },
+    {
       "code": "MRL-MODEL-001",
       "title": "The app did not load this model's files, to keep your computer safe.",
       "why": "The weights use the pickle format, which can run hidden code. The app allows only safetensors files.",
@@ -3971,6 +4092,17 @@ export const catalog = deepFreeze({
         "steps": [
           "Close live views you no longer need, like old browser tabs on run pages.",
           "Watch fewer things in one view, then try again."
+        ]
+      }
+    },
+    {
+      "code": "MRL-QUOTA-390",
+      "title": "The provider's request or spending limit was reached.",
+      "why": "The provider has a limit on requests per minute or on spending per job. The app stops before it goes past it.",
+      "what_to_do": {
+        "steps": [
+          "Wait a minute and try again.",
+          "Or raise the limit in the provider's settings."
         ]
       }
     },
@@ -4509,6 +4641,51 @@ export const catalog = deepFreeze({
       }
     },
     {
+      "code": "MRL-STATE-390",
+      "title": "Read and accept the provider's terms notice first.",
+      "why": "This use turns the provider's answers into training data or training signal. Some providers don't allow that, so the app asks you once per provider and use.",
+      "what_to_do": {
+        "steps": [
+          "Open the provider in Settings, then Providers, and read its notice.",
+          "Choose \"I understand, continue\" if you may use it this way.",
+          "Or pick a local open-weight model instead."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-391",
+      "title": "Custom command providers run only in the desktop app.",
+      "why": "A custom command runs a program on the computer that serves MasterRL. A shared team server must not run people's own programs or subscriptions.",
+      "what_to_do": {
+        "steps": [
+          "Add this provider in the desktop app on your own computer.",
+          "Or connect the service through its API key instead."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-392",
+      "title": "This feedback task doesn't take answers now.",
+      "why": "The task is closed, still getting its items, or the item isn't assigned to you anymore.",
+      "what_to_do": {
+        "steps": [
+          "Ask for the next item to get one assigned to you.",
+          "Ask a maintainer to open the task again if it was closed early."
+        ]
+      }
+    },
+    {
+      "code": "MRL-STATE-393",
+      "title": "The labels don't pass the task's quality gate yet.",
+      "why": "Exports need enough agreement between annotators and enough answered items. This keeps low-quality labels out of training.",
+      "what_to_do": {
+        "steps": [
+          "Collect more answers or resolve the disputed items, then export again.",
+          "A maintainer can export anyway with an override, which is recorded."
+        ]
+      }
+    },
+    {
       "code": "MRL-STORE-001",
       "title": "The app refused a storage path.",
       "why": "The path points outside your workspace's storage area, or it has a part the app doesn't allow, like `..`.",
@@ -4963,6 +5140,28 @@ export const catalog = deepFreeze({
         "steps": [
           "Fix each field the message names.",
           "Keep at least one gate, and ask for 1 to 5 approvals."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-390",
+      "title": "The AI provider's settings need a change.",
+      "why": "A field of the provider can't be used as written. Every problem is listed with the field it is in.",
+      "what_to_do": {
+        "steps": [
+          "Fix each field the message names.",
+          "Store the provider's API key as a secret first, then pick that secret here."
+        ]
+      }
+    },
+    {
+      "code": "MRL-VAL-391",
+      "title": "The feedback task or answer needs a change.",
+      "why": "A field can't be used as written. Every problem is listed with the field it is in.",
+      "what_to_do": {
+        "steps": [
+          "Fix each field the message names.",
+          "For answers, use the choices the task offers, like A, B or tie."
         ]
       }
     },
@@ -5757,7 +5956,43 @@ export const catalog = deepFreeze({
         "estimated": true
       }
     ]
-  }
+  },
+  "notices": [
+    {
+      "id": "distillation",
+      "version": 1,
+      "title": "Check this provider's terms before using it to train a model.",
+      "body": [
+        "Training or improving another model with answers from closed models, like OpenAI, Anthropic or Google, may break their terms.",
+        "This can count as model distillation.",
+        "Unless you have permission, your account may be suspended or banned.",
+        "Permission can come from your job, like an authorized employee, or from a specific agreement.",
+        "MasterRL can't check this for you."
+      ],
+      "actions": {
+        "read_terms": "Read the provider's terms",
+        "accept": "I understand, continue",
+        "use_local": "Use a local open-weight model instead"
+      }
+    },
+    {
+      "id": "subscription_cli",
+      "version": 1,
+      "title": "Using a subscription through a command-line tool may break its terms.",
+      "body": [
+        "This provider runs a command on this computer, like a tool from a service you subscribe to.",
+        "Many consumer subscriptions allow only personal use in their own apps.",
+        "Using them from another program, or to make training data, may break that service's terms.",
+        "Your account may be suspended or banned.",
+        "MasterRL can't check this for you."
+      ],
+      "actions": {
+        "read_terms": "Read the service's terms",
+        "accept": "I understand, continue",
+        "use_local": "Use a local open-weight model instead"
+      }
+    }
+  ]
 });
 
 const find = (list, key, value) => list.find((item) => item[key] === value);
@@ -5775,3 +6010,4 @@ export const getRecipe = (id) => find(catalog.recipes, "id", id);
 export const getHardwareProfile = (id) => find(catalog.hardware.profiles, "id", id);
 export const getRequirement = (task, platform) =>
   catalog.requirements.rows.find((r) => r.task === task && r.platform === platform);
+export const getNotice = (id) => find(catalog.notices ?? [], "id", id);

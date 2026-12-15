@@ -3793,6 +3793,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/projects/{prj}/providers:
+    get:
+      tags:
+      - providers
+      operationId: list_ai_providers
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The project's providers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderList'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - providers
+      operationId: create_ai_provider
+      parameters:
+      - name: prj
+        in: path
+        description: Project id, `prj_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderInput'
+        required: true
+      responses:
+        '201':
+          description: The new provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '404':
+          description: No such project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The name is taken (MRL-CONFLICT-390), or a custom command on a team server (MRL-STATE-391).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Fields to change (MRL-VAL-390).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/projects/{prj}/rewards:
     get:
       tags:
@@ -4109,6 +4176,231 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '409':
           description: It was decided already (MRL-STATE-324).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/providers/{p}:
+    get:
+      tags:
+      - providers
+      operationId: get_ai_provider
+      parameters:
+      - name: p
+        in: path
+        description: Provider id, `prv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '404':
+          description: No such provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    put:
+      tags:
+      - providers
+      operationId: replace_ai_provider
+      parameters:
+      - name: p
+        in: path
+        description: Provider id, `prv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderInput'
+        required: true
+      responses:
+        '200':
+          description: The provider with its new settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '404':
+          description: No such provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The name is taken (MRL-CONFLICT-390).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Fields to change (MRL-VAL-390); the kind can't change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - providers
+      operationId: delete_ai_provider
+      parameters:
+      - name: p
+        in: path
+        description: Provider id, `prv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Removed (also when already removed). Records that name it keep it.
+        '404':
+          description: No such provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/providers/{p}/notice:
+    get:
+      tags:
+      - providers
+      operationId: get_ai_provider_notice
+      parameters:
+      - name: p
+        in: path
+        description: Provider id, `prv_…`.
+        required: true
+        schema:
+          type: string
+      - name: use
+        in: query
+        description: |-
+          `judge_rewards`, `ai_labels`, `teacher_outputs`, `synthetic_data`, `evaluation` or
+          `candidates`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The notices this use needs and whether you accepted them.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderNotice'
+        '404':
+          description: No such provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Unknown use (MRL-VAL-390).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/providers/{p}/notice:acknowledge:
+    post:
+      tags:
+      - providers
+      operationId: acknowledge_ai_provider_notice
+      parameters:
+      - name: p
+        in: path
+        description: Provider id, `prv_…`.
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderNoticeAcknowledge'
+        required: true
+      responses:
+        '200':
+          description: The notice state after accepting.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderNotice'
+        '403':
+          description: You may not make this kind of training signal in the project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: 'The notice changed since it was shown (MRL-STATE-390): read it again.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Unknown use or a notice this use doesn't need (MRL-VAL-390).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/providers/{p}/uses:
+    get:
+      tags:
+      - providers
+      operationId: list_ai_provider_uses
+      parameters:
+      - name: p
+        in: path
+        description: Provider id, `prv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Jobs and feedback tasks that used the provider, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderUseList'
+        '404':
+          description: No such provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/providers/{p}:test:
+    post:
+      tags:
+      - providers
+      operationId: test_ai_provider
+      parameters:
+      - name: p
+        in: path
+        description: Provider id, `prv_…`.
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Each step of the test, with plain diagnostics (MRL-LINK-390, MRL-QUOTA-390, MRL-CAP-390 when one fails).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderTestResult'
+        '404':
+          description: No such provider.
           content:
             application/json:
               schema:
@@ -13840,6 +14132,482 @@ components:
           type: string
           description: Why this version should be promoted.
       additionalProperties: false
+    Provider:
+      type: object
+      description: A provider as the API shows it. It never holds a key.
+      required:
+      - id
+      - project_id
+      - name
+      - kind
+      - model
+      - open_weight
+      - limits
+      - created_by
+      - created_at
+      - updated_at
+      properties:
+        base_url:
+          type:
+          - string
+          - 'null'
+          description: The API address (none for custom commands).
+        command:
+          oneOf:
+          - $ref: '#/components/schemas/ProviderCommand'
+            description: Custom command.
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        created_by:
+          type: string
+          description: Who made it.
+        id:
+          type: string
+          description: '`prv_…`.'
+        kind:
+          type: string
+          description: Kind.
+        limits:
+          $ref: '#/components/schemas/ProviderLimits'
+          description: Limits.
+        model:
+          type: string
+          description: Model.
+        model_version_id:
+          type:
+          - string
+          - 'null'
+          description: Served model version, `mv_…`.
+        name:
+          type: string
+          description: Name.
+        open_weight:
+          type: boolean
+          description: 'Open weights: no terms notice needed.'
+        project_id:
+          type: string
+          description: '`prj_…`.'
+        secret_id:
+          type:
+          - string
+          - 'null'
+          description: The secret holding the key, `sec_…`.
+        server:
+          type:
+          - string
+          - 'null'
+          description: Local server.
+        terms_url:
+          type:
+          - string
+          - 'null'
+          description: The provider's terms page.
+        updated_at:
+          type: string
+          format: date-time
+          description: Last change.
+    ProviderAlternative:
+      type: object
+      description: An open-weight provider of the project, offered instead of a closed one.
+      required:
+      - id
+      - name
+      - kind
+      - model
+      properties:
+        id:
+          type: string
+          description: '`prv_…`.'
+        kind:
+          type: string
+          description: Kind.
+        model:
+          type: string
+          description: Model.
+        name:
+          type: string
+          description: Name.
+    ProviderCommand:
+      type: object
+      description: |-
+        A custom command: `program` with `args` runs in the agent's `command` sandbox. It reads
+        the prompt on standard input and prints the answer on standard output. No shell runs it;
+        the only placeholder is `{model}`, which replaces a whole argument.
+      required:
+      - program
+      properties:
+        args:
+          type: array
+          items:
+            type: string
+          description: Arguments, passed as they are.
+        network:
+          type: boolean
+          description: Let the command use the network (off by default).
+        output_limit_bytes:
+          type: integer
+          format: int64
+          description: Most bytes it may print (1 KiB – 1 MiB, default 1 MiB).
+          minimum: 0
+        program:
+          type: string
+          description: An absolute path to the program, like `/usr/local/bin/my-ai`.
+        read_paths:
+          type: array
+          items:
+            type: string
+          description: Extra folders it may read (absolute), like the tool's install folder.
+        timeout_seconds:
+          type: integer
+          format: int32
+          description: Seconds one answer may take (1–600, default 60).
+          minimum: 0
+      additionalProperties: false
+    ProviderInput:
+      type: object
+      description: '`POST /projects/{prj}/providers` and `PUT /providers/{p}`.'
+      required:
+      - name
+      - kind
+      properties:
+        base_url:
+          type:
+          - string
+          - 'null'
+          description: 'The API address. Defaults: Anthropic, Gemini and each local server have one.'
+        command:
+          oneOf:
+          - $ref: '#/components/schemas/ProviderCommand'
+            description: Custom commands only.
+          - type: 'null'
+        kind:
+          type: string
+          description: |-
+            `openai_compatible`, `anthropic`, `gemini`, `local`, `masterrl_model` or
+            `custom_command`.
+        limits:
+          oneOf:
+          - $ref: '#/components/schemas/ProviderLimits'
+            description: Limits; defaults apply to missing fields.
+          - type: 'null'
+        model:
+          type: string
+          description: The model name the provider knows, like `llama3.2:1b`.
+        model_version_id:
+          type:
+          - string
+          - 'null'
+          description: 'MasterRL model versions: the served version, `mv_…`.'
+        name:
+          type: string
+          description: 'Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1–64).'
+        open_weight:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            The model's weights are open and it runs where you control it, so its terms notice
+            is not needed. Defaults: true for local servers and MasterRL models, else false.
+        secret_id:
+          type:
+          - string
+          - 'null'
+          description: The secret holding the API key, `sec_…`. It must allow the `ai_provider` use.
+        server:
+          type:
+          - string
+          - 'null'
+          description: 'Local servers: `ollama`, `lm_studio`, `vllm`, `llama_cpp` or `mlx`.'
+        terms_url:
+          type:
+          - string
+          - 'null'
+          description: The provider's terms page.
+      additionalProperties: false
+    ProviderLimits:
+      type: object
+      description: Request and spending limits.
+      properties:
+        cache:
+          type: boolean
+          description: Answer identical requests from a cache instead of calling again.
+          default: true
+        max_concurrency:
+          type: integer
+          format: int32
+          description: Requests at once (1–64).
+          default: 4
+          minimum: 0
+        max_spend_usd_per_job:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: |-
+            Stop a job once it has spent this much, in US dollars. Needs the prices and a
+            provider that reports token usage.
+          default: null
+        price_in_per_mtok:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Price per million input tokens, US dollars.
+          default: null
+        price_out_per_mtok:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: Price per million output tokens, US dollars.
+          default: null
+        requests_per_minute:
+          type: integer
+          format: int32
+          description: Requests per minute (1–10000).
+          default: 60
+          minimum: 0
+        timeout_seconds:
+          type: integer
+          format: int32
+          description: Seconds one request may take (1–600).
+          default: 60
+          minimum: 0
+      additionalProperties: false
+    ProviderList:
+      type: object
+      description: '`GET /projects/{prj}/providers`.'
+      required:
+      - items
+      - commands_available
+      properties:
+        commands_available:
+          type: boolean
+          description: Custom commands can run on this computer (Linux with bubblewrap, Solo core).
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Provider'
+          description: The project's providers, oldest first.
+    ProviderNotice:
+      type: object
+      description: What must be accepted before using the provider for this use.
+      required:
+      - provider_id
+      - use
+      - blocked
+      - notices
+      - alternatives
+      properties:
+        alternatives:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderAlternative'
+          description: The project's open-weight providers, for "Use a local open-weight model instead".
+        blocked:
+          type: boolean
+          description: 'True while a notice is still to be accepted: the use is blocked until then.'
+        notices:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderNoticeStatus'
+          description: |-
+            The notices this use needs (none for open-weight providers or uses that make no
+            training signal).
+        provider_id:
+          type: string
+          description: '`prv_…`.'
+        terms_url:
+          type:
+          - string
+          - 'null'
+          description: The provider's terms page.
+        use:
+          type: string
+          description: The use asked about.
+    ProviderNoticeAcknowledge:
+      type: object
+      description: '`POST /providers/{p}/notice:acknowledge`.'
+      required:
+      - use
+      - notice
+      - version
+      properties:
+        notice:
+          type: string
+          description: The notice, `distillation` or `subscription_cli`.
+        use:
+          type: string
+          description: The use, like `ai_labels`.
+        version:
+          type: integer
+          format: int32
+          description: 'The version that was shown. An older version is refused: the text changed.'
+          minimum: 0
+      additionalProperties: false
+    ProviderNoticeStatus:
+      type: object
+      description: A notice with whether this person has accepted its current text.
+      required:
+      - notice
+      - acknowledged
+      properties:
+        acknowledged:
+          type: boolean
+          description: Accepted for this provider and use, in this version and text.
+        acknowledged_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When.
+        notice:
+          $ref: '#/components/schemas/ProviderNoticeText'
+          description: The notice.
+    ProviderNoticeText:
+      type: object
+      description: One notice as the catalog has it.
+      required:
+      - id
+      - version
+      - title
+      - body
+      - accept
+      - text_sha256
+      properties:
+        accept:
+          type: string
+          description: 'Button and link labels: `accept`, `read_terms`, `use_local`.'
+        body:
+          type: array
+          items:
+            type: string
+          description: Paragraphs.
+        id:
+          type: string
+          description: '`distillation` or `subscription_cli`.'
+        read_terms:
+          type:
+          - string
+          - 'null'
+          description: The terms link label.
+        text_sha256:
+          type: string
+          description: SHA-256 of the title and body, hex.
+        title:
+          type: string
+          description: The heading.
+        use_local:
+          type:
+          - string
+          - 'null'
+          description: The local-model shortcut label.
+        version:
+          type: integer
+          format: int32
+          description: Raised whenever the text changes.
+          minimum: 0
+    ProviderTestResult:
+      type: object
+      description: A connection test's result.
+      required:
+      - ok
+      - steps
+      properties:
+        code:
+          type:
+          - string
+          - 'null'
+          description: The failure's code, like `MRL-LINK-390`.
+        latency_ms:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: How long the answer took, milliseconds.
+          minimum: 0
+        ok:
+          type: boolean
+          description: Every step worked.
+        sample:
+          type:
+          - string
+          - 'null'
+          description: The start of the answer (at most 200 characters).
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderTestStep'
+          description: The steps, in order; the first failed one ends the test.
+    ProviderTestStep:
+      type: object
+      description: One step of a connection test.
+      required:
+      - step
+      - ok
+      - detail
+      properties:
+        detail:
+          type: string
+          description: What happened, in plain words.
+        ok:
+          type: boolean
+          description: It worked.
+        step:
+          type: string
+          description: '`address`, `models`, `sandbox` or `answer`.'
+    ProviderUse:
+      type: object
+      description: One recorded use of a provider.
+      required:
+      - use
+      - provider
+      - notices
+      - used_by
+      - created_at
+      properties:
+        created_at:
+          type: string
+          format: date-time
+          description: When.
+        feedback_task_id:
+          type:
+          - string
+          - 'null'
+          description: The feedback task, `fbt_…`.
+        job_id:
+          type:
+          - string
+          - 'null'
+          description: The job, `job_…`.
+        notices:
+          type: array
+          items:
+            type: object
+          description: 'The notices accepted for it: `[{notice, version, text_sha256}]`.'
+        provider:
+          type: object
+          description: The provider as it was then (kind, address, model).
+        use:
+          type: string
+          description: What it was used for.
+        used_by:
+          type: string
+          description: Who.
+    ProviderUseList:
+      type: object
+      description: '`GET /providers/{p}/uses`.'
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderUse'
+          description: Newest first (at most 200).
     PushRequest:
       type: object
       description: '`POST /sync/push` body (optional).'
@@ -16011,3 +16779,5 @@ tags:
   description: Promotion gates and approvals.
 - name: machines
   description: Adding machines, installing the agent, and the Environment and Link Doctors.
+- name: providers
+  description: Bring-your-own AI providers, their limits and terms notices.

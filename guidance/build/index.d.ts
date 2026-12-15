@@ -84,6 +84,15 @@ export interface Catalog {
   errors: ErrorEntry[];
   error_fallback: Explanation;
   requirements: { components: Component[]; platforms: Platform[]; rows: Requirement[] };
+  notices?: Notice[];
+}
+export interface Notice {
+  id: string;
+  /** Raised whenever the text changes, so people see it again. */
+  version: number;
+  title: string;
+  body: string[];
+  actions: { accept: string; read_terms?: string; use_local?: string };
 }
 
 export declare const catalog: Readonly<Catalog>;
@@ -96,3 +105,4 @@ export declare function getGoal(id: string): Goal | undefined;
 export declare function getRecipe(id: string): Recipe | undefined;
 export declare function getHardwareProfile(id: string): HardwareProfile | undefined;
 export declare function getRequirement(task: string, platform: string): Requirement | undefined;
+export declare function getNotice(id: string): Notice | undefined;

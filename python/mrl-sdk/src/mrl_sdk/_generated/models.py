@@ -4046,6 +4046,305 @@ class PromotionRequest(TypedDict):
     """Why this version should be promoted."""
 
 
+class Provider(TypedDict):
+    """A provider as the API shows it. It never holds a key."""
+
+    base_url: NotRequired[str | None]
+    """The API address (none for custom commands)."""
+
+    command: NotRequired[dict[str, Any]]
+
+    created_at: str
+    """When."""
+
+    created_by: str
+    """Who made it."""
+
+    id: str
+    """`prv_…`."""
+
+    kind: str
+    """Kind."""
+
+    limits: ProviderLimits
+    """Limits."""
+
+    model: str
+    """Model."""
+
+    model_version_id: NotRequired[str | None]
+    """Served model version, `mv_…`."""
+
+    name: str
+    """Name."""
+
+    open_weight: bool
+    """Open weights: no terms notice needed."""
+
+    project_id: str
+    """`prj_…`."""
+
+    secret_id: NotRequired[str | None]
+    """The secret holding the key, `sec_…`."""
+
+    server: NotRequired[str | None]
+    """Local server."""
+
+    terms_url: NotRequired[str | None]
+    """The provider's terms page."""
+
+    updated_at: str
+    """Last change."""
+
+
+class ProviderAlternative(TypedDict):
+    """An open-weight provider of the project, offered instead of a closed one."""
+
+    id: str
+    """`prv_…`."""
+
+    kind: str
+    """Kind."""
+
+    model: str
+    """Model."""
+
+    name: str
+    """Name."""
+
+
+class ProviderCommand(TypedDict):
+    """A custom command: `program` with `args` runs in the agent's `command` sandbox. It reads"""
+
+    args: NotRequired[list[str]]
+    """Arguments, passed as they are."""
+
+    network: NotRequired[bool]
+    """Let the command use the network (off by default)."""
+
+    output_limit_bytes: NotRequired[int]
+    """Most bytes it may print (1 KiB - 1 MiB, default 1 MiB)."""
+
+    program: str
+    """An absolute path to the program, like `/usr/local/bin/my-ai`."""
+
+    read_paths: NotRequired[list[str]]
+    """Extra folders it may read (absolute), like the tool's install folder."""
+
+    timeout_seconds: NotRequired[int]
+    """Seconds one answer may take (1-600, default 60)."""
+
+
+class ProviderInput(TypedDict):
+    """`POST /projects/{prj}/providers` and `PUT /providers/{p}`."""
+
+    base_url: NotRequired[str | None]
+    """The API address. Defaults: Anthropic, Gemini and each local server have one."""
+
+    command: NotRequired[dict[str, Any]]
+
+    kind: str
+    """`openai_compatible`, `anthropic`, `gemini`, `local`, `masterrl_model` or"""
+
+    limits: NotRequired[dict[str, Any]]
+
+    model: NotRequired[str]
+    """The model name the provider knows, like `llama3.2:1b`."""
+
+    model_version_id: NotRequired[str | None]
+    """MasterRL model versions: the served version, `mv_…`."""
+
+    name: str
+    """Unique in the project: lowercase letters, digits, `.`, `_` and `-` (1-64)."""
+
+    open_weight: NotRequired[bool | None]
+    """The model's weights are open and it runs where you control it, so its terms notice"""
+
+    secret_id: NotRequired[str | None]
+    """The secret holding the API key, `sec_…`. It must allow the `ai_provider` use."""
+
+    server: NotRequired[str | None]
+    """Local servers: `ollama`, `lm_studio`, `vllm`, `llama_cpp` or `mlx`."""
+
+    terms_url: NotRequired[str | None]
+    """The provider's terms page."""
+
+
+class ProviderLimits(TypedDict):
+    """Request and spending limits."""
+
+    cache: NotRequired[bool]
+    """Answer identical requests from a cache instead of calling again."""
+
+    max_concurrency: NotRequired[int]
+    """Requests at once (1-64)."""
+
+    max_spend_usd_per_job: NotRequired[float | None]
+    """Stop a job once it has spent this much, in US dollars. Needs the prices and a"""
+
+    price_in_per_mtok: NotRequired[float | None]
+    """Price per million input tokens, US dollars."""
+
+    price_out_per_mtok: NotRequired[float | None]
+    """Price per million output tokens, US dollars."""
+
+    requests_per_minute: NotRequired[int]
+    """Requests per minute (1-10000)."""
+
+    timeout_seconds: NotRequired[int]
+    """Seconds one request may take (1-600)."""
+
+
+class ProviderList(TypedDict):
+    """`GET /projects/{prj}/providers`."""
+
+    commands_available: bool
+    """Custom commands can run on this computer (Linux with bubblewrap, Solo core)."""
+
+    items: list[Provider]
+    """The project's providers, oldest first."""
+
+
+class ProviderNotice(TypedDict):
+    """What must be accepted before using the provider for this use."""
+
+    alternatives: list[ProviderAlternative]
+    """The project's open-weight providers, for "Use a local open-weight model instead"."""
+
+    blocked: bool
+    """True while a notice is still to be accepted: the use is blocked until then."""
+
+    notices: list[ProviderNoticeStatus]
+    """The notices this use needs (none for open-weight providers or uses that make no"""
+
+    provider_id: str
+    """`prv_…`."""
+
+    terms_url: NotRequired[str | None]
+    """The provider's terms page."""
+
+    use: str
+    """The use asked about."""
+
+
+class ProviderNoticeAcknowledge(TypedDict):
+    """`POST /providers/{p}/notice:acknowledge`."""
+
+    notice: str
+    """The notice, `distillation` or `subscription_cli`."""
+
+    use: str
+    """The use, like `ai_labels`."""
+
+    version: int
+    """The version that was shown. An older version is refused: the text changed."""
+
+
+class ProviderNoticeStatus(TypedDict):
+    """A notice with whether this person has accepted its current text."""
+
+    acknowledged: bool
+    """Accepted for this provider and use, in this version and text."""
+
+    acknowledged_at: NotRequired[str | None]
+    """When."""
+
+    notice: ProviderNoticeText
+    """The notice."""
+
+
+class ProviderNoticeText(TypedDict):
+    """One notice as the catalog has it."""
+
+    accept: str
+    """Button and link labels: `accept`, `read_terms`, `use_local`."""
+
+    body: list[str]
+    """Paragraphs."""
+
+    id: str
+    """`distillation` or `subscription_cli`."""
+
+    read_terms: NotRequired[str | None]
+    """The terms link label."""
+
+    text_sha256: str
+    """SHA-256 of the title and body, hex."""
+
+    title: str
+    """The heading."""
+
+    use_local: NotRequired[str | None]
+    """The local-model shortcut label."""
+
+    version: int
+    """Raised whenever the text changes."""
+
+
+class ProviderTestResult(TypedDict):
+    """A connection test's result."""
+
+    code: NotRequired[str | None]
+    """The failure's code, like `MRL-LINK-390`."""
+
+    latency_ms: NotRequired[int | None]
+    """How long the answer took, milliseconds."""
+
+    ok: bool
+    """Every step worked."""
+
+    sample: NotRequired[str | None]
+    """The start of the answer (at most 200 characters)."""
+
+    steps: list[ProviderTestStep]
+    """The steps, in order; the first failed one ends the test."""
+
+
+class ProviderTestStep(TypedDict):
+    """One step of a connection test."""
+
+    detail: str
+    """What happened, in plain words."""
+
+    ok: bool
+    """It worked."""
+
+    step: str
+    """`address`, `models`, `sandbox` or `answer`."""
+
+
+class ProviderUse(TypedDict):
+    """One recorded use of a provider."""
+
+    created_at: str
+    """When."""
+
+    feedback_task_id: NotRequired[str | None]
+    """The feedback task, `fbt_…`."""
+
+    job_id: NotRequired[str | None]
+    """The job, `job_…`."""
+
+    notices: list[dict[str, Any]]
+    """The notices accepted for it: `[{notice, version, text_sha256}]`."""
+
+    provider: dict[str, Any]
+    """The provider as it was then (kind, address, model)."""
+
+    use: str
+    """What it was used for."""
+
+    used_by: str
+    """Who."""
+
+
+class ProviderUseList(TypedDict):
+    """`GET /providers/{p}/uses`."""
+
+    items: list[ProviderUse]
+    """Newest first (at most 200)."""
+
+
 class PushRequest(TypedDict):
     """`POST /sync/push` body (optional)."""
 
@@ -5751,6 +6050,20 @@ __all__ = [
     "PromotionPolicy",
     "PromotionPolicySpec",
     "PromotionRequest",
+    "Provider",
+    "ProviderAlternative",
+    "ProviderCommand",
+    "ProviderInput",
+    "ProviderLimits",
+    "ProviderList",
+    "ProviderNotice",
+    "ProviderNoticeAcknowledge",
+    "ProviderNoticeStatus",
+    "ProviderNoticeText",
+    "ProviderTestResult",
+    "ProviderTestStep",
+    "ProviderUse",
+    "ProviderUseList",
     "PushRequest",
     "Pushed",
     "Readiness",

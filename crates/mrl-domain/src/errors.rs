@@ -1000,6 +1000,52 @@ pub const REGISTRY: &[(ErrorCode, &str)] = &[
     // <mrl:errors P37> rows for P37 go right below this line.
     // <mrl:errors P38> rows for P38 go right below this line.
     // <mrl:errors P39> rows for P39 go right below this line.
+    (code(Val, 390), "The AI provider's settings need a change."),
+    (
+        code(Conflict, 390),
+        "An AI provider with this name already exists in this project.",
+    ),
+    (
+        code(ErrorFamily::State, 390),
+        "Read and accept the provider's terms notice first.",
+    ),
+    (
+        code(ErrorFamily::State, 391),
+        "Custom command providers run only in the desktop app.",
+    ),
+    (code(Link, 390), "The app couldn't reach the AI provider."),
+    (
+        code(Quota, 390),
+        "The provider's request or spending limit was reached.",
+    ),
+    (
+        code(ErrorFamily::Cap, 390),
+        "Custom commands need Linux with bubblewrap on this computer.",
+    ),
+    (
+        code(Val, 391),
+        "The feedback task or answer needs a change.",
+    ),
+    (
+        code(Conflict, 391),
+        "A feedback task with this name already exists in this project.",
+    ),
+    (
+        code(Conflict, 392),
+        "Another job is already using this AI provider for this project.",
+    ),
+    (
+        code(ErrorFamily::State, 392),
+        "This feedback task doesn't take answers now.",
+    ),
+    (
+        code(ErrorFamily::State, 393),
+        "The labels don't pass the task's quality gate yet.",
+    ),
+    (
+        code(Data, 390),
+        "The job's generated answers or labels can't be used.",
+    ),
     // <mrl:errors P40> rows for P40 go right below this line.
 ];
 

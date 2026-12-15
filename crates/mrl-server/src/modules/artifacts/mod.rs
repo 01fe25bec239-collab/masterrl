@@ -327,12 +327,12 @@ impl ArtifactStore {
         // <mrl:lineage-lookups P33> P33 lookups go right below this line.
         // <mrl:lineage-lookups P34> P34 lookups go right below this line.
         // <mrl:lineage-lookups P35> P35 lookups go right below this line.
-        self
         // <mrl:lineage-lookups P36> P36 lookups go right below this line.
         // <mrl:lineage-lookups P37> P37 lookups go right below this line.
         // <mrl:lineage-lookups P38> P38 lookups go right below this line.
         // <mrl:lineage-lookups P39> P39 lookups go right below this line.
         // <mrl:lineage-lookups P40> P40 lookups go right below this line.
+        self
     }
 
     /// A new private scratch folder (see [`scratch`]).
@@ -378,12 +378,12 @@ impl ArtifactStore {
         self.add_download_guard(Arc::new(crate::modules::rl::archive::RolloutDownloadGuard(
             self.db.clone(),
         )));
-        self
         // <mrl:download-guards P36> P36 guards go right below this line.
         // <mrl:download-guards P37> P37 guards go right below this line.
         // <mrl:download-guards P38> P38 guards go right below this line.
         // <mrl:download-guards P39> P39 guards go right below this line.
         // <mrl:download-guards P40> P40 guards go right below this line.
+        self
     }
 
     /// Adds a check that runs before any artifact download, after the read check passed.

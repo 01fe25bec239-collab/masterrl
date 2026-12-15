@@ -1,0 +1,108 @@
+# P39 AI providers and feedback: provider settings, terms notices, custom commands,
+# feedback tasks, annotation, quality and export.
+errors:
+  - code: MRL-VAL-390
+    title: The AI provider's settings need a change.
+    why: A field of the provider can't be used as written. Every problem is listed with the field it is in.
+    what_to_do:
+      steps:
+        - Fix each field the message names.
+        - Store the provider's API key as a secret first, then pick that secret here.
+
+  - code: MRL-CONFLICT-390
+    title: An AI provider with this name already exists in this project.
+    why: Provider names are unique in a project, so runs and labels always name one provider.
+    what_to_do:
+      steps:
+        - Pick another name.
+        - Or change the existing provider instead.
+
+  - code: MRL-STATE-390
+    title: Read and accept the provider's terms notice first.
+    why: This use turns the provider's answers into training data or training signal. Some providers don't allow that, so the app asks you once per provider and use.
+    what_to_do:
+      steps:
+        - Open the provider in Settings, then Providers, and read its notice.
+        - Choose "I understand, continue" if you may use it this way.
+        - Or pick a local open-weight model instead.
+
+  - code: MRL-STATE-391
+    title: Custom command providers run only in the desktop app.
+    why: A custom command runs a program on the computer that serves MasterRL. A shared team server must not run people's own programs or subscriptions.
+    what_to_do:
+      steps:
+        - Add this provider in the desktop app on your own computer.
+        - Or connect the service through its API key instead.
+
+  - code: MRL-LINK-390
+    title: The app couldn't reach the AI provider.
+    why: The provider didn't answer, refused the request, or answered in a way the app can't read. The message names the step that failed.
+    what_to_do:
+      steps:
+        - Check the provider's address, model name and API key.
+        - For a local server, check that it is running, for example with `ollama serve`.
+        - Run the connection test again from Settings, then Providers.
+
+  - code: MRL-QUOTA-390
+    title: The provider's request or spending limit was reached.
+    why: The provider has a limit on requests per minute or on spending per job. The app stops before it goes past it.
+    what_to_do:
+      steps:
+        - Wait a minute and try again.
+        - Or raise the limit in the provider's settings.
+
+  - code: MRL-CAP-390
+    title: Custom commands need Linux with bubblewrap on this computer.
+    why: A custom command runs inside a sandbox with no access to your MasterRL data. Only Linux with bubblewrap offers that sandbox today.
+    what_to_do:
+      steps:
+        - Use an API key provider or a local model server instead.
+      linux:
+        - Install bubblewrap, for example with `sudo apt install bubblewrap`, then test the provider again.
+
+  - code: MRL-VAL-391
+    title: The feedback task or answer needs a change.
+    why: A field can't be used as written. Every problem is listed with the field it is in.
+    what_to_do:
+      steps:
+        - Fix each field the message names.
+        - For answers, use the choices the task offers, like A, B or tie.
+
+  - code: MRL-CONFLICT-391
+    title: A feedback task with this name already exists in this project.
+    why: Task names are unique in a project, so exports always name one task.
+    what_to_do:
+      steps:
+        - Pick another name.
+
+  - code: MRL-CONFLICT-392
+    title: Another job is already using this AI provider for this project.
+    why: One labelling or generation job runs per provider at a time. That keeps the provider's limits exact.
+    what_to_do:
+      steps:
+        - Wait for the other job to finish, then start this one.
+        - Or use another provider.
+
+  - code: MRL-STATE-392
+    title: This feedback task doesn't take answers now.
+    why: The task is closed, still getting its items, or the item isn't assigned to you anymore.
+    what_to_do:
+      steps:
+        - Ask for the next item to get one assigned to you.
+        - Ask a maintainer to open the task again if it was closed early.
+
+  - code: MRL-STATE-393
+    title: The labels don't pass the task's quality gate yet.
+    why: Exports need enough agreement between annotators and enough answered items. This keeps low-quality labels out of training.
+    what_to_do:
+      steps:
+        - Collect more answers or resolve the disputed items, then export again.
+        - A maintainer can export anyway with an override, which is recorded.
+
+  - code: MRL-DATA-390
+    title: The job's generated answers or labels can't be used.
+    why: The job's output file is missing, too large or doesn't match the task. Nothing was added to the task.
+    what_to_do:
+      steps:
+        - Open the job's logs to see what it wrote.
+        - Start the generation or labelling again.

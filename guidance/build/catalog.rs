@@ -1154,8 +1154,27 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("A small set of new weights trained on top of a frozen model.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("agreement")),
+            ("plain", Value::Str("How often annotators give the same answer to the same item, beyond what chance would give.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("AI")),
+            ("plain", Value::Str("Computer programs that learn from data, like the language models you train here.")),
+            ("aliases", Value::List(&[
+                Value::Str("artificial intelligence"),
+            ])),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("AMD")),
             ("plain", Value::Str("A company that makes CPUs and GPUs.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("API")),
+            ("plain", Value::Str("A way for one program to ask another program to do something over the network.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("API key")),
+            ("plain", Value::Str("A secret code a provider gives you so its service knows the requests come from you.")),
         ]),
         Value::Map(&[
             ("term", Value::Str("Apple Silicon")),
@@ -1201,6 +1220,13 @@ pub static CATALOG: Value = Value::Map(&[
                 Value::Str("checkpoints"),
             ])),
             ("plain", Value::Str("A saved copy of the model during training that you can resume from or use later.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("CLI")),
+            ("plain", Value::Str("A program you use by typing commands in a terminal instead of clicking buttons.")),
+            ("aliases", Value::List(&[
+                Value::Str("command-line tool"),
+            ])),
         ]),
         Value::Map(&[
             ("term", Value::Str("Colocated mode")),
@@ -1292,6 +1318,10 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("One full pass of training over every sample in the dataset.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("feedback task")),
+            ("plain", Value::Str("A list of answers for people or an AI judge to rate, compare or correct.")),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("Fine-tuning")),
             ("plain", Value::Str("Training an existing model a little more so it gets better at your task.")),
         ]),
@@ -1325,6 +1355,10 @@ pub static CATALOG: Value = Value::Map(&[
                 Value::Str("gigabytes"),
             ])),
             ("plain", Value::Str("A gigabyte, a unit of memory or disk space equal to about one billion bytes.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("gold item")),
+            ("plain", Value::Str("A feedback item with a known right answer, used to check how carefully people annotate.")),
         ]),
         Value::Map(&[
             ("term", Value::Str("GPU")),
@@ -1424,8 +1458,16 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("A program that learned patterns from data and uses them to write answers.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("model distillation")),
+            ("plain", Value::Str("Training one model to copy the answers of another model.")),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("NVIDIA")),
             ("plain", Value::Str("A company that makes the GPUs most training tools support.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("open-weight model")),
+            ("plain", Value::Str("A model whose files you can download and run on your own computer.")),
         ]),
         Value::Map(&[
             ("term", Value::Str("OS")),
@@ -1577,6 +1619,13 @@ pub static CATALOG: Value = Value::Map(&[
             ("plain", Value::Str("Training where the model tries answers and learns from the scores they get.")),
         ]),
         Value::Map(&[
+            ("term", Value::Str("RLAIF")),
+            ("plain", Value::Str("Training with preferences that an AI judge chose, instead of people.")),
+            ("aliases", Value::List(&[
+                Value::Str("AI feedback"),
+            ])),
+        ]),
+        Value::Map(&[
             ("term", Value::Str("RLHF")),
             ("aliases", Value::List(&[
                 Value::Str("reinforcement learning from human feedback"),
@@ -1687,6 +1736,10 @@ pub static CATALOG: Value = Value::Map(&[
         Value::Map(&[
             ("term", Value::Str("Unified memory")),
             ("plain", Value::Str("Memory on Apple Silicon Macs that the CPU and GPU share.")),
+        ]),
+        Value::Map(&[
+            ("term", Value::Str("URL")),
+            ("plain", Value::Str("The address of a website or a service, like https://api.example.com.")),
         ]),
         Value::Map(&[
             ("term", Value::Str("uv")),
@@ -2399,6 +2452,19 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CAP-390")),
+            ("title", Value::Str("Custom commands need Linux with bubblewrap on this computer.")),
+            ("why", Value::Str("A custom command runs inside a sandbox with no access to your MasterRL data. Only Linux with bubblewrap offers that sandbox today.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Use an API key provider or a local model server instead."),
+                ])),
+                ("linux", Value::List(&[
+                    Value::Str("Install bubblewrap, for example with `sudo apt install bubblewrap`, then test the provider again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-CONFLICT-001")),
             ("title", Value::Str("Someone changed this item after you opened it.")),
             ("why", Value::Str("The version you edited is older than the saved one.")),
@@ -2571,6 +2637,38 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-390")),
+            ("title", Value::Str("An AI provider with this name already exists in this project.")),
+            ("why", Value::Str("Provider names are unique in a project, so runs and labels always name one provider.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Pick another name."),
+                    Value::Str("Or change the existing provider instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-391")),
+            ("title", Value::Str("A feedback task with this name already exists in this project.")),
+            ("why", Value::Str("Task names are unique in a project, so exports always name one task.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Pick another name."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-CONFLICT-392")),
+            ("title", Value::Str("Another job is already using this AI provider for this project.")),
+            ("why", Value::Str("One labelling or generation job runs per provider at a time. That keeps the provider's limits exact.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait for the other job to finish, then start this one."),
+                    Value::Str("Or use another provider."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-DATA-001")),
             ("title", Value::Str("Your dataset did not pass its checks.")),
             ("why", Value::Str("Some rows are empty, are missing fields, or don't match the chosen format.")),
@@ -2702,6 +2800,17 @@ pub static CATALOG: Value = Value::Map(&[
                     Value::Str("Open the scoring report to see the first problem."),
                     Value::Str("Make the script return a number in its range for each answer."),
                     Value::Str("Try the script on a few items with the trial run before you use it."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-DATA-390")),
+            ("title", Value::Str("The job's generated answers or labels can't be used.")),
+            ("why", Value::Str("The job's output file is missing, too large or doesn't match the task. Nothing was added to the task.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the job's logs to see what it wrote."),
+                    Value::Str("Start the generation or labelling again."),
                 ])),
             ])),
         ]),
@@ -3535,6 +3644,18 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-LINK-390")),
+            ("title", Value::Str("The app couldn't reach the AI provider.")),
+            ("why", Value::Str("The provider didn't answer, refused the request, or answered in a way the app can't read. The message names the step that failed.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Check the provider's address, model name and API key."),
+                    Value::Str("For a local server, check that it is running, for example with `ollama serve`."),
+                    Value::Str("Run the connection test again from Settings, then Providers."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-MODEL-001")),
             ("title", Value::Str("The app did not load this model's files, to keep your computer safe.")),
             ("why", Value::Str("The weights use the pickle format, which can run hidden code. The app allows only safetensors files.")),
@@ -4019,6 +4140,17 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Close live views you no longer need, like old browser tabs on run pages."),
                     Value::Str("Watch fewer things in one view, then try again."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-QUOTA-390")),
+            ("title", Value::Str("The provider's request or spending limit was reached.")),
+            ("why", Value::Str("The provider has a limit on requests per minute or on spending per job. The app stops before it goes past it.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Wait a minute and try again."),
+                    Value::Str("Or raise the limit in the provider's settings."),
                 ])),
             ])),
         ]),
@@ -4557,6 +4689,51 @@ pub static CATALOG: Value = Value::Map(&[
             ])),
         ]),
         Value::Map(&[
+            ("code", Value::Str("MRL-STATE-390")),
+            ("title", Value::Str("Read and accept the provider's terms notice first.")),
+            ("why", Value::Str("This use turns the provider's answers into training data or training signal. Some providers don't allow that, so the app asks you once per provider and use.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Open the provider in Settings, then Providers, and read its notice."),
+                    Value::Str("Choose \"I understand, continue\" if you may use it this way."),
+                    Value::Str("Or pick a local open-weight model instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-391")),
+            ("title", Value::Str("Custom command providers run only in the desktop app.")),
+            ("why", Value::Str("A custom command runs a program on the computer that serves MasterRL. A shared team server must not run people's own programs or subscriptions.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Add this provider in the desktop app on your own computer."),
+                    Value::Str("Or connect the service through its API key instead."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-392")),
+            ("title", Value::Str("This feedback task doesn't take answers now.")),
+            ("why", Value::Str("The task is closed, still getting its items, or the item isn't assigned to you anymore.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Ask for the next item to get one assigned to you."),
+                    Value::Str("Ask a maintainer to open the task again if it was closed early."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-STATE-393")),
+            ("title", Value::Str("The labels don't pass the task's quality gate yet.")),
+            ("why", Value::Str("Exports need enough agreement between annotators and enough answered items. This keeps low-quality labels out of training.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Collect more answers or resolve the disputed items, then export again."),
+                    Value::Str("A maintainer can export anyway with an override, which is recorded."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
             ("code", Value::Str("MRL-STORE-001")),
             ("title", Value::Str("The app refused a storage path.")),
             ("why", Value::Str("The path points outside your workspace's storage area, or it has a part the app doesn't allow, like `..`.")),
@@ -5011,6 +5188,28 @@ pub static CATALOG: Value = Value::Map(&[
                 ("steps", Value::List(&[
                     Value::Str("Fix each field the message names."),
                     Value::Str("Keep at least one gate, and ask for 1 to 5 approvals."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-390")),
+            ("title", Value::Str("The AI provider's settings need a change.")),
+            ("why", Value::Str("A field of the provider can't be used as written. Every problem is listed with the field it is in.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("Store the provider's API key as a secret first, then pick that secret here."),
+                ])),
+            ])),
+        ]),
+        Value::Map(&[
+            ("code", Value::Str("MRL-VAL-391")),
+            ("title", Value::Str("The feedback task or answer needs a change.")),
+            ("why", Value::Str("A field can't be used as written. Every problem is listed with the field it is in.")),
+            ("what_to_do", Value::Map(&[
+                ("steps", Value::List(&[
+                    Value::Str("Fix each field the message names."),
+                    Value::Str("For answers, use the choices the task offers, like A, B or tie."),
                 ])),
             ])),
         ]),
@@ -5806,6 +6005,42 @@ pub static CATALOG: Value = Value::Map(&[
             ]),
         ])),
     ])),
+    ("notices", Value::List(&[
+        Value::Map(&[
+            ("id", Value::Str("distillation")),
+            ("version", Value::Num(1.0)),
+            ("title", Value::Str("Check this provider's terms before using it to train a model.")),
+            ("body", Value::List(&[
+                Value::Str("Training or improving another model with answers from closed models, like OpenAI, Anthropic or Google, may break their terms."),
+                Value::Str("This can count as model distillation."),
+                Value::Str("Unless you have permission, your account may be suspended or banned."),
+                Value::Str("Permission can come from your job, like an authorized employee, or from a specific agreement."),
+                Value::Str("MasterRL can't check this for you."),
+            ])),
+            ("actions", Value::Map(&[
+                ("read_terms", Value::Str("Read the provider's terms")),
+                ("accept", Value::Str("I understand, continue")),
+                ("use_local", Value::Str("Use a local open-weight model instead")),
+            ])),
+        ]),
+        Value::Map(&[
+            ("id", Value::Str("subscription_cli")),
+            ("version", Value::Num(1.0)),
+            ("title", Value::Str("Using a subscription through a command-line tool may break its terms.")),
+            ("body", Value::List(&[
+                Value::Str("This provider runs a command on this computer, like a tool from a service you subscribe to."),
+                Value::Str("Many consumer subscriptions allow only personal use in their own apps."),
+                Value::Str("Using them from another program, or to make training data, may break that service's terms."),
+                Value::Str("Your account may be suspended or banned."),
+                Value::Str("MasterRL can't check this for you."),
+            ])),
+            ("actions", Value::Map(&[
+                ("read_terms", Value::Str("Read the service's terms")),
+                ("accept", Value::Str("I understand, continue")),
+                ("use_local", Value::Str("Use a local open-weight model instead")),
+            ])),
+        ]),
+    ])),
 ]);
 
 fn section(path: &[&str]) -> &'static [Value] {
@@ -5856,4 +6091,9 @@ pub fn requirement(task: &str, platform: &str) -> Option<&'static Value> {
     section(&["requirements", "rows"])
         .iter()
         .find(|r| r.str("task") == Some(task) && r.str("platform") == Some(platform))
+}
+
+/// A notice (like the AI-provider terms notice) by id.
+pub fn notice(id: &str) -> Option<&'static Value> {
+    find(&["notices"], "id", id)
 }
