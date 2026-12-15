@@ -1388,7 +1388,13 @@ async fn unsupported_combinations_and_experimental_methods_are_refused() {
 
     let mut experimental: Value = serde_json::from_str(TRL).unwrap();
     experimental["manifest"]["metadata"]["name"] = json!("zz-experimental");
-    experimental["manifest"]["spec"]["algorithms"][0]["maturity"] = json!("experimental");
+    let sft = experimental["manifest"]["spec"]["algorithms"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|algorithm| algorithm["id"] == "sft")
+        .unwrap();
+    sft["maturity"] = json!("experimental");
     let experimental = Bundle::parse(&experimental.to_string()).unwrap();
     mrl_server::modules::engines::store::register(w.db.db(), &[&experimental], false)
         .await
@@ -1607,22 +1613,29 @@ async fn an_engine_name_selects_a_version_that_can_run_the_resolved_preset() {
     let w = World::start(60).await;
     let m = w.machine(24, Answer::Estimate(6.0, 9.0)).await;
     let mut version: Value = serde_json::from_str(TRL).unwrap();
-    version["manifest"]["metadata"]["version"] = json!("0.1.1");
+    let bundled = version["manifest"]["metadata"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    version["manifest"]["metadata"]["version"] = json!("0.99.0");
     let version = Bundle::parse(&version.to_string()).unwrap();
     mrl_server::modules::engines::store::register(w.db.db(), &[&version], false)
         .await
         .unwrap();
-    w.db.seed(
+    sqlx::query(
         r#"UPDATE engine_versions SET status = 'ENABLED',
-        probe_results = CASE WHEN version = '0.1.0' THEN '{"cpu": {"status": "ENABLED"}}'::jsonb
+        probe_results = CASE WHEN version = $1 THEN '{"cpu": {"status": "ENABLED"}}'::jsonb
             ELSE '{"nvidia": {"status": "ENABLED"}}'::jsonb END"#,
     )
-    .await;
+    .bind(bundled)
+    .execute(w.pool())
+    .await
+    .unwrap();
     let mut request = sft(&w.fixture, &[m.node]);
     request["config"]["common"] = json!({"engine": "trl"});
     let (run, resolved, _) = submit(&w, request, "later-engine").await;
     assert_ne!(run["state"], "REJECTED", "{run}");
-    assert_eq!(resolved["common"]["engine"], "trl@0.1.1");
+    assert_eq!(resolved["common"]["engine"], "trl@0.99.0");
     assert_eq!(resolved["common"]["update"]["strategy"], "lora");
 }
 
@@ -1867,14 +1880,20 @@ async fn register_mlx(w: &World, version: &str) {
     spec["runtime"]["environments"][2]["accelerator"]["runtime"] = json!("mlx");
     spec["capabilities"]["quantizedTraining"] = json!(["mlx-4bit"]);
     spec["constraints"] = json!([]);
-    spec["algorithms"][0]["config"]["presets"] = json!([
+    let sft = spec["algorithms"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|algorithm| algorithm["id"] == "sft")
+        .unwrap();
+    sft["config"]["presets"] = json!([
         {"id":"mlx-16gb", "title":"16 GB", "tier":"beginner",
          "patch":{"common":{"update":{"strategy":"qlora"}}}},
         {"id":"mlx-24gb", "title":"24 GB", "tier":"beginner",
          "patch":{"common":{"update":{"strategy":"lora"}}}}
     ]);
     if version == "0.1.2" {
-        spec["algorithms"][0]["config"]["presets"]
+        sft["config"]["presets"]
             .as_array_mut()
             .unwrap()
             .push(json!({"id":"mlx-legacy","title":"Legacy","tier":"beginner",

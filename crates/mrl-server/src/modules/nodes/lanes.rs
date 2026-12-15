@@ -69,7 +69,7 @@ impl LaneKind {
     }
 }
 
-/// Whether the relaying role may send this message. Policy versions and rollout batches come
+/// Whether the relaying role may send this message. RL events come
 /// only from the attempt's trainer role (the primary: `trainer`, or `trainer.0` with replicas);
 /// the agent sets `role_id` from the worker's authenticated hello.
 pub fn role_may_send(msg: &AgentMessage) -> bool {
@@ -77,7 +77,11 @@ pub fn role_may_send(msg: &AgentMessage) -> bool {
         return true;
     };
     match w.message.as_ref().and_then(|m| m.body.as_ref()) {
-        Some(WorkerBody::PolicyVersion(_) | WorkerBody::RolloutBatch(_)) => {
+        Some(
+            WorkerBody::PolicyVersion(_)
+            | WorkerBody::RolloutBatch(_)
+            | WorkerBody::RewardBatchStats(_),
+        ) => {
             matches!(w.role_id.as_str(), "trainer" | "trainer.0")
         }
         _ => true,
@@ -121,8 +125,28 @@ pub enum Admission {
     Unchecked,
     /// The fence passed inside the inbox transaction.
     Fenced,
+    /// Fenced rollout waiting for a verified policy from the same attempt and step.
+    AwaitingPolicy {
+        /// Trainer attempt that generated the batch.
+        attempt: Uuid,
+        /// Policy version used for every sample.
+        version: i64,
+        /// Trainer step at generation.
+        step: i64,
+    },
     /// The message must be journaled without delivery.
     Refused,
+}
+
+/// Outcome of dispatching an admitted CONTROL row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// The sink consumed the message.
+    Taken,
+    /// The sink put the row back to wait for a prerequisite and released its lease.
+    Deferred,
+    /// The message failed its delivery checks and must not reach metrics.
+    Rejected,
 }
 
 /// Where a later part takes the messages of some lanes.
@@ -154,8 +178,8 @@ pub trait LaneSink: Send + Sync {
         Ok(Admission::Unchecked)
     }
     /// Deliver an item whose admission fence passed in the inbox transaction.
-    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.deliver(item).await
+    async fn deliver_fenced(&self, item: LaneItem, _lease: Uuid) -> Result<Delivery, SinkError> {
+        self.deliver(item).await.map(|()| Delivery::Taken)
     }
     /// Handles one item. Must be idempotent per `(node_id, stream, seq)`. Lossy delivery
     /// holds the node session fence. Keep lossy callbacks short and finish their writes before
@@ -258,23 +282,26 @@ impl LaneSink for ControlFanout {
     }
 
     async fn deliver(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.forward(item, false).await
+        self.forward(item, None).await.map(|_| ())
     }
 
-    async fn deliver_fenced(&self, item: LaneItem) -> Result<(), SinkError> {
-        self.forward(item, true).await
+    async fn deliver_fenced(&self, item: LaneItem, lease: Uuid) -> Result<Delivery, SinkError> {
+        self.forward(item, Some(lease)).await
     }
 }
 
 impl ControlFanout {
-    async fn forward(&self, item: LaneItem, fenced: bool) -> Result<(), SinkError> {
+    async fn forward(&self, item: LaneItem, lease: Option<Uuid>) -> Result<Delivery, SinkError> {
         let kind = control_kind(&item.message);
         match pick(self.0.iter(), kind) {
             Some(sink) => {
                 let metrics = self.1.as_ref().filter(|_| kind == "worker.rollout_batch");
                 let copy = metrics.map(|_| item.clone());
-                if fenced {
-                    sink.deliver_fenced(item).await?;
+                if let Some(token) = lease {
+                    let outcome = sink.deliver_fenced(item, token).await?;
+                    if outcome != Delivery::Taken {
+                        return Ok(outcome);
+                    }
                 } else {
                     sink.deliver(item).await?;
                 }
@@ -282,7 +309,7 @@ impl ControlFanout {
                     copy.lane = LaneKind::Metrics;
                     queue.offer(copy);
                 }
-                Ok(())
+                Ok(Delivery::Taken)
             }
             // Only reachable if a build kept messages for a sink this build no longer has.
             None => {
@@ -291,7 +318,7 @@ impl ControlFanout {
                     "no sink takes this kept CONTROL message any more; dropped"
                 );
                 LaneMetrics::get().unrouted(kind);
-                Ok(())
+                Ok(Delivery::Rejected)
             }
         }
     }
@@ -688,14 +715,17 @@ mod tests {
             m
         };
         let batch = || WorkerBody::RolloutBatch(Default::default());
+        let reward = || WorkerBody::RewardBatchStats(Default::default());
         let version = || WorkerBody::PolicyVersion(Default::default());
         for role in ["trainer", "trainer.0"] {
             assert!(role_may_send(&from(role, batch())));
             assert!(role_may_send(&from(role, version())));
+            assert!(role_may_send(&from(role, reward())));
         }
         for role in ["rollout", "trainer.1", "reward", ""] {
             assert!(!role_may_send(&from(role, batch())), "{role}");
             assert!(!role_may_send(&from(role, version())), "{role}");
+            assert!(!role_may_send(&from(role, reward())), "{role}");
         }
         let metrics = WorkerBody::Metrics(MetricsBatch::default());
         assert!(role_may_send(&from("rollout", metrics)));

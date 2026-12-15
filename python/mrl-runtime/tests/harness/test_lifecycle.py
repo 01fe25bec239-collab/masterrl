@@ -11,7 +11,15 @@ from google.protobuf.timestamp_pb2 import Timestamp
 
 from mrl_runtime._generated.mrl.common.v1 import common_pb2 as common
 from mrl_runtime._generated.mrl.worker.v1 import worker_control_pb2 as pb
-from mrl_runtime.adapter import CheckpointReady, EngineEvent, JobContext, Progress
+from mrl_runtime.adapter import (
+    CheckpointReady,
+    EngineEvent,
+    JobContext,
+    Metrics,
+    PolicyVersion,
+    Progress,
+    RewardStats,
+)
 from mrl_runtime.checkpoint import CheckpointProvider, StagedCheckpoint
 from mrl_runtime.harness import HarnessOptions
 from mrl_runtime.testkit.agent import AgentScript, FakeAgent
@@ -75,6 +83,52 @@ def test_completed_run_reports_everything(tmp_path: Path) -> None:
     assert kinds[0] == "prepared"
     assert kinds[-1] == "exit"
     assert r.agent.protocol_errors == []
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["constant", "fallback"])
+def test_reward_batch_replaces_checkpoint_and_exit_metrics(tmp_path: Path, fallback: bool) -> None:
+    attribution = {
+        "rl/reward/normalized_mean": 0.5,
+        "rl/reward/component/exact/mean": 0.5,
+        "rl/reward/component/exact/primary": 1.0,
+        "rl/reward/component/exact/weight_share": 1.0,
+    }
+    correlation = "rl/completion/reward_length_spearman"
+    first = {
+        "rl/reward/failure_rate": 0.0,
+        "rl/reward/mean": 5.0,
+        correlation: -1.0,
+        **attribution,
+    }
+    latest = {
+        "rl/reward/failure_rate": float(fallback),
+        "rl/reward/mean": 0.0,
+        "rl/reward/frac_zero_std_groups": 1.0,
+    }
+    if not fallback:
+        latest.update(attribution)
+        latest["rl/reward/normalized_mean"] = 0.0
+        latest["rl/reward/component/exact/mean"] = 0.0
+    placement = {"rl/policy/lag": 0.0}
+    trainer = {"train/loss": 2.0}
+
+    class Engine(FakeEngine):
+        def run(self, ctx: JobContext) -> Iterator[EngineEvent]:
+            yield Metrics(1, placement)
+            yield Metrics(1, first)
+            yield CheckpointReady(1, self._write(ctx, 1, seed=0))
+            yield Metrics(2, latest)
+            yield Metrics(2, trainer)
+            yield CheckpointReady(2, self._write(ctx, 2, seed=0))
+
+    script = AgentScript(job_spec=job_spec(ALGO, {"steps": 2}), staging_dir=tmp_path)
+    result = asyncio.run(run_in_process(Engine(), manifest(), script))
+    assert result.exit_report is not None
+    assert result.exit_report.kind == pb.EXIT_KIND_COMPLETED
+    earlier, current = [m.checkpoint_staged for m in result.agent.of("checkpoint_staged")]
+    assert dict(earlier.metrics_at_step) == first | placement
+    assert dict(current.metrics_at_step) == latest | placement | trainer
+    assert dict(result.exit_report.final_metrics) == latest | placement | trainer
 
 
 def test_pause_checkpoints_then_exits_paused(tmp_path: Path) -> None:
@@ -341,6 +395,26 @@ def test_dry_run_and_smoke(tmp_path: Path) -> None:
     assert report.final_step <= 3
     assert not smoke.agent.of("checkpoint_commit")  # smoke runs commit nothing
     assert report.last_committed_checkpoint_id == ""
+
+
+@pytest.mark.parametrize("primary", [True, False])
+def test_rl_events_are_sent_by_the_primary_only(tmp_path: Path, primary: bool) -> None:
+    class Engine(FakeEngine):
+        def run(self, ctx: JobContext) -> Iterator[EngineEvent]:
+            yield PolicyVersion(pb.PolicyVersionEvent(policy_version=5))
+            yield RewardStats(pb.RewardBatchStats(batch_no=1))
+            yield from super().run(ctx)
+
+    opts = HarnessOptions(attempt_id="att_rl", nonce=secrets.token_hex(8), primary=primary)
+    script = AgentScript(job_spec=job_spec(ALGO, {"steps": 1}), staging_dir=tmp_path)
+    result = asyncio.run(run_in_process(Engine(), manifest(), script, options=opts))
+    assert result.exit_code == 0
+    assert [m.policy_version.policy_version for m in result.agent.of("policy_version")] == (
+        [5] if primary else []
+    )
+    assert [m.reward_batch_stats.batch_no for m in result.agent.of("reward_batch_stats")] == (
+        [1] if primary else []
+    )
 
 
 def test_secondary_role_sends_only_logs_heartbeats_and_exit(tmp_path: Path) -> None:

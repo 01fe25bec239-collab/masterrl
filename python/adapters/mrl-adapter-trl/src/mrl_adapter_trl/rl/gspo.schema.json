@@ -1,0 +1,104 @@
+{
+  "additionalProperties": false,
+  "description": "Closed set of supported training settings.",
+  "properties": {
+    "beta": {
+      "default": 0.0,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Beta",
+      "type": "number"
+    },
+    "epsilon": {
+      "default": 0.2,
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Epsilon",
+      "type": "number"
+    },
+    "epsilon_high": {
+      "anyOf": [
+        {
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Epsilon High"
+    },
+    "gradient_checkpointing": {
+      "default": false,
+      "title": "Gradient Checkpointing",
+      "type": "boolean"
+    },
+    "importance_sampling_level": {
+      "const": "sequence",
+      "default": "sequence",
+      "type": "string"
+    },
+    "learning_rate": {
+      "default": 1e-05,
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Learning Rate",
+      "type": "number"
+    },
+    "loss_type": {
+      "const": "grpo",
+      "default": "grpo",
+      "type": "string"
+    },
+    "max_completion_length": {
+      "default": 64,
+      "maximum": 8192,
+      "minimum": 1,
+      "title": "Max Completion Length",
+      "type": "integer"
+    },
+    "max_steps": {
+      "default": 100,
+      "maximum": 1000000,
+      "minimum": 1,
+      "title": "Max Steps",
+      "type": "integer"
+    },
+    "num_generations": {
+      "default": 4,
+      "maximum": 64,
+      "minimum": 2,
+      "title": "Num Generations",
+      "type": "integer"
+    },
+    "per_device_train_batch_size": {
+      "default": 4,
+      "maximum": 64,
+      "minimum": 2,
+      "title": "Per Device Train Batch Size",
+      "type": "integer"
+    },
+    "save_steps": {
+      "default": 10,
+      "minimum": 1,
+      "title": "Save Steps",
+      "type": "integer"
+    },
+    "scale_rewards": {
+      "const": "group",
+      "default": "group",
+      "type": "string"
+    },
+    "temperature": {
+      "default": 1.0,
+      "exclusiveMinimum": 0,
+      "maximum": 10,
+      "title": "Temperature",
+      "type": "number"
+    }
+  },
+  "title": "Settings",
+  "type": "object"
+}

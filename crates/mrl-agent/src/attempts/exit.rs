@@ -54,6 +54,8 @@ pub struct ExitEvidence {
     /// so a signal or non-zero status is its own doing, not the worker's.
     pub agent_stopped: bool,
     // <mrl:exit-evidence P38> P38 fields go right below this line.
+    /// Terminal outcome of the trainer's reward sandbox, if the attempt had one.
+    pub reward_outcome: Option<crate::sandbox::profiles::reward::Outcome>,
 }
 
 /// The agent's verdict.
@@ -209,6 +211,13 @@ pub(super) fn evidence_failure(ev: &ExitEvidence) -> Option<Failure> {
         ));
     }
     // <mrl:exit-failure P38> P38 failures (the reward service's outcome) go right below this line.
+    if let Some(failure) = ev
+        .reward_outcome
+        .as_ref()
+        .and_then(super::runner::reward_service::failure)
+    {
+        return Some(failure);
+    }
     if ev.oom_killed {
         return Some(agent_failure(
             FailureClass::Oom,

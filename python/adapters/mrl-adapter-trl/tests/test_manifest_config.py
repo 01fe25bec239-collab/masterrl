@@ -36,7 +36,7 @@ def _merge_patch(target: Any, patch: Any) -> Any:
 def test_manifest_matches_schema_and_declares_the_sft_family() -> None:
     m = manifest()
     assert not schema_errors(dict(m.raw), "engine-manifest/v1")
-    assert set(m.algorithms) == {"sft", "cpt"}
+    assert {"sft", "cpt"} <= set(m.algorithms)
     assert m.checkpoint_format == "hf-trainer-v1"
     sft = _algorithm("sft")
     assert sft["requires"]["datasetSchemas"]["train"] == [
@@ -44,7 +44,7 @@ def test_manifest_matches_schema_and_declares_the_sft_family() -> None:
         "sft.prompt_completion.v1",
     ]
     assert _algorithm("cpt")["requires"]["datasetSchemas"]["train"] == ["pretrain.text.v1"]
-    assert {c["error"]["code"] for c in m.raw["spec"]["constraints"]} == {"MRL-CAP-250"}
+    assert "MRL-CAP-250" in {c["error"]["code"] for c in m.raw["spec"]["constraints"]}
 
 
 def test_every_environment_pins_the_current_lock() -> None:

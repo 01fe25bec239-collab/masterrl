@@ -1,0 +1,1 @@
+{"algorithm":"grpo","config":{"rollout":{"sync":{"mode":"async","max_policy_lag":1}}},"expected":"MRL-CAP-381"}

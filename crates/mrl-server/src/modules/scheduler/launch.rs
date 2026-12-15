@@ -281,6 +281,20 @@ impl RunConfigSpec {
     }
 }
 
+/// Removes fields supplied only by trusted contributors, including for old stored configs.
+pub(crate) fn strip_launch_fields(spec: &mut Map<String, Value>) {
+    for key in [
+        "reward",
+        "target_device",
+        "policy_version_base",
+        "policy_version_limit",
+        "parent_policy_version",
+        "rollout_archive_allowed",
+    ] {
+        spec.remove(key);
+    }
+}
+
 #[async_trait::async_trait]
 impl LaunchContributor for RunConfigSpec {
     fn name(&self) -> &'static str {
@@ -321,6 +335,7 @@ impl LaunchContributor for RunConfigSpec {
             };
             if let Value::Object(m) = get("resolved")? {
                 spec = m;
+                strip_launch_fields(&mut spec);
             }
             plan.inputs.extend(
                 row.try_get::<sqlx::types::Json<Vec<super::pipeline::InputFile>>, _>(
@@ -359,15 +374,18 @@ impl LaunchContributor for RunConfigSpec {
             );
             spec.insert("seeds".into(), get("seeds")?);
             if job.kind == "TRAIN" {
-                let policy: Option<(i64, Option<i64>)> = sqlx::query_as(
-                    "SELECT base, parent FROM rollout_attempt_policy WHERE attempt_id=$1",
+                let policy: Option<(i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+                    "SELECT base, parent, reserved_through FROM rollout_attempt_policy WHERE attempt_id=$1",
                 )
                 .bind(attempt.id)
                 .fetch_optional(self.db.pool())
                 .await
                 .map_err(transient)?;
-                if let Some((base, parent)) = policy {
+                if let Some((base, parent, last)) = policy {
                     spec.insert("policy_version_base".into(), json!(base));
+                    if let Some(last) = last {
+                        spec.insert("policy_version_limit".into(), json!(last));
+                    }
                     spec.insert("parent_policy_version".into(), json!(parent));
                 }
             }

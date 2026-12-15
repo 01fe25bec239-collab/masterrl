@@ -83,6 +83,7 @@ fn world() -> World {
     r.models.insert(
         model,
         ModelFacts {
+            is_adapter: false,
             family: "decoder".into(),
             is_moe: false,
             params: Some(1.0e8),
@@ -269,6 +270,91 @@ async fn scalar_text(db: &TestDb, sql: &str) -> Option<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL (just test-integration)"]
+async fn startup_preserves_earlier_trl_versions() {
+    use mrl_domain::capability::manifest::Bundle;
+    use mrl_server::modules::engines::store;
+
+    let db = TestDb::new().await;
+    let mut prior: Value =
+        serde_json::from_str(include_str!("../../../engines/first_party/trl.json")).unwrap();
+    let mut online = prior.clone();
+    online["manifest"]["metadata"]["version"] = json!("0.2.0");
+    for method in online["manifest"]["spec"]["algorithms"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if !matches!(method["id"].as_str(), Some("sft" | "cpt")) {
+            let metrics = method["metrics"].as_array_mut().unwrap();
+            metrics.retain(|m| {
+                matches!(
+                    m["name"].as_str(),
+                    Some(
+                        "train/loss"
+                            | "train/learning_rate"
+                            | "rl/reward/mean"
+                            | "rl/rollout/stale_dropped"
+                    )
+                )
+            });
+            metrics[2]["source"] = json!("reward");
+        }
+    }
+    let before_signals = Bundle::parse(&online.to_string()).unwrap();
+    let manifest = &mut prior["manifest"];
+    manifest["metadata"]["version"] = json!("0.1.0");
+    manifest["spec"]["adapter"]["entrypoint"] = json!("mrl_adapter_trl.sft:TrlSftEngine");
+    manifest["spec"]["algorithms"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|method| matches!(method["id"].as_str(), Some("sft" | "cpt")));
+    manifest["spec"]["constraints"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|constraint| {
+            constraint["appliesTo"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|method| matches!(method.as_str(), Some("sft" | "cpt")))
+        });
+    let old = Bundle::parse(&prior.to_string()).unwrap();
+    store::register(db.db(), &[&old, &before_signals], false)
+        .await
+        .unwrap();
+
+    let secrets = Arc::new(InMemorySecretStore::default());
+    for _ in 0..2 {
+        let s = start(
+            &db,
+            &secrets,
+            engines_config(false),
+            vec![],
+            world().records,
+        )
+        .await
+        .unwrap();
+        s.shutdown().await.unwrap();
+    }
+    let versions: Vec<(String, String)> = sqlx::query_as(
+        "SELECT v.version, v.manifest #>> '{spec,adapter,entrypoint}'
+           FROM engine_versions v JOIN training_engines e ON e.id=v.engine_id
+          WHERE e.name='trl' ORDER BY v.version",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        versions,
+        [
+            ("0.1.0".into(), "mrl_adapter_trl.sft:TrlSftEngine".into()),
+            ("0.2.0".into(), "mrl_adapter_trl.rl:TrlEngine".into()),
+            ("0.2.1".into(), "mrl_adapter_trl.rl:TrlEngine".into()),
+        ],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL (just test-integration)"]
 async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() {
     let db = TestDb::new().await;
     let secrets = Arc::new(InMemorySecretStore::default());
@@ -315,10 +401,16 @@ async fn startup_registers_bundles_once_and_lists_dev_engines_only_when_asked() 
         algos,
         [
             "cpt",
+            "dapo",
             "dpo",
+            "dr_grpo",
             "eval",
             "grpo",
+            "grpo",
+            "gspo",
             "kto",
+            "reinforce_pp",
+            "rloo",
             "sft",
             "sft",
             "x-fake.steps"

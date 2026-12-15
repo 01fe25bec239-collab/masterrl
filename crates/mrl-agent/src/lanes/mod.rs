@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 pub fn lane_for(msg: &WorkerMessage) -> Option<Lane> {
     Some(match msg.body.as_ref()? {
         Body::Hello(_) => return None,
-        Body::Metrics(_) => Lane::Telemetry,
+        Body::Metrics(_) | Body::RewardBatchStats(_) => Lane::Telemetry,
         Body::Log(_) | Body::Samples(_) => Lane::Bulk,
         Body::Prepared(_)
         | Body::Progress(_)
@@ -30,7 +30,6 @@ pub fn lane_for(msg: &WorkerMessage) -> Option<Lane> {
         | Body::Exit(_)
         | Body::PolicyVersion(_)
         | Body::RolloutBatch(_)
-        | Body::RewardBatchStats(_)
         | Body::OutputsStaged(_) => Lane::Control,
     })
 }

@@ -315,10 +315,13 @@ impl AttemptSpec {
                     package: None,
                 };
                 if let RuntimeKind::Process { lock_sha256 } = rt.kind()? {
-                    let embedded = if launch.engine_name == "builtin" {
-                        crate::envs::builtin::project(state_dir, &lock_sha256)?
-                    } else {
-                        None
+                    use crate::envs::builtin;
+                    let embedded = match launch.engine_name.as_str() {
+                        "builtin" => builtin::project(state_dir, &lock_sha256)?,
+                        "trl" if launch.engine_version == builtin::EMBEDDED_TRL_VERSION => {
+                            builtin::trl_project(state_dir, &lock_sha256)?
+                        }
+                        _ => None,
                     };
                     rt.project = Some(
                         embedded.unwrap_or_else(|| state_dir.join("runtimes").join(rt.dir_name())),

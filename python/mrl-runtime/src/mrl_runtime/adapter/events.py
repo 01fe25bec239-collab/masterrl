@@ -90,4 +90,28 @@ class RolloutBatch:
     summary: pb.RolloutBatchSummary
 
 
-EngineEvent = Progress | Metrics | Log | EngineWarning | Samples | CheckpointReady | RolloutBatch
+@dataclass(frozen=True)
+class PolicyVersion:
+    """Adapter event carrying the existing worker CONTROL payload."""
+
+    message: pb.PolicyVersionEvent
+
+
+@dataclass(frozen=True)
+class RewardStats:
+    """Adapter event carrying the existing worker METRICS payload."""
+
+    message: pb.RewardBatchStats
+
+
+EngineEvent = (
+    Progress
+    | Metrics
+    | Log
+    | EngineWarning
+    | Samples
+    | CheckpointReady
+    | RolloutBatch
+    | PolicyVersion
+    | RewardStats
+)

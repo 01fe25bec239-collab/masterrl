@@ -547,6 +547,7 @@ async fn get_capabilities(
                 datasets: datasets.clone(),
                 // A listing asks what could run; attaching a reward is the next step.
                 reward_attached: true,
+                reward_policy: None,
                 hardware: HardwareRequest {
                     wanted: Wanted::Any,
                     gpus: 0,

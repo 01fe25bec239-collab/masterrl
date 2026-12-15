@@ -187,17 +187,45 @@ impl LaunchContributor for RewardInputs {
         _placement: &Placement,
         plan: &mut LaunchPlan,
     ) -> Result<(), LaunchError> {
-        let Some(run) = job.run_id else {
-            return Ok(());
+        let version = if let Some(run) = job.run_id {
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT reward_version_id FROM runs WHERE id = $1 AND org_id = $2 AND project_id = $3",
+            )
+            .bind(run)
+            .bind(job.org_id)
+            .bind(job.project_id)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(transient)?
+            .flatten()
+        } else if let Some(estimate) = crate::modules::submission::probe::probe_estimate(job) {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT probe_spec ->> 'reward_version_id' FROM resource_estimates
+                 WHERE id=$1 AND job_id=$2 AND org_id=$3 AND project_id=$4",
+            )
+            .bind(estimate)
+            .bind(job.id)
+            .bind(job.org_id)
+            .bind(job.project_id)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(transient)?
+            .flatten()
+            .map(|id| {
+                id.parse::<RewardVersionId>()
+                    .map(|id| id.as_uuid())
+                    .map_err(|_| {
+                        LaunchError::Fail(
+                            FailureClass::UserConfig,
+                            "The probe's reward version is invalid.".into(),
+                        )
+                    })
+            })
+            .transpose()?
+        } else {
+            None
         };
-        let pinned: Option<Option<Uuid>> =
-            sqlx::query_scalar("SELECT reward_version_id FROM runs WHERE id = $1 AND org_id = $2")
-                .bind(run)
-                .bind(job.org_id)
-                .fetch_optional(self.db.pool())
-                .await
-                .map_err(transient)?;
-        let Some(version) = pinned.flatten() else {
+        let Some(version) = version else {
             return Ok(());
         };
         let v = store::version(&self.db, version)
@@ -210,7 +238,7 @@ impl LaunchContributor for RewardInputs {
                     "The run's reward version doesn't exist any more.".into(),
                 )
             })?;
-        if !matches!(v.state.as_str(), "PUBLISHED" | "DEPRECATED") {
+        if v.state != "PUBLISHED" && !(job.run_id.is_some() && v.state == "DEPRECATED") {
             return Err(LaunchError::Fail(
                 FailureClass::UserConfig,
                 format!(

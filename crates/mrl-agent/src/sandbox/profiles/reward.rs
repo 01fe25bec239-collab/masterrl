@@ -21,7 +21,7 @@ use super::{
     classify, effective_limits, env_options, harden_bwrap, sandbox_env, Ending, Filter, Hardening,
     ProfileError, NONCE_FD,
 };
-use crate::exec::{ExecSpec, Executor, Limits};
+use crate::exec::{ExecSpec, Execution, Executor, Limits};
 use crate::sandbox::{SandboxBackend, SandboxProfile};
 
 /// Profile name.
@@ -31,6 +31,11 @@ pub const MAX_RESTARTS: u32 = 3;
 const STARTUP_LIMIT: Duration = Duration::from_secs(60);
 /// Socket file inside the socket folder.
 pub const SOCKET_FILE: &str = "reward.sock";
+
+/// Saved outside the reward sandbox so a restarted agent can recover seccomp evidence.
+pub(crate) fn launcher_status(job_dir: &std::path::Path, name: &str) -> PathBuf {
+    job_dir.join("logs").join(name).join("launcher.status")
+}
 
 /// Tier 1: no network, no GPU, no secrets; bundle read-only; writes only to its socket folder.
 pub fn profile() -> SandboxProfile {
@@ -90,6 +95,8 @@ pub struct RewardExecLaunch {
     /// The reward has code-running (Tier-2) components: the service runs in the
     /// [`code_exec`](super::code_exec) profile and may start one jail per execution.
     pub tier2: bool,
+    /// A training attempt's ownership token, used to reclaim the sibling after agent loss.
+    pub attempt_token: Option<String>,
 }
 
 impl RewardExecLaunch {
@@ -230,8 +237,19 @@ pub async fn supervise_with(
     loop {
         // The socket of a crashed run is removed so the next one can bind it.
         let _ = std::fs::remove_file(launch.socket());
-        let spec = spec(backend, launch)?;
-        let mut run = executor.spawn(spec).await?;
+        let mut command = spec(backend, launch)?;
+        if let Some(token) = &launch.attempt_token {
+            command
+                .env
+                .insert(crate::attempts::runner::TOKEN_ENV.into(), token.clone());
+            #[cfg(unix)]
+            {
+                let status = launcher_status(&launch.job_dir, &launch.name);
+                let _ = std::fs::remove_file(&status);
+                command = crate::attempts::runner::keep_alive(command, &status);
+            }
+        }
+        let mut run = executor.spawn(command).await?;
         on_event(Event::Started(crashes));
         let socket = launch.socket();
         let ready = async {
@@ -241,20 +259,16 @@ pub async fn supervise_with(
         };
         let report = tokio::select! {
             r = run.wait() => Some(r?),
-            () = cancel.cancelled() => {
-                run.stop(Duration::from_secs(5)).await?;
-                return Ok(Outcome::Stopped);
-            }
+            () = cancel.cancelled() => return stop_reward(run.as_mut()).await,
             () = ready => tokio::select! {
                 r = run.wait() => Some(r?),
-                () = cancel.cancelled() => {
-                    run.stop(Duration::from_secs(5)).await?;
-                    return Ok(Outcome::Stopped);
-                }
+                () = cancel.cancelled() => return stop_reward(run.as_mut()).await,
             },
             () = tokio::time::sleep(STARTUP_LIMIT) => {
                 run.kill().await?;
-                run.wait().await?;
+                if let Ending::Violation(why) = classify(&run.wait().await?) {
+                    return Ok(Outcome::Violation(why));
+                }
                 None
             }
         };
@@ -278,6 +292,13 @@ pub async fn supervise_with(
     }
 }
 
+async fn stop_reward(run: &mut dyn Execution) -> Result<Outcome, ProfileError> {
+    Ok(match classify(&run.stop(Duration::from_secs(5)).await?) {
+        Ending::Violation(why) => Outcome::Violation(why),
+        _ => Outcome::Stopped,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +319,7 @@ mod tests {
             limits: Limits::default(),
             user_code,
             tier2: false,
+            attempt_token: None,
         }
     }
 
@@ -400,6 +422,7 @@ mod tests {
     struct Scripted {
         reports: Mutex<Vec<ExitReport>>,
         spawned: Arc<Mutex<u32>>,
+        attempt_token: Option<String>,
     }
 
     struct Run(Option<ExitReport>);
@@ -419,7 +442,7 @@ mod tests {
             Ok(())
         }
         async fn stop(&mut self, _: Duration) -> crate::Result<ExitReport> {
-            Ok(report(Some(0), None))
+            Ok(self.0.take().unwrap_or_else(|| report(Some(0), None)))
         }
     }
 
@@ -428,7 +451,11 @@ mod tests {
         fn limit_support(&self) -> crate::exec::LimitSupport {
             crate::exec::LimitSupport::default()
         }
-        async fn spawn(&self, _: ExecSpec) -> crate::Result<Box<dyn Execution>> {
+        async fn spawn(&self, command: ExecSpec) -> crate::Result<Box<dyn Execution>> {
+            assert_eq!(
+                command.env.get(crate::attempts::runner::TOKEN_ENV),
+                self.attempt_token.as_ref(),
+            );
             *self.spawned.lock().unwrap() += 1;
             let next = {
                 let mut r = self.reports.lock().unwrap();
@@ -454,6 +481,7 @@ mod tests {
             Scripted {
                 reports: Mutex::new(reports),
                 spawned: spawned.clone(),
+                attempt_token: None,
             },
             spawned,
         )
@@ -511,13 +539,24 @@ mod tests {
     #[tokio::test]
     async fn the_attempt_ending_stops_it() {
         let dir = tempfile::tempdir().unwrap();
-        let (exec, _) = scripted(vec![]);
+        let (mut exec, _) = scripted(vec![]);
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
-        let l = launch(dir.path(), false);
+        let mut l = launch(dir.path(), false);
+        l.attempt_token = Some("attempt-reaper-token".into());
+        exec.attempt_token.clone_from(&l.attempt_token);
         let task = async { supervise(&exec, &NoSandbox, &l, cancel, |_| {}).await };
         let (out, ()) = tokio::join!(task, async { stop.cancel() });
         assert_eq!(out.unwrap(), Outcome::Stopped);
+    }
+
+    #[tokio::test]
+    async fn stopping_preserves_a_sandbox_exit_already_in_progress() {
+        let exit = report(Some(128 + super::super::SIGSYS), None);
+        assert!(matches!(
+            stop_reward(&mut Run(Some(exit))).await.unwrap(),
+            Outcome::Violation(_)
+        ));
     }
 }
 
@@ -715,6 +754,7 @@ mod escape {
                 limits: Limits::default(),
                 user_code: case["user_code"].as_bool().unwrap(),
                 tier2: case["tier"].as_u64() == Some(2),
+                attempt_token: None,
             };
             std::fs::create_dir_all(&launch.socket_dir).unwrap();
             let mut s = spec(backend.as_ref(), &launch).unwrap();
