@@ -35,6 +35,54 @@ export const runTabs: readonly RunTab[] = [
   { id: 'lineage', label: 'Lineage', order: 80, load: () => import('../lineage/RunLineage') },
   // <mrl:entries P35> P35 entries go right below this line.
   // <mrl:entries P36> P36 entries go right below this line.
+  {
+    id: 'overview',
+    label: 'Overview',
+    order: 10,
+    load: () => import('./RunTabs').then((module) => ({ default: module.Overview })),
+  },
+  {
+    id: 'metrics',
+    label: 'Metrics',
+    order: 20,
+    load: () => import('./RunTabs').then((module) => ({ default: module.Metrics })),
+  },
+  {
+    id: 'samples',
+    label: 'Samples',
+    order: 30,
+    load: () => import('./RunTabs').then((module) => ({ default: module.Samples })),
+  },
+  {
+    id: 'logs',
+    label: 'Logs',
+    order: 40,
+    load: () => import('./RunTabs').then((module) => ({ default: module.Logs })),
+  },
+  {
+    id: 'checkpoints',
+    label: 'Checkpoints',
+    order: 50,
+    load: () => import('./RunTabs').then((module) => ({ default: module.Checkpoints })),
+  },
+  {
+    id: 'timeline',
+    label: 'Timeline',
+    order: 65,
+    load: () => import('./RunTabs').then((module) => ({ default: module.Timeline })),
+  },
+  {
+    id: 'config',
+    label: 'Config',
+    order: 70,
+    load: () => import('./RunTabs').then((module) => ({ default: module.Config })),
+  },
+  {
+    id: 'resources',
+    label: 'Resources',
+    order: 75,
+    load: () => import('./RunTabs').then((module) => ({ default: module.Resources })),
+  },
   // <mrl:entries P37> P37 entries go right below this line.
   // <mrl:entries P38> P38 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.

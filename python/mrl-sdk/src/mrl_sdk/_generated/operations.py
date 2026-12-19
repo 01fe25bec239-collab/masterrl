@@ -106,6 +106,14 @@ OPERATIONS: dict[str, Operation] = {
         (),
         False,
     ),
+    "checkpoint_run": Operation(
+        "POST",
+        "/api/v1/runs/{run}:checkpoint",
+        ("run",),
+        (),
+        ("Idempotency-Key",),
+        False,
+    ),
     "compare_evaluations": Operation(
         "POST",
         "/api/v1/evaluations:compare",
@@ -1379,6 +1387,22 @@ OPERATIONS: dict[str, Operation] = {
         ("topics",),
         ("Last-Event-ID",),
         False,
+    ),
+    "pause_run": Operation(
+        "POST",
+        "/api/v1/runs/{run}:pause",
+        ("run",),
+        (),
+        ("Idempotency-Key",),
+        False,
+    ),
+    "plan_guided": Operation(
+        "POST",
+        "/api/v1/guided/plan",
+        (),
+        (),
+        (),
+        True,
     ),
     "preflight_run": Operation(
         "POST",

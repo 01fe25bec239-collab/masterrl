@@ -1,0 +1,355 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Button, resolveRef, SchemaForm, YamlEditor, type JsonSchema } from '@mrl/ui';
+import { mrl } from '../../app/session';
+import { Failure } from '../models/registry-ui';
+import { object, text } from './draft';
+import { ProjectPicker } from './Pickers';
+import { RunCheck, StartRun, useTrainingDraft } from './TrainingDraft';
+import type { WizardStepProps } from './wizard-steps.registry';
+
+export function ModelStep({ draft, onChange }: WizardStepProps) {
+  const { project } = useTrainingDraft();
+  const selected = text(draft.base_model_version_id);
+  const parent = text(draft.model);
+  const version = useQuery({
+    queryKey: ['training model for version', selected],
+    enabled: !!selected && !parent,
+    queryFn: () => mrl().GET('/api/v1/model-versions/{mv}', { path: { mv: selected } }),
+  });
+  return (
+    <ProjectPicker
+      kind="model"
+      project={project}
+      parent={parent || version.data?.model_id || ''}
+      value={selected}
+      onChange={(model, version) => {
+        onChange({ ...draft, model, base_model_version_id: version });
+      }}
+    />
+  );
+}
+
+export function DatasetStep({ draft, onChange }: WizardStepProps) {
+  const { project } = useTrainingDraft();
+  return (
+    <ProjectPicker
+      kind="dataset"
+      project={project}
+      parent={text(draft.dataset)}
+      value={text(
+        Array.isArray(draft.dataset_version_ids) ? draft.dataset_version_ids[0] : undefined,
+      )}
+      onChange={(dataset, version) => {
+        onChange({ ...draft, dataset, dataset_version_ids: version ? [version] : [] });
+      }}
+    />
+  );
+}
+
+export function MethodStep({ draft, onChange }: WizardStepProps) {
+  const engines = useQuery({
+    queryKey: ['training engines'],
+    queryFn: () => mrl().GET('/api/v1/engines'),
+  });
+  const config = object(draft.config);
+  const common = object(config.common);
+  const selected = text(common.engine) + '/' + text(draft.algorithm_id);
+  return (
+    <div className="grid gap-3">
+      <label>
+        Training method{' '}
+        <select
+          value={selected}
+          onChange={(e) => {
+            const [engine = '', method = ''] = e.target.value.split('/');
+            onChange({
+              ...draft,
+              algorithm_id: method,
+              config: { ...config, common: { ...common, engine } },
+            });
+          }}
+        >
+          <option value={selected}>{text(draft.algorithm_id) || 'Choose a method'}</option>
+          {engines.data?.items
+            .filter((engine) => engine.kind === 'engine')
+            .flatMap((engine) =>
+              engine.versions
+                .filter((version) => ['ENABLED', 'PROBING'].includes(version.status))
+                .flatMap((version) =>
+                  version.algorithms.map((method) => {
+                    const value = engine.name + '@' + version.version + '/' + method;
+                    return value === selected ? null : (
+                      <option key={value} value={value}>
+                        {method} · {engine.display_name} {version.version}
+                      </option>
+                    );
+                  }),
+                ),
+            )}
+        </select>
+      </label>
+      <Failure error={engines.error} />
+      <label>
+        How to update the model{' '}
+        <select
+          value={text(object(common.update).strategy) || 'full'}
+          onChange={(e) => {
+            const strategy = e.target.value;
+            onChange({
+              ...draft,
+              config: {
+                ...config,
+                common: {
+                  ...common,
+                  update_strategy: strategy,
+                  update: { ...object(common.update), strategy },
+                },
+              },
+            });
+          }}
+        >
+          <option value="full">Change all weights</option>
+          <option value="lora">Train a small adapter (LoRA)</option>
+          <option value="qlora">Train with less memory (QLoRA)</option>
+        </select>
+      </label>
+    </div>
+  );
+}
+
+export function MachineStep({ draft, onChange }: WizardStepProps) {
+  const machines = useQuery({
+    queryKey: ['training machines'],
+    queryFn: () => mrl().GET('/api/v1/machines'),
+  });
+  const resources = object(draft.resources);
+  const roles = Array.isArray(resources.roles) ? resources.roles : [];
+  const trainer = roles.map(object).find((role) => role.role === 'trainer') ?? {
+    role: 'trainer',
+    replicas: 1,
+    cpu_millis: 1000,
+    mem_bytes: 2147483648,
+  };
+  const node = text(Array.isArray(trainer.node_ids) ? trainer.node_ids[0] : undefined);
+  const set = (next: typeof trainer) => {
+    onChange({
+      ...draft,
+      resources: {
+        ...resources,
+        roles: [...roles.filter((role) => object(role).role !== 'trainer'), next],
+      },
+    });
+  };
+  return (
+    <div className="grid gap-3">
+      <label>
+        Machine{' '}
+        <select
+          value={node}
+          onChange={(e) => {
+            set({
+              ...trainer,
+              node_ids: e.target.value ? [e.target.value] : [],
+              gpu_count: Number(trainer.gpu_count ?? 0),
+            });
+          }}
+        >
+          <option value="">Any compatible machine</option>
+          {machines.data?.items.map((machine) => (
+            <option key={machine.id} value={machine.id}>
+              {machine.hostname} · {machine.status}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Failure error={machines.error} />
+      <label>
+        Number of graphics processors{' '}
+        <input
+          type="number"
+          min={0}
+          max={128}
+          value={Number(trainer.gpu_count ?? 0)}
+          onChange={(e) => {
+            set({ ...trainer, gpu_count: e.target.valueAsNumber || 0 });
+          }}
+        />
+      </label>
+      <p>Use zero for training on the main processor.</p>
+      {machines.data?.items.length === 0 && (
+        <a href="#/machines" className="text-accent underline">
+          Connect a machine
+        </a>
+      )}
+      {!draft.resources && (
+        <Button
+          variant="secondary"
+          onClick={() => {
+            set({ ...trainer, gpu_count: 0 });
+          }}
+        >
+          Use main processor
+        </Button>
+      )}
+    </div>
+  );
+}
+
+type SchemaHints = JsonSchema & {
+  'x-mrl-ui'?: { tier?: 'beginner' | 'advanced'; group?: string; help?: string; unit?: string };
+  anyOf?: JsonSchema[];
+};
+
+function withHints(schema: SchemaHints): JsonSchema {
+  const hints = schema['x-mrl-ui'];
+  const numeric = schema.anyOf?.find(
+    (choice) => choice.type === 'number' || choice.type === 'integer',
+  );
+  return {
+    ...schema,
+    'x-mrl-level': schema['x-mrl-level'] ?? hints?.tier,
+    'x-mrl-group': schema['x-mrl-group'] ?? hints?.group,
+    'x-mrl-help': schema['x-mrl-help'] ?? hints?.help,
+    'x-mrl-unit': schema['x-mrl-unit'] ?? hints?.unit,
+    'x-mrl-widget': schema['x-mrl-widget'] ?? (numeric ? 'number' : undefined),
+    properties:
+      schema.properties &&
+      Object.fromEntries(
+        Object.entries(schema.properties).map(([key, value]) => [key, withHints(value)]),
+      ),
+    $defs:
+      schema.$defs &&
+      Object.fromEntries(
+        Object.entries(schema.$defs).map(([key, value]) => [key, withHints(value)]),
+      ),
+  };
+}
+
+export function SettingsStep({ draft, onChange, level }: WizardStepProps) {
+  const config = object(draft.config);
+  const common = object(config.common);
+  const engine = text(common.engine);
+  const algo = text(draft.algorithm_id);
+  const [yaml, setYaml] = useState(false);
+  const [formLevel, setFormLevel] = useState(level);
+  const schema = useQuery({
+    queryKey: ['training schema', algo, engine],
+    enabled: !!algo,
+    queryFn: () =>
+      mrl().GET('/api/v1/algorithms/{algo}/schema', {
+        path: { algo },
+        query: { engine_version: engine || undefined },
+      }),
+  });
+  const raw = schema.data?.config_schema as JsonSchema | undefined;
+  const engineBlock = raw?.properties?.engine;
+  const shape =
+    raw &&
+    withHints(
+      engineBlock
+        ? { ...resolveRef(engineBlock, raw), $defs: raw.$defs, $schema: raw.$schema }
+        : raw,
+    );
+  const value = object(config.engine);
+  return (
+    <div className="grid gap-3">
+      <Failure error={schema.error} />
+      {schema.isPending && <p>Choose a method to load its settings.</p>}
+      {schema.data && (
+        <>
+          <label>
+            Preset{' '}
+            <select
+              value={text(config.preset)}
+              onChange={(e) => {
+                const next = { ...config };
+                if (e.target.value) next.preset = e.target.value;
+                else delete next.preset;
+                onChange({ ...draft, config: next });
+              }}
+            >
+              <option value="">Use default settings</option>
+              {schema.data.presets.map((preset) => (
+                <option key={String(preset.id)} value={String(preset.id)}>
+                  {String(preset.title)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {shape ? (
+            <>
+              <div className="flex flex-wrap items-center gap-3">
+                <label>
+                  Settings level{' '}
+                  <select
+                    value={formLevel}
+                    onChange={(e) => {
+                      setFormLevel(e.target.value === 'advanced' ? 'advanced' : 'beginner');
+                    }}
+                  >
+                    <option value="beginner">Beginner</option>
+                    <option value="advanced">Advanced</option>
+                  </select>
+                </label>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setYaml(!yaml);
+                  }}
+                >
+                  {yaml ? 'Use the form' : 'Edit YAML'}
+                </Button>
+              </div>
+              <div hidden={yaml}>
+                <SchemaForm
+                  label="Training settings"
+                  schema={shape}
+                  value={value}
+                  level={formLevel}
+                  onChange={(engine) => {
+                    onChange({ ...draft, config: { ...config, engine } });
+                  }}
+                />
+              </div>
+              <div hidden={!yaml}>
+                {yaml && (
+                  <YamlEditor
+                    label="Training settings YAML"
+                    schema={shape}
+                    value={value}
+                    onChange={(engine) => {
+                      onChange({ ...draft, config: { ...config, engine } });
+                    }}
+                  />
+                )}
+              </div>
+            </>
+          ) : (
+            <p>This method has no editable settings.</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+export function PreflightStep() {
+  return <RunCheck />;
+}
+export function ReviewStep({ draft, onChange }: WizardStepProps) {
+  return (
+    <div className="grid gap-4">
+      <label>
+        Run name{' '}
+        <input
+          maxLength={200}
+          value={text(draft.name)}
+          onChange={(e) => {
+            onChange({ ...draft, name: e.target.value });
+          }}
+        />
+      </label>
+      <StartRun />
+    </div>
+  );
+}

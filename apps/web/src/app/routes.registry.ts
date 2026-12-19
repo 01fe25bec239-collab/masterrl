@@ -27,6 +27,9 @@ export const pageRoutes: readonly PageRoute[] = [
   { path: '/models/$id', load: () => import('../features/models/ModelPage') },
   // <mrl:entries P35> P35 entries go right below this line.
   // <mrl:entries P36> P36 entries go right below this line.
+  { path: '/runs/new', load: () => import('../routes/runs/new') },
+  { path: '/runs/compare', load: () => import('../features/compare/ComparePage') },
+  { path: '/runs/$runId/dashboard', load: () => import('../routes/runs/detail') },
   // <mrl:entries P37> P37 entries go right below this line.
   // <mrl:entries P38> P38 entries go right below this line.
   // <mrl:entries P39> P39 entries go right below this line.

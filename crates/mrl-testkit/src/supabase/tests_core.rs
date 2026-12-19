@@ -1068,6 +1068,10 @@ async fn every_route_answers_by_role_in_team_mode() {
     // <mrl:roles-seed P34> P34 seed data for the role table goes right below this line.
     // <mrl:roles-seed P35> P35 seed data for the role table goes right below this line.
     // <mrl:roles-seed P36> P36 seed data for the role table goes right below this line.
+    let p36_guided = json!({
+        "project_id": prj, "goal_id": "learn-basics",
+        "data": {"sample_id": "example-chat"}
+    });
     // <mrl:roles-seed P37> P37 seed data for the role table goes right below this line.
     // <mrl:roles-seed P38> P38 seed data for the role table goes right below this line.
     // <mrl:roles-seed P39> P39 seed data for the role table goes right below this line.
@@ -2110,6 +2114,24 @@ async fn every_route_answers_by_role_in_team_mode() {
             None,
         ),
         // <mrl:roles-routes P36> P36 role-table rows go right below this line.
+        row(
+            Method::POST,
+            "/api/v1/guided/plan".into(),
+            Action::RunsSubmit,
+            Some(p36_guided),
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/runs/{run}:pause"),
+            Action::RunsCancelAny,
+            None,
+        ),
+        row(
+            Method::POST,
+            format!("/api/v1/runs/{run}:checkpoint"),
+            Action::RunsCancelAny,
+            None,
+        ),
         // <mrl:roles-routes P37> P37 role-table rows go right below this line.
         // <mrl:roles-routes P38> P38 role-table rows go right below this line.
         // <mrl:roles-routes P39> P39 role-table rows go right below this line.
@@ -2259,6 +2281,8 @@ async fn every_route_answers_by_role_in_team_mode() {
             // <mrl:roles-expected P34> P34 expected-status arms go right below this line.
             // <mrl:roles-expected P35> P35 expected-status arms go right below this line.
             // <mrl:roles-expected P36> P36 expected-status arms go right below this line.
+            ("POST", "/api/v1/guided/plan") => &[200],
+            ("POST", p) if p.ends_with(":pause") || p.ends_with(":checkpoint") => &[400],
             // <mrl:roles-expected P37> P37 expected-status arms go right below this line.
             // <mrl:roles-expected P38> P38 expected-status arms go right below this line.
             // <mrl:roles-expected P39> P39 expected-status arms go right below this line.

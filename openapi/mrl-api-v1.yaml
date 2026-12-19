@@ -1715,6 +1715,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /api/v1/guided/plan:
+    post:
+      tags:
+      - runs
+      operationId: plan_guided
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuidedPlanRequest'
+        required: true
+      responses:
+        '200':
+          description: Ranked training plans.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuidedPlanResponse'
+        '403':
+          description: You cannot start runs in this project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such project or training input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The goal or training input could not be used.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/jobs:
     get:
       tags:
@@ -5092,6 +5128,64 @@ paths:
                 $ref: '#/components/schemas/Run'
         '409':
           description: The run already finished (MRL-STATE-170).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/runs/{run}:checkpoint:
+    post:
+      tags:
+      - runs
+      operationId: checkpoint_run
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Checkpoint saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunControlAnswer'
+        '409':
+          description: The run could not save a checkpoint.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/runs/{run}:pause:
+    post:
+      tags:
+      - runs
+      operationId: pause_run
+      parameters:
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Pause requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunControlAnswer'
+        '409':
+          description: This run cannot pause.
           content:
             application/json:
               schema:
@@ -9385,6 +9479,149 @@ components:
         truncated:
           type: boolean
           description: True when the walk stopped at the edge limit (1000).
+    GuidedPlan:
+      type: object
+      description: One recipe on one machine, or the machine to add if none is connected.
+      required:
+      - recipe_id
+      - title
+      - method
+      - machine
+      - verified
+      - verdict
+      - explanation
+      - fix
+      properties:
+        download_gb:
+          oneOf:
+          - $ref: '#/components/schemas/GuidedRange'
+            description: Estimated runtime setup download in GB.
+          - type: 'null'
+        engine:
+          type:
+          - string
+          - 'null'
+          description: The engine that checked the plan, when available.
+        explanation:
+          type: string
+          description: What the plan does.
+        fix:
+          type: string
+          description: How to address a problem, or what was checked.
+        machine:
+          type: string
+          description: Machine name or the kind of machine to add.
+        method:
+          type: string
+          description: Training algorithm ID.
+        minutes:
+          oneOf:
+          - $ref: '#/components/schemas/GuidedRange'
+            description: Estimated runtime in minutes.
+          - type: 'null'
+        model_size_billions:
+          oneOf:
+          - $ref: '#/components/schemas/GuidedRange'
+            description: Recommended range in billions of parameters.
+          - type: 'null'
+        node_id:
+          type:
+          - string
+          - 'null'
+          description: Machine this plan targets, if connected.
+        recipe_id:
+          type: string
+          description: Guidance recipe ID.
+        submission:
+          oneOf:
+          - $ref: '#/components/schemas/RunSubmission'
+            description: The exact input to preflight and submit, when a model, data and machine are ready.
+          - type: 'null'
+        title:
+          type: string
+          description: Name of the recipe in plain words.
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+          description: Result of checking the inputs and machine.
+        verified:
+          type: boolean
+          description: Whether the hardware profile was verified.
+    GuidedPlanData:
+      oneOf:
+      - type: object
+        description: An existing project dataset version.
+        required:
+        - dataset_version_id
+        properties:
+          dataset_version_id:
+            type: string
+            description: Its version ID.
+      - type: object
+        description: A bundled example prepared in this project.
+        required:
+        - sample_id
+        properties:
+          sample_id:
+            type: string
+            description: The bundled sample ID.
+      - type: object
+        description: Examples prepared from a project template.
+        required:
+        - template_id
+        properties:
+          template_id:
+            type: string
+            description: The template ID.
+      description: Exactly one source of training examples.
+    GuidedPlanRequest:
+      type: object
+      description: The project, training goal and one source of examples.
+      required:
+      - project_id
+      - goal_id
+      - data
+      properties:
+        base_model_version_id:
+          type:
+          - string
+          - 'null'
+          description: Use this ready model instead of the smallest ready model in the project.
+        data:
+          $ref: '#/components/schemas/GuidedPlanData'
+          description: How to find the examples for the run.
+        goal_id:
+          type: string
+          description: A goal from the guidance catalog.
+        project_id:
+          type: string
+          description: Project that owns the training inputs.
+      additionalProperties: false
+    GuidedPlanResponse:
+      type: object
+      description: Ranked plans, best first. Compare the verdict for each machine before starting.
+      required:
+      - plans
+      properties:
+        plans:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuidedPlan'
+          description: Plans in stable recommendation order.
+    GuidedRange:
+      type: object
+      description: An estimated range from the guidance catalog.
+      required:
+      - min
+      - max
+      properties:
+        max:
+          type: number
+          format: double
+          description: Upper end of the estimate.
+        min:
+          type: number
+          format: double
+          description: Lower end of the estimate.
     Health:
       type: object
       description: '`/healthz` body.'
@@ -14893,6 +15130,44 @@ components:
         submitted:
           type: object
           description: What was submitted (the whole request body).
+    RunControlAnswer:
+      oneOf:
+      - type: object
+        description: The scheduler will ask the worker to save and stop.
+        required:
+        - outcome
+        properties:
+          outcome:
+            type: string
+            enum:
+            - pausing
+      - type: object
+        description: The worker saved a checkpoint and can keep training.
+        required:
+        - checkpoint_id
+        - outcome
+        properties:
+          checkpoint_id:
+            type: string
+            description: The verified checkpoint's ID.
+          outcome:
+            type: string
+            enum:
+            - committed
+      - type: object
+        description: The request did not succeed.
+        required:
+        - message
+        - outcome
+        properties:
+          message:
+            type: string
+            description: How to resolve the problem in plain words.
+          outcome:
+            type: string
+            enum:
+            - refused
+      description: The accepted pause state or the outcome of a save request.
     RunEstimate:
       type: object
       description: An estimate as the API shows it (Doc 09 §6.5 `Estimate`).
